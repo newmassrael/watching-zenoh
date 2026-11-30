@@ -729,6 +729,15 @@ impl<L: LimitSpec, const HELD: usize> Limited<L, HELD> {
         }
     }
 
+    /// No value stated yet: all zero bytes, which admit nothing where the build's domain is more
+    /// than one value (and are the build's value where it is one, which no byte holds). What a
+    /// table that lies in a `static` holds until its creator states the session's value: a
+    /// `static` of zero bytes is `.bss`, and one byte of the build's value anywhere in it puts all
+    /// of it in `.data`, in flash as well as in RAM.
+    pub(crate) const UNSTATED: Self = Self {
+        value: [of_word(0); HELD],
+    };
+
     /// `value`, which a statement names `stated`, where the build's domain holds it, and the
     /// build's value where it does not: a preset laid out when the build is compiled, which a build
     /// whose domain is narrower keeps to its own. Read by the generated snapshots' presets.
@@ -1586,6 +1595,20 @@ mod tests {
             LimitDomain::bound(None).keeping(LimitValue::Unbounded, false),
             LimitDomain::bound(None)
         );
+    }
+
+    #[test]
+    fn an_unstated_limit_is_zero_bytes_and_admits_nothing_until_a_value_is_stated() {
+        let unstated = Limited::<Sized8, 1>::UNSTATED;
+        // SAFETY: `Limited` is transparent over one `Quota`, a `usize`, of which zero is a value.
+        assert_eq!(unstated, unsafe {
+            core::mem::zeroed::<Limited<Sized8, 1>>()
+        });
+        assert_eq!(unstated.get(), Quota::at_most(0));
+        assert!(!unstated.admits(1));
+        assert!(Limited::<Sized8, 1>::build_default().admits(1));
+        // Where the domain is one value nothing is held, and the build's value is read.
+        assert_eq!(Limited::<Pinned4, 0>::UNSTATED.get(), 4);
     }
 
     #[test]

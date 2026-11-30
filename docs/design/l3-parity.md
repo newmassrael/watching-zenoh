@@ -529,3 +529,18 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   put of its filter's way) and the plan kept beside the filter's row, which `tests/plain_put.rs`'s
   counts still show saves a search per put; the faces' and groups' legs (P2). Tests:
   `tests/plain_put.rs` @ `a_put_no_face_decides_is_answered_by_its_filter_under_one_take`.
+- **E1a (one declaration of every kind of the one table).** Removed: the four per-kind arms of
+  `SessionTables::declare_entity` that each called its kind's own `declare_*` (each inlining its
+  admission, its put and its refusal's rewrap, `Refused::taking`), and the engine's second path for a
+  subscriber in `declare_row` (its admission before the order was taken, `admit_subscriber`, and its
+  own put). Written: `RowFacts::kind`, read by the one admission (`admit_listener`) for the kind's
+  bound; `SubscriberPlace::put_entity`, the one write that names the row by its kind's table;
+  `DeclaredTable::listener` and `of_listener`, the kind as data both ways, which `entity_row` reads.
+  `declare_row` makes every kind one `EntityAsk` and hands a refused callback back in one `TakenRow`,
+  let go of after the lock in every build. Left for E1: the write filter as a kind of the same
+  relation (its own table and `put_filter`), the key's holds counted once, `local_declares` by kind,
+  and the per-kind `declare_*` kept for their callers and tests; the groups' asks and retractions
+  are E2's. Tests: `session_tables/tests.rs` @
+  `the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back`,
+  `each_entity_table_names_its_kind_and_is_named_back`,
+  `tables_that_keep_no_token_refuse_one_through_the_one_declaration`.

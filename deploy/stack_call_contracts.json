@@ -131,8 +131,26 @@
     {
       "id": "layout-past-sink",
       "where": {"file": "lent_layout.rs", "anchor": "sink.write_bytes(value)"},
+      "callees": "^(?!<wz_session_core::lent_layout::Layout as ).*SceSink>::write_bytes$",
+      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is. The sink is a `dyn SceSink<Error = CodecError>` (`Layout::in_turn`), and a layout is a sink whose error is `Infallible` (`impl SceSink for Layout`), so no layout is ever the sink of another: its `write_bytes`, whose address the image holds since the generated writers take their sink as `dyn` (rule cold-put-slice), is left out of the callees, where it drew a cycle `Layout::bytes`, `past_into_sink`, `write_bytes` that no execution takes"
+    },
+    {
+      "id": "cold-put-u8",
+      "where": {"file": "forge-runtime/src/cold.rs", "anchor": "sink.write_u8(b)"},
+      "callees": "SceSink>::write_u8$",
+      "why": "a generated writer's byte outside its build's hot closure is one call of the codec runtime's `cold::put_u8` (SCE ADR 0173), which writes it through the sink it is handed as `dyn SceSink`: the byte write of any sink the image holds the table of (a layout, a transmit sink, a count)"
+    },
+    {
+      "id": "cold-put-vle",
+      "where": {"file": "forge-runtime/src/cold.rs", "anchor": "sink.write_vle_inner(value, max_bits)"},
+      "callees": "SceSink>::write_vle_inner$",
+      "why": "a cold VLE field written by the codec runtime's `cold::put_vle` through the sink it is handed as `dyn SceSink`, as rule cold-put-u8 says of a byte: the VLE write of any sink the image holds the table of"
+    },
+    {
+      "id": "cold-put-slice",
+      "where": {"file": "forge-runtime/src/cold.rs", "anchor": "sink.write_bytes(bytes)"},
       "callees": "SceSink>::write_bytes$",
-      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is"
+      "why": "a cold byte string written by the codec runtime's `cold::put_slice` through the sink it is handed as `dyn SceSink`, as rule cold-put-u8 says of a byte: the byte-string write of any sink the image holds the table of. A layout is one (a lay closure hands its `Layout` to the message's generated writer), so this rule keeps `<Layout as SceSink>::write_bytes`, which layout-past-sink leaves out"
     },
     {
       "id": "store-tx-lay",

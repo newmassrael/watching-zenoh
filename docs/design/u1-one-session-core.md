@@ -713,6 +713,19 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   after a step once, after the step that established the link, and waits for nothing after it.
   Removed: `open_turn`, `open_wait`, `Takes::open_looks` (now `walk_looks`). `life_turn`
   stays as the look itself until the pump's one wait over the rows replaces `read_pass`.
+- **S1g-2, one turn of a face for every pass.** `row_step` is the read's turn of a face: with
+  nothing of the session held it reads off the row and the facts whether the look is due
+  (`look_due`); where not, it steps the pump with no look and makes the look in the same turn only
+  where the step moved the link (its pump ended, a chain staged); where it is, the face is turned
+  whole (`face_turn`). Removed: `quiet_step` and its clearing of the quiet mark for the next read.
+  The pin is `tests/listen_host.rs` `a_link_a_step_ends_is_looked_at_in_that_turn`.
+- **S1g-3, one wait, then the rows.** A read is `pump_wait` then `turn_rows`, the read task's
+  loop the two again while its run stays steady. `pump_wait` is the one wait over the rows: the
+  kept set served with nothing held (`pass_on_kept`, now `Break` with the pass's reading, or `None`
+  where the read ends, or `Continue` with the bound of the wait to gather), else the gathered wait, or behind the leading
+  read; then the quiet pass's one take. `pump_wait` answers a `ControlFlow`: `Break` with the read's
+  answer, `Continue` with what the wait leaves the turn. Removed: `read_pass` and `KeptPass`. `KeptWaits` stays as
+  the pump's state across its passes.
 
 The commits still to write, in this order:
 

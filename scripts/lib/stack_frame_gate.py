@@ -500,7 +500,10 @@ IMAGES = (
         # node) their figures before that tree, so it did not move them.
         # 2,280 bytes on 2026-11-21, read by Layer Qzk on a build host at the tree
         # that recovers the kit's text (which frame fell was not attributed).
-        peak=2280,
+        # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
+        # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
+        # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
+        peak=2248,
     ),
     # The fixed client with its storage block taken from the kernel heap at start
     # (`overlays/t2g_client_heap.conf`, CONFIG_WZ_STORAGE_HEAP, feature `heap-storage`): the code of
@@ -517,7 +520,10 @@ IMAGES = (
         # 2,664 on 2026-11-19, the fixed client's chain (see its row).
         # 2,280 bytes on 2026-11-21, read by Layer Qzk on a build host at the tree
         # that recovers the kit's text (which frame fell was not attributed).
-        peak=2280,
+        # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
+        # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
+        # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
+        peak=2248,
     ),
     # The same client with the session coalescing a send window into one datagram
     # (`overlays/t2g_client_batching.conf`). The batch writer and its flush path are two more
@@ -572,7 +578,10 @@ IMAGES = (
         # 2,664 on 2026-11-19, the fixed client's chain (see its row).
         # 2,280 bytes on 2026-11-21, read by Layer Qzk on a build host at the tree
         # that recovers the kit's text (which frame fell was not attributed).
-        peak=2280,
+        # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
+        # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
+        # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
+        peak=2248,
     ),
     # The fixed client that ASKS (`overlays/t2g_client_get.conf`): the getter of
     # `wz_session_mcu::slot_getter` is the application layer the observer's drain runs inside, and
@@ -675,7 +684,14 @@ IMAGES = (
         # client's row says, 96 bytes over it. 2,760 on 2026-11-19 (the fixed client's row).
         # 2,376 bytes on 2026-11-21, read by Layer Qzk on a build host at the tree
         # that recovers the kit's text (which frame fell was not attributed).
-        peak=2376,
+        # 2,740 bytes over 14 frames on 2026-11-30, read by Layer Qzk on a build host at ffa3b2f461:
+        # the receive of a reply under the pump task (`read_response` 704, `ReplyView::read_with`
+        # 304, `MsgPutView::read_with` 232) to the reading of an extension entry. Which frames grew
+        # was not attributed.
+        # 2,660 bytes over 14 frames on 2026-11-30, read by Layer Qzk on a build host at
+        # c36fb81320: the same receive, `wz_app_main` 80 bytes less once the node is driven where
+        # `start` put it.
+        peak=2660,
     ),
     # The fixed client over the secure channel (`overlays/t2g_client_tls.conf`, decision D9):
     # the dial completes a TLS 1.3 handshake in Mbed TLS before the session sees a byte, and every

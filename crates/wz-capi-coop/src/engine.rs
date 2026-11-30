@@ -118,9 +118,9 @@ use wz_session_core::row_callback::{RowCallback, ThreadForm};
 use wz_session_core::session_state::LocalRequests;
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
-    kind, DeclaredEntity, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind,
-    InterestName, KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retraction,
-    RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
+    kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
+    KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retraction, RowCallbacks,
+    RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 // A subscriber's handle is named here only by the round's delivery of a sample.
 #[cfg(wz_round)]
@@ -1926,7 +1926,7 @@ pub(crate) struct Takes {
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `read_pass`, `HandBack`): a form that keeps the round has no such read.
+    /// (`direct`'s `turn_rows`, `HandBack`): a form that keeps the round has no such read.
     #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
     /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
@@ -1947,7 +1947,7 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// The faces a read stepped with no look (`direct`, `CoopEngine::quiet_step`).
+    /// The faces a read stepped with no look (`direct`, `CoopEngine::row_step`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
@@ -12631,17 +12631,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let counted = unmade
             .as_ref()
             .is_some_and(|order| counted_locally(order.table()));
-        #[cfg(any(feature = "queryable", feature = "liveliness"))]
+        // What a refused declaration hands back, the program's callback among it, let go of after
+        // the lock.
         let mut refused = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
         let declared = self.live_on_link(|core, tx| {
-            let Some(pending) = unmade.as_ref() else {
+            // Taken once: the declaration runs once.
+            let Some(order) = unmade.take() else {
                 return Err(Declined::NoEntityId);
             };
-            let wire = pending.wire();
+            let wire = order.wire();
             let form = core
                 .session
                 .key_form(wire.declared(), retraction)
@@ -12651,111 +12653,87 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "group")]
             let mut filter_ask: Option<(FilterPlane, &WireKey)> = None;
             #[cfg(feature = "liveliness")]
-            let asks_now = matches!(
-                pending,
-                RowOrder::LivelinessSubscriber { history: false, .. }
-            );
-            // A subscriber is admitted before its row is made of what the program handed: a
-            // refusal leaves its order in `unmade`, let go of after the lock, and no row is made
-            // to be handed back.
-            let declared = if let RowOrder::Subscriber { origin, .. } = *pending {
-                let place = tables_mut(&mut core.session.app)
-                    .admit_subscriber(keyexpr, origin, form)
-                    .map_err(Declined::from)?;
-                // Taken once: the declaration runs once.
-                let Some(RowOrder::Subscriber { wire, sink, .. }) = unmade.take() else {
-                    return Err(Declined::NoEntityId);
-                };
+            let asks_now = matches!(order, RowOrder::LivelinessSubscriber { history: false, .. });
+            // Every kind is one ask of the tables' one declaration: the row's callback is made of
+            // what the program handed and handed back with a refusal, let go of after the lock.
+            let ask = match order {
                 // The declaration states no choice about the timestamp, so a subscriber takes the
                 // session's `entity-timestamp-opt-in`, as the policy the session was opened under
                 // resolves it.
-                let declared = place.put(SubscriberRow::new(
-                    wire.into_anchor(),
+                RowOrder::Subscriber { wire, origin, sink } => EntityAsk::Subscriber {
+                    origin,
+                    callback: SubscriberRow::new(
+                        wire.into_anchor(),
+                        sink,
+                        exposed_by(&core.policy),
+                    ),
+                },
+                #[cfg(feature = "queryable")]
+                RowOrder::Queryable {
+                    wire,
+                    origin,
+                    complete,
                     sink,
-                    exposed_by(&core.policy),
-                ));
-                DeclaredEntity {
-                    row: DeclaredRow::of(declared.handle),
-                    id: declared.id,
-                    key: declared.key,
+                } => EntityAsk::Queryable {
+                    origin,
+                    complete,
+                    callback: QueryableRow::new(wire.into_anchor(), sink),
+                },
+                // The token's row holds the declaration its key is named by, so the key the ABI
+                // named it by is not kept.
+                #[cfg(feature = "liveliness")]
+                RowOrder::Token { wire } => {
+                    unkept = Some(wire);
+                    EntityAsk::Token
                 }
-            } else {
-                // Taken once: the declaration runs once.
-                let Some(order) = unmade.take() else {
-                    return Err(Declined::NoEntityId);
-                };
-                let ask = match order {
-                    // Admitted above.
-                    RowOrder::Subscriber { .. } => return Err(Declined::NoEntityId),
-                    #[cfg(feature = "queryable")]
-                    RowOrder::Queryable {
-                        wire,
-                        origin,
-                        complete,
-                        sink,
-                    } => EntityAsk::Queryable {
-                        origin,
-                        complete,
-                        callback: QueryableRow::new(wire.into_anchor(), sink),
-                    },
-                    // The token's row holds the declaration its key is named by, so the key the ABI
-                    // named it by is not kept.
-                    #[cfg(feature = "liveliness")]
-                    RowOrder::Token { wire } => {
-                        unkept = Some(wire);
-                        EntityAsk::Token
+                #[cfg(feature = "liveliness")]
+                RowOrder::LivelinessSubscriber {
+                    wire,
+                    history,
+                    sink,
+                } => EntityAsk::LivelinessSubscriber {
+                    history,
+                    callback: LivelinessRow::new(wire.into_anchor(), sink),
+                },
+                // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
+                // querier's MAX_QUERIERS, in the one table lent for both), a key the session
+                // cannot hold, or an Interest it cannot hold or number refuses the filter,
+                // with nothing held, asked or numbered. Its row holds the declaration its key
+                // is named by, so the entity keeps no hold of its key and lends it from the
+                // row.
+                RowOrder::WriteFilter {
+                    wire,
+                    plane,
+                    ask,
+                    count_local,
+                } => {
+                    #[cfg(feature = "group")]
+                    {
+                        filter_ask = Some((plane, wire));
                     }
-                    #[cfg(feature = "liveliness")]
-                    RowOrder::LivelinessSubscriber {
-                        wire,
-                        history,
-                        sink,
-                    } => EntityAsk::LivelinessSubscriber {
-                        history,
-                        callback: LivelinessRow::new(wire.into_anchor(), sink),
-                    },
-                    // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
-                    // querier's MAX_QUERIERS, in the one table lent for both), a key the session
-                    // cannot hold, or an Interest it cannot hold or number refuses the filter,
-                    // with nothing held, asked or numbered. Its row holds the declaration its key
-                    // is named by, so the entity keeps no hold of its key and lends it from the
-                    // row.
-                    RowOrder::WriteFilter {
-                        wire,
-                        plane,
-                        ask,
-                        count_local,
-                    } => {
-                        #[cfg(feature = "group")]
-                        {
-                            filter_ask = Some((plane, wire));
-                        }
-                        #[cfg(not(feature = "group"))]
-                        let _ = wire;
-                        EntityAsk::WriteFilter {
-                            plane: plane_of(plane),
-                            count_local: counts_own(plane, count_local),
-                            ask: ask.map(|form| InterestName {
-                                mapping_id: form.mapping_id,
-                                suffix: form.suffix,
-                                aggregate: form.aggregate,
-                            }),
-                        }
-                    }
-                };
-                match tables_mut(&mut core.session.app).declare_entity(keyexpr, form, ask) {
-                    Ok(declared) => declared,
-                    // A queryable's and a liveliness subscriber's callback is let go of after the
-                    // lock; a token's and a write filter's refusal hands back nothing.
-                    Err(why) => {
-                        #[cfg(any(feature = "queryable", feature = "liveliness"))]
-                        {
-                            refused = Some(why.callback);
-                        }
-                        return Err(Declined::from(why.why));
+                    #[cfg(not(feature = "group"))]
+                    let _ = wire;
+                    EntityAsk::WriteFilter {
+                        plane: plane_of(plane),
+                        count_local: counts_own(plane, count_local),
+                        ask: ask.map(|form| InterestName {
+                            mapping_id: form.mapping_id,
+                            suffix: form.suffix,
+                            aggregate: form.aggregate,
+                        }),
                     }
                 }
             };
+            let declared =
+                match tables_mut(&mut core.session.app).declare_entity(keyexpr, form, ask) {
+                    Ok(declared) => declared,
+                    // What the program handed is let go of after the lock; a token's and a write
+                    // filter's refusal hands back nothing.
+                    Err(why) => {
+                        refused = Some(why.callback);
+                        return Err(Declined::from(why.why));
+                    }
+                };
             let row = declared.row;
             // The key as the tables read it off the row they put it in: its text is the row's own,
             // which does not move while the row stands.
@@ -12811,7 +12789,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             })
         });
         drop(unmade);
-        #[cfg(any(feature = "queryable", feature = "liveliness"))]
         drop(refused);
         let declared = match declared {
             Some(Ok(declared)) => declared,
