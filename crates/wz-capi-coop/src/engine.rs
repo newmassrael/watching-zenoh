@@ -180,6 +180,7 @@ use wz_runtime_coop::session_drive::{
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
+use wz_runtime_coop::sync::{HoldRank, RankHeld};
 // The cell a link's actions are placed in with their two halves, laid out where the arena holds
 // the links' cells and the links run as tasks.
 #[cfg(wz_round)]
@@ -2417,9 +2418,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         // Marked before the take, so a take on the thread that holds the lock already fails a
         // debug build instead of waiting on itself.
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
+        let rank = crate::form::rank_waited(HoldRank::Session);
         CoreGuard::taken(
             <CoopForm as LockForm>::lock(&self.0),
             held,
+            rank,
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -2435,6 +2438,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         Some(CoreGuard::taken(
             guard,
             held,
+            crate::form::rank_tried(HoldRank::Session),
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -2468,9 +2472,10 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
     _held: wz_capi_port::sync::SessionHeld,
-    // A read waits for this lock inside its face's lend, so a face is only tried under it, never
-    // waited on: the mark fails a debug build on such a wait (`FacePlace::lend`).
-    _no_face_wait: wz_runtime_coop::sync::NoFaceWait,
+    // The last of the session's locks (`HoldRank::Session`): a read waits for it inside its face's
+    // slot and its lend of the face's place, so under it a face's slot and place are only tried,
+    // never waited on, and the mark fails a debug build on such a wait.
+    _rank: RankHeld,
     /// The session's due the hold writes as it lets go.
     #[cfg(all(
         not(wz_round),
@@ -2494,6 +2499,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     fn taken(
         guard: StateGuard<'a, Confined<Core<L, C>>>,
         held: wz_capi_port::sync::SessionHeld,
+        rank: RankHeld,
         #[cfg(all(
             not(wz_round),
             feature = "threads",
@@ -2505,7 +2511,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
         Self {
             guard,
             _held: held,
-            _no_face_wait: wz_runtime_coop::sync::NoFaceWait::enter(),
+            _rank: rank,
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",

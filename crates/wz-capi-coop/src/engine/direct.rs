@@ -54,6 +54,8 @@ use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::AtomicBool;
 
+use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
+
 #[cfg(feature = "resource-snapshot")]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(any(wz_face_places, not(any(feature = "listen", feature = "group"))))]
@@ -2824,6 +2826,23 @@ pub(super) struct ReadHalf {
 #[cfg(not(feature = "threads"))]
 unsafe impl Sync for ReadHalf {}
 
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
+    /// The face's read slot, the first of a session's locks (`HoldRank::ReadSlot`), held until
+    /// the guard drops and waited for while another holds it: a debug build fails the take before
+    /// its wait where the calling thread holds the face's send place or the session's lock.
+    #[inline]
+    fn hold_slot(&self) -> RankedGuard<'_, Confined<DirectSlot<L, C>>> {
+        lock_ranked(&self.slot, HoldRank::ReadSlot)
+    }
+
+    /// The face's read slot, held until the guard drops; `None`, without waiting, while another
+    /// holds it. Made under any of the session's locks.
+    #[inline]
+    fn try_slot(&self) -> Option<RankedGuard<'_, Confined<DirectSlot<L, C>>>> {
+        try_lock_ranked(&self.slot, HoldRank::ReadSlot)
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> {
     /// The face of the face table's row `row` of a session, whose Router is `router`, lent
     /// through the face's own cell, with no link yet, made in `at` with its lock.
@@ -2952,7 +2971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         // Owned whole, the face's slot is free: the take finds no holder, and lends the slot's
         // holder the row whose words it writes.
         let face = &*self;
-        let mut held = <CoopForm as LockForm>::lock(&face.slot);
+        let mut held = face.hold_slot();
         let slot = &mut held.0;
         slot.let_go_receive(face);
         #[cfg(feature = "group")]
@@ -3357,7 +3376,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
     #[cfg(feature = "group")]
     pub(super) fn leave_groups(&self) {
         for face in self.iter() {
-            if let Some(mut held) = <CoopForm as LockForm>::try_lock(&face.slot) {
+            if let Some(mut held) = face.try_slot() {
                 held.0.leave_group();
             }
         }
@@ -3587,7 +3606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// whose links are tasks is not.
     #[inline(never)]
     pub(super) fn open_links(&self) -> Result<(), OpenError> {
-        let mut held = <CoopForm as LockForm>::lock(&self.direct.dial().slot);
+        let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
             let mut core = self.core.lock();
@@ -3760,7 +3779,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return self.held_elsewhere(self.faces_due_us(), most_ms);
             }
             (
-                None::<StateGuard<'_, Confined<DirectSlot<L, C>>>>,
+                None::<RankedGuard<'_, Confined<DirectSlot<L, C>>>>,
                 self.faces_due_us(),
                 resting,
             )
@@ -3929,7 +3948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         waited: Waited,
         #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,
-        kept_slot: &mut Option<StateGuard<'_, Confined<DirectSlot<L, C>>>>,
+        kept_slot: &mut Option<RankedGuard<'_, Confined<DirectSlot<L, C>>>>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         kept: &mut KeptWaits,
     ) -> (Result<(), SessionClosed>, bool) {
@@ -4074,10 +4093,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn try_read_slot<'f>(
         &self,
         face: &'f DirectFace<L, C>,
-    ) -> Option<StateGuard<'f, Confined<DirectSlot<L, C>>>> {
+    ) -> Option<RankedGuard<'f, Confined<DirectSlot<L, C>>>> {
         #[cfg(test)]
         self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
-        <CoopForm as LockForm>::try_lock(&face.slot)
+        face.try_slot()
     }
 
     /// What a read comes to, `read` as its turns left it. A close made while the read stepped a
@@ -4098,7 +4117,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Some(held) => held.0.let_go(self.direct.dial()),
             None => {
                 for face in self.direct.turned() {
-                    if let Some(mut held) = <CoopForm as LockForm>::try_lock(&face.slot) {
+                    if let Some(mut held) = face.try_slot() {
                         held.0.let_go(face);
                     }
                 }
@@ -4650,7 +4669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Ok(());
         }
         for (_, row) in self.direct.group_rows() {
-            let Some(mut held) = <CoopForm as LockForm>::try_lock(&row.slot) else {
+            let Some(mut held) = row.try_slot() else {
                 continue;
             };
             if !self.group_turn(row, &mut held.0, None, &mut None) {
@@ -5683,7 +5702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.drop_taken(at);
             return;
         };
-        let Some(mut held) = <CoopForm as LockForm>::try_lock(&face.slot) else {
+        let Some(mut held) = face.try_slot() else {
             self.drop_taken(at);
             return;
         };
@@ -6090,7 +6109,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", not(any(feature = "listen", feature = "group"))))]
     pub(crate) fn faces_due_waited_and_held(&self) -> (u64, u64) {
         let face = self.direct.dial();
-        let _held = <CoopForm as LockForm>::try_lock(&face.slot)
+        let _held = face
+            .try_slot()
             .expect("no read holds the one face's slot between reads");
         (self.wait_due(face), face.read.due.earliest_us())
     }
@@ -6152,7 +6172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .row_faces()
             .enumerate()
             .filter_map(|(at, face)| {
-                let held = <CoopForm as LockForm>::try_lock(&face?.slot)?;
+                let held = face?.try_slot()?;
                 let in_row = held.0.group.is_some();
                 in_row.then_some(at)
             })
@@ -6473,7 +6493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// once it has returned from the pump.
     pub(super) fn let_go_link(&self) {
         for face in self.direct.iter() {
-            if let Some(mut held) = <CoopForm as LockForm>::try_lock(&face.slot) {
+            if let Some(mut held) = face.try_slot() {
                 held.0.let_go(face);
             }
         }
@@ -6491,7 +6511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = self.core.lock();
             core.0.session_time.ms_at(core.0.clock.now_us())
         };
-        let mut held = <CoopForm as LockForm>::lock(&self.direct.dial().slot);
+        let mut held = self.direct.dial().hold_slot();
         f(held.0.router_mut(), now_ms)
     }
 
@@ -6509,7 +6529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = self.core.lock();
             core.0.session_time.ms_at(core.0.clock.now_us())
         };
-        let mut held = <CoopForm as LockForm>::lock(&face.slot);
+        let mut held = face.hold_slot();
         Some(f(held.0.router_mut(), now_ms))
     }
 
@@ -6519,14 +6539,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn faces_lent_beside(&self, row: usize) -> Option<usize> {
         let face = self.direct.face_at(row)?;
-        let mut held = <CoopForm as LockForm>::lock(&face.slot);
+        let mut held = face.hold_slot();
         let LinkRx { router, lend, .. } = held.0.transport.rx_mut();
         Some(RouterLend::over(&*lend).lend_for(router, || {
             self.direct
                 .iter()
                 .filter(|&other| {
                     !core::ptr::eq(other, face)
-                        && <CoopForm as LockForm>::try_lock(&other.slot)
+                        && other
+                            .try_slot()
                             .is_some_and(|other| other.0.transport.rx().router_lent())
                 })
                 .count()
