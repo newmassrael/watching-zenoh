@@ -797,8 +797,10 @@ mod tests {
     /// handed on as the other side's.
     #[test]
     fn either_of_two_owned_stacks_hands_each_link_on_owned() {
+        // The owner is read as the driver it owns: a coercion to the trait object would ask the
+        // owner to be one.
         fn owner(sink: &crate::link_cells::CellOwner<dyn BoxedLinkDriver>) -> &dyn BoxedLinkDriver {
-            sink
+            &**sink
         }
         for (links, tag) in [
             (
