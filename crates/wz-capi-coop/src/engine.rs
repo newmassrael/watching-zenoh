@@ -170,8 +170,8 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
 use wz_runtime_coop::session_drive::StackWake;
 use wz_runtime_coop::session_drive::{
-    CountedHandles, DynLink, DynSink, HandleKind, OpenedLink, SessionDatagramLink, SessionLinks,
-    SessionRole, SharedPump,
+    DynLink, DynSink, HandleKind, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole,
+    SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -3061,7 +3061,7 @@ enum PlainBy<'r> {
 /// What a publish that found no outbound slot for its put sends again after each wait
 /// (`CoopEngine::wait_for_slots`): the one thing its two waits differ in, so one loop serves both.
 #[cfg(feature = "listen")]
-enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = CountedHandles> {
+enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = LinkHandles> {
     /// The fan-out of `put` from the face it stopped at, under the session, through `tx`, what
     /// the publish holds of the faces. A build that sends each face's leg alone makes none.
     #[cfg(not(wz_face_places))]
@@ -4623,12 +4623,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionL
 /// One link of the session: its session half ([`LinkSession`]) and what the driver holds of it,
 /// the link's facts held as its stack's handles are made (`H`).
 #[cfg(not(wz_round))]
-type Wire<C, D, H = CountedHandles> =
+type Wire<C, D, H = LinkHandles> =
     wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount, H>;
 /// See the read's form; a link that runs as a task ends with its task, which its end owns the
 /// link and its gates beyond (`RoundEnd`).
 #[cfg(wz_round)]
-type Wire<C, D, H = CountedHandles> =
+type Wire<C, D, H = LinkHandles> =
     wz_runtime_coop::faces::Wire<LinkSession<C, D>, RoundEnd<C, D, H>, LinkCount, H>;
 
 /// What the end of a link that runs as a task owns, dropped in this order after the task: what
@@ -4664,13 +4664,13 @@ type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>, HandlesOf<L>>;
 /// taken inside that place (`CoopEngine::live_on_link`): the face held and its wire, while the
 /// place holds one; every other face is reached by a try of its own place.
 #[cfg(not(wz_round))]
-type LinkTx<'a, C, D, H = CountedHandles> = direct::FaceTx<'a, C, D, H>;
+type LinkTx<'a, C, D, H = LinkHandles> = direct::FaceTx<'a, C, D, H>;
 
 /// What an operation sends through where each face's record holds its link: nothing beside the
 /// record, which the session's lock alone reaches. That form goes with the record that holds a
 /// link, and this with it.
 #[cfg(wz_round)]
-type LinkTx<'a, C, D, H = CountedHandles> = core::marker::PhantomData<&'a Wire<C, D, H>>;
+type LinkTx<'a, C, D, H = LinkHandles> = core::marker::PhantomData<&'a Wire<C, D, H>>;
 
 /// What a face holds of its link while the link is up or in its handshake: the link's session
 /// itself where each link runs as a task, or a handle on the face's place that holds the session

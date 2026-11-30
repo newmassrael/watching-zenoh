@@ -1526,9 +1526,10 @@ impl Drop for SimStream {
     }
 }
 
-/// The engine's own IP links over the world's datagram sockets and streams, waited on by their
-/// owner as the host's links the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+/// The engine's own IP links over the world's datagram sockets and streams, each held by its
+/// session's sink as the engine's form holds a link, waited on by their owner as the host's links
+/// the engine opens are (`Sim::open_ip`).
+pub(super) type SimIpLinks = <<IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::OwnedOpen as crate::ComposedLinks>::WaitedByOwner;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
@@ -1876,6 +1877,7 @@ impl Sim {
         CoopEngine::open_with_key_ids(
             IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
+                .owned_open()
                 .waited_by_owner(),
             self.clock(),
             self.entropy_on(host),
@@ -2035,14 +2037,14 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
-        let OpenedLink { sink, pump } = self
+        let opened = self
             .net
-            .bind::<OneTask>(Claim::At(at), None, false)
+            .bind_open::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
-        let link = pump.clone();
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        let link = opened.pump.reference();
         let session = StandInSession::start(
-            sink,
-            pump,
+            opened,
             stand_in_node(zid, whatami, catch_all),
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -2064,8 +2066,9 @@ impl Sim {
     /// batch as the host's stand-in's links do (`router_links`).
     pub(super) fn tcp_stand_in(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
         let batch = usize::from(super::params(WhatAmI::Router, zid).batch_size);
-        let listener = StandInLinks::new(at.ip(), SimTcpDial::on(at.ip()))
+        let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
+            .owned_open()
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
@@ -2512,8 +2515,9 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
 }
 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's
-/// own IP links over the world's sockets, counted for the stand-in's one task.
-type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
+/// own IP links over the world's sockets, counted for the stand-in's one task and each held by the
+/// stand-in's session, its one owner.
+type StandInLinks = <IpLinks<SimUdpSocket, SimTcpDial> as crate::ComposedLinks>::OwnedOpen;
 
 /// The link a stand-in's listener takes off its port.
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
@@ -2537,10 +2541,10 @@ impl StandInListening {
         opened: OpenedLink<StandInPump, OneTask>,
         seen: Arc<Mutex<Seen>>,
     ) -> RunningStandIn {
-        let OpenedLink { sink, pump } = opened;
-        let link = pump.clone();
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        let link = opened.pump.reference();
         RunningStandIn::over(
-            StandInSession::start(sink, pump, self.node, seen, self.entropy, self.clock),
+            StandInSession::start(opened, self.node, seen, self.entropy, self.clock),
             link,
         )
     }

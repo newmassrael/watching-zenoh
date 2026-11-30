@@ -1073,7 +1073,7 @@ type DirectSite<L, C> = FaceSite<DirectLock, DirectParts<L, C>>;
 /// place: an operation's hold of every face, a publish's leg that holds one face's place alone, or
 /// the take that decides a publish, which holds none.
 #[cfg(wz_face_places)]
-enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = CountedHandles> {
+enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = super::LinkHandles> {
     /// An operation's hold (`CoopEngine::hold_faces`): the faces whose places held a link as the
     /// hold took them in the order of the face table. Reached through the table of its one method,
     /// so what an operation sends through `FaceTx` is one body whatever the engine's links.
@@ -1102,7 +1102,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> Copy for Held
 
 /// The faces an operation's hold keeps the send places of, as a send under the hold asks for one.
 #[cfg(wz_face_places)]
-trait HeldFaces<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = CountedHandles> {
+trait HeldFaces<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = super::LinkHandles> {
     /// The wire of the face whose link ends at `end`, through the place this hold keeps: `None`
     /// while the hold does not keep that face's place, `Some(None)` while it keeps it and the
     /// place holds no wire.
@@ -1314,7 +1314,7 @@ pub(super) struct FaceTx<
     'a,
     C: ClockSource + 'static,
     D: ?Sized + DynSink,
-    H: HandleKind = CountedHandles,
+    H: HandleKind = super::LinkHandles,
 > {
     /// The faces whose places the hold holds.
     #[cfg(wz_face_places)]

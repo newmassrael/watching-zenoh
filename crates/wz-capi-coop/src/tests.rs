@@ -18,15 +18,17 @@ use wz_capi_port::{
 };
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
-use wz_runtime_coop::link_cells::CellRc;
+use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::Locator;
-use wz_runtime_coop::session_drive::{
-    spawn_session, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
-};
 #[cfg(feature = "threads")]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
-use wz_runtime_coop::session_runtime::{new_session_actions, SessionHandle};
+use wz_runtime_coop::session_drive::{
+    OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
+    SharedPump,
+};
+use wz_runtime_coop::session_runtime::SessionHandle;
+use wz_runtime_coop::sync::Shared;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
@@ -524,10 +526,12 @@ const ROUTER_TX_SLOTS: usize = 2;
 type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cells::OneTask>;
 
 /// The host's links the router stand-in accepts on: each lends its session [`ROUTER_TX_SLOTS`]
-/// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate.
-fn router_links(batch_size: u16) -> RouterLinks {
+/// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
+/// by the session's sink, its one owner.
+fn router_links(batch_size: u16) -> <RouterLinks as crate::ComposedLinks>::OwnedOpen {
     RouterLinks::new(LOOPBACK, PosixTcpDial)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
+        .owned_open()
 }
 
 /// Which end of its link the stand-in's session is.
@@ -591,7 +595,7 @@ fn run_router(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     let links = router_links(params(whatami, zid).batch_size);
-    let (OpenedLink { sink, pump }, role) = match end {
+    let (opened, role) = match end {
         StandInEnd::Accepts(port) => (
             links.open_acceptor(port).expect("bind the router's end"),
             SessionRole::Acceptor,
@@ -606,8 +610,7 @@ fn run_router(
     };
     let _ = ready.send(());
     let stand_in = StandInSession::start(
-        sink,
-        pump,
+        opened,
         StandInNode {
             zid,
             whatami,
@@ -666,21 +669,25 @@ struct StandInSession<C: ClockSource + 'static> {
 }
 
 impl<C: ClockSource + 'static> StandInSession<C> {
-    /// The stand-in `node` over the link `sink` sends through and `pump` reads, recording what
-    /// reaches it in `seen`, its draws taken from `entropy` and its time from `clock`.
-    fn start<L: SessionDatagramLink + 'static>(
-        sink: CellRc<dyn BoxedLinkDriver>,
-        pump: L,
+    /// The stand-in `node` over the link `opened`, which its session owns, recording what reaches
+    /// it in `seen`, its draws taken from `entropy` and its time from `clock`.
+    fn start<P>(
+        opened: OpenedLink<P>,
         node: StandInNode,
         seen: Arc<Mutex<Seen>>,
         entropy: impl EntropySource + 'static,
         clock: C,
-    ) -> Self {
+    ) -> Self
+    where
+        P: SharedPump<Handles = OwnedHandles, Sink = dyn BoxedLinkDriver>
+            + SessionDatagramLink
+            + 'static,
+    {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
-        let actions = new_session_actions(
-            sink,
+        let (actions, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
+            opened,
             params(node.whatami, node.zid),
             CoopTime::new(&runtime),
         )
@@ -743,9 +750,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let (token_answers, token_answer_sink) = (observer.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
-        let task = spawn_session(
+        let task = spawn_owned_session(
             &local,
-            pump,
+            link,
             actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),

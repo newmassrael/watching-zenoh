@@ -25,8 +25,8 @@ use wz_session_core::session_init_params::SessionInitParams;
 use crate::ip_link::OwnedLink;
 use crate::link_cells::{CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
-    DefaultRouter, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionLinks,
-    SessionPump, SharedPump,
+    DefaultRouter, DynSink, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig,
+    SessionLinks, SessionPump, SharedPump,
 };
 use crate::session_runtime::{
     CoopActions, CoopPlace, EntropyOf, GatedHold, RowCell, SessionHandle,
@@ -38,7 +38,7 @@ use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 /// one cell ([`owned_actions`]): the gate lies as long as the last handle on the actions, so a
 /// send made after the link's owner let it go finds the gate retired. Dropped in the order
 /// declared, the actions first, then the gate, which nothing reads after.
-pub struct GatedActions<C: ClockSource + 'static, D: BoxedLinkDriver + 'static, K: LockKind> {
+pub struct GatedActions<C: ClockSource + 'static, D: ?Sized + DynSink, K: LockKind> {
     actions: SessionLinkActions<CoopRuntime<C, D, K>, CoopTime<C>>,
     gate: RowGate<K::Word>,
 }
@@ -84,7 +84,7 @@ pub type OwnedPumpOf<L> = <L as SessionLinks>::Pump;
 /// link, the reference [`owned_actions`] made or what [`Self::wrap_pump`] put around it, and
 /// the link's hold, which lets the link go after the pump.
 pub struct OwnedLinkParts<
-    D: BoxedLinkDriver + 'static,
+    D: ?Sized + DynSink,
     K: LockKind,
     L = OwnedLink<D, <K as LockKind>::LinkCount>,
 > {
@@ -92,7 +92,7 @@ pub struct OwnedLinkParts<
     held: OwnedLinkHold<D, K>,
 }
 
-impl<D: BoxedLinkDriver + 'static, K: LockKind, L> OwnedLinkParts<D, K, L> {
+impl<D: ?Sized + DynSink, K: LockKind, L> OwnedLinkParts<D, K, L> {
     /// The parts with the pump read through what `wrap` makes of it (a gate that holds its
     /// input back): made of the pump by value, so the session reads the link its hold owns
     /// through it.
@@ -126,7 +126,7 @@ pub fn owned_actions<C, D, K, P>(
 ) -> Result<OwnedSession<C, D, K, P>, HeapRefused>
 where
     C: ClockSource + 'static,
-    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    D: ?Sized + DynSink,
     K: LockKind,
     P: SharedPump<K::LinkCount, Handles = OwnedHandles, Sink = D>,
     // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
@@ -189,7 +189,7 @@ where
 pub struct OwnedPump<C, D, K, L = OwnedLink<D, <K as LockKind>::LinkCount>>
 where
     C: ClockSource,
-    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    D: ?Sized + DynSink,
     K: LockKind,
     L: SessionDatagramLink,
 {
@@ -200,7 +200,7 @@ where
 impl<C, D, K, L> OwnedPump<C, D, K, L>
 where
     C: ClockSource,
-    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    D: ?Sized + DynSink,
     K: LockKind,
     L: SessionDatagramLink,
 {
@@ -253,7 +253,7 @@ async fn owned_session_steps<C, D, K, L, F>(
 ) -> DriverOutcome
 where
     C: ClockSource,
-    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    D: ?Sized + DynSink,
     K: LockKind,
     L: SessionDatagramLink,
     F: FnMut(IterationEvent<'_, '_>),
@@ -284,7 +284,7 @@ pub fn spawn_owned_session<C, D, K, L, F>(
 ) -> CoopLocalJoinHandle<DriverOutcome>
 where
     C: ClockSource + 'static,
-    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    D: ?Sized + DynSink,
     K: LockKind,
     L: SessionDatagramLink + 'static,
     F: FnMut(IterationEvent<'_, '_>) + 'static,
