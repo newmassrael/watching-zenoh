@@ -3787,6 +3787,12 @@ impl<
     /// hand-back and for the read that keeps the buffer.
     #[inline(never)]
     pub fn seen(&mut self, wait: &IdleWait) {
+        // A read that made no wait on its links (none to wait on, a sleep) found nothing of them
+        // and tells them nothing: what a link was last told stands.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if !matches!(wait, IdleWait::Input { .. }) {
+            return;
+        }
         #[cfg(any(feature = "listen", feature = "group"))]
         let found = wait.found();
         // A link the wait did not look at (one that held input, or waited for a buffer) is told it

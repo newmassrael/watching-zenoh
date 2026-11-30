@@ -1707,7 +1707,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let conduit = self.tx.conduits.conduit(on.priority);
         let held_drop = match take {
             ConduitTake::Wait => return Pushed::Written(R::with_mutex_mut(conduit, write)),
-            #[cfg(feature = "tx-probe")]
+            #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
             ConduitTake::Once => {
                 return match R::try_with_mutex_mut(conduit, write) {
                     Some(pushed) => Pushed::Written(pushed),
@@ -5059,8 +5059,9 @@ pub(crate) enum ConduitTake {
     /// writes: none is a congestion drop.
     Try(crate::session_init_params::HeldDrop),
     /// Try the lock once: a probe, which waits for nothing, so a held lane has no room for it.
-    /// Only a build with probes (`tx-probe`) has the arm.
-    #[cfg(feature = "tx-probe")]
+    /// Only a link's dispatch probes, so only a build with probes (`tx-probe`) and links has the
+    /// arm: a group's send never takes it.
+    #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
     Once,
 }
 

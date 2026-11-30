@@ -953,12 +953,12 @@ mod query_and_reply {
 /// A Frame carrying an extension chain of its own: two unit extensions this
 /// side does not define, neither mandatory, which a participant reads past.
 ///
-/// In place, the chain is read and judged where the frame lies and handed over
-/// OWNED only with an owned record, so a frame of Puts with a chain costs the
-/// heap exactly what the same frame without one costs (before, the chain was
-/// owned for every frame: one allocation per frame and one per entry). A record
-/// handed over owned comes in a `FramePayload` carrying the chain the shared
-/// decode reads, entry for entry.
+/// In place, the chain is read and judged where the frame lies and never handed
+/// over OWNED: every record of a frame is lent, the control records too, so a
+/// frame of Puts with a chain costs the heap exactly what the same frame without
+/// one costs (before, the chain was owned for every frame: one allocation per
+/// frame and one per entry), and a frame of an OAM raises no `FramePayload` to
+/// carry the chain in.
 #[test]
 fn a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -1000,17 +1000,14 @@ fn a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it() {
     let chained = frame_wire(pair.next_sn(), &CHAIN, &oam);
     let (_, polls, _) = pair.turn(&chained);
     assert_eq!(
-        polls.frame_payload, 1,
-        "the OAM record is handed over owned"
+        (polls.frame_payload, polls.in_place),
+        (0, 1),
+        "the OAM record is lent, as every record of a frame is"
     );
     assert_eq!(
         pair.frame_exts.get(),
-        FrameExts {
-            has_ext: true,
-            len: 2,
-            headers: [CHAIN[0], CHAIN[1], 0, 0, 0, 0, 0, 0],
-        },
-        "the owned record's FramePayload carries the frame's chain"
+        FrameExts::default(),
+        "no FramePayload owned the frame's chain"
     );
 }
 

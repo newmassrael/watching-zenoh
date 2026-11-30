@@ -118,9 +118,12 @@ use wz_runtime_tokio::session::{
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
+// Read by gossip alone: the owned topology lists of a frame's batch.
+#[cfg(feature = "gossip")]
+use wz_runtime_tokio::session_glue::DriverLoopOutcome;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, DriverLoopOutcome, IterationEvent, LinkSendOutcome,
-    SessionLinkActions, SessionZid,
+    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
+    SessionZid,
 };
 use wz_runtime_tokio::sink::SampleView;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
@@ -13242,7 +13245,7 @@ mod face_match_tests {
 mod dispatch_wake_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
+    use wz_runtime_tokio::session_glue::{DriverLoopOutcome, LeaseCheckOutcome};
     use wz_runtime_tokio_test_support::establish_capability_pair_between;
 
     /// A pending get past its deadline is swept at the face's application wake, which a pumped

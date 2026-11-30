@@ -2245,7 +2245,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # engine names only with its capability of the same name), every other default spelled out,
     # over the accepting lend-only row's build: a peer's `MaxLinks` Close before the
     # establishment is a Close like any other, where the build with it reports the link refused
-    # (`session_actions::bundle_tests::unicast_transport::`). NOT YET MEASURED.
+    # (`session_actions::bundle_tests::unicast_transport::`). The test hands its Close to the
+    # receive in place (`rx-in-place`), the one a link's datagram is read through. NOT YET MEASURED.
     "wz-session-core|hook|\
         -default,\
         alloc,\
@@ -2273,6 +2274,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-open-body,\
         codec-push,\
         pubsub-put,\
+        rx-in-place,\
         session-unicast,\
         session-unicast-accept,\
         session-unicast-open,\
@@ -2768,9 +2770,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The in-place receive that delivers only what it can lend (`rx-lent-only`, a selector): a
     # Push or a Response the lent form cannot carry is refused where it lies and counted, which the
     # tests of the two lent deliveries assert in this build where every other asserts the owned
-    # projection. The filters are the two modules' paths.
-    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply|pubsub::in_place::"
-    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply|reply::in_place::"
+    # projection. The filters are the two modules' paths. A Push and a Response are lent only by a
+    # build that reads them off the wire (`rx-push`, `rx-response`), which their tests need.
+    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply,rx-push,rx-response|pubsub::in_place::"
+    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply,rx-push,rx-response|reply::in_place::"
     # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
     # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a
     # dictionary and a parsed document; the filter is the module path. Its reply-frame tests also

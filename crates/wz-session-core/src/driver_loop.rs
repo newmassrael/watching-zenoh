@@ -1008,9 +1008,10 @@ pub struct OwedToProjection;
 ///
 /// `'a` is the borrow of the decoded record, lent for the call; `'f` is the
 /// frame's, the bytes its keys, payloads and text lie in, in which the codec's
-/// lent messages are invariant.
+/// lent messages are invariant. The frame outlives the borrow (`'f: 'a`) in every
+/// build: stated here, as a build that reads no kind of record has no view to imply it.
 #[derive(Clone, Copy, Debug)]
-pub struct InPlaceRecord<'a, 'f> {
+pub struct InPlaceRecord<'a, 'f: 'a> {
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
@@ -1309,11 +1310,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
-    /// This record, delivered with `qos` ([`Admission::DeliverWith`]).
+    /// Deliver this record with `qos` ([`Admission::DeliverWith`]).
     #[cfg(feature = "alloc")]
-    pub fn with_effective_qos(mut self, qos: crate::sample::QosLevel) -> Self {
+    pub fn set_effective_qos(&mut self, qos: crate::sample::QosLevel) {
         self.effective_qos = Some(qos);
-        self
     }
 
     /// This record, lent with `frame`, the shareable storage the link read the unit it was
@@ -2111,13 +2111,16 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             Some(member) => scope_lent_record(record, member, &mut scoped),
             None => record,
         };
+        // The QoS is set in place, not by a call that returns the record: a build that reads no
+        // kind of record has none to make, and a hand-off after such a call is unreachable code.
+        #[cfg(feature = "alloc")]
+        let mut record = record;
         #[cfg(feature = "alloc")]
         match admission_of(sink, || crate::judged::JudgedFacts::of_record(&record)) {
-            Admission::Deliver => sink.record(record),
-            Admission::DeliverWith(qos) => sink.record(record.with_effective_qos(qos)),
-            Admission::Drop => {}
+            Admission::Deliver => {}
+            Admission::DeliverWith(qos) => record.set_effective_qos(qos),
+            Admission::Drop => return,
         }
-        #[cfg(not(feature = "alloc"))]
         sink.record(record);
     }
 }
@@ -2312,11 +2315,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,
+        // A walk the session names no namespace for is admitted by `()`, which keeps every
+        // record: a temporary of the call's own statement, so it outlives the walk.
         #[cfg(feature = "routing-namespace")]
-        match admit.as_deref_mut() {
-            Some(admit) => admit,
-            None => &mut (),
-        },
+        admit.as_deref_mut().unwrap_or(&mut ()),
     );
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
@@ -2954,10 +2956,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
             #[cfg(feature = "routing-namespace")]
-            match admit.as_deref_mut() {
-                Some(admit) => admit,
-                None => &mut (),
-            },
+            admit.as_deref_mut().unwrap_or(&mut ()),
             &mut *sink,
         );
         dropped_by_decode = walked.err();
@@ -3196,11 +3195,16 @@ mod reassembled_batch_tests {
 ))]
 mod record_view_tests {
     use super::*;
-    use crate::network_message::{PushRead, WalkedRecord};
+    // A Push is lent only by a build that reads one off the wire (`rx-push`), and so are the
+    // tests of a lent Push.
+    #[cfg(feature = "rx-push")]
+    use crate::network_message::PushRead;
+    use crate::network_message::WalkedRecord;
 
     /// A Push the walk lends reaches the sink as the very view the walk read, at its frame's place.
     /// Turned red by a `lent_in_place` whose `WalkedRecord::Lent` arm drops the view or makes the
     /// record of anything but the view the walk read.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn a_lent_record_is_the_view_the_walk_read_at_its_frames_place() {
         let push = PushRead::default();
@@ -3218,6 +3222,7 @@ mod record_view_tests {
 
     /// A lent Push made into its owned message is the Push the frame carried. Turned red by a
     /// `to_message` that answers another kind, or an owned form of anything but the view.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn a_lent_push_made_whole_is_the_push_its_frame_carried() {
         let sent =
@@ -3274,7 +3279,7 @@ mod record_view_tests {
     /// A host that reads owned messages is handed a lent record as the owned batch of its one
     /// message, at the record's frame and with the QoS its ingress gave it. Turned red by an
     /// `OwnedFrames` that hands the record lent, drops it, or loses its frame or its QoS.
-    #[cfg(not(feature = "rx-lent-only"))]
+    #[cfg(all(feature = "rx-push", not(feature = "rx-lent-only")))]
     #[test]
     fn a_host_of_owned_messages_is_handed_a_lent_push_as_its_frames_owned_batch() {
         let sent =
@@ -3289,13 +3294,13 @@ mod record_view_tests {
         };
         let qos =
             crate::sample::QosLevel::DEFAULT.with_congestion(crate::qos::CongestionControl::Block);
-        let record = InPlaceRecord::of_frame(
+        let mut record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&push),
             true,
             7,
             crate::qos::Priority::DEFAULT,
-        )
-        .with_effective_qos(qos);
+        );
+        record.set_effective_qos(qos);
         let mut handed = alloc::vec::Vec::new();
         let mut host = |event: IterationEvent<'_, '_>| match event {
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
@@ -3360,6 +3365,7 @@ mod record_view_tests {
 
     /// A record's kind is the kind of the view it lends. Turned red by a `kind` arm that names
     /// another kind than its view's.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn a_pushs_kind_is_push() {
         let push = PushRead::default();
