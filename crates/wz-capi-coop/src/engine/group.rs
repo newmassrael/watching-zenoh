@@ -3285,16 +3285,18 @@ mod place_tests {
     }
 
     /// The stage of a group the tests send nothing through, over a socket of its own, as the
-    /// session reads it: no frame held, every number at its start. Its transport and transmit state
-    /// are left to the heap for as long as the tests run, as a session's row holds them.
-    fn idle_stage() -> &'static dyn GroupTxAnswers {
+    /// session reads it: no frame held, every number at its start. It states the JOIN of the
+    /// session of `params`, as a join's stage is made of its session's parameters. Its transport
+    /// and transmit state are left to the heap for as long as the tests run, as a session's row
+    /// holds them.
+    fn idle_stage(params: &MulticastParams) -> &'static dyn GroupTxAnswers {
         type Runtime =
             super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>;
         let socket = Socket(Rc::new(RefCell::new(Wire::default())));
         let cell = alloc::boxed::Box::leak(alloc::boxed::Box::new(GroupLinkCell::new(socket)));
         let core = GroupTxCore::<Runtime, _>::joined(
             GroupLink::of(cell),
-            &params(),
+            params,
             &SessionLimits::BUILD,
             |_link| Idle,
             <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
@@ -3324,7 +3326,7 @@ mod place_tests {
             transport: Socket(Rc::clone(wire)),
             params: params(),
             shared: shared.unnamed(),
-            stage: idle_stage(),
+            stage: idle_stage(&params()),
             #[cfg(feature = "connectivity")]
             watch: None,
             due: None,
@@ -3372,11 +3374,15 @@ mod place_tests {
         let member_wire = Rc::new(RefCell::new(Wire::default()));
         let member_shared = join_cells();
         let mut member = GroupPlace::empty();
+        let member_params = MulticastParams {
+            zid: wz_session_core::session_zid::SessionZid::from_array(zid),
+            ..params()
+        };
+        // The JOIN leaves through the stage, which states the member's own zid: a stage of the
+        // receiving session's would be read as the session's own JOIN and admit no member.
         member.build(GroupSessionSeed {
-            params: MulticastParams {
-                zid: wz_session_core::session_zid::SessionZid::from_array(zid),
-                ..params()
-            },
+            stage: idle_stage(&member_params),
+            params: member_params,
             ..seed(&member_wire, &member_shared)
         });
         assert!(shell.step(&mut member).is_none());
