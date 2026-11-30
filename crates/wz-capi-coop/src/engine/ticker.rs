@@ -172,13 +172,15 @@ impl Tickers {
         self.entries.iter().any(|entry| entry.id == id)
     }
 
-    /// Every job, handed out for its taker to let go of where it chooses: what a job holds may
-    /// take the session's lock as it goes, so a close lets go of them after letting go of the
-    /// lock. The table holds none after.
+    /// Every job waiting for its run, handed out for its taker to let go of where it chooses: what
+    /// a job holds may take the session's lock as it goes, so a close lets go of them after letting
+    /// go of the lock. A job that runs now stays, marked stopped, its row standing until its runner
+    /// has let it go ([`Self::let_go`]): a stop of it waits for that whether or not the session
+    /// closed meanwhile, so no stop returns while its job still runs. No job starts after this.
     pub(super) fn take_all(&mut self) -> Self {
         self.moved();
-        Self {
-            entries: core::mem::take(&mut self.entries),
+        let mut taken = Self {
+            entries: BoundedVec::new_static(),
             rows: 0,
             #[cfg(all(
                 not(wz_round),
@@ -186,7 +188,19 @@ impl Tickers {
                 any(feature = "listen", feature = "group")
             ))]
             moves: 0,
+        };
+        while let Some(entry) = self
+            .entries
+            .take_next_where(&mut 0, |entry| entry.runner == NO_RUNNER)
+        {
+            // The table it moves to is as large as this one.
+            let _ = taken.entries.push(entry);
         }
+        for running in self.entries.iter_mut() {
+            running.stopped = true;
+        }
+        self.rows = 0;
+        taken
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
@@ -411,6 +425,42 @@ mod tests {
             "a stop from inside its own run"
         );
         assert!(tickers.rearm(id, tick, true, 63).is_some());
+    }
+
+    /// A job that runs as the session closes keeps its row, marked stopped, while the waiting ones
+    /// are handed out; its runner gets it back and lets it go, and only then is the row free, which
+    /// a stop made meanwhile waits on. Turned red by a close that takes the running job's row, which
+    /// let a waiting stop return while the job still ran.
+    #[test]
+    fn a_job_running_at_the_close_holds_its_row_until_its_runner_lets_it_go() {
+        let mut tickers = Tickers::reserved(2);
+        let held = alloc::sync::Arc::new(());
+        assert!(tickers.start(1, 10, holding(&held), 0));
+        assert!(tickers.start(2, 50, job(), 0));
+        let (id, tick) = tickers.take_next_due(10, 7).expect("due");
+        let taken = tickers.take_all();
+        assert!(taken.holds(2), "the waiting job is handed out");
+        assert!(!tickers.holds(2));
+        assert!(tickers.holds(id), "the running one keeps its row");
+        assert!(
+            matches!(tickers.stop(id, 8), Stopped::Running),
+            "a stop after the close still finds it running"
+        );
+        assert!(
+            !tickers.start(3, 10, job(), 10),
+            "and no job starts after the close"
+        );
+        let back = tickers.rearm(id, tick, true, 12);
+        assert!(back.is_some(), "the close stopped it: handed back");
+        assert!(
+            tickers.holds(id),
+            "its row stands until the runner lets it go"
+        );
+        drop(back);
+        assert_eq!(alloc::sync::Arc::strong_count(&held), 1);
+        tickers.let_go(id);
+        assert!(!tickers.holds(id), "let go of, its row is free");
+        drop(taken);
     }
 
     /// A job whose run answers `false` frees its row and is handed back to its runner. Turned red

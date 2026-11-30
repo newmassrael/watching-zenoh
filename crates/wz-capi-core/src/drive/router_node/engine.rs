@@ -259,7 +259,7 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let held = Arc::new(wz_capi_port::HeldTick::new(tick));
+        let held = wz_capi_port::HeldTick::in_arc(tick);
         let runs = Arc::clone(&held);
         let job = PeriodicJob::start(
             Duration::from_millis(period_ms.max(1)),

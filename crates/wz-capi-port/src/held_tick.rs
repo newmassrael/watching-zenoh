@@ -11,6 +11,10 @@
 //! stop never waits on a lock the run holds. Its runner is known by its thread's word
 //! ([`crate::os::current_word`]), which no thread has as 0.
 
+use core::ptr::{addr_of_mut, NonNull};
+
+use alloc::sync::Arc;
+
 use crate::os::{self, Condvar, Mutex};
 use crate::Tick;
 
@@ -40,16 +44,45 @@ struct HeldState {
 }
 
 impl HeldTick {
-    /// `tick`, held to be run and stopped.
-    pub fn new(tick: Tick) -> Self {
-        Self {
-            state: Mutex::new(HeldState {
-                tick: Some(tick),
-                runner: NO_RUNNER,
-                stopped: false,
-                gone: false,
-            }),
-            let_go: Condvar::new(),
+    /// `tick`, held to be run and stopped, in a count of its own that an engine's task or thread
+    /// shares with the table it stops it from. Its lock and condition are made where they stay, as
+    /// every form of the port's `os` makes them, a kernel's among them.
+    pub fn in_arc(tick: Tick) -> Arc<Self> {
+        let place = Arc::<Self>::new_uninit();
+        // SAFETY: the count was just made and is the only one, so nothing else reaches its place;
+        // `Arc::as_ptr` names the allocation's own place, valid and aligned for a `Self`, never
+        // null, and it stays where it is for the count's life. Nothing reads it before
+        // `init_in` has written it whole.
+        unsafe {
+            Self::init_in(
+                NonNull::new_unchecked(Arc::as_ptr(&place).cast_mut()).cast::<Self>(),
+                tick,
+            );
+        }
+        // SAFETY: `init_in` wrote the whole held job.
+        unsafe { place.assume_init() }
+    }
+
+    /// `tick`, held to be run and stopped, made in `place`.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. The held job is not moved from `place` until it is dropped there:
+    /// a kernel's lock may point at itself.
+    pub unsafe fn init_in(place: NonNull<Self>, tick: Tick) {
+        let at = place.as_ptr();
+        // SAFETY: the caller's: each part is made once, in the place it stays, through a pointer
+        // to it, which lies inside `place` and so is not null.
+        unsafe {
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).state)), |state| {
+                state.write(HeldState {
+                    tick: Some(tick),
+                    runner: NO_RUNNER,
+                    stopped: false,
+                    gone: false,
+                })
+            });
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).let_go)));
         }
     }
 
@@ -136,7 +169,8 @@ impl HeldTick {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+// Run on every form of the port's `os`: a kernel's through the image stand-in the tests link.
+#[cfg(test)]
 mod tests {
     extern crate std;
 
@@ -196,7 +230,7 @@ mod tests {
         let context = core::ptr::from_ref(seen).cast_mut().cast::<c_void>();
         // SAFETY: `seen` is static and read through atomics from any thread.
         let tick = unsafe { Tick::raw(seen_run, context, Some(seen_drop)) };
-        let held = Arc::new(HeldTick::new(tick));
+        let held = HeldTick::in_arc(tick);
         assert!(seen.held.set(Arc::clone(&held)).is_ok());
         held
     }
