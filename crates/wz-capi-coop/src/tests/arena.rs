@@ -272,6 +272,8 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
+            #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+            group_reply: CoopEngine::<L, C>::GROUP_REPLY_BYTES,
             #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
             face_place: CoopEngine::<L, C>::FACE_PLACE_BYTES,
         },
