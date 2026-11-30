@@ -1035,7 +1035,6 @@ where
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
