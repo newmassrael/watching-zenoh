@@ -22,6 +22,8 @@ use core::net::SocketAddr;
 use core::ptr::NonNull;
 
 use crate::bounded::{Arena, LendRefused, ARENA_ALIGN};
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+use crate::face_plane::{FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
 use crate::WhatAmI;
 
@@ -462,14 +464,38 @@ impl FacePeerRows for NoPeers {
 /// The end of a chain of peer rows.
 const NO_PEER: u32 = u32::MAX;
 
+/// What the watchers of the faces are still to be told of a peer: its arrival and departure untold,
+/// stamped in the one order of the faces' changes, and whether the peer went, its row kept for its
+/// departure untold alone.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+struct PeerTold {
+    untold: Untold<()>,
+    gone: bool,
+}
+
 /// One peer's row: the place of the face it is a peer of, what it said of itself, the order it
 /// came in, and the next row of the same face's peers.
-#[derive(Clone, Copy)]
 struct PeerRow {
     face: usize,
     facts: PeerFacts,
     arrival: u64,
     next: u32,
+    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+    told: PeerTold,
+}
+
+impl PeerRow {
+    /// Whether the peer went, its row kept for its departure untold alone.
+    fn gone(&self) -> bool {
+        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+        {
+            self.told.gone
+        }
+        #[cfg(not(all(feature = "alloc", target_has_atomic = "ptr")))]
+        {
+            false
+        }
+    }
 }
 
 /// The first and the last row of one face's peers, in the order they came.
@@ -497,7 +523,7 @@ pub struct PeerRows<const PN: usize, const FN: usize> {
 impl<const PN: usize, const FN: usize> Default for PeerRows<PN, FN> {
     fn default() -> Self {
         Self {
-            rows: [None; PN],
+            rows: core::array::from_fn(|_| None),
             chains: [PeerChain::EMPTY; FN],
             arrivals: 0,
         }
@@ -512,19 +538,24 @@ impl<const PN: usize, const FN: usize> FacePeerRows for PeerRows<PN, FN> {
         let mut walk = chain.first;
         *chain = PeerChain::EMPTY;
         while let Some(row) = self.rows.get_mut(walk as usize) {
-            walk = row.map_or(NO_PEER, |peer| peer.next);
+            walk = row.as_ref().map_or(NO_PEER, |peer| peer.next);
             *row = None;
         }
     }
 }
 
 impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
-    /// The row `id` names while its peer stands.
-    fn row(&self, id: PeerId) -> Option<&PeerRow> {
+    /// The row `id` names while it is held, the peer standing or kept for its departure untold.
+    fn held(&self, id: PeerId) -> Option<&PeerRow> {
         self.rows
             .get(id.row as usize)?
             .as_ref()
             .filter(|row| row.arrival == id.arrival)
+    }
+
+    /// The row `id` names while its peer stands.
+    fn row(&self, id: PeerId) -> Option<&PeerRow> {
+        self.held(id).filter(|row| !row.gone())
     }
 
     /// A row of face `face`'s peer `facts`, last of the face's chain: `None` where every row is
@@ -540,6 +571,11 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
             facts,
             arrival,
             next: NO_PEER,
+            #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+            told: PeerTold {
+                untold: Untold::new(),
+                gone: false,
+            },
         });
         match self.rows.get_mut(chain.last as usize) {
             Some(Some(last)) => last.next = row,
@@ -549,9 +585,9 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
         Some(PeerId { row, arrival })
     }
 
-    /// Take the row of face `face`'s peer `id` out of the face's chain: whether it stood.
-    fn drop_peer(&mut self, face: usize, id: PeerId) -> bool {
-        if self.row(id).is_none_or(|row| row.face != face) {
+    /// Take row `id` of face `face` out of the face's chain and free it: whether it was held.
+    fn free(&mut self, face: usize, id: PeerId) -> bool {
+        if self.held(id).is_none_or(|row| row.face != face) {
             return false;
         }
         let Some(chain) = self.chains.get(face).copied() else {
@@ -559,11 +595,16 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
         };
         let mut before = NO_PEER;
         let mut walk = chain.first;
-        while let Some(Some(row)) = self.rows.get(walk as usize).copied() {
+        while let Some(next) = self
+            .rows
+            .get(walk as usize)
+            .and_then(Option::as_ref)
+            .map(|row| row.next)
+        {
             if walk == id.row {
                 match self.rows.get_mut(before as usize) {
-                    Some(Some(prior)) => prior.next = row.next,
-                    _ => self.chains[face].first = row.next,
+                    Some(Some(prior)) => prior.next = next,
+                    _ => self.chains[face].first = next,
                 }
                 if chain.last == walk {
                     self.chains[face].last = before;
@@ -572,22 +613,24 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
                 return true;
             }
             before = walk;
-            walk = row.next;
+            walk = next;
         }
         false
     }
 
-    /// Face `face`'s peers, in the order they came.
+    /// Face `face`'s peers that stand, in the order they came.
     fn chain(&self, face: usize) -> impl Iterator<Item = (PeerId, &PeerFacts)> + '_ {
         let mut walk = self.chains.get(face).map_or(NO_PEER, |chain| chain.first);
-        core::iter::from_fn(move || {
+        core::iter::from_fn(move || loop {
             let row = self.rows.get(walk as usize)?.as_ref()?;
             let id = PeerId {
                 row: walk,
                 arrival: row.arrival,
             };
             walk = row.next;
-            Some((id, &row.facts))
+            if !row.gone() {
+                return Some((id, &row.facts));
+            }
         })
     }
 }
@@ -602,9 +645,10 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
         self.peers.add(at, facts)
     }
 
-    /// The peer `id` of the face place `at` holds goes: whether it stood there.
+    /// The peer `id` of the face place `at` holds goes, its row freed at once, whatever its
+    /// watchers were told: whether it was held there.
     pub fn drop_peer(&mut self, at: usize, id: PeerId) -> bool {
-        self.peers.drop_peer(at, id)
+        self.peers.free(at, id)
     }
 
     /// What the peer `id` said of itself, while it stands.
@@ -612,14 +656,14 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
         self.peers.row(id).map(|row| &row.facts)
     }
 
-    /// The peers of the face place `at` holds, in the order they came.
+    /// The peers of the face place `at` holds that stand, in the order they came.
     pub fn peers_of(&self, at: usize) -> impl Iterator<Item = (PeerId, &PeerFacts)> + '_ {
         self.peers.chain(at)
     }
 
-    /// The first peer of the face place `at` holds that came after `after` (the first of all for
-    /// `None`): what a walk that holds nothing between two rows resumes by, past a peer that went
-    /// meanwhile, since the order a peer came in is in its key.
+    /// The first peer of the face place `at` holds that stands and came after `after` (the first
+    /// of all for `None`): what a walk that holds nothing between two rows resumes by, past a peer
+    /// that went meanwhile, since the order a peer came in is in its key.
     pub fn next_peer_after(
         &self,
         at: usize,
@@ -627,6 +671,80 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
     ) -> Option<(PeerId, &PeerFacts)> {
         let from = after.map_or(0, |id| id.arrival);
         self.peers.chain(at).find(|(id, _)| id.arrival > from)
+    }
+}
+
+/// What the watchers of the faces are told of the faces' peers, on the one order of the faces'
+/// changes their reports stamp ([`FaceReports`]).
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
+    FaceTable<Pl, S, N, M, PeerRows<PN, N>>
+{
+    /// Hold untold in the row of the standing peer `id` that it came, stamped by `reports`:
+    /// whether it stands.
+    pub fn peer_came(&mut self, id: PeerId, reports: &impl FaceReports) -> bool {
+        let Some(row) = self.peer_row_mut(id).filter(|row| !row.told.gone) else {
+            return false;
+        };
+        reports.came(&mut row.told.untold);
+        true
+    }
+
+    /// The standing peer `id` of the face place `at` holds goes, its departure held untold,
+    /// stamped by `reports`: its row stays, walked by no walk of the standing peers, until that
+    /// departure is told ([`Self::take_peer_untold`]). Whether it stood there.
+    pub fn depart_peer(&mut self, at: usize, id: PeerId, reports: &impl FaceReports) -> bool {
+        let Some(row) = self
+            .peer_row_mut(id)
+            .filter(|row| row.face == at && !row.told.gone)
+        else {
+            return false;
+        };
+        reports.went(&mut row.told.untold, ());
+        row.told.gone = true;
+        true
+    }
+
+    /// The peer whose first change untold is the earliest stamped, with that stamp: what the
+    /// hand-out of the faces' changes merges with the faces' own by stamp.
+    pub fn first_untold_peer(&self) -> Option<(u64, PeerId)> {
+        self.peers
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| {
+                let row = row.as_ref()?;
+                let stamp = row.told.untold.first()?;
+                let id = PeerId {
+                    row: u32::try_from(at).ok()?,
+                    arrival: row.arrival,
+                };
+                Some((stamp, id))
+            })
+            .min_by_key(|(stamp, _)| *stamp)
+    }
+
+    /// Take the first change untold of the peer `id`, with what the peer said of itself: a gone
+    /// peer's row is freed once nothing of it is untold.
+    pub fn take_peer_untold(&mut self, id: PeerId) -> Option<(UntoldChange<()>, PeerFacts)> {
+        let row = self.peer_row_mut(id)?;
+        let change = row.told.untold.take_first()?;
+        let facts = row.facts;
+        let spent = row.told.gone && row.told.untold.is_empty();
+        let face = row.face;
+        if spent {
+            self.peers.free(face, id);
+        }
+        Some((change, facts))
+    }
+
+    /// The row `id` names while it is held, to write.
+    fn peer_row_mut(&mut self, id: PeerId) -> Option<&mut PeerRow> {
+        self.peers
+            .rows
+            .get_mut(id.row as usize)?
+            .as_mut()
+            .filter(|row| row.arrival == id.arrival)
     }
 }
 

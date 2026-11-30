@@ -337,3 +337,66 @@ fn a_faces_peers_are_walked_in_the_order_they_came_and_go_with_it() {
     assert!(table.peer(b).is_none() && table.peer(d).is_none());
     assert_eq!(ports(&table, 1), [3], "the other face's stay");
 }
+
+/// A peer's arrival and departure are held untold in its row, stamped in the one order of the
+/// faces' changes, and taken out in that order; a peer that went is walked no more but keeps its
+/// row until its departure is told, which frees it. Turned red by a peer's change stamped apart
+/// from the faces' order, a gone peer still walked, or a gone peer's row freed before its departure
+/// is told, or kept after.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+#[test]
+fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
+    use crate::face_plane::{FacePlane, UntoldChange};
+    use crate::plane_lock::StdLocks;
+    // SAFETY: the box's place is valid for writes of the plane, which stays there.
+    let plane: alloc::boxed::Box<FacePlane<StdLocks>> =
+        crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) });
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(1, facts(2)).expect("a free row");
+    assert!(
+        table.first_untold_peer().is_none(),
+        "CONTROL: nothing untold"
+    );
+    assert!(table.peer_came(a, &*plane) && table.peer_came(b, &*plane));
+    assert_eq!(table.first_untold_peer().map(|(_, id)| id), Some(a));
+    assert!(table.depart_peer(1, a, &*plane));
+    assert!(table.peer(a).is_none(), "a peer that went stands no more");
+    let walked: std::vec::Vec<u16> = table
+        .peers_of(1)
+        .map(|(_, facts)| facts.addr.port())
+        .collect();
+    assert_eq!(walked, [2], "and is walked no more");
+    assert!(matches!(
+        table.take_peer_untold(a),
+        Some((UntoldChange::Came(_), facts)) if facts.addr.port() == 1
+    ));
+    assert_eq!(
+        table.first_untold_peer().map(|(_, id)| id),
+        Some(b),
+        "the arrival stamped before the departure"
+    );
+    assert!(matches!(
+        table.take_peer_untold(b),
+        Some((UntoldChange::Came(_), _))
+    ));
+    assert_eq!(table.first_untold_peer().map(|(_, id)| id), Some(a));
+    assert!(matches!(
+        table.take_peer_untold(a),
+        Some((UntoldChange::Went(()), _))
+    ));
+    assert!(table.first_untold_peer().is_none());
+    assert!(table.take_peer_untold(a).is_none(), "its row went with it");
+    let c = table
+        .add_peer(1, facts(3))
+        .expect("the row the gone peer left");
+    assert_ne!(c, a);
+    assert!(
+        !table.depart_peer(1, a, &*plane),
+        "a key of a peer that went names nothing"
+    );
+}
