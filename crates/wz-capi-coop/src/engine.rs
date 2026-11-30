@@ -15985,9 +15985,6 @@ pub trait ComposedLinks {
     type WithGroups<J>;
     /// The links `waited_by_owner` makes.
     type WaitedByOwner;
-    /// The links `owned_open` makes, each held by one owner, its session's sink, and read behind
-    /// the tables of its variant: an open set the engine opens over.
-    type OwnedOpen;
     /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
     /// names where its build adds no links of its own beside these. Where the engine joins groups
     /// the set is closed over the group's driver too, as the one kind the engine adds
@@ -16015,15 +16012,6 @@ where
         N,
         wz_runtime_coop::session_drive::WaitedByOwner,
         F,
-    >;
-    type OwnedOpen = wz_runtime_coop::ip_stack::IpLinks<
-        U,
-        D,
-        L,
-        G,
-        N,
-        W,
-        wz_runtime_coop::ip_link::OwnedOpenSet,
     >;
     type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]

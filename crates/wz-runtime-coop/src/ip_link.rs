@@ -1102,30 +1102,6 @@ impl<N: CountKind> LinkSet<N> for OwnedOpenSet {
     }
 }
 
-/// A set whose links are all read and sent through behind a table, one pump type for every link the
-/// stack opens, whatever its type: what a stack whose links are of several types and that names no
-/// closed set of them opens its links as ([`OwnedOpenSet`], each held by one owner).
-pub trait OpenKind<N: CountKind>: 'static {
-    /// The pump every link of the set is read through.
-    type Pump: SharedPump<N, Sink = dyn BoxedLinkDriver>;
-
-    /// The two handles a session holds `whole` by, the one handle on a link the stack made just
-    /// now, as the set hands it on.
-    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
-        whole: CellRc<E, N>,
-    ) -> OpenedLink<Self::Pump, N>;
-}
-
-impl<N: CountKind> OpenKind<N> for OwnedOpenSet {
-    type Pump = OwnedLink<dyn SessionDatagramLink, N>;
-
-    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
-        whole: CellRc<E, N>,
-    ) -> OpenedLink<Self::Pump, N> {
-        owned_open_opened(whole)
-    }
-}
-
 /// The links of a stack nothing adds to but the one kind `X` its composer makes: read and sent
 /// through as the stack's own type, so each read of a link is the tag test and its variant's body
 /// where it is made, each send a direct call of the link's entry, whose tag test calls its

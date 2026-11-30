@@ -280,7 +280,7 @@ pub use wz_runtime_coop::app_link;
 pub use wz_runtime_coop::either_links;
 /// The kinds of link a closed set adds beside the host's (`ComposedLinks::ClosedOver`), each
 /// `NoLink` where the build wraps the host's links in no stack that makes that kind.
-pub use wz_runtime_coop::ip_link::{Kinds, NoLink, OwnedOpenSet};
+pub use wz_runtime_coop::ip_link::{Kinds, NoLink};
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.
 #[cfg(feature = "raweth")]
