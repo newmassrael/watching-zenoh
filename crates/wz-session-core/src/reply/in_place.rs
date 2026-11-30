@@ -499,8 +499,9 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
 // a sink can read through `ReplyView` must be the same, for every body kind, a
 // keyexpr through either id space, one routing cannot place, and one past the
 // bounded buffer (the fallback). The allocation count of the path is the lwIP
-// harness's (`wz-session-lwip/tests/rx_frame_allocations.rs`).
-#[cfg(all(test, feature = "query-reply"))]
+// harness's (`wz-session-lwip/tests/rx_frame_allocations.rs`). The lent record is read off
+// the wire only where Responses are (`rx-response`), so the tests are built there.
+#[cfg(all(test, feature = "query-reply", feature = "rx-response"))]
 mod tests {
     use super::*;
     use crate::driver_loop::{InPlaceRecord, IterationEvent};

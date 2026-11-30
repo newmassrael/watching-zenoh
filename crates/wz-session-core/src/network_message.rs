@@ -1640,10 +1640,7 @@ pub(crate) struct ResponseExts<'f> {
     test,
     feature = "codec-response",
     feature = "storage-profile",
-    any(
-        all(feature = "codec-frame", feature = "rx-response"),
-        feature = "query-reply"
-    )
+    feature = "rx-response"
 ))]
 impl<'f> ResponseExts<'f> {
     /// The extensions walks of `view`'s chains find after its reading, each the last entry of its
@@ -1785,10 +1782,7 @@ impl<'f> RequestExts<'f> {
     test,
     feature = "codec-response",
     feature = "storage-profile",
-    any(
-        all(feature = "codec-frame", feature = "rx-response"),
-        feature = "query-reply"
-    )
+    feature = "rx-response"
 ))]
 fn response_body_entries<'f>(
     view: &wz_codecs::response::ResponseView<'f>,
@@ -1841,10 +1835,7 @@ fn response_body_entries<'f>(
     test,
     feature = "codec-response",
     feature = "storage-profile",
-    any(
-        all(feature = "codec-frame", feature = "rx-response"),
-        feature = "query-reply"
-    ),
+    feature = "rx-response",
     any(feature = "pubsub-put", feature = "query-reply")
 ))]
 fn put_entries_of<'f>(
