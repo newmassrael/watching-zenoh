@@ -363,11 +363,6 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
 ) {
     #[cfg(feature = "codec-declare")]
     {
-        let mut mark = |interest_id: Option<u64>, ends_history: bool| {
-            if let Some(interest_id) = interest_id.filter(|id| ends_history && !claimed(*id)) {
-                subs.mark_history_complete(interest_id);
-            }
-        };
         match event {
             #[cfg(feature = "alloc")]
             IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
@@ -376,10 +371,13 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
                     .flatten()
                 {
                     if let NetworkMessage::Declare(decl) = message {
-                        mark(
-                            decl.interest_id,
-                            matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)),
-                        );
+                        let ends_history =
+                            matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_));
+                        if let Some(interest_id) =
+                            decl.interest_id.filter(|id| ends_history && !claimed(*id))
+                        {
+                            subs.mark_history_complete(interest_id);
+                        }
                     }
                 }
             }
