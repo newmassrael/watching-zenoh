@@ -295,6 +295,31 @@ pub enum NetworkMessage {
 
 #[cfg(feature = "alloc")]
 impl NetworkMessage {
+    /// The message's wire bytes as a frame's payload carries them: what a host that holds an
+    /// owned message hands a walk that lends its records (`driver_loop::lend_batch`), as a peer
+    /// would have sent it. `None` for a message whose owned form no view of the wire represents
+    /// (a value past the bounds of its borrowed view).
+    pub fn encode_to_vec(&self) -> Option<alloc::vec::Vec<u8>> {
+        Some(match self {
+            #[cfg(feature = "codec-request")]
+            NetworkMessage::Request(request) => request.try_as_borrowed().ok()?.encode_to_vec(),
+            #[cfg(feature = "codec-push")]
+            NetworkMessage::Push(push) => push.try_as_borrowed().ok()?.encode_to_vec(),
+            #[cfg(feature = "codec-response-final")]
+            NetworkMessage::ResponseFinal(done) => done.try_as_borrowed().ok()?.encode_to_vec(),
+            NetworkMessage::Oam(oam) => oam.try_as_borrowed().ok()?.encode_to_vec(),
+            NetworkMessage::Interest(interest) => interest.try_as_borrowed().ok()?.encode_to_vec(),
+            #[cfg(feature = "codec-response")]
+            NetworkMessage::Response(response) => response.try_as_borrowed().ok()?.encode_to_vec(),
+            #[cfg(feature = "codec-declare")]
+            NetworkMessage::Declare(declare) => declare.try_as_borrowed().ok()?.encode_to_vec(),
+            NetworkMessage::Unknown { body, .. } => body.clone(),
+        })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl NetworkMessage {
     /// Whether the message answers what a peer asked, read off the message itself: a reply and
     /// the final of a query's replies, and a declaration carrying the id of the interest it
     /// answers. What a transport admits under a quota of answers reads this; a message a session

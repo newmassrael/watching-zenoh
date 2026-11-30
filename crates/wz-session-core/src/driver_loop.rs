@@ -836,37 +836,14 @@ mod lent_delivery {
 pub(crate) fn test_batch(
     messages: &[crate::network_message::NetworkMessage],
 ) -> alloc::vec::Vec<u8> {
-    use crate::network_message::NetworkMessage;
-    let mut batch = alloc::vec::Vec::new();
-    for message in messages {
-        let record = match message {
-            #[cfg(feature = "codec-request")]
-            NetworkMessage::Request(request) => {
-                request.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            #[cfg(feature = "codec-push")]
-            NetworkMessage::Push(push) => push.try_as_borrowed().expect("a view").encode_to_vec(),
-            #[cfg(feature = "codec-response-final")]
-            NetworkMessage::ResponseFinal(done) => {
-                done.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            NetworkMessage::Oam(oam) => oam.try_as_borrowed().expect("a view").encode_to_vec(),
-            NetworkMessage::Interest(interest) => {
-                interest.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            #[cfg(feature = "codec-response")]
-            NetworkMessage::Response(response) => {
-                response.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            #[cfg(feature = "codec-declare")]
-            NetworkMessage::Declare(declare) => {
-                declare.try_as_borrowed().expect("a view").encode_to_vec()
-            }
-            NetworkMessage::Unknown { body, .. } => body.clone(),
-        };
-        batch.extend_from_slice(&record);
-    }
-    batch
+    messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect()
 }
 
 /// The records a [`DriverLoopOutcome::FramePayload`] carries: the owned messages where the tables

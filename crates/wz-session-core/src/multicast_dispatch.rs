@@ -547,7 +547,14 @@ struct PeerSlot<W: WordCell> {
     /// Open-debt item 913 — the declarations this member handed the session's observer, while
     /// the dispatcher keeps members apart ([`MulticastDispatcher::scope_member_declarations`]).
     /// `None` for a free slot and on a dispatcher that does not.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     member: core::cell::RefCell<Option<crate::multicast_member_scope::MemberDeclarations>>,
     /// The peer's transport SOURCE ADDRESS — the slot's primary key. `Some`
     /// while allocated, `None` when Free. Multicast Frame / KeepAlive /
@@ -657,7 +664,14 @@ impl<W: WordCell> PeerSlot<W> {
         let _fields_are_written = |free: &Self| {
             let Self {
                 engine: _,
-                #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "codec-frame",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
                     member: _,
                 src: _,
                 rx: _,
@@ -696,7 +710,14 @@ impl<W: WordCell> PeerSlot<W> {
                     PeerBinding::default(),
                 ),
             );
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
             addr_of_mut!((*at).member).write(core::cell::RefCell::new(None));
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
@@ -1050,12 +1071,26 @@ pub struct MulticastDispatcher<
     ingress_gate: Option<MulticastIngressGate>,
     /// Open-debt item 913 — the tags members are admitted under, while the dispatcher keeps
     /// their declarations apart ([`Self::scope_member_declarations`]); `None` while it does not.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     member_tags: Option<crate::multicast_member_scope::MemberTags>,
     /// The members that left holding declarations, kept whole until the host takes their
     /// undeclarations ([`Self::lend_member_retractions`]): each departure is one row moved here,
     /// and its undeclarations are read off it when they are handed.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
     /// Whether a member was admitted, or restated its lease, since the host last asked
     /// ([`Self::take_lapse_rearm`]): the first lapse of a member (`Self::lapse_due_ms`) may have
@@ -1643,9 +1678,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
                     ingress_gate: _,
-                #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "codec-frame",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
                     member_tags: _,
-                #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "codec-frame",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
                     departed: _,
                 lapse_rearmed: _,
                 admissions: _,
@@ -1693,13 +1742,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
             addr_of_mut!((*at).member_tags).write(
                 config
                     .scope_members
                     .then(crate::multicast_member_scope::MemberTags::new),
             );
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
             addr_of_mut!((*at).departed).write(alloc::vec::Vec::new());
             addr_of_mut!((*at).lapse_rearmed).write(false);
             addr_of_mut!((*at).admissions).write(0);
@@ -1730,7 +1793,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// `_z_filter_target_t target = {.decl_id = msg->id, .peer = (uintptr_t)peer};`). A host
     /// that hands the ids on, as a router does to its other faces, must not: the scoped ids are
     /// wider than the 32 bits both upstreams number an entity in.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     pub fn scope_member_declarations(&mut self) {
         if self.member_tags.is_none() {
             self.member_tags = Some(crate::multicast_member_scope::MemberTags::new());
@@ -1771,7 +1841,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// Hold the undeclarations of what the member in slot `idx` declared, for
     /// [`Self::lend_member_retractions`]; the slot is about to be freed.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn retire_member(&mut self, idx: usize) {
         let departing = self
             .peers
@@ -2298,7 +2375,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             self.running = false;
             // Open-debt item 913 — the members go with the link, and what they declared with
             // them, as zenoh-pico drops a peer's targets when its connection drops.
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
             for idx in 0..self.peers.len() {
                 self.retire_member(idx);
             }
@@ -2447,7 +2531,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             target_has_atomic = "ptr"
         ))]
         peer.hold_arrival(self.watch.as_ref());
-        #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
         if let Some(tags) = &mut self.member_tags {
             *peer.member.get_mut() = Some(tags.admit());
         }
@@ -2494,9 +2585,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
             ingress_gate,
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
             member_tags,
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
             departed,
             lapse_rearmed,
             admissions: _,
@@ -2544,7 +2649,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         {
             *ingress_gate = None;
         }
-        #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
         {
             *member_tags = config
                 .scope_members
@@ -2969,7 +3081,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// this answers: `None` for a row no member holds, or whose machine owes none.
     #[inline(never)]
     fn depart(&mut self, idx: usize, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
-        #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
         self.retire_member(idx);
         let peer = self.peers.get_mut(idx)?;
         // The address, and the member the watchers are told went, are read before the eviction
@@ -3217,7 +3336,14 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         .get()
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
-    #[cfg(all(feature = "alloc", feature = "codec-declare",))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     let mut scope = dispatcher.get().member_scope(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
@@ -3234,7 +3360,14 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut count,
     );
-    #[cfg(all(feature = "alloc", feature = "codec-declare",))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     let face = face.with_member(scope.as_deref_mut());
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
@@ -6524,7 +6657,14 @@ mod tests {
 
     /// A config that scopes members builds a dispatcher that keeps their declarations apart from
     /// the start, as one told so after it was built does; the plain config keeps none apart.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_config_that_scopes_members_builds_a_dispatcher_that_keeps_them_apart() {
         let plain = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));

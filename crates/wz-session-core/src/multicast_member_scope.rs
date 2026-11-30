@@ -414,7 +414,7 @@ mod tests {
         let scoped = member
             .scope_lent(&view)
             .expect("within the member's bound")?;
-        let id = match &scoped.body {
+        match &scoped.body {
             V::CodecZenohDeclSubscriber(d) => Some(d.id),
             V::CodecZenohUndeclSubscriber(u) => Some(u.id),
             V::CodecZenohDeclQueryable(d) => Some(d.id),
@@ -422,8 +422,7 @@ mod tests {
             V::CodecZenohDeclToken(d) => Some(d.id),
             V::CodecZenohUndeclToken(u) => Some(u.id),
             _ => None,
-        };
-        id
+        }
     }
 
     #[cfg(all(
