@@ -303,8 +303,9 @@ pub(super) struct GroupTable<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup>
     rows: GroupSlots<K, C, G>,
     /// The heads and the bodies of the replies every group's session queues, each row's share of
     /// them made over them (`ReplySlots`). After the rows, which reach them.
+    /// Held for its drop alone: the rows' shares reach its memory.
     #[cfg(not(wz_round))]
-    replies: ReplyTable,
+    _replies: ReplyTable,
 }
 
 /// One reply a group's session queued while another holder had its row's send place
@@ -405,6 +406,7 @@ impl ReplyTable {
             stride: self.stride,
             first: Cell::new(0),
             queued: AtomicUsize::new(0),
+            #[cfg(any(feature = "transport-stats", test))]
             dropped: Cell::new(0),
             join_owed: core::sync::atomic::AtomicBool::new(false),
         }
@@ -425,7 +427,9 @@ pub(super) struct ReplySlots {
     /// The slot of the reply queued first.
     first: Cell<usize>,
     queued: AtomicUsize,
-    /// How many replies were dropped for want of a slot or of room in one.
+    /// How many replies were dropped for want of a slot or of room in one, which the group's
+    /// counts read (`transport-stats`).
+    #[cfg(any(feature = "transport-stats", test))]
     dropped: Cell<u32>,
     /// Whether a member's ask owed the group a JOIN ahead of the replies when the place was held.
     join_owed: core::sync::atomic::AtomicBool,
@@ -444,8 +448,15 @@ impl ReplySlots {
     }
 
     /// How many replies were dropped for want of a slot or of room in one.
+    #[cfg(any(feature = "transport-stats", test))]
     fn dropped(&self) -> u32 {
         self.dropped.get()
+    }
+
+    /// One reply dropped, counted where the group's counts read it (`transport-stats`).
+    fn count_drop(&self) {
+        #[cfg(any(feature = "transport-stats", test))]
+        self.dropped.set(self.dropped.get().saturating_add(1));
     }
 
     /// Owe the group a JOIN ahead of the replies, sent at the next drain.
@@ -458,18 +469,19 @@ impl ReplySlots {
     fn keep(&self, message: &OutboundMessage<'_>) -> bool {
         let queued = self.queued.load(Ordering::Relaxed);
         if queued >= self.count {
-            self.dropped.set(self.dropped.get().saturating_add(1));
+            self.count_drop();
             return false;
         }
-        let at = (self.first.get() + queued) % self.count;
-        // SAFETY: `at` is below `count`, so the body lies in the group's share of the table, which
-        // stands for the session's life; the share is reached under the session's lock alone, and
-        // a body is borrowed only for the call that writes or sends it.
-        let body = unsafe {
-            core::slice::from_raw_parts_mut(self.bodies.add(at * self.stride), self.stride)
+        let Some((at, offset)) = self.slot_after(queued) else {
+            self.count_drop();
+            return false;
         };
+        // SAFETY: `at` is below `count`, so the body at `offset` lies in the group's share of the
+        // table, which stands for the session's life; the share is reached under the session's
+        // lock alone, and a body is borrowed only for the call that writes or sends it.
+        let body = unsafe { core::slice::from_raw_parts_mut(self.bodies.add(offset), self.stride) };
         let Some(len) = write_body_into(message.body, body) else {
-            self.dropped.set(self.dropped.get().saturating_add(1));
+            self.count_drop();
             return false;
         };
         // SAFETY: as above, for the head of slot `at`.
@@ -480,8 +492,20 @@ impl ReplySlots {
                 len,
             });
         }
-        self.queued.store(queued + 1, Ordering::Release);
+        self.queued
+            .store(queued.saturating_add(1), Ordering::Release);
         true
+    }
+
+    /// The slot `after` slots past the first queued, below `count` on the ring, and where its body
+    /// starts among the share's bodies; `None` for a share with no slot.
+    fn slot_after(&self, after: usize) -> Option<(usize, usize)> {
+        let at = self
+            .first
+            .get()
+            .checked_add(after)?
+            .checked_rem(self.count)?;
+        Some((at, at.checked_mul(self.stride)?))
     }
 
     /// Hand `admit` each queued reply in the order queued, after `join` where a JOIN is owed
@@ -492,14 +516,15 @@ impl ReplySlots {
         }
         let mut queued = self.queued.load(Ordering::Relaxed);
         while queued > 0 {
-            let at = self.first.get();
+            let Some((at, offset)) = self.slot_after(0) else {
+                break;
+            };
             // SAFETY: as in `Self::keep`, for the head of slot `at`, below `count`.
             let head = unsafe { (*self.heads.add(at)).take() };
             if let Some(head) = head {
                 // SAFETY: as in `Self::keep`: the body `head` names, written by its keep.
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(self.bodies.add(at * self.stride), head.len)
-                };
+                let bytes =
+                    unsafe { core::slice::from_raw_parts(self.bodies.add(offset), head.len) };
                 let kept = kept_body(bytes);
                 admit(&OutboundMessage {
                     outbound: head.outbound,
@@ -507,8 +532,9 @@ impl ReplySlots {
                     body: &kept,
                 });
             }
-            self.first.set((at + 1) % self.count);
-            queued -= 1;
+            self.first
+                .set(self.slot_after(1).map_or(0, |(next, _)| next));
+            queued = queued.saturating_sub(1);
             self.queued.store(queued, Ordering::Release);
         }
     }
@@ -596,7 +622,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
         Self {
             rows: table,
-            replies,
+            _replies: replies,
         }
     }
 
@@ -2627,10 +2653,7 @@ trait StepSends {
     type Driver: HeldFrame + 'static;
 
     /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
-    fn lend(
-        &mut self,
-        f: &mut dyn FnMut(&GroupTxStage<'static, Self::Runtime, Self::Driver>),
-    ) -> bool;
+    fn lend(&mut self, f: &mut dyn FnMut(&StageOf<Self>)) -> bool;
 
     /// The step's beacon found no stage to leave through: owe it again at the next step.
     fn owe_join(&mut self);
@@ -2641,6 +2664,10 @@ trait StepSends {
     /// The step's own sends are made: let go of what was held for them.
     fn let_go(&mut self);
 }
+
+/// The stage a step's own sends of `S` reach.
+#[cfg(not(wz_round))]
+type StageOf<S> = GroupTxStage<'static, <S as StepSends>::Runtime, <S as StepSends>::Driver>;
 
 /// The host of the one step body over the step's own sends, `S`.
 #[cfg(not(wz_round))]
@@ -3804,6 +3831,7 @@ mod reply_slot_tests {
             stride,
             first: Cell::new(0),
             queued: AtomicUsize::new(0),
+            #[cfg(any(feature = "transport-stats", test))]
             dropped: Cell::new(0),
             join_owed: core::sync::atomic::AtomicBool::new(false),
         }
