@@ -252,7 +252,7 @@ estimate. Every step deletes its old path in the same commit; no step leaves two
 | E1 (K2) | one tell: `told` and `Retract::tell` build one `LentDeclaration` from the row and send it once | `SubscriberRow::declare`, `QueryableRow::declare`, `liveliness::declare_token`, the three retracts; the per-kind arms of `send_declare_*` and `send_undeclare_*` in the form the shipped cases build | -600 to -1,200 | 0 to -150 | 0 (a send, not a read) |
 | E2 (K3) | tokens as `DeclKind::Token` rows of `RemoteDeclPeer`, per token (section 4) | `PeerTokens`' table and bodies (`bind_declared`, `unbind_undeclared`, `take_lent_token`'s table half, `sourced_id`), `DeclaredKeys` as a peer table, the `Keyed<KeyRef>` line of `PeerSlot::Tokens` | -1,500 to -2,500 | 0 | must not rise (a token's Declare: one row insert, as today) |
 | E3 (K4) | one pinned fan over a row kind | `hand_token_row_by_row` 383+166, `pin_next_liveliness_subscriber`, `end_liveliness_call` | -400 to -700 | 0 | must not rise |
-| E4 (T5) | one hand-off of a record to the rows | `hand_lent_push`, `hand_lent_reply`, `hand_lent_query`, `hand_lent_token` as four bodies (10,781 over their area splits) to one | -5,000 to -6,000 | 0 to -300 | must not rise (one match on the record's kind where four entry points stood) |
+| E4 (T5) | one hand-off of a record to the rows: **withdrawn** (section 5c, measured) | was: `hand_push`, `hand_request`, `hand_response`, `hand_declare` (10,142 at `f9c1237d46`) to one | measured +249 (api), +103 (peer) | measured -8 | unchanged: each kind's entry takes the session once for its read |
 | E5 (K5, K6, P7) | doors as data: one `declare_entity` and one `undeclare_entity` in the port | the seven per-kind port methods and their wrappers in every engine; `declare_queryable_in` and `declare_queryable_on` (6,371 in the step libraries) to the subscriber's door family; `clone_query_marshal`'s seven drops | -2,500 to -4,500 | -100 to -300 | 0 |
 | E6 | the groups' legs | `announce_*_to_groups`, `retract_from_groups`, `put_plain_groups_leg`, `publish_to_groups_on` (3,701) | with B2 (twin-sessions) | 0 | 0 |
 
@@ -263,13 +263,42 @@ Targets, fixed before the code:
   from the reading main takes at the first step's base. That alone takes the area from 4.05x to about
   3.6x; the rest of the 4.05x is section 1's other owners and their lanes.
 - **Client**: the families from 11,170 to at most 9,500 (zenoh-pico 8,850), about -1,700.
-- **Receive Ir**: no step raises it; E4 is read on the receive bench before it is kept.
+- **Receive Ir**: no step raises it; a step on the receive path is read on the receive bench
+  before it is kept.
+
+## 5c. E4, measured and withdrawn
+
+Built on int-1130b (`f9c1237d46`) as one lend of a record under one lookup of its face
+(`45c7df95db`, `605d8333c0`) and one hand-off for every kind lent past the lock (`df30d2034f`),
+then taken back (`3a3e1b6877`). Explain at `605d8333c0` against `f9c1237d46`: api +249, peer
++103, client -8. The four entries it replaced came to 10,142 on the twin, by owner:
+
+| what | bytes at `f9c1237d46` | after one hand-off |
+|---|---:|---:|
+| each kind's decode, inlined into its entry (session core `pubsub`, `query`, `reply` `in_place`, `sample`, key facts, the liveliness tables) | about 4,400 | the same, one copy a kind |
+| the wire expression's resolve, inlined into each entry (`wireexpr_resolve`) | 840 (101 + 274 + 241 + 224) | 850 |
+| the extensions' read, inlined into each entry (`ext_view`) | 636 (268 + 174 + 194) | 671 |
+| the entries' engine glue: face lookup, the lock, the deliveries' frames (`direct`, `registry`, `pinned`, `queries`, `deliveries`, `replies`) | about 3,000 | -1,594 removed, +1,719 added (the merged dispatch 894, rooms 378, `key_arena` 102, `sample` 91) |
+
+Outside the entries the larger body moved the compiler's inlining: `hand_query` (+592),
+`hand_token` (+242), `hand_reply` (+134) and `hand_peer_token` (+217) went out of line,
+`look` (-313) and the ext keyexpr resolve (-160) shrank. On the peer case, a build of Pushes
+alone, the one entry is 2,449 against `hand_push`'s 2,340: its kind, write flag and remap are
+paid where one kind is all there is.
+
+So the four bodies repeat their kinds' decode, not their glue: the key's resolve and the
+extensions' read are inlined once in each kind's read, and no hand-off in the engine reaches them.
+What the note priced for E4 is the session core's: the record's wire expression resolved and its
+extensions read once, before the kind is told apart, in the record's view, so each kind's read
+takes them as values. That step replaces E4 (section 6). The tests written for it stay, over the
+four entries: `every_lent_kind_is_read_under_one_take_of_the_session` and
+`a_frames_records_are_handed_in_its_order_whatever_their_kinds` (`tests/direct_receive.rs`).
 
 ## 6. Order and what main reads
 
 1. E2 first (largest deletion of this lane's own, and its behaviour is now settled), then E1, E3,
-   E5; E4 after twin-driver's per-face send places are on main (twin-tables section 6); E6 with
-   B2.
+   E5; E4 is withdrawn (section 5c) for the record's one key resolve and ext read in the session
+   core's view, measured on api, peer and client before it is kept; E6 with B2.
 2. The cfg form E1 replaces is read in section 5a: both shipped cases link the lent form with
    `alloc` and `tx-lend-only`; E1 writes one lent body per direction and no fourth form.
 3. At each step's SHA: both cases' whole-library explain, the sessions area and the families of
