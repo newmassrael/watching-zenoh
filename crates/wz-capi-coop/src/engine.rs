@@ -5785,7 +5785,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             hand.registry.hear_decl_link(|| actions.peer_session_zid());
-            hand.dispatch_event(face, event);
+            // A record is handed by its kind, an event that is no record to the planes.
+            match event {
+                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                event => hand.dispatch_event(face, event),
+            }
             hand.flush_pending_replies(face, actions);
             for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
@@ -5848,7 +5852,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             hand.registry.hear_decl_link(|| actions.peer_session_zid());
-            hand.dispatch(face, event, actions);
+            // A record is handed by its kind, an event that is no record to the planes; what
+            // either staged is drained after it, the `Final`s with the rest.
+            match event {
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.drain_after(face, actions);
+                }
+                event => hand.dispatch(face, event, actions),
+            }
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }

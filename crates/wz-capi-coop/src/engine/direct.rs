@@ -501,7 +501,8 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "declarations-synced-event"
         ))]
         hand.registry.hear_decl_link(|| self.answer.record_peer());
-        hand.dispatch_record_to(self.face, record, self.answer.sink());
+        hand.dispatch_record(self.face, record);
+        hand.drain_after(self.face, self.answer.sink());
     }
 }
 
