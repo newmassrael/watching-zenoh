@@ -991,7 +991,9 @@ transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-
 # the tokio one (rustls): a build names the secure channel it wants, and with it the one engine
 # the library has. The default features name the cooperative engine, so a default build takes it
 # with `--features tls-mbedtls`; beside the tokio engine it is refused.
-tls-mbedtls =["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls"]
+# The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
+# them) and resolved by `wz-tls-pem` without `std`, so the library links none.
+tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds. It selects no engine: the tokio
@@ -1106,7 +1108,7 @@ wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = 
 # the edge that holds the key spellings, so it resolves "path or base64" once, here, and hands PEM
 # bytes to whichever engine the build selects; that reading is not an engine's, and `wz-tls-pem` is
 # the one both engines take it from.
-wz-tls-pem = { path = "../wz-tls-pem", optional = true }
+wz-tls-pem = { path = "../wz-tls-pem", optional = true, default-features = false }
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # The host's lock and condition variable, with `std` and without, which the doors of the additional
 # features hold and wait on, and its threads and monotonic clock without `std` (`os-host`).
@@ -1271,6 +1273,8 @@ libc = "0.2"
 # same Win32 functions: libc carries none of them. Already in this workspace's graph
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
+# `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
+# (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
 # `System_Memory` is the process heap the library's own memory comes from in a build
 # without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
 # the process's random number generator `random_fill` draws from (`ProcessPrng`).
@@ -1280,6 +1284,8 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",

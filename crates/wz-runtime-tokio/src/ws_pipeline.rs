@@ -22,25 +22,25 @@
 //! doc `lib.rs` puts on the module, so a short name resolves at the crate root
 //! and finds nothing.)
 //!
-//! - [`dial_ws`](crate::ws_pipeline::dial_ws) — TCP-connect to the locator's
+//! - [`dial_ws`] — TCP-connect to the locator's
 //!   addr, then run the WebSocket client handshake
 //!   ([`tokio_tungstenite::client_async`]) to a connected
-//!   [`WsLink`](crate::ws_pipeline::WsLink). Unlike TLS, no cert config is
+//!   [`WsLink`]. Unlike TLS, no cert config is
 //!   needed, so a `ws/...` locator dials directly through `dial_locator` (like
 //!   `udp`).
-//! - [`accept_ws`](crate::ws_pipeline::accept_ws) — the server handshake
+//! - [`accept_ws`] — the server handshake
 //!   ([`tokio_tungstenite::accept_async`]) over an already-accepted
 //!   [`TcpStream`].
-//! - [`wire_ws_stream`](crate::ws_pipeline::wire_ws_stream) — splits the TCP
+//! - [`wire_ws_stream`] — splits the TCP
 //!   connection under the handshaked link into its read half, which tungstenite
 //!   keeps reading, and its write half, which the
-//!   [`ws_writer_task`](crate::ws_pipeline::ws_writer_task) owns.
-//! - [`WsReadDriver`](crate::ws_pipeline::WsReadDriver) — reads one
+//!   [`ws_writer_task`] owns.
+//! - [`WsReadDriver`] — reads one
 //!   `Message::Binary` as one [`RxFrame`]
 //!   (control / text frames are skipped). The MTU is the unbounded stream
 //!   default (pico's `_z_get_link_mtu_ws` = 65535), so the write driver
 //!   overrides nothing.
-//! - [`WsWriteDriver`](crate::ws_pipeline::WsWriteDriver) — FRAMES each
+//! - [`WsWriteDriver`] — FRAMES each
 //!   outbound message itself (R3264): the
 //!   RFC 6455 header in front of the payload and, on a client, the payload
 //!   masked, in the buffer the message already lies in (under
@@ -50,7 +50,7 @@
 //!   copy ARCHITECTURE section 9.1 rules out; so the data messages do not go
 //!   through it, and its header encoder (`FrameHeader::format`) is used for
 //!   the bytes.
-//! - [`ws_writer_task`](crate::ws_pipeline::ws_writer_task) — writes each
+//! - [`ws_writer_task`] — writes each
 //!   queued frame as it lies, and the control frames tungstenite answers with
 //!   (a Pong, a Close reply), which reach it through the same queue's control
 //!   lane.

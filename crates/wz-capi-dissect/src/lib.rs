@@ -7237,35 +7237,35 @@ fn write_answer(answer: Option<String>, out: *mut *mut c_char) -> c_int {
 mod tests {
     use super::*;
 
-    /// `wz_dissect_transport_message_in` against the session document, in its
-    /// own file: the door's oracle is a whole built session and not a unit.
+    // `wz_dissect_transport_message_in` against the session document, in its
+    // own file: the door's oracle is a whole built session and not a unit.
     mod message_in;
 
-    /// `wz_dissect_transport_build` across the boundary: the mechanism is held in
-    /// `wz-capture`, and this file holds what the ABI adds to it.
+    // `wz_dissect_transport_build` across the boundary: the mechanism is held in
+    // `wz-capture`, and this file holds what the ABI adds to it.
     mod transport_build;
 
-    /// `wz_dissect_transport_layout` across the boundary: the same report for
-    /// bytes that already exist, held against the build door through this ABI.
+    // `wz_dissect_transport_layout` across the boundary: the same report for
+    // bytes that already exist, held against the build door through this ABI.
     mod transport_layout;
 
-    /// `wz_dissect_pcap_session_table` and `wz_dissect_live_session_table` across
-    /// the boundary: the mechanism and its oracle are held in `wz-capture`, and
-    /// this file holds what the ABI adds to them.
+    // `wz_dissect_pcap_session_table` and `wz_dissect_live_session_table` across
+    // the boundary: the mechanism and its oracle are held in `wz-capture`, and
+    // this file holds what the ABI adds to them.
     mod session_table;
 
-    /// The decryption pass through the doors: the keyed file doors, a capture's
-    /// own Decryption Secrets Blocks, a key log handed to an open handle, and no
-    /// key byte in anything a door writes. The pass itself is held in
-    /// `wz-tls-record` and `wz-capture`.
+    // The decryption pass through the doors: the keyed file doors, a capture's
+    // own Decryption Secrets Blocks, a key log handed to an open handle, and no
+    // key byte in anything a door writes. The pass itself is held in
+    // `wz-tls-record` and `wz-capture`.
     mod decryption;
 
-    /// `wz_dissect_live_open_with`: the sized options a live handle is opened
-    /// under, their refusals, and a serial line declared through them.
+    // `wz_dissect_live_open_with`: the sized options a live handle is opened
+    // under, their refusals, and a serial line declared through them.
     mod live_options;
 
-    /// `wz_dissect_live_follow_next`: one capture written as two containers,
-    /// read by one handle, against the same capture read as one.
+    // `wz_dissect_live_follow_next`: one capture written as two containers,
+    // read by one handle, against the same capture read as one.
     mod next_container;
 
     /// R311y873 — THE HEADER NAMES EVERY `payload_decode` STATE THE LIBRARY

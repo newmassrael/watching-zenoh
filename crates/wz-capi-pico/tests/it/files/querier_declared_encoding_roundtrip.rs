@@ -30,6 +30,7 @@
 #![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -92,6 +93,14 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, ctx: *mut c_void) 
 
 unsafe extern "C" fn on_reply(_reply: *mut z_loaned_reply_t, _ctx: *mut c_void) {}
 
+/// The reply closure's drop: pico's signal that the get has ended (its final
+/// arrived, or nothing matched, or it timed out) and its pending-query place is
+/// free again. Raises the flag the get waits on and frees it.
+unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
+    let ended = Arc::from_raw(ctx as *const AtomicBool);
+    ended.store(true, Ordering::SeqCst);
+}
+
 unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -135,11 +144,26 @@ unsafe fn declare_querier(
     querier
 }
 
-/// One get through `querier`, with `own_encoding` as the get's own when given.
+/// One get through `querier`, with `own_encoding` as the get's own when given,
+/// returning once the get has ENDED.
+///
+/// Each get holds one of the session's pending-query places until it ends, and
+/// a get sent while every place is held is refused with
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY`. The calibration below sends a get every 20 ms
+/// until one crosses, so without this wait the gets still in flight when the
+/// queryable's declaration arrives held places for as long as their answers
+/// took, and a slow host refused ARM 2 (hosted macOS, run 46290543284). Waiting
+/// for each get's end keeps at most one in flight on every host.
 unsafe fn get(querier: &z_owned_querier_t, own_encoding: Option<&mut z_owned_encoding_t>) {
+    let ended = Arc::new(AtomicBool::new(false));
     let mut closure = std::mem::zeroed();
     assert_eq!(
-        z_closure_reply(&mut closure, Some(on_reply), None, std::ptr::null_mut()),
+        z_closure_reply(
+            &mut closure,
+            Some(on_reply),
+            Some(on_reply_drop),
+            Arc::into_raw(ended.clone()).cast_mut().cast::<c_void>(),
+        ),
         Z_OK
     );
     let mut options: z_querier_get_options_t = std::mem::zeroed();
@@ -156,6 +180,14 @@ unsafe fn get(querier: &z_owned_querier_t, own_encoding: Option<&mut z_owned_enc
         ),
         Z_OK
     );
+    // The get's own timeout (pico's default, 10 s) bounds this: it ends every get.
+    for _ in 0..1500 {
+        if ended.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("a get did not end within 15 s, past its own timeout");
 }
 
 fn wait_for(seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> {

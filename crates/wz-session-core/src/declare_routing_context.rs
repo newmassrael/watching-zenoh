@@ -4,7 +4,7 @@
 //! Declare routing-context source `node_id` (P4 routing, linkstate port step
 //! c3c-3 atom3a) — the control-plane forward seam naming the tree-root a
 //! linkstate-peer floods a SOURCED subscription declaration along. The
-//! Declare twin of [`push_routing_context`](crate::push_routing_context).
+//! Declare twin of `push_routing_context`.
 //!
 //! zenoh carries a sourced `DeclareSubscriber`'s routing SOURCE as the
 //! Declare `ext_nodeid` extension — the SAME `zextz64!(0x3, true)` mandatory
@@ -32,7 +32,7 @@
 //! when another ext follows.
 //!
 //! The `ext_nodeid` id / flags / chain edit + `node_id` read/build live in the
-//! shared [`ext_nodeid`](crate::ext_nodeid) SSOT (R311ru consolidated the prior
+//! shared [`ext_nodeid`] SSOT (R311ru consolidated the prior
 //! triplication across `push_build` / `push_routing_context` / this module).
 //! This module keeps ONLY the Declare-level header `Z` sync — the one field
 //! that differs from the Push twin.

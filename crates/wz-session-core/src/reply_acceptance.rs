@@ -15,7 +15,7 @@
 //! &pen_qry->_key, keyexpr))` (`vendor/zenoh-pico/src/session/query.c:121`),
 //! and does so BEFORE its consolidation step (`:130`) — which is what pins the
 //! ordering wz uses: the acceptance gate runs at the pending-table fan, ahead
-//! of the [`crate::reply_sink::ConsolidatingSink`] decorator, so a reply the
+//! of the `crate::reply_sink::ConsolidatingSink` decorator, so a reply the
 //! caller may not see cannot displace one it may.
 //!
 //! WHY THE STATE IS THE SELECTOR PARAMETERS AND NOT A SEPARATE FLAG. `_anyke`

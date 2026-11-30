@@ -3080,7 +3080,7 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     held="$(tr '\n' ' ' <"$out/builds")"
     selftest_check "bench_build: two builders of one set under one lock build once" "$held" "start end "
     rm -f "$out/builds"
-    (BUILD_LOCK_FD="" && bench_lock -s && echo read >>"$out/builds" && sleep 0.5 && echo done >>"$out/builds") &
+    (BUILD_LOCK_FD="" && bench_lock -s && echo read >>"$out/builds" && sleep 0.5 && echo 'done' >>"$out/builds") &
     p=$!
     for _ in $(seq 1 50); do
         grep -q read "$out/builds" 2>/dev/null && break
@@ -3124,6 +3124,7 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
         bench_gate_close "$p"
     fi
     selftest_check "bench_gate gives its reader no end of input while held, so an end is a line" "$held" yes
+    # shellcheck disable=SC2016 # the child shell expands $a and $b, not this one
     CMD=(sh -c 'echo "probe: ready to start 0 ms after the start of the program"; read -r a; read -r b; echo "a=$a b=$b"')
     held=no
     if bench_launch_ready probe "$dir/launched" 10; then

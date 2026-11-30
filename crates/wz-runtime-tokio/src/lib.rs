@@ -175,9 +175,9 @@ impl core::fmt::Display for TimestampText<'_> {
     }
 }
 
-/// R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
-/// Gated on `link-interfaces`, which owns the `libc` dependency the `getifaddrs`
-/// call needs; all three `access-*` knobs pull it.
+// R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
+// Gated on `link-interfaces`, which owns the `libc` dependency the `getifaddrs`
+// call needs; all three `access-*` knobs pull it.
 #[cfg(feature = "link-interfaces")]
 pub mod link_interfaces;
 
@@ -195,22 +195,22 @@ pub mod session_glue;
 #[cfg(feature = "transport-unicast")]
 pub mod face_pump;
 
-/// The spans of upstream's routing code, opened by the sinks a session installs on the
-/// registries of what its link declared (see the module's own doc).
+// The spans of upstream's routing code, opened by the sinks a session installs on the
+// registries of what its link declared (see the module's own doc).
 #[cfg(all(
     feature = "tracing-spans",
     any(feature = "declare-subscriber", feature = "declare-queryable")
 ))]
 pub(crate) mod session_spans;
 
-/// The backstop that keeps KEEPALIVE flowing while the drive loop is blocked in
-/// an application callback — the AP realisation of the session FSM's
-/// `start_keepalive_worker` action.
+// The backstop that keeps KEEPALIVE flowing while the drive loop is blocked in
+// an application callback — the AP realisation of the session FSM's
+// `start_keepalive_worker` action.
 #[cfg(all(feature = "transport-unicast", feature = "transport-keepalive"))]
 pub(crate) mod keepalive_pacer;
 
-/// What one keepalive emission costs on this host, timed where it is paid: the figure the capacity
-/// bound is calibrated with (see the module's own doc).
+// What one keepalive emission costs on this host, timed where it is paid: the figure the capacity
+// bound is calibrated with (see the module's own doc).
 #[cfg(all(feature = "transport-unicast", feature = "transport-keepalive"))]
 pub(crate) mod emission_cost;
 
@@ -303,22 +303,22 @@ pub mod reassembly;
 #[cfg(feature = "runtime-zero-copy")]
 pub mod zero_copy;
 
-/// R2739 — the AP LINK-RX slot table behind the shared `RxSlots` seam.
-///
-/// Gated on the same feature as [`zero_copy`] deliberately: both are consumers
-/// of an `sce:kind="buffer-pool"` emit's lifecycle FSM, and a build that wants
-/// pooled receive wants them together. A narrower gate of its own would be a
-/// feature nothing selects.
+// R2739 — the AP LINK-RX slot table behind the shared `RxSlots` seam.
+//
+// Gated on the same feature as [`zero_copy`] deliberately: both are consumers
+// of an `sce:kind="buffer-pool"` emit's lifecycle FSM, and a build that wants
+// pooled receive wants them together. A narrower gate of its own would be a
+// feature nothing selects.
 #[cfg(feature = "runtime-zero-copy")]
 pub mod link_rx_pool;
 
-/// R2742 — the link-RX table above as [`frame_arena::FrameArena`], which is
-/// what makes a production link's bytes land IN a slot.
-///
-/// Both features, spelled literally, because the module needs both halves and a
-/// build may carry either alone: [`link_rx_pool`] is `runtime-zero-copy` (the
-/// pool) and [`frame_arena`] is `transport-link-tcp` (the framing read whose
-/// destination this is).
+// R2742 — the link-RX table above as [`frame_arena::FrameArena`], which is
+// what makes a production link's bytes land IN a slot.
+//
+// Both features, spelled literally, because the module needs both halves and a
+// build may carry either alone: [`link_rx_pool`] is `runtime-zero-copy` (the
+// pool) and [`frame_arena`] is `transport-link-tcp` (the framing read whose
+// destination this is).
 #[cfg(all(feature = "runtime-zero-copy", feature = "transport-link-tcp"))]
 pub mod link_rx_arena;
 
@@ -730,13 +730,13 @@ pub use wz_session_core::query_sink;
 #[cfg(feature = "session-close-ingress")]
 pub use wz_session_core::lifecycle_query;
 
-/// The grants a node's declaration states, read when the node starts: the heap profile's policy
-/// of the lifecycle verbs, from the same rows the fixed profile compiles (decision D16).
+// The grants a node's declaration states, read when the node starts: the heap profile's policy
+// of the lifecycle verbs, from the same rows the fixed profile compiles (decision D16).
 #[cfg(feature = "session-close-ingress")]
 pub mod node_declaration;
 
-/// The verifier of the sealed lifecycle commands a node is sent (decision D17): its zid, ES256 by
-/// `ring` and the echo of this start, for every commander its declaration grants a verb to.
+// The verifier of the sealed lifecycle commands a node is sent (decision D17): its zid, ES256 by
+// `ring` and the echo of this start, for every commander its declaration grants a verb to.
 #[cfg(feature = "session-close-ingress")]
 pub mod lifecycle_seal;
 
@@ -1270,22 +1270,22 @@ mod admin_read_permit_tests {
 /// `wz-session-core` directly.
 pub use wz_session_core::zid_hex;
 
-/// R98 — application-layer subscriber registry. Routes decoded
-/// `NetworkMessage::Push` records to user-registered callbacks
-/// filtered by literal keyexpr. See `pubsub::SubscriberRegistry`
-/// doc comment for the scope and threading contract.
-///
-/// R311h — pubsub module stays always-on at the wz-runtime-tokio
-/// level (wire-side `codec-push` gating elides session_glue.rs's
-/// Push surface; pubsub.rs requires the `wz_codecs::push::Push`
-/// type unconditionally because dispatch_push / SampleKind
-/// projection / Subscriber RAII reference it directly). The
-/// `wz-codecs/codec-push` Cargo dep stays in the wz-runtime-tokio
-/// base feature set so the Push module is always compiled.
-/// Consumer-module gating cascade (Subscriber / declare_subscriber*
-/// / publish* on codec-push) is deferred to R311m for atomic
-/// per-cascade footprint per `feedback_signature_stability`
-/// MEMORY anchor's architectural deferral carve-out.
+// R98 — application-layer subscriber registry. Routes decoded
+// `NetworkMessage::Push` records to user-registered callbacks
+// filtered by literal keyexpr. See `pubsub::SubscriberRegistry`
+// doc comment for the scope and threading contract.
+//
+// R311h — pubsub module stays always-on at the wz-runtime-tokio
+// level (wire-side `codec-push` gating elides session_glue.rs's
+// Push surface; pubsub.rs requires the `wz_codecs::push::Push`
+// type unconditionally because dispatch_push / SampleKind
+// projection / Subscriber RAII reference it directly). The
+// `wz-codecs/codec-push` Cargo dep stays in the wz-runtime-tokio
+// base feature set so the Push module is always compiled.
+// Consumer-module gating cascade (Subscriber / declare_subscriber*
+// / publish* on codec-push) is deferred to R311m for atomic
+// per-cascade footprint per `feedback_signature_stability`
+// MEMORY anchor's architectural deferral carve-out.
 pub mod pubsub;
 
 // R121j-5b — application-layer queryable registry. Q-side mirror of
@@ -1316,17 +1316,17 @@ pub mod query;
 // subset, re-applied to the forwarder under `config-mutate-runtime`.
 pub mod config;
 
-/// R2786 — the `plugins` section of a node's config and upstream's two runtime
-/// writes to it (a merging insert and a walking remove), each checked by the
-/// running plugin's validator and announced to the notification plane through
-/// [`plugins_config::PluginsSink`].
+// R2786 — the `plugins` section of a node's config and upstream's two runtime
+// writes to it (a merging insert and a walking remove), each checked by the
+// running plugin's validator and announced to the notification plane through
+// [`plugins_config::PluginsSink`].
 #[cfg(feature = "adminspace-config-hotreload")]
 pub mod plugins_config;
 
-/// R2820 (§5.23 `adminspace-config-hotreload`) — the notification plane for
-/// library plugins: a change to the `plugins` section starts, stops and
-/// restarts the plugins this node loads with `dlopen`. Needs both the section
-/// and the loader.
+// R2820 (§5.23 `adminspace-config-hotreload`) — the notification plane for
+// library plugins: a change to the `plugins` section starts, stops and
+// restarts the plugins this node loads with `dlopen`. Needs both the section
+// and the loader.
 #[cfg(all(
     unix,
     feature = "plugin-dynamic-loading",
@@ -1334,44 +1334,44 @@ pub mod plugins_config;
 ))]
 pub mod plugin_plane;
 
-/// `aggregation/{subscribers,publishers}`: the key expressions a session
-/// declares its subscribers and publishers under, one declaration per aggregate.
-/// Held in every build; a build without `keyexpr-includes` refuses a non-empty
-/// list, having no inclusion test to apply it with.
+// `aggregation/{subscribers,publishers}`: the key expressions a session
+// declares its subscribers and publishers under, one declaration per aggregate.
+// Held in every build; a build without `keyexpr-includes` refuses a non-empty
+// list, having no inclusion test to apply it with.
 pub mod declaration_aggregation;
 
-/// `plugins_loading/search_dirs`: the directories a plugin named without a
-/// `__path__` is searched for in, and the file name it is searched for by. Plain
-/// data and file-system reads, so the config reader holds it in every build and
-/// the plugin plane searches with it where a build loads plugins.
+// `plugins_loading/search_dirs`: the directories a plugin named without a
+// `__path__` is searched for in, and the file name it is searched for by. Plain
+// data and file-system reads, so the config reader holds it in every build and
+// the plugin plane searches with it where a build loads plugins.
 pub mod plugin_search_dirs;
 
-/// R311y786 — the connection-retry SCHEDULE (zenoh's `ConnectionRetryPeriod`):
-/// one transcription of the grow-then-clamp arithmetic, shared by the client
-/// reconnect supervisor and the router peer auto-reconnect so the two cannot
-/// drift. The two substrates keep DIFFERENT defaults (pico's constant vs
-/// zenoh's exponential) because their parity sources differ.
+// R311y786 — the connection-retry SCHEDULE (zenoh's `ConnectionRetryPeriod`):
+// one transcription of the grow-then-clamp arithmetic, shared by the client
+// reconnect supervisor and the router peer auto-reconnect so the two cannot
+// drift. The two substrates keep DIFFERENT defaults (pico's constant vs
+// zenoh's exponential) because their parity sources differ.
 pub mod retry_period;
 
-/// R2159 (open-debt item 229) — the connection-retry LIFECYCLE, which is the
-/// half [`retry_period`] deliberately excludes: zenoh's
-/// `{connect,listen}.timeout_ms` (how long the phase gets) and
-/// `.exit_on_failure` (what the host does when it runs out). The schedule says
-/// how to wait; this says when to stop waiting and whether that ends the
-/// process.
+// R2159 (open-debt item 229) — the connection-retry LIFECYCLE, which is the
+// half [`retry_period`] deliberately excludes: zenoh's
+// `{connect,listen}.timeout_ms` (how long the phase gets) and
+// `.exit_on_failure` (what the host does when it runs out). The schedule says
+// how to wait; this says when to stop waiting and whether that ends the
+// process.
 pub mod startup_phase;
 
-/// R311y579 (G8) — the OTHER direction of the same seam: emit the stringly
-/// JSON5 config a STOCK zenoh node reads, and validate a topology before
-/// starting one. `WzConfig` is how wz is configured; this is how wz configures
-/// the zenoh next to it.
+// R311y579 (G8) — the OTHER direction of the same seam: emit the stringly
+// JSON5 config a STOCK zenoh node reads, and validate a topology before
+// starting one. `WzConfig` is how wz is configured; this is how wz configures
+// the zenoh next to it.
 #[cfg(feature = "zenoh-config")]
 pub mod zenoh_config;
 
-/// The verdicts of [`zenoh_config`] as FIELDS (a variant name, a
-/// message, an endpoint, and the node and config key each defect points at)
-/// for a reader that attaches a reason to the field it is about and so cannot
-/// take it as a sentence.
+// The verdicts of [`zenoh_config`] as FIELDS (a variant name, a
+// message, an endpoint, and the node and config key each defect points at)
+// for a reader that attaches a reason to the field it is about and so cannot
+// take it as a sentence.
 #[cfg(feature = "zenoh-config")]
 pub mod zenoh_config_finding;
 
@@ -1412,33 +1412,33 @@ pub use wz_packet_socket::live_capture;
 // scope and callback contract.
 pub mod declare;
 
-/// R121j-6 — application-layer reply registry. Z_get-side mirror of
-/// [`query::QueryableRegistry`]: routes inbound
-/// `NetworkMessage::Response(Reply|Err)` and
-/// `NetworkMessage::ResponseFinal` records to per-rid callbacks
-/// registered by `z_get`-side callers. Pending entries auto-
-/// unregister on `ResponseFinal` (zenoh-pico "exactly one Final
-/// terminates the chain" semantics). See `reply` module doc comment
-/// for scope, callback shape, and threading.
-///
-/// R311s — module is type-ungated. The `ReplyRegistry` struct, the
-/// `InboundReply` projection, the `ReplyHandle` opaque, and the
-/// supporting types are always defined so the type-ungated
-/// `Session::query` / `Querier` surface compiles unconditionally; the
-/// wire-dispatch / wire-emit terminal steps inside reply.rs stay
-/// cfg-gated on the corresponding codec features (codec-response /
-/// codec-response-final) so feature-OFF builds elide them naturally.
+// R121j-6 — application-layer reply registry. Z_get-side mirror of
+// [`query::QueryableRegistry`]: routes inbound
+// `NetworkMessage::Response(Reply|Err)` and
+// `NetworkMessage::ResponseFinal` records to per-rid callbacks
+// registered by `z_get`-side callers. Pending entries auto-
+// unregister on `ResponseFinal` (zenoh-pico "exactly one Final
+// terminates the chain" semantics). See `reply` module doc comment
+// for scope, callback shape, and threading.
+//
+// R311s — module is type-ungated. The `ReplyRegistry` struct, the
+// `InboundReply` projection, the `ReplyHandle` opaque, and the
+// supporting types are always defined so the type-ungated
+// `Session::query` / `Querier` surface compiles unconditionally; the
+// wire-dispatch / wire-emit terminal steps inside reply.rs stay
+// cfg-gated on the corresponding codec features (codec-response /
+// codec-response-final) so feature-OFF builds elide them naturally.
 pub mod reply;
 
-/// R121k-7 — application-layer observer bundle. Combines the six
-/// per-domain registries (subscribers, queryables, remote_subscribers,
-/// remote_queryables, liveliness, replies) plus the queryable side's
-/// pending-reply / pending-final staging buffers into one cohesive
-/// struct so production callers drive the whole dispatch graph with
-/// a single [`observer::ApplicationLayerObserver::dispatch`] call per
-/// [`session_glue::IterationEvent`]. See `observer` module doc
-/// comment for the rationale, dispatch flow, and what is NOT in
-/// scope.
+// R121k-7 — application-layer observer bundle. Combines the six
+// per-domain registries (subscribers, queryables, remote_subscribers,
+// remote_queryables, liveliness, replies) plus the queryable side's
+// pending-reply / pending-final staging buffers into one cohesive
+// struct so production callers drive the whole dispatch graph with
+// a single [`observer::ApplicationLayerObserver::dispatch`] call per
+// [`session_glue::IterationEvent`]. See `observer` module doc
+// comment for the rationale, dispatch flow, and what is NOT in
+// scope.
 pub mod observer;
 
 // R228 — application-level `session::Session` bundle. Owns an
@@ -1479,23 +1479,23 @@ pub mod session;
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod extauth_pubkey;
 
-/// R2627 — the SHARED pubkey accepted-key store (`PubKeyLookup`) and the RSA
-/// identity loader (`keypair_from_config`), the wz analogues of zenoh's
-/// `RwLock<AuthPubKey>` and `AuthPubKey::from_config`. It carries runtime
-/// `add_pubkey` / `del_pubkey` / `disable` and the inline-PEM / PEM-file load,
-/// the two residuals that kept `access-extauth-pubkey` PARTIAL. Split from the
-/// wire method for the reason `extauth_usrpwd_store` is: a lock and a filesystem
-/// belong here, not in the code that encodes a handshake. Gated on
-/// `access-extauth-pubkey`.
+// R2627 — the SHARED pubkey accepted-key store (`PubKeyLookup`) and the RSA
+// identity loader (`keypair_from_config`), the wz analogues of zenoh's
+// `RwLock<AuthPubKey>` and `AuthPubKey::from_config`. It carries runtime
+// `add_pubkey` / `del_pubkey` / `disable` and the inline-PEM / PEM-file load,
+// the two residuals that kept `access-extauth-pubkey` PARTIAL. Split from the
+// wire method for the reason `extauth_usrpwd_store` is: a lock and a filesystem
+// belong here, not in the code that encodes a handshake. Gated on
+// `access-extauth-pubkey`.
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod extauth_pubkey_store;
 
-/// R2567 — the SHARED usrpwd credential store (`UsrPwdStore`), the wz analogue
-/// of zenoh's `RwLock<AuthUsrPwd>`. It carries runtime `add_user` / `del_user`
-/// and the `user:password` dictionary-file load, both of which need `std` (a
-/// lock and a filesystem) and so cannot live in the `no_std` session kernel —
-/// which keeps the `CredentialSource` seam and the pure parser instead. Gated
-/// on `access-extauth-usrpwd`.
+// R2567 — the SHARED usrpwd credential store (`UsrPwdStore`), the wz analogue
+// of zenoh's `RwLock<AuthUsrPwd>`. It carries runtime `add_user` / `del_user`
+// and the `user:password` dictionary-file load, both of which need `std` (a
+// lock and a filesystem) and so cannot live in the `no_std` session kernel —
+// which keeps the `CredentialSource` seam and the pure parser instead. Gated
+// on `access-extauth-usrpwd`.
 #[cfg(feature = "access-extauth-usrpwd")]
 pub mod extauth_usrpwd_store;
 
@@ -1518,14 +1518,14 @@ pub use rsa;
 #[cfg(feature = "transport-multilink")]
 pub mod multilink;
 
-/// R311y — per-runtime synchronization primitive aliases (`Mutex<T>`,
-/// `RwLock<T>`) implementing the R311w option (a) decision lock on
-/// §5.P Mutex/RwLock shape. The tokio profile binds the aliases to
-/// `std::sync::*`; a future `wz-runtime-embassy::sync` module will
-/// re-bind the same names to `embassy_sync::*` so cross-runtime call
-/// sites can switch via cfg gate without renaming. See the module
-/// doc-comment for the per-runtime alias rationale and the R311z+
-/// migration roadmap.
+// R311y — per-runtime synchronization primitive aliases (`Mutex<T>`,
+// `RwLock<T>`) implementing the R311w option (a) decision lock on
+// §5.P Mutex/RwLock shape. The tokio profile binds the aliases to
+// `std::sync::*`; a future `wz-runtime-embassy::sync` module will
+// re-bind the same names to `embassy_sync::*` so cross-runtime call
+// sites can switch via cfg gate without renaming. See the module
+// doc-comment for the per-runtime alias rationale and the R311z+
+// migration roadmap.
 pub mod sync;
 
 // R252 — AP-profile concrete impls of the
@@ -1544,25 +1544,25 @@ pub mod sync;
 // §5.P "leaf crates first" guidance.
 pub mod runtime_impl;
 
-/// Subsystem runtime partitioning — five isolated tokio runtimes (`app`,
-/// `acc`, `tx`, `rx`, `net`), each with its own worker and blocking-thread
-/// counts, mirroring zenoh 1.5.0's `zenoh-runtime`.
-/// [`runtime_impl::TokioRuntime`] spawns onto whichever runtime is ambient, so
-/// a saturated receive path also starves the transmit path;
-/// [`runtime_pool::PartitionedRuntime`] is the same
-/// [`wz_runtime_core::Runtime`] trait bound to one named subsystem instead.
-/// [`runtime_pool::WzRuntime::block_in_place`] carries the sync-over-async
-/// bridge's fail-fast guards. Tuning goes through
-/// [`runtime_pool::RUNTIME_ENV`].
+// Subsystem runtime partitioning — five isolated tokio runtimes (`app`,
+// `acc`, `tx`, `rx`, `net`), each with its own worker and blocking-thread
+// counts, mirroring zenoh 1.5.0's `zenoh-runtime`.
+// [`runtime_impl::TokioRuntime`] spawns onto whichever runtime is ambient, so
+// a saturated receive path also starves the transmit path;
+// [`runtime_pool::PartitionedRuntime`] is the same
+// [`wz_runtime_core::Runtime`] trait bound to one named subsystem instead.
+// [`runtime_pool::WzRuntime::block_in_place`] carries the sync-over-async
+// bridge's fail-fast guards. Tuning goes through
+// [`runtime_pool::RUNTIME_ENV`].
 pub mod runtime_pool;
 
-/// A job that runs every period on the `net` runtime: the one loop of the advanced publisher's
-/// heartbeat beacon and of the periodic jobs a C ABI starts on its engine.
+// A job that runs every period on the `net` runtime: the one loop of the advanced publisher's
+// heartbeat beacon and of the periodic jobs a C ABI starts on its engine.
 pub mod periodic;
 
-/// Whether the node's long-running loops still turn: each turns a heartbeat, and one watcher
-/// thread outside every runtime reports a loop that stopped, with its step, its owner's probe and
-/// the process's threads.
+// Whether the node's long-running loops still turn: each turns a heartbeat, and one watcher
+// thread outside every runtime reports a loop that stopped, with its step, its owner's probe and
+// the process's threads.
 pub mod liveness;
 
 /// R311il — the engine-free unicast session FSM (the
@@ -1693,8 +1693,8 @@ pub mod multicast_glue;
 #[cfg(feature = "transport-multicast")]
 pub mod multicast_pipeline;
 
-/// Open-debt item 911 — a multicast group over raw Ethernet, the link zenoh-pico's raweth
-/// transport runs on, as a group face drives it. Linux-only, as pico's raweth is.
+// Open-debt item 911 — a multicast group over raw Ethernet, the link zenoh-pico's raweth
+// transport runs on, as a group face drives it. Linux-only, as pico's raweth is.
 #[cfg(all(
     feature = "transport-link-raweth",
     feature = "transport-multicast",
@@ -1783,10 +1783,10 @@ pub mod stream_link;
 #[cfg(feature = "transport-link-tcp")]
 pub mod link_ring_fd;
 
-/// R2740 — the buffer SOURCE `poll_framed` fills, upstream's `recv_batch`
-/// `buff: C` parameter. Gated exactly like its one consumer: the framing state
-/// machine and its `ReadState` are `transport-link-tcp`, and an arena with no
-/// reachable filler is a type nobody selects.
+// R2740 — the buffer SOURCE `poll_framed` fills, upstream's `recv_batch`
+// `buff: C` parameter. Gated exactly like its one consumer: the framing state
+// machine and its `ReadState` are `transport-link-tcp`, and an arena with no
+// reachable filler is a type nobody selects.
 #[cfg(feature = "transport-link-tcp")]
 pub mod frame_arena;
 
@@ -1806,10 +1806,10 @@ pub mod link_rx_window;
 #[cfg(feature = "transport-link-tcp")]
 pub mod link_pipeline;
 
-/// R2590 — the `iface` / `bind` / `dscp` socket options of a link, resolved per
-/// scheme and side the way each upstream link reads them, and applied to the
-/// socket before it binds or connects. Gated like `iface_bind`, whose device
-/// syscall it calls, on the union of the link backends that build a socket.
+// R2590 — the `iface` / `bind` / `dscp` socket options of a link, resolved per
+// scheme and side the way each upstream link reads them, and applied to the
+// socket before it binds or connects. Gated like `iface_bind`, whose device
+// syscall it calls, on the union of the link backends that build a socket.
 #[cfg(any(
     feature = "transport-link-tcp",
     feature = "transport-link-udp",
@@ -2075,18 +2075,18 @@ pub mod tls_identity;
 #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
 pub mod tls_keylog;
 
-/// R311ob — WebSocket-over-TCP backend for the WS link. The DATAGRAM-flow
-/// sibling of [`udp_pipeline`], NOT of TCP/TLS: zenoh-pico classes `ws` as
-/// `Z_LINK_CAP_FLOW_DATAGRAM`, so each batch rides one WebSocket BINARY
-/// message with no length prefix (the message boundary delimits the frame).
-/// `dial_ws`/`accept_ws` run the RFC6455 handshake ([`tokio_tungstenite`]);
-/// `wire_ws_stream` splits the TCP connection into the read driver (which
-/// reads through tungstenite) and the writer task (which writes the frames the
-/// write driver built in place, R3264). Reuses neither `stream_link` (no
-/// StreamEnvelope) nor a codec; the WS protocol layer IS the framing. Gated
-/// `transport-link-ws`; the `session_open` DialedLink::Ws
-/// integration rides the `transport-link-tcp`-gated session-open module as an
-/// additive WS arm, like udp (and — no cert — dials from a `ws/...` locator).
+// R311ob — WebSocket-over-TCP backend for the WS link. The DATAGRAM-flow
+// sibling of [`udp_pipeline`], NOT of TCP/TLS: zenoh-pico classes `ws` as
+// `Z_LINK_CAP_FLOW_DATAGRAM`, so each batch rides one WebSocket BINARY
+// message with no length prefix (the message boundary delimits the frame).
+// `dial_ws`/`accept_ws` run the RFC6455 handshake ([`tokio_tungstenite`]);
+// `wire_ws_stream` splits the TCP connection into the read driver (which
+// reads through tungstenite) and the writer task (which writes the frames the
+// write driver built in place, R3264). Reuses neither `stream_link` (no
+// StreamEnvelope) nor a codec; the WS protocol layer IS the framing. Gated
+// `transport-link-ws`; the `session_open` DialedLink::Ws
+// integration rides the `transport-link-tcp`-gated session-open module as an
+// additive WS arm, like udp (and — no cert — dials from a `ws/...` locator).
 #[cfg(feature = "transport-link-ws")]
 pub mod ws_pipeline;
 
@@ -2180,11 +2180,11 @@ pub mod shm_reader;
 #[cfg(feature = "transport-shm")]
 pub mod shm_relay;
 
-/// session-extshm (R311y507) — the POSIX AUTH SEGMENT behind zenoh's SHM
-/// establishment challenge-response: a `/dev/shm/{id}.zenoh` object holding a
-/// random challenge, which a peer can only answer by mapping it. The `std` half
-/// of the split whose wire format lives in `wz_session_core::extshm`; the
-/// module doc explains why the layout and the object NAME are both wire format.
+// session-extshm (R311y507) — the POSIX AUTH SEGMENT behind zenoh's SHM
+// establishment challenge-response: a `/dev/shm/{id}.zenoh` object holding a
+// random challenge, which a peer can only answer by mapping it. The `std` half
+// of the split whose wire format lives in `wz_session_core::extshm`; the
+// module doc explains why the layout and the object NAME are both wire format.
 #[cfg(feature = "session-extshm")]
 pub mod shm_auth_segment;
 
@@ -2218,19 +2218,19 @@ pub mod quic_pipeline;
 #[cfg(feature = "transport-link-quic-datagram")]
 pub mod quic_datagram_pipeline;
 
-/// R2798 — the plaintext QUIC session under reliable UDP: the rustls session
-/// with every packet and header key replaced by a no-op, so the handshake
-/// negotiates and the wire carries the bytes as written. PRIVATE to the crate,
-/// and reachable only through [`udp_reliable_pipeline`], so no encrypted link
-/// can be configured into it. Gated `transport-link-udp-reliable`.
+// R2798 — the plaintext QUIC session under reliable UDP: the rustls session
+// with every packet and header key replaced by a no-op, so the handshake
+// negotiates and the wire carries the bytes as written. PRIVATE to the crate,
+// and reachable only through [`udp_reliable_pipeline`], so no encrypted link
+// can be configured into it. Gated `transport-link-udp-reliable`.
 #[cfg(feature = "transport-link-udp-reliable")]
 mod quic_plaintext;
 
-/// R2798 — reliable UDP (`udp/...?rel=1`): upstream's
-/// `LinkUnicastUdpVariant::Reliable`, which is the QUIC stream link under the
-/// crate-private `quic_plaintext` session. It adds dial and listen primitives that hand
-/// [`quic_pipeline`]'s seams the plaintext crypto; accept and the stream
-/// drivers are the QUIC link's. Gated `transport-link-udp-reliable`.
+// R2798 — reliable UDP (`udp/...?rel=1`): upstream's
+// `LinkUnicastUdpVariant::Reliable`, which is the QUIC stream link under the
+// crate-private `quic_plaintext` session. It adds dial and listen primitives that hand
+// [`quic_pipeline`]'s seams the plaintext crypto; accept and the stream
+// drivers are the QUIC link's. Gated `transport-link-udp-reliable`.
 #[cfg(feature = "transport-link-udp-reliable")]
 pub mod udp_reliable_pipeline;
 
@@ -2334,17 +2334,17 @@ pub mod storage_service;
 #[cfg(feature = "storage-backend-filesystem")]
 pub mod filesystem_storage;
 
-/// R2573 — the key <-> relative-path translation the §5.11 fs storage places
-/// every value by, per the owner's decision that wz's fs backend should MIRROR a
-/// user's directory tree. Pure translation, no IO; pinned by test before R2801
-/// rewired [`filesystem_storage`] onto it, so the rewire moved onto a fixed
-/// contract instead of acquiring one as it went.
+// R2573 — the key <-> relative-path translation the §5.11 fs storage places
+// every value by, per the owner's decision that wz's fs backend should MIRROR a
+// user's directory tree. Pure translation, no IO; pinned by test before R2801
+// rewired [`filesystem_storage`] onto it, so the rewire moved onto a fixed
+// contract instead of acquiring one as it went.
 #[cfg(feature = "storage-backend-filesystem")]
 pub mod filesystem_keypath;
 
-/// R2801 — the `.zenoh_datainfo` sidecar of the §5.24 fs storage: the RocksDB
-/// database, byte-compatible with zenoh's filesystem backend, that holds each
-/// value's encoding and timestamp beside the raw file.
+// R2801 — the `.zenoh_datainfo` sidecar of the §5.24 fs storage: the RocksDB
+// database, byte-compatible with zenoh's filesystem backend, that holds each
+// value's encoding and timestamp beside the raw file.
 #[cfg(feature = "storage-backend-filesystem")]
 pub mod filesystem_datainfo;
 
@@ -2376,10 +2376,10 @@ pub mod advanced_cache;
 #[cfg(feature = "ext-pubsub-advanced-subscriber")]
 pub(crate) use wz_ext_pubsub::advanced_ke;
 
-/// R311y69 — `ext-pubsub-advanced-publisher` (§5.25): a publisher that
-/// stamps a per-sample `SourceInfo` sequence number, retains samples in an
-/// [`advanced_cache::AdvancedCache`], and announces itself with an `@adv`
-/// liveliness token.
+// R311y69 — `ext-pubsub-advanced-publisher` (§5.25): a publisher that
+// stamps a per-sample `SourceInfo` sequence number, retains samples in an
+// [`advanced_cache::AdvancedCache`], and announces itself with an `@adv`
+// liveliness token.
 #[cfg(feature = "ext-pubsub-advanced-publisher")]
 pub mod advanced_publisher;
 
@@ -2389,12 +2389,12 @@ pub mod advanced_publisher;
 #[cfg(feature = "ext-pubsub-advanced-subscriber")]
 pub mod advanced_subscriber;
 
-/// R311y97 — `ext-pubsub-group-membership` (§5.25): the live [`group::Group`]
-/// + its membership tasks (keep-alive beacon, watchdog lease-sweep) over the
-/// no_std data + bincode wire codec in
-/// [`wz_session_core::group_membership`]. The wz mirror of zenoh-ext
-/// `group.rs`; INDEPENDENT of the advanced-pubsub `@adv` family (its own wire
-/// + the `zenoh/ext/net/group/...` KE namespace).
+// R311y97 — `ext-pubsub-group-membership` (§5.25): the live [`group::Group`]
+// + its membership tasks (keep-alive beacon, watchdog lease-sweep) over the
+// no_std data + bincode wire codec in
+// [`wz_session_core::group_membership`]. The wz mirror of zenoh-ext
+// `group.rs`; INDEPENDENT of the advanced-pubsub `@adv` family (its own wire
+// + the `zenoh/ext/net/group/...` KE namespace).
 #[cfg(feature = "ext-pubsub-group-membership")]
 pub mod group;
 
@@ -2475,47 +2475,47 @@ pub mod storage_gc_service;
 // (nor pays for `futures-util`).
 #[cfg(feature = "routing-accept")]
 pub mod accept_loop;
-/// Collision resolution for the accept loop's one face per remote zid: which of two links to one
-/// node is kept, and when the winner is admitted. A pure state machine, tested without a runtime.
+// Collision resolution for the accept loop's one face per remote zid: which of two links to one
+// node is kept, and when the winner is admitted. A pure state machine, tested without a runtime.
 #[cfg(feature = "routing-accept")]
 mod link_collision;
-/// A node's links to each remote node while their handshakes run and after: the admission that
-/// decides a second link to a held node before it carries anything
-/// ([`wz_session_core::link_admission::LinkAdmission`]).
+// A node's links to each remote node while their handshakes run and after: the admission that
+// decides a second link to a held node before it carries anything
+// ([`wz_session_core::link_admission::LinkAdmission`]).
 #[cfg(feature = "routing-accept")]
 pub mod link_registry;
 
-/// What an accepting node gives an inbound link before its handshake is complete (upstream's
-/// `accept_timeout` and `accept_pending`): plain configuration data that the C interfaces carry
-/// for every role, so it is not behind `routing-accept` with the loop that reads it.
+// What an accepting node gives an inbound link before its handshake is complete (upstream's
+// `accept_timeout` and `accept_pending`): plain configuration data that the C interfaces carry
+// for every role, so it is not behind `routing-accept` with the loop that reads it.
 pub mod accept_bounds;
-/// Decision D5 of `docs/session-lifecycle-intent.md` — the peers a face loop is
-/// told to hold, a node by its zid or a configured endpoint by its locator,
-/// each driven by its connection machine: a planner that performs the
-/// machine's duties against the loop's directory, the configured endpoints and
-/// the retry schedule, and hands the loop the dials, waits and drops to take.
-/// Gated as the configured connect list is, on the peer loop that dials it:
-/// upstream retries a configured endpoint for every mode
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn peer_connector_retry(`),
-/// so the re-dial is part of connecting and not of the router's reconcile.
+// Decision D5 of `docs/session-lifecycle-intent.md` — the peers a face loop is
+// told to hold, a node by its zid or a configured endpoint by its locator,
+// each driven by its connection machine: a planner that performs the
+// machine's duties against the loop's directory, the configured endpoints and
+// the retry schedule, and hands the loop the dials, waits and drops to take.
+// Gated as the configured connect list is, on the peer loop that dials it:
+// upstream retries a configured endpoint for every mode
+// (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn peer_connector_retry(`),
+// so the re-dial is part of connecting and not of the router's reconcile.
 #[cfg(feature = "routing-peer")]
 pub mod loop_peers;
-/// Decision D6 of `docs/session-lifecycle-intent.md` — the board a face loop
-/// publishes its peer machines' states to, and the lifecycle status query reads.
-/// Gated as the accept loop that carries it is.
+// Decision D6 of `docs/session-lifecycle-intent.md` — the board a face loop
+// publishes its peer machines' states to, and the lifecycle status query reads.
+// Gated as the accept loop that carries it is.
 #[cfg(feature = "routing-accept")]
 pub mod peer_board;
-/// R2864 (open-debt item 751) — the pin's region-keyed routing structure
-/// (`RegionMap`, the `Auto` region set, the hat per region), ported before any
-/// forwarder routes on it. Gated on `routing-accept`, the lowest routing atom,
-/// because every node kind builds regions in the pin.
+// R2864 (open-debt item 751) — the pin's region-keyed routing structure
+// (`RegionMap`, the `Auto` region set, the hat per region), ported before any
+// forwarder routes on it. Gated on `routing-accept`, the lowest routing atom,
+// because every node kind builds regions in the pin.
 #[cfg(feature = "routing-accept")]
 pub mod routing_region;
 
-/// R2844 — the stats registry of a node, recorded by whatever drives its
-/// sessions (the face loop, the storage host) where a transport opens and
-/// closes. Built for a node with either transport plane (R2852); its unicast
-/// half is gated as the session actions it records from are.
+// R2844 — the stats registry of a node, recorded by whatever drives its
+// sessions (the face loop, the storage host) where a transport opens and
+// closes. Built for a node with either transport plane (R2852); its unicast
+// half is gated as the session actions it records from are.
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
 pub mod node_stats;
 
@@ -2533,23 +2533,23 @@ pub mod resource_snapshot_host;
 #[cfg(feature = "routing-router-hat")]
 pub(crate) mod linkstate_routes;
 
-/// The types a deploy states its routing policy and configuration in: node identity
-/// and role, the autoconnect policy, the configured link weights and the interceptor
-/// configuration. Gated on `routing-router-hat`, the forwarder a deploy hands them to.
+// The types a deploy states its routing policy and configuration in: node identity
+// and role, the autoconnect policy, the configured link weights and the interceptor
+// configuration. Gated on `routing-router-hat`, the forwarder a deploy hands them to.
 #[cfg(feature = "routing-router-hat")]
 pub mod routing_policy;
 
-/// R2721 — the AP binding for the lifecycle grammar's `open` verb: resolve the
-/// key's target through the link-state directory and ask the face loop to dial
-/// what that node advertised.
-///
-/// Gated on the INTERSECTION of the four things it joins, because it has no
-/// parts of its own: the port (`session-close-ingress`), the directory
-/// (`routing-peer`, which pulls `wz-routing-graph`), the connect-set channel
-/// (`routing-accept` for the types and `router-connect-reconcile` for the
-/// `Add` variant), and the locator parse (`transport-link-tcp` +
-/// `transport-unicast`, which gate `session_open`). A build missing any one of
-/// them cannot open by zid and says so through the `None` opener instead.
+// R2721 — the AP binding for the lifecycle grammar's `open` verb: resolve the
+// key's target through the link-state directory and ask the face loop to dial
+// what that node advertised.
+//
+// Gated on the INTERSECTION of the four things it joins, because it has no
+// parts of its own: the port (`session-close-ingress`), the directory
+// (`routing-peer`, which pulls `wz-routing-graph`), the connect-set channel
+// (`routing-accept` for the types and `router-connect-reconcile` for the
+// `Add` variant), and the locator parse (`transport-link-tcp` +
+// `transport-unicast`, which gate `session_open`). A build missing any one of
+// them cannot open by zid and says so through the `None` opener instead.
 #[cfg(all(
     feature = "session-close-ingress",
     feature = "routing-peer",
@@ -2560,14 +2560,14 @@ pub mod routing_policy;
 ))]
 pub mod session_lifecycle_open;
 
-/// R2702 — who is on the other end of a link: the validated routing identity and
-/// the authenticated name, read off the handshake the session ran. Gated on the
-/// UNION of its two consumers rather than on either, because that is what it is:
-/// routing keys its graph on the zid and the §5.16 enforcer reads both as ACL
-/// subject axes, and while the readers lived inside the routing module the
-/// enforcer could not exist without one. The routing consumer is the region-hat forwarder, which a
-/// peer node is as well since the single-net forwarder retired (open-debt item 751 step 7), so the
-/// gate names it and not `routing-peer`, which a build can have with no forwarder to read them.
+// R2702 — who is on the other end of a link: the validated routing identity and
+// the authenticated name, read off the handshake the session ran. Gated on the
+// UNION of its two consumers rather than on either, because that is what it is:
+// routing keys its graph on the zid and the §5.16 enforcer reads both as ACL
+// subject axes, and while the readers lived inside the routing module the
+// enforcer could not exist without one. The routing consumer is the region-hat forwarder, which a
+// peer node is as well since the single-net forwarder retired (open-debt item 751 step 7), so the
+// gate names it and not `routing-peer`, which a build can have with no forwarder to read them.
 #[cfg(any(feature = "routing-router-hat", feature = "access-acl"))]
 pub(crate) mod peer_identity;
 
@@ -2583,8 +2583,8 @@ pub(crate) mod peer_identity;
 #[cfg(feature = "routing-router-hat")]
 pub mod router_forward;
 
-/// The loop a router that declared its CPU share closes on the lateness of its keepalive timers:
-/// it closes the newest sessions when they are late and puts a ceiling on admission where it cut.
+// The loop a router that declared its CPU share closes on the lateness of its keepalive timers:
+// it closes the newest sessions when they are late and puts a ceiling on admission where it cut.
 #[cfg(all(
     feature = "routing-router-hat",
     feature = "transport-unicast",
@@ -2635,21 +2635,21 @@ pub mod interceptor;
 #[cfg(feature = "routing-peer")]
 pub mod linkstate_interest;
 
-/// The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
-/// by key and changed only through methods that record the key they moved, so
-/// [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
-/// Gated on `routing-router-hat`, with the forwarder that holds it.
+// The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
+// by key and changed only through methods that record the key they moved, so
+// [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
+// Gated on `routing-router-hat`, with the forwarder that holds it.
 #[cfg(feature = "routing-router-hat")]
 pub(crate) mod client_store;
-/// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
-/// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
-/// Gated on `routing-peer`, with the stores that hold it.
+// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
+// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
+// Gated on `routing-peer`, with the stores that hold it.
 #[cfg(feature = "routing-peer")]
 pub(crate) mod keyexpr_index;
-/// A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
-/// router's tables shares its stores and a write copies only the path it changes
-/// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-peer`, with the stores that hold
-/// it.
+// A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
+// router's tables shares its stores and a write copies only the path it changes
+// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-peer`, with the stores that hold
+// it.
 #[cfg(feature = "routing-peer")]
 pub(crate) mod persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
@@ -2660,9 +2660,9 @@ pub(crate) mod persistent_map;
 #[cfg(feature = "routing-peer")]
 pub mod route_cache;
 
-/// The router's witnesses and the route memo's: counts that rise and are read from any thread,
-/// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on
-/// `routing-peer` with the tables whose work it counts.
+// The router's witnesses and the route memo's: counts that rise and are read from any thread,
+// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on
+// `routing-peer` with the tables whose work it counts.
 #[cfg(feature = "routing-peer")]
 mod counter;
 
@@ -2716,10 +2716,10 @@ pub mod interest_broker;
 ))]
 pub mod reconnect;
 
-/// R2376 — the RE-SCOUTING reopen plan (`session-reconnect`), pico's
-/// `_z_open` scout branch under `_z_client_reopen_task_fn`. Gated like
-/// [`reconnect`] plus `scouting-active`: the plan drives a real scouting
-/// cycle, so a build without the scouting FSM has no way to express it.
+// R2376 — the RE-SCOUTING reopen plan (`session-reconnect`), pico's
+// `_z_open` scout branch under `_z_client_reopen_task_fn`. Gated like
+// [`reconnect`] plus `scouting-active`: the plan drives a real scouting
+// cycle, so a build without the scouting FSM has no way to express it.
 #[cfg(all(
     feature = "session-reconnect",
     feature = "transport-link-tcp",

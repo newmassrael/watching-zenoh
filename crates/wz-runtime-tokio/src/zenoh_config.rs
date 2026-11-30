@@ -21,14 +21,6 @@
 //! * **emit** — `ZenohNodeConfig::to_json5` renders the config zenoh's own
 //!   `-c` flag reads, with the key paths taken from the reference's
 //!   `DEFAULT_CONFIG.json5` rather than from memory.
-//! R311y844 — the three names below are CODE SPANS, not intra-doc links. This
-//! module is `#[cfg(feature = "zenoh-config")]`, and a module doc's link
-//! to an item of its own module does not resolve in a gated module (the same
-//! link in an ITEM doc does). Layer C1bz runs on default features, so it
-//! cannot see this file at all: the count is a hand measurement, and it was
-//! 190-with-the-feature against a 189 budget until this line stopped being a
-//! link.
-//!
 //! * **validate** — `ZenohNodeConfig::validate` answers "can this NODE work"
 //!   WITHOUT starting it: an unknown link protocol, a node that can reach
 //!   nothing, the QoS-with-lowlatency pair zenoh's own config documents as
@@ -63,7 +55,7 @@
 //! configuration is not one.
 //!
 //! The reader is deliberately PARTIAL and says so out loud. wz models the
-//! [`HONOURED_CONFIG_KEYS`](crate::zenoh_config::HONOURED_CONFIG_KEYS) fraction
+//! [`HONOURED_CONFIG_KEYS`] fraction
 //! of the leaf keys a real zenohd resolves, and `ZenohConfigIngest::ignored`
 //! names every key in the document that is not one of them.
 //!
@@ -108,6 +100,13 @@
 //! no typed opinion about, and emitting defaults for them would be inventing
 //! configuration rather than translating it. Everything omitted takes zenoh's
 //! own default, which is what a partial JSON5 config means to zenoh.
+
+// R311y844 — the names in the list of the module doc above are CODE SPANS, not
+// intra-doc links. This module is `#[cfg(feature = "zenoh-config")]`, and a module doc's link to
+// an item of its own module does not resolve in a gated module (the same link in an ITEM doc
+// does). Layer C1bz runs on default features, so it cannot see this file at all: the count is a
+// hand measurement, and it was 190-with-the-feature against a 189 budget until this stopped being
+// a link. Kept out of the module doc, where it stood between two items of a list.
 
 use core::fmt::Write as _;
 

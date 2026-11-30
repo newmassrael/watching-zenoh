@@ -108,7 +108,7 @@ pub fn read_z64_ext<S: ExtEntryStorage>(
     read_z64_in(exts.map(Vec::as_slice), header)
 }
 
-/// [`read_z64_ext`] over any chain a reader can ask ([`ExtEntryView`]): the owned
+/// `read_z64_ext` over any chain a reader can ask ([`ExtEntryView`]): the owned
 /// one, or one read where its message lies. The one scan both use: the value of
 /// the last entry of that identity, which is what upstream reads of a repeated
 /// `Z64` extension (`commons/zenoh-codec/src/network/request.rs` @
@@ -197,7 +197,7 @@ pub fn set_z64_ext<S: ExtEntryStorage>(
 /// rather than what the wire said, and for this row that means narrowing to 16
 /// bits — upstream's `From<ZExtZ64> for NodeIdType` is `ext.value as u16`
 /// (`commons/zenoh-protocol/src/network/mod.rs` @ `node_id: ext.value as u16,`)
-/// and [`read_source`] below performs the identical narrowing. The width therefore appeared in TWO places that nothing held
+/// and `read_source` below performs the identical narrowing. The width therefore appeared in TWO places that nothing held
 /// together: the cast here, and a `16` literal in `dissect::read_node_id_z64`.
 /// Either could move alone, and the report would be wrong by the difference
 /// while every test stayed green.

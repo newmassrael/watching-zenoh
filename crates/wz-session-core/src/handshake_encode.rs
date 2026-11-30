@@ -176,8 +176,8 @@ impl InitCaps {
     }
 }
 
-/// [`encode_init`] into a buffer the caller chose: a heap `Vec` (what
-/// [`encode_init`] passes) or the slot a link lent, so the frame is written once
+/// `encode_init` into a buffer the caller chose: a heap `Vec` (what
+/// `encode_init` passes) or the slot a link lent, so the frame is written once
 /// where it will be sent and nothing is allocated to build it.
 ///
 /// The whole message is written by its document (`sources/codecs/transport_init.scxml`):
@@ -190,7 +190,7 @@ impl InitCaps {
 ///
 /// `caps` is what the message advertises ([`InitCaps::of`] for an InitSyn, the
 /// peer-capped value for an InitAck). The cookie rules are those of
-/// [`encode_init`]'s: an InitSyn never carries one, an InitAck carries
+/// `encode_init`'s: an InitSyn never carries one, an InitAck carries
 /// `cookie_override` or, without one, the parameters' own.
 #[cfg(feature = "codec-init-body")]
 // Out of line: every Init send writes through this one body (`encode_init` and the lend-only
@@ -576,7 +576,7 @@ pub(crate) fn encode_open_chain(
     Ok(wire)
 }
 
-/// [`encode_open`] into a buffer the caller chose, with the Open body's
+/// `encode_open` into a buffer the caller chose, with the Open body's
 /// `initial_sn` named instead of read from `params`.
 ///
 /// The ring origin is DERIVED at the Open seam (R311y816:
@@ -938,12 +938,12 @@ impl TransportCloseSource for CloseMessage {
     }
 }
 
-/// [`encode_close`] into a buffer the caller chose: the slot a link lent, so a
+/// `encode_close` into a buffer the caller chose: the slot a link lent, so a
 /// close is two bytes written where they will be sent and not a vector built to
 /// be copied. The same two bytes (header with the S flag, then the reason); a
 /// buffer with no room for them refuses with `BufferOverflow`.
 ///
-/// Not `#[inline(never)]`: that attribute on [`encode_close`] gives the
+/// Not `#[inline(never)]`: that attribute on `encode_close` gives the
 /// codec-elision gate a by-name witness in the heap profile, and this form is
 /// the lend-only profile's, which that gate does not build.
 #[cfg(feature = "codec-close")]
@@ -1008,10 +1008,10 @@ const MULTICAST_CLOSE_REASON: u8 = crate::close_reason::CloseReason::Generic as 
 #[cfg(feature = "codec-close")]
 const MULTICAST_CLOSE_SESSION: bool = false;
 
-/// [`encode_multicast_close`] into a byte slice the caller holds: how many of `out`'s
+/// `encode_multicast_close` into a byte slice the caller holds: how many of `out`'s
 /// bytes the datagram occupies (two). The departing Close of a drive loop that keeps
 /// no heap, written into an array on its stack. The reason and the scope are
-/// [`encode_multicast_close`]'s own constants, so the two cannot send different
+/// `encode_multicast_close`'s own constants, so the two cannot send different
 /// departures; `CodecError::BufferOverflow` when `out` has no room for them.
 #[cfg(feature = "codec-close")]
 pub fn encode_multicast_close_into_slice(out: &mut [u8]) -> Result<usize, CodecError> {

@@ -237,14 +237,30 @@ pub const fn parse_tick_hz(text: &str) -> u32 {
 /// ```
 #[macro_export]
 macro_rules! tick_hz_from_build {
+    // `option_env!` and `cfg!(doc)` expand in the CALLER's crate, so the
+    // rustdoc of a crate that uses this reads `doc` true and a build of it
+    // reads false. A build with no rate stops at this constant with the same
+    // sentence `env!` gave (a panic in a constant is a compile error); only the
+    // documentation, which runs no board and needs the type and not the rate,
+    // takes [`DOC_TICK_HZ`]. Every board build still states its own rate.
     () => {
-        $crate::parse_tick_hz(env!(
-            "WZ_TICKS_PER_SEC",
-            "WZ_TICKS_PER_SEC is not set: build through the board's west build, \
-             which passes CONFIG_SYS_CLOCK_TICKS_PER_SEC"
-        ))
+        match option_env!("WZ_TICKS_PER_SEC") {
+            Some(text) => $crate::parse_tick_hz(text),
+            None if cfg!(doc) => $crate::DOC_TICK_HZ,
+            None => panic!(
+                "WZ_TICKS_PER_SEC is not set: build through the board's west build, \
+                 which passes CONFIG_SYS_CLOCK_TICKS_PER_SEC"
+            ),
+        }
     };
 }
+
+/// The tick rate [`tick_hz_from_build!`] stands in for the board's in the
+/// documentation build of a crate that uses it, and nowhere else: rustdoc
+/// type-checks the crate and runs nothing, so any valid rate serves. Zephyr's
+/// own default for `CONFIG_SYS_CLOCK_TICKS_PER_SEC` on most boards.
+#[doc(hidden)]
+pub const DOC_TICK_HZ: u32 = 10_000;
 
 /// A decimal `u32` (zero allowed), readable at compile time, for the plain integer
 /// values a board states in Kconfig (a divider, a wait in milliseconds): the same

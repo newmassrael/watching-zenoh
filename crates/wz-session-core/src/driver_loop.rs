@@ -94,7 +94,7 @@ pub enum DriverLoopOutcome {
         priority: crate::qos::Priority,
     },
     /// A `Frame` the session read that carried no record to deliver: the heap
-    /// profile reports it as a [`Self::FramePayload`] with an empty batch, and a
+    /// profile reports it as a `Self::FramePayload` with an empty batch, and a
     /// build with no allocator, which has no batch to be empty, reports this
     /// instead. Its `reliable`, `sn` and `priority` are the frame's, as the
     /// owned outcome's are.
@@ -502,7 +502,7 @@ pub enum IterationEvent<'a, 'f> {
     ///
     /// The record is valid for the call only; its bytes go when the link takes
     /// its buffer back. A consumer that keeps something copies it, which is what
-    /// [`Sample::from_view`](crate::sample::Sample::from_view) does for a
+    /// `Sample::from_view` does for a
     /// subscriber. Every other record of the same frame still arrives as a
     /// `Poll(FramePayload)` of one owned message, in wire order with these.
     ///

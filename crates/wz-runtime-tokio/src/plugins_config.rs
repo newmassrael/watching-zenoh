@@ -18,10 +18,10 @@
 //!
 //! wz's config is a struct of typed fields, and `plugins` had no place in it,
 //! so a write below `plugins/` could only be refused. This module is the place:
-//! [`PluginsConfig`](crate::plugins_config::PluginsConfig) holds the section,
+//! [`PluginsConfig`] holds the section,
 //! and its two write operations are
 //! upstream's, step for step. What runs a plugin is not here — it is the
-//! [`PluginsSink`](crate::plugins_config::PluginsSink) a host supplies, which
+//! [`PluginsSink`] a host supplies, which
 //! is the validator AND the notification
 //! plane, because both are questions only the host that runs plugins can
 //! answer.

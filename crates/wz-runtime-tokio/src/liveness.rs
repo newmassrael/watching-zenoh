@@ -9,7 +9,7 @@
 //! log that ends. What a stop is made of (a lock, a wait for room on a link, a call that does not
 //! return) can be read only while the process is still stopped, from outside the loop.
 //!
-//! So each such loop holds a [`Heartbeat`](crate::liveness::Heartbeat). It says when the loop
+//! So each such loop holds a [`Heartbeat`]. It says when the loop
 //! enters a step of work ([`Heartbeat::turn`](crate::liveness::Heartbeat::turn)) and when it
 //! rests, waiting for an event with nothing to do
 //! ([`Heartbeat::rest`](crate::liveness::Heartbeat::rest)); a loop that awaits its sources wraps
@@ -19,7 +19,7 @@
 //! happens is not stopped, and a loop that is inside one poll of one source for a minute is. One
 //! watcher thread per process, a plain thread outside every async runtime so that it runs when
 //! every worker of a runtime is blocked, reads the heartbeats. A loop that has been busy in one
-//! step for [`stall_after`](crate::liveness::stall_after) is reported once, at WARN, with:
+//! step for [`stall_after`] is reported once, at WARN, with:
 //!
 //! - the step it last entered;
 //! - what its owner's probe says (a router's probe reads its routing tables' lock: who holds it
@@ -29,7 +29,7 @@
 //!   sleep without a debugger.
 //!
 //! The report is repeated, at the same level, every four
-//! [`stall_after`](crate::liveness::stall_after) for as long as the stop
+//! [`stall_after`] for as long as the stop
 //! lasts, and a loop that turns again is reported at INFO with how long it did not. A loop that
 //! keeps turning is never reported, so a quiet node logs nothing.
 //!
@@ -43,7 +43,7 @@
 //! the thread only feeds it the time.
 //!
 //! The threshold is process-wide and set by the host
-//! ([`set_stall_after`](crate::liveness::set_stall_after)). A host that runs sessions sets it to
+//! ([`set_stall_after`]). A host that runs sessions sets it to
 //! half the lease, so that a stop is reported while the sessions it holds can still be told apart
 //! from the ones it has already lost.
 //!

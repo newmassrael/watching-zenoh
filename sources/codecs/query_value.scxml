@@ -9,7 +9,8 @@
 
      Upstream writes the value as the encoding followed by the payload inside the
      ZBuf's length (`commons/zenoh-codec/src/zenoh/query.rs` @
-     `QueryBodyType`, read in `commons/zenoh-codec/src/zenoh/mod.rs`), and
+     `QueryBodyType`, read in `commons/zenoh-codec/src/zenoh/mod.rs` @
+     `RequestBody::Query(codec.read(`), and
      zenoh-pico likewise (`src/protocol/codec/message.c` @ `_z_query_encode`:
      `_z_encoding_len`, `_z_encoding_encode`, then the payload's bytes). The
      length in front of it is the parent's (`query_value_zbuf.scxml`, derived from

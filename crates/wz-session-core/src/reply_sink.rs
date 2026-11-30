@@ -13,7 +13,7 @@
 //! `Box<dyn FnMut(RequestId)>` pair, so one registry implementation backs both
 //! profiles (ARCHITECTURE.md §2.4 static-first, dynamic-opt-in):
 //!
-//! - **AP / `alloc` on** — [`BoxedReplySink`] wraps the `on_reply` +
+//! - **AP / `alloc` on** — `BoxedReplySink` wraps the `on_reply` +
 //!   `on_final` heap closures; the registry stores a homogeneous
 //!   `BoxedReplySink` per pending, type-erasing arbitrary capturing
 //!   closures via the heap (the dynamic-opt-in side).
@@ -26,7 +26,7 @@
 //!
 //! **Delivery currency = [`ReplyView`], an accessor *contract*, not a
 //! data type** — the same shape as [`crate::sink::SampleView`]. The owned
-//! [`crate::reply::InboundReply`] (AP retention form) `impl`s `ReplyView`,
+//! `crate::reply::InboundReply` (AP retention form) `impl`s `ReplyView`,
 //! so the registry trait depends on one read contract (DIP + ISP) rather
 //! than re-projecting into a third reply struct. `on_reply` takes
 //! `&dyn ReplyView` — a borrowed fat pointer, no heap and no copy — so
@@ -44,7 +44,7 @@ use alloc::boxed::Box;
 /// Put / Del / Err discriminant of an inbound reply body. The response-
 /// plane analogue of [`crate::sample_kind::SampleKind`], extended with
 /// the `Err` arm the `Response.Err` reply carries. `Copy`; the
-/// payload-bearing owned form is [`crate::reply::InboundReplyBody`].
+/// payload-bearing owned form is `crate::reply::InboundReplyBody`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReplyKind {
     /// Successful data reply (`MsgPut` inner body) — payload bytes valid.
@@ -61,7 +61,7 @@ pub enum ReplyKind {
 /// [`ReplySink`] via [`ReplySink::on_reply`]. This is the delivery
 /// currency (passed as `&dyn ReplyView`); a contract rather than a new
 /// data representation (see the [module docs](self)), so the owned
-/// [`crate::reply::InboundReply`] and the loose [`BorrowedReply`] each
+/// `crate::reply::InboundReply` and the loose [`BorrowedReply`] each
 /// `impl` it instead of being re-projected into a third struct. Object-
 /// safe; the impls return borrows tied to the source, so delivery stays
 /// heap-free and copy-free.
@@ -122,7 +122,7 @@ pub trait ReplyView {
     fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
         None
     }
-    /// [`Self::timestamp`] as borrowed parts: the time and the identity bytes, read where
+    /// `Self::timestamp` as borrowed parts: the time and the identity bytes, read where
     /// the view holds them, so a sink with no allocator orders versions by the stamp too.
     /// Default `None`, as the owned form's.
     #[cfg(feature = "storage-profile")]
@@ -195,7 +195,7 @@ pub trait ReplyView {
 }
 
 /// A [`ReplyView`] over loose borrowed fields — the canonical impl for a
-/// reply not backed by an owned [`crate::reply::InboundReply`] (a local /
+/// reply not backed by an owned `crate::reply::InboundReply` (a local /
 /// loopback synthesised reply, and the seam's own tests). One `ReplyView`
 /// impl among several; not the delivery currency itself (that is
 /// `&dyn ReplyView`).
@@ -406,7 +406,7 @@ impl ReplyView for ArrivedReply<'_> {
 
 /// Reply-delivery sink: the Dependency-Inversion seam a pending z_get
 /// dispatches its inbound replies + terminal final through. See the
-/// [module docs](self) for the AP ([`BoxedReplySink`]) vs MCU (consumer-
+/// [module docs](self) for the AP (`BoxedReplySink`) vs MCU (consumer-
 /// supplied closed `enum`) backing contract.
 ///
 /// The two methods mirror the per-rid `(on_reply, on_final)` pairing the
@@ -441,7 +441,7 @@ pub trait ReplySink {
     /// liveliness get registry's sinks — which is why this is a defaulted method
     /// and not a breaking addition.
     ///
-    /// [`ConsolidatingSink`] overrides it because ORDER is observable: zenoh
+    /// `ConsolidatingSink` overrides it because ORDER is observable: zenoh
     /// flushes a `Latest` cache BEFORE the timeout error (data first, then the
     /// reason the stream stopped). The default's `on_reply` -> `on_final`
     /// sequence would emit the error FIRST and the cached data after it, and a
@@ -470,7 +470,7 @@ pub trait ReplySink {
 ///   `{ id: 1, schema: None }` (api/encoding.rs) and pico agrees (`id 1`); wz's
 ///   wire form packs that as `id << 1 | schema_bit`, so no-schema `zenoh/string`
 ///   is `packed_id == 2`. The low bit is the schema flag per
-///   [`crate::sample::EncodingHint::packed_id`].
+///   `crate::sample::EncodingHint::packed_id`.
 /// - `keyexpr` = `""`. There is no key: zenoh's `ReplyError` carries NO keyexpr
 ///   field at all, and the registry could not supply one anyway — a `Pending`
 ///   holds `rid` / `remaining_finals` / `deadline_ms` / `sink` and never saw the
@@ -586,7 +586,7 @@ impl ReplySink for BoxedReplySink {
 /// The sink of a build that asks no query: no value of it exists, so a table of pending gets
 /// over it holds no row the build can make, and what would deliver to, drop or sweep such a row
 /// is code the compiler knows is never reached. A build that asks chooses a sink that can be made
-/// ([`BoxedReplySink`], or an MCU's own `enum`) in its place.
+/// (`BoxedReplySink`, or an MCU's own `enum`) in its place.
 pub enum NoReplies {}
 
 impl ReplySink for NoReplies {

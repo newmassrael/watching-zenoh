@@ -28,30 +28,30 @@
 
 use wz_analyze::{Sample, Samples};
 
-/// R311y702 ([REDACTED-REQ]) — the LIVE sink, behind the `live` feature.
-///
-/// The trait above is the seam and this is its production implementation: a
-/// dialled session and a real Put per emission. Feature-gated so the plan half
-/// stays buildable without the session runtime's dependency graph; see this
-/// crate's `Cargo.toml` for why the CLI REFUSES `--connect` when it is off
-/// rather than falling back to a dry run.
-/// R311y716 ([REDACTED-REQ]) — the analyzer's verdict as a NOTIFICATION.
-///
-/// UNGATED, unlike [`live`] which delivers it: deciding whether a capture
-/// warrants an alert, and what that alert says, is a pure function of an
-/// [`wz_analyze::Outcome`] and belongs to the plan half this crate keeps
-/// buildable without the session runtime. A caller on a build with `live` off
-/// can still ask what would have been sent -- and is REFUSED if it tries to
-/// send it, which is the rule `--connect` already follows.
+// R311y702 ([REDACTED-REQ]) — the LIVE sink, behind the `live` feature.
+//
+// The trait above is the seam and this is its production implementation: a
+// dialled session and a real Put per emission. Feature-gated so the plan half
+// stays buildable without the session runtime's dependency graph; see this
+// crate's `Cargo.toml` for why the CLI REFUSES `--connect` when it is off
+// rather than falling back to a dry run.
+// R311y716 ([REDACTED-REQ]) — the analyzer's verdict as a NOTIFICATION.
+//
+// UNGATED, unlike [`live`] which delivers it: deciding whether a capture
+// warrants an alert, and what that alert says, is a pure function of an
+// [`wz_analyze::Outcome`] and belongs to the plan half this crate keeps
+// buildable without the session runtime. A caller on a build with `live` off
+// can still ask what would have been sent -- and is REFUSED if it tries to
+// send it, which is the rule `--connect` already follows.
 pub mod alert;
 
-/// R311y750 (carry N3) — WHERE the alert goes, and what happens when it does
-/// not arrive.
-///
-/// UNGATED for the same reason [`alert`] is: which destinations were tried, how
-/// often, and with what waits between is a pure function of a policy and an
-/// injected send. Keeping it out of [`live`] is what makes the retry schedule a
-/// measured property instead of one argued from the code.
+// R311y750 (carry N3) — WHERE the alert goes, and what happens when it does
+// not arrive.
+//
+// UNGATED for the same reason [`alert`] is: which destinations were tried, how
+// often, and with what waits between is a pure function of a policy and an
+// injected send. Keeping it out of [`live`] is what makes the retry schedule a
+// measured property instead of one argued from the code.
 pub mod delivery;
 
 #[cfg(feature = "live")]

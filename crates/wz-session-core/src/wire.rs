@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The owned wire types of the data plane, spelled at
-//! [`WireStorage`](crate::network_message::WireStorage).
+//! [`WireStorage`].
 //!
 //! # Why a module of aliases
 //!

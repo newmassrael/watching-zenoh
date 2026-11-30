@@ -16,11 +16,11 @@
 //! multicast session group, where JOIN is how a peer announces its zid, lease
 //! and initial sequence numbers, saw the announcement traffic as unnamed bytes.
 //!
-//! Every reader here starts from [`read_join`](crate::join_decode::read_join), which
+//! Every reader here starts from [`read_join`], which
 //! reads the header, the body and the extension chain as the document does. The S bit selects two OPTIONAL
 //! body fields and the T bit changes the lease's UNIT, adjacent bits with
 //! unrelated meanings; the document reads the first and
-//! [`decode_join`](crate::join_decode::decode_join) projects
+//! [`decode_join`] projects
 //! the second, so neither is read twice, and where the body ends and the chain
 //! starts is never computed outside the document.
 

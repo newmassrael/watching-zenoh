@@ -356,8 +356,9 @@ pub enum ZenohBody {
 ///   reader in `commons/zenoh-codec`, kept because it is declared mandatory;
 ///   the `Put` and `Err` marker is read only in a build with shared memory,
 ///   which `reads_mandatory` below says.
-/// - SCOUT and HELLO (zenoh 1.10.2 `commons/zenoh-protocol/src/scouting/scout.rs` and
-///   `scouting/hello.rs`) declare no `mod ext` AT ALL, so the scouting
+/// - SCOUT and HELLO declare no `mod ext` AT ALL (zenoh 1.10.2
+///   `commons/zenoh-protocol/src/scouting/scout.rs` @ ABSENT `mod ext`,
+///   `commons/zenoh-protocol/src/scouting/hello.rs` @ ABSENT `mod ext`), so the scouting
 ///   namespace's space is empty and any mandatory extension on one is unknown.
 ///   Whether that refuses the message is not this table's answer but a preset's
 ///   ([`ScoutingExtRule`]): zenoh's reader does not judge a scouting chain at

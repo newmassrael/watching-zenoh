@@ -923,6 +923,33 @@ pub mod common {
         })
     }
 
+    /// What the pico C library [`wz_capi_pico_cdylib`] finds does beyond the zenoh-pico preset,
+    /// as its facts note lists it ([`wz_abi_stamp::BEYOND_PRESET_FACT`]): the words a leg reads to
+    /// hold a program to the preset's behaviour or to the extension's. A library whose note has no
+    /// such list is refused, as one that names no engine is: what it was built to do cannot be read.
+    pub fn wz_capi_pico_beyond_preset() -> Vec<String> {
+        let found = wz_capi_pico_cdylib();
+        let bytes = std::fs::read(&found)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", found.display()));
+        let facts = wz_abi_stamp::read_facts(&bytes)
+            .unwrap_or_else(|why| {
+                panic!("{} has no readable facts note ({why:?})", found.display())
+            })
+            .unwrap_or_else(|| panic!("{} carries no facts note; rebuild it", found.display()));
+        facts
+            .list(wz_abi_stamp::BEYOND_PRESET_FACT)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} lists nothing under `{}`, so what it does beyond the preset cannot be \
+                     read; rebuild it",
+                    found.display(),
+                    wz_abi_stamp::BEYOND_PRESET_FACT
+                )
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The host's target triple, the directory a build for the host's own target (`--target`)
     /// puts its products under: `<target dir>/<triple>/<profile>/`. Set by this crate's build
     /// script, which is the one place cargo names it.
@@ -2488,11 +2515,11 @@ pub mod common {
     /// A SEPARATE binary because `stats` is not in zenoh's `default` set, and a
     /// router built without it keeps no stats registry: its tables never read
     /// `stats/filters`
-    /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `config.stats.filters().iter().map(|f| &*f.key),`)
-    /// and its metrics leg answers with the build-info document alone
-    /// (`zenoh/src/net/runtime/adminspace.rs` @ `#[cfg(not(feature = "stats"))]`).
-    /// So the stock oracle cannot show that key's effect, and this one can.
-    /// Panics with the build hint if absent, as [`zenohd_unixpipe_binary`]
+    /// (`zenoh/src/net/routing/dispatcher/tables.rs`
+    /// @ `config.stats.filters().iter().map(|f| &*f.key),`) and its metrics leg answers with the
+    /// build-info document alone (`zenoh/src/net/runtime/adminspace.rs`
+    /// @ `#[cfg(not(feature = "stats"))]`). So the stock oracle cannot show that key's effect, and
+    /// this one can. Panics with the build hint if absent, as [`zenohd_unixpipe_binary`]
     /// does: the lane checks the binary before it runs a leg that needs it, and
     /// fails there when the job provisions it.
     pub fn zenohd_stats_binary() -> PathBuf {
@@ -2605,7 +2632,8 @@ pub mod common {
     ///   `write!(f, "{:x}", u128::from_le_bytes(self.0))`
     ///   (`uhlc-0.8.2/src/id.rs:279-283`). `{:x}` DROPS leading zero nibbles, so
     ///   an ordinary zid renders in fewer than 32 characters.
-    /// * `ID::rand()` is `OsRng.gen_range(1..u128::MAX)` (`id.rs:88-92`),
+    /// * `ID::rand()` is `OsRng.gen_range(1..u128::MAX)` (`uhlc-0.8.2/src/id.rs`
+    /// @ `let id: u128 = OsRng.gen_range(1..u128::MAX);`),
     ///   uniform — so the top nibble is zero once in sixteen and the rendering
     ///   is short 6.25% of the time. Hosted run 32411221953's Layer M is where
     ///   it landed: `left: 30, right: 32` on `e77a27c47363d6d97990a76230cc58`.
@@ -2613,7 +2641,9 @@ pub mod common {
     ///
     /// ⚠ AND THE OBVIOUS REPAIR IS ALSO WRONG. "Use the byte count, not the
     /// render length" fails one level down: `ID::size()` is
-    /// `MAX_SIZE - (leading_zeros / 8)` (`id.rs:63-67`) — SIGNIFICANT bytes, not
+    /// `MAX_SIZE - (leading_zeros / 8)` (`uhlc-0.8.2/src/id.rs`
+    /// @ `Self::MAX_SIZE - (u128::from_le_bytes(self.0).leading_zeros() as usize / 8)`) —
+    /// SIGNIFICANT bytes, not
     /// 16. A zid whose top byte is zero has size 15, once in 256. So this
     /// asserts neither a length nor a size: it parses the rendering into the
     /// NUMBER it denotes, which is what both sides agree on. Rendering is lossy
@@ -2707,7 +2737,8 @@ pub mod common {
     ///   zid whose top BYTE is zero travels in 15 bytes and renders in 30
     ///   characters.
     ///
-    /// `ID::rand()` is uniform over `1..u128::MAX` (`id.rs:88-92`), so the
+    /// `ID::rand()` is uniform over `1..u128::MAX` (`uhlc-0.8.2/src/id.rs`
+    /// @ `let id: u128 = OsRng.gen_range(1..u128::MAX);`), so the
     /// measured rate is **1 in 256** — not item 417's 1 in 16. Same class,
     /// different mechanism, different number, and the number was measured here
     /// rather than carried over.
@@ -3548,7 +3579,8 @@ pub mod common {
     /// Measured on the move: 32 lines of zenohd output at that level for a
     /// spawn, against 3 at info, so the capture cost is not a reason to prefer
     /// a line that cannot fire.
-    // barrier-origin: zenohd "Listener added: tcp/127.0.0.1:" -- `zenoh/src/net/runtime/orchestrator.rs` @ `Listener added:`
+    // barrier-origin: zenohd "Listener added: tcp/127.0.0.1:" --
+    // `zenoh/src/net/runtime/orchestrator.rs` @ `Listener added:`
     pub const ZENOHD_LISTENER_LINE: &str = "Listener added: tcp/127.0.0.1:";
 
     /// zenohd's scout-listener announcement, printed from `bind_mcast_port` once

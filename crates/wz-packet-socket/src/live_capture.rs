@@ -19,7 +19,7 @@
 //!
 //! ## Why here and not in `wz-runtime-tokio` — Round 1998 (item 470)
 //!
-//! It WAS there, next to the [`AfPacketSocket`](crate::raweth_socket::AfPacketSocket)
+//! It WAS there, next to the [`AfPacketSocket`]
 //! it opens, and the argument for that placement read well: the runtime crate
 //! already had `std`, `libc`, and the socket, and a capture tap is the same
 //! socket read for a different purpose. What the argument left out is what that

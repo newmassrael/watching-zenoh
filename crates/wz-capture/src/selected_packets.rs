@@ -58,7 +58,7 @@
 //!
 //! # What the counts say
 //!
-//! [`SelectedPacketsSummary`](crate::selected_packets::SelectedPacketsSummary)
+//! [`SelectedPacketsSummary`]
 //! counts the rows by the word they got, the rows the
 //! message ceilings took before this walk (so a list made short is never read as
 //! whole), the picked rows whose bytes are no longer held, and what context

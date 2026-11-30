@@ -16,7 +16,7 @@
 //! (`extensions.has(0x12)`, over each entry's header without its continuation
 //! flag, which is upstream's `eid`; an extension that shares only the 4-bit id
 //! is not the marker and leaves the first layout), so
-//! [`MsgPutOwned`](wz_codecs::msg_put::MsgPutOwned) holds the chain and the
+//! [`MsgPutOwned`] holds the chain and the
 //! payload together as one of two arms (`extensions_has_0x12`): the chain with
 //! the marker and the slices, or the chain without it and the inline bytes. A
 //! Put cannot hold a chain and a payload that disagree. In the first arm the
@@ -25,10 +25,10 @@
 //! payload, and every other site goes through it.
 //!
 //! What this module does NOT do is touch a shared-memory segment. A slice of
-//! kind [`SLICE_KIND_SHM_PTR`](crate::put_payload::SLICE_KIND_SHM_PTR) carries
+//! kind [`SLICE_KIND_SHM_PTR`] carries
 //! a serialized descriptor, and turning a descriptor into bytes needs the
 //! platform's resolver (`wz-runtime-tokio::shm_provider`);
-//! [`collect_payload`](crate::put_payload::collect_payload) takes it as a
+//! `collect_payload` takes it as a
 //! closure so this crate stays the no_std half.
 
 #[cfg(feature = "alloc")]

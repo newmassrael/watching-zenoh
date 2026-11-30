@@ -31,14 +31,14 @@
 //! on `_id` value between peers/local" (`protocol/core.h:148-151`).
 //!
 //! **R311y739 — resolving OUR ids is now built.**
-//! [`MappingSpaces`](crate::wireexpr_resolve::MappingSpaces) carries the
+//! [`MappingSpaces`] carries the
 //! two spaces side by side exactly as zenoh's face does, and a caller that owns
-//! an [`OwnMappingSpace`](crate::wireexpr_resolve::OwnMappingSpace) hands it over
-//! with [`MappingSpaces::with_own`](crate::wireexpr_resolve::MappingSpaces::with_own); an
+//! an [`OwnMappingSpace`] hands it over
+//! with `MappingSpaces::with_own`; an
 //! `M=0` alias then resolves out of OUR space and never out of the peer's. A
 //! caller that genuinely has only the peer's space (a relay face, which absorbs
 //! the peer's declarations and emits none of its own) keeps
-//! [`MappingSpaces::peer_only`](crate::wireexpr_resolve::MappingSpaces::peer_only)
+//! `MappingSpaces::peer_only`
 //! and keeps refusing `M=0` aliases — the refusal
 //! is still the right answer THERE, because there is no second space to read.
 //!
@@ -101,7 +101,7 @@ pub fn id_and_suffix<S: WireexprStorage>(
 /// - `id != 0` **and `M=1`** → `table[id] + suffix` (table-base prefix +
 ///   optional per-message suffix).
 /// - `id != 0` **and `M=0`** → `None`: the id names OUR space, not the
-///   peer's, and [`resolve_wireexpr`] holds only the peer's (R311y604).
+///   peer's, and `resolve_wireexpr` holds only the peer's (R311y604).
 ///
 /// Returns `None` when `id != 0` and the table has no entry for
 /// the id (the peer references a mapping it never declared). The
@@ -111,7 +111,7 @@ pub fn id_and_suffix<S: WireexprStorage>(
 /// Whether `body` is the EMPTY wire keyexpr (`id == 0` with no — or an empty —
 /// suffix): zenoh's `WireExpr::empty()`, carried by keyexpr-less replies such
 /// as the synthesized timeout `Err` (`build_response_err_empty`). A relay MUST
-/// NOT route such a message through [`resolve_wireexpr`] (which returns `None`
+/// NOT route such a message through `resolve_wireexpr` (which returns `None`
 /// for it — an empty keyexpr resolves to nothing) but pass it through with only
 /// the rid rewritten, exactly as zenoh's `route_send_response` forwards a reply
 /// with NO keyexpr resolution at all (`dispatcher/queries.rs:595-635`).
@@ -309,7 +309,7 @@ pub type SharedOwnMappingSpace = alloc::rc::Rc<dyn OwnMappingSpace>;
 /// reference reads (`dispatcher/face.rs:126-127`). zenoh-pico draws the same
 /// line with `_z_wireexpr_is_local`.
 ///
-/// [`peer_only`](Self::peer_only) is not a degraded form: a relay face absorbs
+/// `peer_only` is not a degraded form: a relay face absorbs
 /// the peer's declarations and emits none of its own, so it HAS no second
 /// space and refusing `M=0` is its correct answer. The distinction is
 /// deliberate — a constructor that silently substituted the peer's table for a
@@ -689,7 +689,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// It is deliberately the NARROW half and cannot stand in for the pair: it
     /// answers about the peer's space only, so a caller reaching for it to
     /// resolve a reference re-creates the wrong-space read
-    /// [`resolve_wireexpr_in`] exists to prevent. That is also why it is
+    /// `resolve_wireexpr_in` exists to prevent. That is also why it is
     /// reachable only THROUGH the pair — a consumer holding it has already been
     /// handed the `M=0` half it would otherwise silently refuse.
     ///
@@ -892,7 +892,7 @@ pub fn resolve_ext_parts_in<P: Storage, O: Storage>(
 /// backing (`bounded-heapless`, and every build without `alloc`), where a
 /// literal past the bound is refused ([`KeyexprPastBound`]), and a growable
 /// string on the growable one, where nothing is refused and composing one
-/// allocates, as [`resolve_wireexpr_in`] always does.
+/// allocates, as `resolve_wireexpr_in` always does.
 pub type KeyexprBuf = crate::bounded::BoundedString<{ crate::caps::MAX_KEYEXPR_BYTES }>;
 
 /// The keyexpr a wireexpr names is longer than [`KeyexprBuf`] holds, on a build
@@ -1043,20 +1043,20 @@ pub fn id_and_suffix_view<'k, D: WireexprLentStorage>(
     }
 }
 
-/// [`resolve_wireexpr_in`] over a wireexpr read where its frame lies, answering
+/// `resolve_wireexpr_in` over a wireexpr read where its frame lies, answering
 /// without a `String`: the keyexpr is lent when one string IS it (the suffix of
 /// an `id == 0` reference, or the peer's literal for an id with no suffix) and
 /// composed in the caller's `out` otherwise, which is where the answer then
 /// lies. The buffer is the caller's so that it can sit in the caller's frame and
 /// the answer can be a plain `&str` either way.
 ///
-/// The same rule as [`resolve_wireexpr_in`], arm for arm: `id == 0` is the
+/// The same rule as `resolve_wireexpr_in`, arm for arm: `id == 0` is the
 /// suffix verbatim, `M=1` reads the peer's space, `M=0` reads ours or answers
 /// `None` when no own space was given, and an id the space does not hold is
 /// `None`. What it adds is the one answer a bounded buffer can give:
 /// [`KeyexprPastBound`] when the composed keyexpr does not fit, which only the
 /// fixed backing does. A caller that must still deliver such a message resolves
-/// it through [`resolve_wireexpr_in`]; the receive path that delivers a record
+/// it through `resolve_wireexpr_in`; the receive path that delivers a record
 /// in place does exactly that (`pubsub::SubscriberRegistry`), and counts it.
 // The frame's lifetime `'f` is its own: the borrowed wireexpr is invariant in it, so it cannot
 // shrink to the caller's buffer, and the suffix it lends outlives the answer.
@@ -1302,11 +1302,11 @@ fn resolve_parts_apart<'k, P: Storage, O: Storage, T: Storage>(
 ///
 /// This is what lets the registries that consume owned `Declare` and `Interest`
 /// records resolve a keyexpr on the fixed backing without the heap
-/// ([`resolve_wireexpr_in`] answers a `String`, which allocates there as
+/// (`resolve_wireexpr_in` answers a `String`, which allocates there as
 /// everywhere): the table they then bind it into is fixed too, so the whole
 /// absorb of one declaration is allocation-free once the message exists. On the
 /// growable backing `out` is a growable string and this allocates exactly when
-/// [`resolve_wireexpr_in`] did.
+/// `resolve_wireexpr_in` did.
 pub fn resolve_wireexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
@@ -1528,7 +1528,7 @@ pub fn resolve_declared_keyexpr<S: WireexprStorage, P: Storage, O: Storage>(
     })
 }
 
-/// [`resolve_declared_keyexpr`] without a `String`: the rule is the same, arm for
+/// `resolve_declared_keyexpr` without a `String`: the rule is the same, arm for
 /// arm, and the answer is lent from the declaration, the peer's table or `out`.
 ///
 /// The one place the two spaces have to be held at once is the disagreement

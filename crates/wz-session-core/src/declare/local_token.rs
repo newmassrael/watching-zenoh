@@ -68,7 +68,7 @@
 //!
 //! The inbound Interest is processed during the fan phase (no actions
 //! handle available), staging [`DeclResponseItem`] records; the
-//! observer's drain phase ([`crate::observer::ApplicationLayerObserver::flush_pending`])
+//! observer's drain phase (`crate::observer::ApplicationLayerObserver::flush_pending`)
 //! emits them through the sink. Wire ordering is preserved — every
 //! `DeclToken` precedes the terminating `DeclFinal`.
 

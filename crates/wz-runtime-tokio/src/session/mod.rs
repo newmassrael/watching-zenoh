@@ -515,12 +515,12 @@ use crate::session_glue::{ConsolidationMode, QueryTarget};
     feature = "adminspace-core"
 ))]
 mod admin_declarations;
-/// R2860 — the Session-hosted adminspace handle (queryable + config-write
-/// subscriber) and the library's one config-write handler.
+// R2860 — the Session-hosted adminspace handle (queryable + config-write
+// subscriber) and the library's one config-write handler.
 #[cfg(feature = "transport-unicast")]
 mod admin_space;
-/// What a put owes this session's peer, kept against the peer's declaration epoch; see
-/// [`Session::peer_wants_no_put_on`].
+// What a put owes this session's peer, kept against the peer's declaration epoch; see
+// [`Session::peer_wants_no_put_on`].
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "declare-final",
@@ -531,9 +531,9 @@ mod put_route;
 pub use admin_space::apply_admin_config_write;
 #[cfg(feature = "transport-unicast")]
 pub use admin_space::{AdminSpace, AdminSpaceError};
-/// R2703 — buffered subscriptions, whose delivery can apply backpressure
-/// instead of dropping. See the module docs for why the waiting happens at a
-/// loop-awaited drain rather than in the callback.
+// R2703 — buffered subscriptions, whose delivery can apply backpressure
+// instead of dropping. See the module docs for why the waiting happens at a
+// loop-awaited drain rather than in the callback.
 #[cfg(feature = "transport-unicast")]
 mod buffered;
 /// R2707 (open-debt item 783) — the drain obligation is PUBLIC while the module
@@ -551,9 +551,9 @@ pub use buffered::{BufferedDrainStage, BufferedRegistry};
 // replaces redundant.
 #[cfg(feature = "transport-unicast")]
 pub(crate) use buffered::BufferedWork;
-/// A subscription whose callback runs on a task of its own, over a bounded delivery lane
-/// (the receive delivery lane, one lane per offloaded subscription):
-/// [`Session::declare_subscriber_offloaded`].
+// A subscription whose callback runs on a task of its own, over a bounded delivery lane
+// (the receive delivery lane, one lane per offloaded subscription):
+// [`Session::declare_subscriber_offloaded`].
 #[cfg(feature = "transport-unicast")]
 mod offload;
 #[cfg(feature = "transport-unicast")]

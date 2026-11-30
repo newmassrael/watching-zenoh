@@ -4,8 +4,8 @@
 //! Request routing-context source `node_id` (P4 routing, query-routing atom
 //! 2a) — the seam naming the spanning-tree root a linkstate-peer relays a
 //! ROUTED Query (`Request`) along, toward the matching queryables. The
-//! `Request` twin of [`push_routing_context`](crate::push_routing_context) and
-//! [`declare_routing_context`](crate::declare_routing_context).
+//! `Request` twin of `push_routing_context` and
+//! `declare_routing_context`.
 //!
 //! zenoh carries a routed Query's routing SOURCE as the Request `ext_nodeid`
 //! extension — the SAME `zextz64!(0x3, true)` mandatory `Z64` extension Push
@@ -28,7 +28,7 @@
 //! alongside). That is value-survival, not byte-parity against a zenoh golden
 //! vector — the golden-vector compare is a tracked gap, the same as on the Push
 //! side. The `ext_nodeid` id / flags / chain edit + `node_id` read/build live
-//! in the shared [`ext_nodeid`](crate::ext_nodeid) SSOT; this module keeps ONLY
+//! in the shared [`crate::ext_nodeid`] SSOT; this module keeps ONLY
 //! the Request-level header `Z` sync — the one field that differs from the Push
 //! / Declare twins.
 
@@ -110,8 +110,8 @@ pub(crate) fn target_of_raw(raw: Option<u64>) -> Option<QueryTarget> {
 
 /// The Request `ext_timeout` extension id — zenoh-pico's
 /// `_Z_MSG_EXT_ENC_ZINT | 0x06` timeout slot (`network.c:150-155`), the SSOT
-/// const the [`RequestQueryBuilder`](crate::request_build::RequestQueryBuilder)
-/// writer and [`read_request_timeout_ms`] reader both key on.
+/// const the `RequestQueryBuilder`
+/// writer and `read_request_timeout_ms` reader both key on.
 pub const TIMEOUT_EXT_ID: u8 = 0x06;
 
 /// The `ext_timeout` extension's header, which is its identity: `zextz64!(0x6,

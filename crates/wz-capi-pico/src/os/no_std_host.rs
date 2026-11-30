@@ -333,8 +333,13 @@ pub fn abort() -> ! {
 /// nothing calls because nothing unwinds, and on Linux with the GNU C
 /// library the unwinder's `_Unwind_Resume` its cleanup paths name, for the same reason. Expanded
 /// once, by the C library's artifact `wz-capi-pico-lib` in a build that does not unwind, never in this rlib, so
-/// a Rust program or test that links this crate keeps `std`'s own. Empty in a build without `os-host`: the tokio engine's library
-/// links `std`, and a Zephyr image's C seams and board define them.
+/// a Rust program or test that links this crate keeps `std`'s own. On an MSVC target it also names
+/// the C runtime the library links in Visual Studio's place (`wz-msvc-runtime`), which a build with
+/// `std` takes from `std` instead.
+///
+/// Empty in a build without `os-host`: the tokio engine's library links `std`, which defines every
+/// one of these (a second panic handler or C runtime beside its own is refused at the link), and a
+/// Zephyr image's C seams and board define them.
 ///
 /// Defined beside the heap it names: the allocator's entry points the compiler makes from the
 /// `#[global_allocator]` static are code of this file, so what each allocation site keeps of them
@@ -343,6 +348,9 @@ pub fn abort() -> ! {
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
+        #[cfg(all(windows, target_env = "msvc"))]
+        extern crate wz_msvc_runtime;
+
         #[global_allocator]
         static HEAP: $crate::c_runtime::Heap = $crate::c_runtime::Heap;
 

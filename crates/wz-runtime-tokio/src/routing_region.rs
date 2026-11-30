@@ -5,7 +5,7 @@
 //! plane is built on, ported before anything routes on it.
 //!
 //! The pin keys every routing table by
-//! [`Region`](wz_session_core::extbound::Region): a node builds one HAT per
+//! [`Region`]: a node builds one HAT per
 //! region it serves, and a face is owned by the hat of the region it landed in
 //! (`zenoh/src/net/routing/dispatcher/tables.rs`
 //! @ `pub hats: RegionMap<Box<dyn HatTrait + Send + Sync>>,`). wz's routers

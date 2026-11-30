@@ -1463,7 +1463,7 @@ pub struct ConnectManager<D: Dialer> {
 impl<D: Dialer> ConnectManager<D> {
     /// A manager over `control`, dialling with `dialer`, on upstream's default retry schedule,
     /// holding its machines in a box. Only a profile with a heap has one; the slot profile hands
-    /// the manager a store the image declared ([`Self::in_store`]).
+    /// the manager a store the image declared (`Self::in_store`).
     #[cfg(not(feature = "session-slot"))]
     pub fn new(control: &'static dyn EndpointSource, dialer: D) -> Self {
         Self::in_store(

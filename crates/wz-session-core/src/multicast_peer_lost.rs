@@ -14,7 +14,7 @@
 //! E0432 on exactly that profile, and it is what R311y787 pays off.
 //!
 //! So the types live here, ungated and allocation-free — a fixed
-//! [`OBSERVER_ZID_MAX`](crate::multicast_peer_lost::OBSERVER_ZID_MAX) byte
+//! [`OBSERVER_ZID_MAX`] byte
 //! buffer and two field-less enum arms — and `driver_loop` re-exports them for
 //! the alloc-side consumers that already name them through that path. The
 //! split is the same one the crate already draws for
