@@ -421,13 +421,13 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
 }
 
 // ── R99: pub/sub registry integration — Push wire arrives over the
-//        link, drive_session_until_terminal observer adapter routes
-//        the FramePayload.messages batch through
-//        SubscriberRegistry::dispatch_iteration_event, the registered
+//        link, drive_session_until_terminal lends the Frame's Push where
+//        it lies, the observer adapter hands the record to
+//        SubscriberRegistry::dispatch_record, and the registered
 //        callback fires with the inline keyexpr suffix that matches
 //        its filter. End-to-end coverage of the AP MVP path:
-//          link bytes → parse_inbound → Frame → parse_frame_payload
-//          → NetworkMessage::Push → SubscriberRegistry → callback.
+//          link bytes → Frame read in place → lent Push record
+//          → SubscriberRegistry → callback.
 // Asserts the subscriber callback FIRES = the pubsub-put projection arm
 // (dispatch_push fires only under any(pubsub-put, pubsub-delete)); the
 // Push wire frame needs codec-push. R311gi's switchboard subset
@@ -503,11 +503,14 @@ async fn r99_subscriber_registry_routes_framepayload_push_to_callback() {
         Some(5),
         &clock,
         &SessionTimeouts::spec_defaults(),
+        // A record the loop lends where its frame lies is no event of the registry's: it is
+        // taken by its kind, and every other event as the event it is.
         |ev| {
-            registry_for_observer
-                .lock()
-                .unwrap()
-                .dispatch_iteration_event(ev);
+            let mut registry = registry_for_observer.lock().unwrap();
+            match ev {
+                IterationEvent::InPlace(record) => registry.dispatch_record(&record),
+                ev => registry.dispatch_iteration_event(ev),
+            }
         },
     )
     .await;
