@@ -535,14 +535,6 @@ impl FaceSet {
     }
 }
 
-// SAFETY: the value is the one holder of its set (`Self::placed`), reached through it alone, so it
-// moves to another thread or is shared as the set itself would be.
-#[cfg(not(any(wz_lent, wz_on_use)))]
-unsafe impl Send for FaceSet where FaceTables: Send {}
-// SAFETY: as `Send`: a shared value hands out the set shared alone.
-#[cfg(not(any(wz_lent, wz_on_use)))]
-unsafe impl Sync for FaceSet where FaceTables: Sync {}
-
 impl core::ops::Deref for FaceSet {
     type Target = FaceTables;
 
