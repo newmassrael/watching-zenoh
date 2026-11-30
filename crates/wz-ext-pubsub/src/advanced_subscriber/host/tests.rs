@@ -27,6 +27,7 @@ use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
+use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -52,11 +53,11 @@ type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
 type Recorded = (EngineSubscriber, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<u32>>>);
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
-type SubscriptionRecord = (SubId, String, WireKey, Arc<SubscriberSink>);
+type SubscriptionRecord = (SubId, String, WireKey, Arc<SubscriberSink>, Box<KeyLoan>);
 
 /// One liveliness subscription the engine declared: its id, its keyexpr, whether it asked for the
 /// tokens already alive, and its sink.
-type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>);
+type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>, Box<KeyLoan>);
 
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
 /// of the get's one callback, as an engine whose legs are queries of their own counts them.
@@ -282,10 +283,13 @@ impl SessionEngine for Script {
                 // is when the records move.
                 let key = keyexpr.to_owned();
                 let lent = wz_capi_port::KeyView::literal(&key);
-                self.subscriptions
-                    .lock()
-                    .unwrap()
-                    .push((id, key, wire, Arc::new(sink)));
+                self.subscriptions.lock().unwrap().push((
+                    id,
+                    key,
+                    wire,
+                    Arc::new(sink),
+                    Box::new(KeyLoan::zero()),
+                ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
             EntityOrder::Token => {
@@ -302,10 +306,13 @@ impl SessionEngine for Script {
                 self.event(format!("declare liveliness {keyexpr}"));
                 let key = keyexpr.to_owned();
                 let lent = wz_capi_port::KeyView::literal(&key);
-                self.liveliness
-                    .lock()
-                    .unwrap()
-                    .push((id, key, history, Arc::new(sink)));
+                self.liveliness.lock().unwrap().push((
+                    id,
+                    key,
+                    history,
+                    Arc::new(sink),
+                    Box::new(KeyLoan::zero()),
+                ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
             // The script hosts no queryable, nor any kind another crate of the build adds.
@@ -335,6 +342,27 @@ impl SessionEngine for Script {
                     .map(|s| s.1.clone())
             });
         self.event(format!("retract {}", known.unwrap_or_default()));
+    }
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let id = row.as_id()?;
+        let found = self
+            .subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.0 == id)
+            .map(|s| s.4.words());
+        found.or_else(|| {
+            self.liveliness
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|s| s.0 == id)
+                .map(|s| s.4.words())
+        })
     }
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
@@ -1301,7 +1329,7 @@ fn a_background_subscriber_retracts_nothing() {
     let subscriber = unsafe { place.assume_init_read() };
     {
         let subscriptions = script.subscriptions.lock().unwrap();
-        let (_, keyexpr, wire, _) = &subscriptions[0];
+        let (_, keyexpr, wire, _, _) = &subscriptions[0];
         assert_eq!(
             wire.names_in(keyexpr),
             (5, Some("/data")),

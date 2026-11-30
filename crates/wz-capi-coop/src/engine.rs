@@ -15207,6 +15207,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .map(|(id, _)| id)
     }
 
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        // The words lie in the row, which stands where it was put until it is retracted, so they
+        // are answered where they lie, with no lock kept past the lookup.
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app).entity_key_loan(declared)
+    }
+
     #[inline(never)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
         self.live_on_link(|core, tx| -> Result<KeyHold, Declined> {

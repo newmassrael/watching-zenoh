@@ -411,6 +411,14 @@ impl SessionEngine for SharedSession {
         )
     }
 
+    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::entity_key_loan(self, row.as_id()?)
+    }
+
     // The registry names its entities by their ids, which the rows it answers are.
     fn undeclare_entity(&self, row: EntityRow) {
         if let Some(id) = row.as_id() {

@@ -530,6 +530,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         self.undeclare_entity(row);
     }
 
+    /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
+    /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
+    /// engine's record of the entity: zero until the ABI writes them, and at one address while the
+    /// entity stands, as a record holds them in place. `None` for an entity retracted and one of a
+    /// closed session; an engine whose records of a token keep no key may answer none for a token,
+    /// whose key no door lends.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
+
     /// The id the wire names the entity `row` names by, read off the engine's record of it: what
     /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
     /// identity. `None` for an entity retracted, and for one of a closed session, which zenoh-pico

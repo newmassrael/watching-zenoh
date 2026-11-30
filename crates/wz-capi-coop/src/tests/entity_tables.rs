@@ -1514,3 +1514,59 @@ fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
         );
     });
 }
+
+/// The words the ABI keeps beside an entity lie in the session's row of it
+/// (`SessionEngine::entity_key_loan`): zero when the entity is declared, written and read back at
+/// one address while it stands, and none once it is undeclared or its session closed. The CONTROL
+/// is the entity's id, read off the same row. Turned red by an engine that answers words from a
+/// place other than the row, or answers them past the entity.
+#[test]
+fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
+    use wz_session_core::session_tables::KEY_LOAN_WORDS;
+    let declare = |engine: &SimEngine| {
+        engine
+            .declare_entity_on_wire(
+                "demo/loan/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
+            )
+            .expect("the session declares the subscriber")
+            .id
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let row = declare(&engine);
+        assert!(
+            engine.entity_id_of(row).is_some(),
+            "CONTROL: the row stands"
+        );
+        let at = engine.entity_key_loan(row).expect("the row's words");
+        // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
+        unsafe {
+            assert_eq!(*at.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+            (*at.as_ptr())[0] = 0x5A;
+        }
+        assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { (*at.as_ptr())[0] },
+            0x5A,
+            "read back where written"
+        );
+        engine.undeclare_entity(row);
+        assert_eq!(engine.entity_key_loan(row), None, "none once undeclared");
+        let again = declare(&engine);
+        assert!(
+            engine.entity_key_loan(again).is_some(),
+            "CONTROL: a new row's"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(engine.entity_key_loan(again), None, "none once closed");
+    });
+}

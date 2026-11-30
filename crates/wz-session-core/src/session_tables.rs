@@ -1061,13 +1061,14 @@ pub const KEY_LOAN_WORDS: usize = 6;
 pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
 
 impl KeyLoan {
-    /// No loan written yet: every word zero.
-    const fn zero() -> Self {
+    /// No loan written yet: every word zero. What an engine that keeps its entities' records apart
+    /// from these tables puts in each record of a kind with a key a door lends.
+    pub const fn zero() -> Self {
         Self(core::cell::UnsafeCell::new([0; KEY_LOAN_WORDS]))
     }
 
     /// The words, where they lie.
-    fn words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+    pub fn words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
         // SAFETY: an `UnsafeCell`'s pointer is never null.
         unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
     }
