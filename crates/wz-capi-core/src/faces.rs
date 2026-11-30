@@ -9414,8 +9414,8 @@ mod matching_aggregate_tests {
     }
 
     /// A bare write reads the plain form its filter's row keeps: held back while the filter says
-    /// nothing matches, kept form or none, and answered `NotPlain`, nothing sent, once the row
-    /// that kept the form is gone.
+    /// nothing matches, kept form or none, and held back too once the row is gone, as a filter the
+    /// registry holds no more has no entity to write for.
     #[test]
     fn a_bare_put_reads_the_plain_form_its_filter_keeps() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
@@ -9440,26 +9440,18 @@ mod matching_aggregate_tests {
             )
             .expect("a session with ids left declares")
             .id;
-        assert_eq!(
-            shared.put_kept_plain(filter, "wz/plain/kept", b"x"),
-            FilteredPut::Suppressed
-        );
+        assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
         shared.keep_write_filter_plain(filter, Some((params, mapping)));
-        assert_eq!(
-            shared.put_kept_plain(filter, "wz/plain/kept", b"x"),
-            FilteredPut::Suppressed
-        );
+        assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
         shared.undeclare_write_filter(filter);
-        assert_eq!(
-            shared.put_kept_plain(filter, "wz/plain/kept", b"x"),
-            FilteredPut::NotPlain
-        );
+        assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
     }
 
     /// The plain lane behind a write filter answers as the filter and the lane answer one
     /// after the other: a filter nothing matches suppresses the put (every time, the first
-    /// from the registries and the later ones from the kept answer), a put with no filter of
-    /// that id goes on to the lane, and a put this node's own subscriber wants steps aside.
+    /// from the registries and the later ones from the kept answer), a put through a filter the
+    /// registry holds no more is suppressed too, its entity gone, and a put through a filter that
+    /// counts the session's own entities, which this node's own subscriber matches, steps aside.
     #[test]
     fn a_plain_put_behind_a_write_filter_answers_as_the_filter_and_the_lane_do() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
@@ -9488,44 +9480,43 @@ mod matching_aggregate_tests {
         // No face has said it matches: suppressed, and the same on every later put.
         for _ in 0..3 {
             assert_eq!(
-                shared.put_plain_filtered(filter, "wz/plain/filtered", mapping, b"x", &params),
+                shared.put_plain_filtered(filter, b"x", &params),
                 FilteredPut::Suppressed
             );
         }
         assert!(shared.write_filter_active(filter));
 
-        // A filter the registry does not hold filters nothing: the lane answers.
+        // A filter the registry does not hold names no entity: nothing is sent.
         assert_eq!(
-            shared.put_plain_filtered(
-                filter.wrapping_add(1000),
-                "wz/plain/filtered",
-                mapping,
-                b"x",
-                &params
-            ),
-            FilteredPut::Sent(Ok(0))
+            shared.put_plain_filtered(filter.wrapping_add(1000), b"x", &params),
+            FilteredPut::Suppressed
         );
 
         // A filter that is gone is a filter that is not held.
         shared.undeclare_write_filter(filter);
         assert_eq!(
-            shared.put_plain_filtered(filter, "wz/plain/filtered", mapping, b"x", &params),
-            FilteredPut::Sent(Ok(0))
+            shared.put_plain_filtered(filter, b"x", &params),
+            FilteredPut::Suppressed
         );
 
-        // A put this node's own subscriber wants steps aside, sending nothing.
+        // A put this node's own subscriber wants steps aside, sending nothing: its filter counts
+        // the session's own entities, so the subscriber is a match.
         let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &dyn SampleView| {}));
         shared.port_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
+        let local_filter = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/plain/filtered".to_owned(),
+                &WireKey::aliased_tail(mapping, 0),
+                None,
+                true,
+            )
+            .expect("a session with ids left declares")
+            .id;
         let local = plain_params(&PublishOptions::put().with_locality(Locality::Any))
             .expect("a build that sends a plain put sends this one");
         assert_eq!(
-            shared.put_plain_filtered(
-                filter.wrapping_add(1000),
-                "wz/plain/filtered",
-                mapping,
-                b"x",
-                &local
-            ),
+            shared.put_plain_filtered(local_filter, b"x", &local),
             FilteredPut::NotPlain
         );
         assert_eq!(
