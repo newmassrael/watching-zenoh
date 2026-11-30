@@ -635,7 +635,9 @@ pub(super) trait FaceSets {
     /// their places, the dial role's first.
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceTables));
 
-    /// [`Self::each`], to write each set, until `each` answers `false`.
+    /// [`Self::each`], to write each set, until `each` answers `false`: what the gets' walk and
+    /// a lost link's tokens take, which a build without either takes nothing by.
+    #[cfg(any(feature = "query", feature = "liveliness"))]
     fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool);
 }
 
@@ -3091,6 +3093,7 @@ pub(super) mod test_faces {
             }
         }
 
+        #[cfg(any(feature = "query", feature = "liveliness"))]
         fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool) {
             for (id, set) in self.ids.iter().zip(self.sets.iter_mut()) {
                 if let Some(id) = id {

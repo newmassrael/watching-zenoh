@@ -4304,6 +4304,7 @@ where
         }
     }
 
+    #[cfg(any(feature = "query", feature = "liveliness"))]
     fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool) {
         for (_, record) in self.records_mut() {
             if record.holds(record.id) && !each(record.id, &mut *record.set) {
