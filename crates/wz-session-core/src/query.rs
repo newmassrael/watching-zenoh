@@ -2670,11 +2670,32 @@ impl QueryPeer {
     /// A face that has stated nothing: no requester proved, the build's bounds and its answer to
     /// an unresolved key. `const`, so a session slot that holds one can be a `static`.
     pub const fn new() -> Self {
+        Self::held_to(
+            crate::limit_binding::Limited::build_default(),
+            crate::limit_binding::Limited::build_default(),
+        )
+    }
+
+    /// [`Self::new`] held to no size bound until the session states its own
+    /// ([`Self::limit_query_sizes_to`]): all zero bytes, so a session slot in a `static` that
+    /// holds one is `.bss` and not `.data`.
+    pub const fn unstated() -> Self {
+        Self::held_to(
+            crate::limit_binding::Limited::UNSTATED,
+            crate::limit_binding::Limited::UNSTATED,
+        )
+    }
+
+    /// A face that has stated nothing, its queries held to `max_parameters` and `max_attachment`.
+    const fn held_to(
+        max_parameters: crate::limits::QueryParametersMaxBytesHeld,
+        max_attachment: crate::limits::QueryAttachmentMaxBytesHeld,
+    ) -> Self {
         Self {
             requester: NO_REQUESTER,
             face: FaceLink::UNNAMED,
-            max_parameters: crate::limit_binding::Limited::build_default(),
-            max_attachment: crate::limit_binding::Limited::build_default(),
+            max_parameters,
+            max_attachment,
             oversize_refused: 0,
             unanswerable_final: crate::bounded::ZeroOption::NONE,
             #[cfg(feature = "transport-shm")]
@@ -4347,8 +4368,9 @@ mod tests {
     /// A face of all zero bytes has proved no requester, answers an unresolved key by the build's
     /// default, and holds its queries to a bound of nothing where the build lets a session state
     /// one, until the session states the build's: a region's face refuses before its open binds
-    /// it. Turned red by a zero policy value read as other than the build's default, or by a zero
-    /// bound read as other than none.
+    /// it. `QueryPeer::unstated`, the face a `static` slot holds, is bound as that face is. Turned
+    /// red by a zero policy value read as other than the build's default, or by a zero bound read
+    /// as other than none.
     #[test]
     fn a_face_of_zero_bytes_answers_by_the_build_and_bounds_nothing_until_stated() {
         use crate::limit_binding::Quota;
@@ -4372,6 +4394,10 @@ mod tests {
         } else {
             assert_eq!(attachment, Quota::at_most(0));
         }
+        assert_eq!(
+            QueryPeer::unstated().query_size_bounds(),
+            (parameters, attachment)
+        );
         zero.limit_query_sizes_to(
             crate::limit_binding::Limited::build_default(),
             crate::limit_binding::Limited::build_default(),

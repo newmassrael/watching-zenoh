@@ -1357,62 +1357,90 @@ where
     P: NodePort,
 {
     fn drive(&mut self, port: &mut P) -> i32 {
+        // The executor's pass polls every woken task on top of this frame, so the frame holds
+        // nothing but the loop: the rest of a round is `round`'s, whose frame is gone before the
+        // next pass.
         loop {
             self.local.run_until_idle();
-            let now_ms = self.clock.now_us() / 1000;
-            self.node.tick(now_ms);
-            self.plane.tick(now_ms);
-            if let ControlFlow::Break(code) = self.app.after_tick(now_ms, &*self.node) {
+            if let ControlFlow::Break(code) = self.round(port) {
                 return code;
             }
-            let runtime = self.local.runtime();
-            let counters = (runtime.task_refusals(), runtime.timer_refusals());
-            let seen = self
-                .watch
-                .observe(now_ms, self.node.is_established(), counters);
-            if let Some(report) = seen.loop_report {
-                port.log(&[
-                    Str(P::NAME),
-                    Str(": loop "),
-                    U64(u64::from(report.rounds)),
-                    Str(" rounds in "),
-                    U64(report.ms),
-                    Str(" ms"),
-                ]);
-            }
-            if let Some((tasks, timers)) = seen.refused {
-                port.log(&[
-                    Str("wz: FAIL - the runtime refused a task or a timer: no cell "),
-                    U64(u64::from(tasks.no_task_cell)),
-                    Str(", too large "),
-                    U64(u64::from(tasks.too_large)),
-                    Str(", timers "),
-                    U64(u64::from(timers)),
-                ]);
-            }
-            port.observe(now_ms);
-            match seen.session {
-                // Whether the router is the holder of the key its zid names: only a secure
-                // channel can say yes (decisions D1 and D9).
-                Some(true) => port.log(&[
-                    Str(P::NAME),
-                    Str(": session established, peer "),
-                    Str(if self.node.peer_verified() {
-                        "verified"
-                    } else {
-                        "not verified"
-                    }),
-                ]),
-                Some(false) => port.log(&[Str(P::NAME), Str(": session lost")]),
-                None => {}
-            }
-            // The stack's own wait on a socket is what gives the CPU away while a session is
-            // held (its read waits for a datagram). Between two dials of a router that is not up
-            // the node holds no socket: it sleeps the tick itself then.
-            if !self.node.holds_session() {
-                port.idle(self.idle_sleep_us);
-            }
         }
+    }
+}
+
+impl<C, T, E, L, X, R, A, const SESSIONS: usize, const ACCEPTS: usize>
+    RunningNode<C, T, E, L, X, R, A, SESSIONS, ACCEPTS>
+where
+    C: ClockSource + Copy + 'static,
+    T: SlotStack + Bind<T::Driver> + Copy,
+    E: EntropySource + Send + 'static,
+    L: SessionLayer<C, T::Driver> + 'static,
+    X: Accept<T::Driver> + 'static,
+    R: PlaneRunning,
+    A: NodeApp,
+{
+    /// One round after the executor's pass: the node's and the plane's tick, the application's
+    /// turn and what the round says on the console. `Break` carries the exit code of a run the
+    /// application ended.
+    // Not inlined into the loop: the tick's and the console lines' locals (some 300 bytes) would be
+    // in the frame the executor's pass, and every task it polls, runs on top of.
+    #[inline(never)]
+    fn round<P: NodePort>(&mut self, port: &mut P) -> ControlFlow<i32> {
+        let now_ms = self.clock.now_us() / 1000;
+        self.node.tick(now_ms);
+        self.plane.tick(now_ms);
+        if let ControlFlow::Break(code) = self.app.after_tick(now_ms, &*self.node) {
+            return ControlFlow::Break(code);
+        }
+        let runtime = self.local.runtime();
+        let counters = (runtime.task_refusals(), runtime.timer_refusals());
+        let seen = self
+            .watch
+            .observe(now_ms, self.node.is_established(), counters);
+        if let Some(report) = seen.loop_report {
+            port.log(&[
+                Str(P::NAME),
+                Str(": loop "),
+                U64(u64::from(report.rounds)),
+                Str(" rounds in "),
+                U64(report.ms),
+                Str(" ms"),
+            ]);
+        }
+        if let Some((tasks, timers)) = seen.refused {
+            port.log(&[
+                Str("wz: FAIL - the runtime refused a task or a timer: no cell "),
+                U64(u64::from(tasks.no_task_cell)),
+                Str(", too large "),
+                U64(u64::from(tasks.too_large)),
+                Str(", timers "),
+                U64(u64::from(timers)),
+            ]);
+        }
+        port.observe(now_ms);
+        match seen.session {
+            // Whether the router is the holder of the key its zid names: only a secure
+            // channel can say yes (decisions D1 and D9).
+            Some(true) => port.log(&[
+                Str(P::NAME),
+                Str(": session established, peer "),
+                Str(if self.node.peer_verified() {
+                    "verified"
+                } else {
+                    "not verified"
+                }),
+            ]),
+            Some(false) => port.log(&[Str(P::NAME), Str(": session lost")]),
+            None => {}
+        }
+        // The stack's own wait on a socket is what gives the CPU away while a session is
+        // held (its read waits for a datagram). Between two dials of a router that is not up
+        // the node holds no socket: it sleeps the tick itself then.
+        if !self.node.holds_session() {
+            port.idle(self.idle_sleep_us);
+        }
+        ControlFlow::Continue(())
     }
 }
 

@@ -173,14 +173,39 @@ impl PeerTables<Static> {
     /// Empty tables of the static policy, for a peer that has said nothing yet.
     /// `const`, so a session slot that holds them can be a `static`.
     pub const fn new_static() -> Self {
+        Self::static_with(
+            ReplyStage::new_static(),
+            FinalStage::new_static(),
+            QueryPeer::new(),
+        )
+    }
+
+    /// [`Self::new_static`] held to no bound until the session opened over them states its own
+    /// ([`Self::limit_to`]): all zero bytes, so a session slot in a `static` that holds them is
+    /// `.bss` and not `.data`, and is the value a slot table taken zeroed from a heap holds.
+    pub const fn unstated_static() -> Self {
+        Self::static_with(
+            ReplyStage::unstated_static(),
+            FinalStage::unstated_static(),
+            QueryPeer::unstated(),
+        )
+    }
+
+    /// Empty tables of the static policy, whose stages and query side are `replies`, `finals`
+    /// and `queries`.
+    const fn static_with(
+        replies: ReplyStage<Static>,
+        finals: FinalStage<Static>,
+        queries: QueryPeer,
+    ) -> Self {
         Self {
             subscribers: SubscriberPeer::new_static(),
             remote_subscribers: RemoteSubscriberPeer::new_static(),
             remote_queryables: RemoteQueryablePeer::new_static(),
             tokens: PeerTokens::new_static(),
-            replies: ReplyStage::new_static(),
-            finals: FinalStage::new_static(),
-            queries: QueryPeer::new(),
+            replies,
+            finals,
+            queries,
             #[cfg(feature = "liveliness-token")]
             token_answers: TokenAnswers::new_static(),
         }
@@ -725,6 +750,13 @@ impl PeerTables<Profile> {
     #[cfg(any(not(feature = "alloc"), feature = "bounded-heapless"))]
     pub const fn new() -> Self {
         Self::new_static()
+    }
+
+    /// Empty tables held to no bound until the session opened over them states its own
+    /// ([`Self::limit_to`]): [`Self::unstated_static`] on the fixed backing.
+    #[cfg(any(not(feature = "alloc"), feature = "bounded-heapless"))]
+    pub const fn unstated() -> Self {
+        Self::unstated_static()
     }
 
     /// Empty tables, for a peer that has said nothing yet.

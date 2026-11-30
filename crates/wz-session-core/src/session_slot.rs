@@ -183,7 +183,10 @@ impl<R: SessionRuntime, T: TimeSource, D, E> SlotCell<R, T, D, E> {
             driver: UnsafeCell::new(MaybeUninit::uninit()),
             entropy: UnsafeCell::new(MaybeUninit::uninit()),
             actions: UnsafeCell::new(MaybeUninit::uninit()),
-            peers: RefCell::new(PeerTables::new()),
+            // Held to no bound until `SlotClaim::open` states the session's limits, which it does
+            // before the peer can write a row: all zero bytes, so a table of slots in a `static` is
+            // `.bss` and is the value one taken zeroed from a heap holds.
+            peers: RefCell::new(PeerTables::unstated()),
         }
     }
 }
