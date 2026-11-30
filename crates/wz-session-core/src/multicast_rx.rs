@@ -2737,7 +2737,7 @@ mod counted_lent_tests {
             wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
             0x00,
         ]);
-        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+        unit.extend(wz_codecs_test_support::TestWire::wire(
             &crate::push_build::build_push_literal("demo/counted", b"v").expect("a literal put"),
         ));
         let counted = Counted::default();
@@ -2823,7 +2823,7 @@ mod gated_lent_tests {
             0x00,
         ]);
         for key in ["a/1", "secret/2"] {
-            unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+            unit.extend(wz_codecs_test_support::TestWire::wire(
                 &crate::push_build::build_push_literal(key, b"v").expect("a literal put"),
             ));
         }
@@ -2938,7 +2938,7 @@ mod namespaced_lent_tests {
             0x00,
         ]);
         for key in ["myns/a", "other/b"] {
-            unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+            unit.extend(wz_codecs_test_support::TestWire::wire(
                 &crate::push_build::build_push_literal(key, b"v").expect("a literal put"),
             ));
         }
@@ -3051,14 +3051,14 @@ mod declared_lent_tests {
             wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
             0x00,
         ]);
-        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+        unit.extend(wz_codecs_test_support::TestWire::wire(
             &crate::declare_build::build_declare_kexpr(5, "myns/k").expect("an alias"),
         ));
-        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+        unit.extend(wz_codecs_test_support::TestWire::wire(
             &crate::declare_build::build_declare_subscriber(9, 0, Some("other/s"))
                 .expect("a subscription"),
         ));
-        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+        unit.extend(wz_codecs_test_support::TestWire::wire(
             &crate::push_build::build_push_aliased(5, Some("/a"), b"v").expect("an aliased put"),
         ));
         let (mut literals, mut owned) = (Vec::new(), 0usize);

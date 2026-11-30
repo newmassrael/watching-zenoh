@@ -3241,6 +3241,64 @@ mod tests {
         }
     }
 
+    /// Two sessions that number an alias from the same id each name their own keyexpr by it, in
+    /// the form the build hands a frame's records in (lent, where every record is lent): the id is
+    /// scoped by the session's own peer tables. The CONTROL is a third session that declared
+    /// nothing, whose Push under the id reaches no subscriber. Turned red by a dispatch that
+    /// resolves a record's alias through any table but the session's own.
+    #[test]
+    fn the_same_alias_id_from_two_sessions_names_two_keyexprs() {
+        fn deliver(
+            observer: &mut SlotObserver,
+            peers: &mut PeerTables,
+            requesters: &mut Req,
+            messages: Vec<NetworkMessage>,
+        ) {
+            crate::driver_loop::deliver_frame(&frame(messages), |event| {
+                observer.dispatch_event(&mut (), &mut *peers, &mut *requesters, event);
+            });
+        }
+        let alias = |keyexpr: &str| {
+            NetworkMessage::Declare(Box::new(fx::declare_envelope_decl_kexpr(fx::decl_kexpr(
+                5, keyexpr,
+            ))))
+        };
+        let push = || {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_aliased(5, None, b"v").expect("build the push"),
+            ))
+        };
+        let mut observer = SlotObserver::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for literal in ["a/side", "b/side"] {
+            let into = seen.clone();
+            observer
+                .tables
+                .subscribers
+                .register_sink(
+                    literal,
+                    Locality::Any,
+                    BoxedSink::new(move |s: &dyn SampleView| {
+                        into.lock().unwrap().push(s.keyexpr().to_string());
+                    }),
+                )
+                .expect("register");
+        }
+        let (mut a, mut b, mut c) = (PeerTables::new(), PeerTables::new(), PeerTables::new());
+        let (mut ra, mut rb, mut rc) = (Req::new(), Req::new(), Req::new());
+        deliver(&mut observer, &mut a, &mut ra, vec![alias("a/side")]);
+        deliver(&mut observer, &mut b, &mut rb, vec![alias("b/side")]);
+        deliver(&mut observer, &mut a, &mut ra, vec![push()]);
+        deliver(&mut observer, &mut b, &mut rb, vec![push()]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["a/side".to_string(), "b/side".to_string()],
+            "id 5 means a/side in session A and b/side in session B"
+        );
+        deliver(&mut observer, &mut c, &mut rc, vec![push()]);
+        assert_eq!(seen.lock().unwrap().len(), 2, "no alias, no delivery");
+    }
+
     /// A Push on the literal key `key`.
     fn push_literal(key: &str) -> crate::wire::PushOwned {
         use wz_codecs::lent::{Push, WireexprLocal};

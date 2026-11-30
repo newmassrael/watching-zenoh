@@ -825,21 +825,21 @@ mod lent_delivery {
 /// is always empty, so an outcome dropped there (a handshake's, a refusal, an empty frame) links no
 /// drop of an owned message. A test build of this crate keeps the list, which its fixtures fill.
 /// `FrameRecords::new()` and [`frame_records`] are the spellings both forms share.
-#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"),)))]
+#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"))))]
 pub type FrameRecords = Vec<crate::network_message::NetworkMessage>;
 
-#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only"),))))]
+#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only")))))]
 pub use no_records::{frame_records, FrameRecords};
 
 /// [`FrameRecords`] of a batch a copying decode made: the batch itself, where the tables read owned
 /// records.
-#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"),)))]
+#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"))))]
 #[inline(always)]
 pub fn frame_records(messages: Vec<crate::network_message::NetworkMessage>) -> FrameRecords {
     messages
 }
 
-#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only"),))))]
+#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only")))))]
 mod no_records {
     use alloc::vec::Vec;
 
@@ -1046,7 +1046,7 @@ pub enum RecordKind {
     )
 ))]
 #[cfg_attr(
-    not(any(feature = "session-unicast", feature = "session-multicast")),
+    not(any(feature = "session-unicast", wz_group_frames)),
     allow(dead_code)
 )]
 #[derive(Clone, Copy, Debug)]
@@ -1110,7 +1110,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(
             all(
                 feature = "codec-frame",
-                any(feature = "session-unicast", feature = "session-multicast"),
+                any(feature = "session-unicast", wz_group_frames),
                 any(
                     all(feature = "codec-push", feature = "rx-push"),
                     feature = "codec-request",
@@ -1872,7 +1872,7 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
 /// member's alias table; a link's record has neither column.
 #[cfg(all(
     feature = "codec-frame",
-    any(feature = "session-unicast", feature = "session-multicast")
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 pub(crate) struct RecordPlace<'c, 'f> {
     pub(crate) reliable: bool,
@@ -1905,7 +1905,7 @@ pub(crate) struct RecordPlace<'c, 'f> {
 
 #[cfg(all(
     feature = "codec-frame",
-    any(feature = "session-unicast", feature = "session-multicast")
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 impl RecordPlace<'_, '_> {
     /// A record of a frame of `reliable`, `sn` and `priority`, lying in no shared frame, of no
@@ -1950,12 +1950,12 @@ impl RecordPlace<'_, '_> {
 /// Where the build keeps a group's members apart, `member` is the column of the member that sent
 /// it (`scope_lent_record`), `None` for a link's record.
 ///
-/// Its callers are the unicast walk (`drive`, which is `session-unicast`) and the
-/// multicast walk of a build with no allocator; a test build that has neither carries
+/// Its callers are the unicast walk (`drive`, which is `session-unicast`) and the walk of a
+/// group's Frame (`multicast_rx`, `wz_group_frames`); a test build that has neither carries
 /// no caller, so `test` is not a reason to compile it.
 #[cfg(all(
     feature = "codec-frame",
-    any(feature = "session-unicast", feature = "session-multicast")
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
@@ -2084,7 +2084,7 @@ fn member_literal(
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
-    any(feature = "session-unicast", feature = "session-multicast")
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 #[inline(always)]
 pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
@@ -2119,7 +2119,7 @@ pub enum Admission {
 /// record is the caller's (it builds the outcome that reports it), so it is none here too.
 #[cfg(all(
     feature = "codec-frame",
-    any(feature = "session-unicast", feature = "session-multicast")
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 // Its arguments are read by the arm of a kind the build reads; a slot build that reads none has no arm.
 #[allow(unused_variables)]
