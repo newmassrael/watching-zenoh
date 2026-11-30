@@ -178,7 +178,7 @@ pub fn keyexpr_matches(pattern: &str, target: &str) -> bool {
 /// (continuation / lead bytes are all >= 0x80), so a raw byte scan is correct
 /// on arbitrary UTF-8. This is the SSOT for "is this a wildcard update / query"
 /// — callers must not re-open-code `.contains('*')` (the same scan
-/// [`crate::keyexpr_prefix::NonWildKeyExpr::new`] rejects on, and zenoh
+/// `crate::keyexpr_prefix::NonWildKeyExpr::new` rejects on, and zenoh
 /// `is_wild`, `key_expr/borrowed.rs:133`). `const` so a static keyexpr literal
 /// can be classified at compile time.
 pub const fn is_wild(keyexpr: &str) -> bool {

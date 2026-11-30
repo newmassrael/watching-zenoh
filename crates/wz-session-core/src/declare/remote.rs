@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers, queryables and liveliness tokens a peer declares, as one row
-//! ([`PeerDeclaration`](crate::id_map::PeerDeclaration)), one peer
+//! ([`PeerDeclaration`]), one peer
 //! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
 //! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
 //! types wrap these and pass their kind, so a body has one instance per storage policy.
@@ -64,7 +64,7 @@ pub enum DeclKind {
     /// The queryables the peer declared.
     Queryable,
     /// The liveliness tokens the peer declared, one row each, held by their own id: a token is
-    /// told per token, so it keeps no repeats ([`Self::repeats`]).
+    /// told per token, so it keeps no repeats (`Self::repeats`).
     Token,
 }
 
@@ -1195,8 +1195,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
     }
 
-    /// The entry point the observer's fan uses: an iteration event's records, owned or lent in
-    /// place, through the table of `kind`. Other events are no-ops.
+    /// The entry point the observer's fan uses: an iteration event's owned records, through the
+    /// table of `kind`. A record lent in place is no event: the fan hands it by its kind
+    /// ([`Self::dispatch_record_with_local`]). Other events are no-ops.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -1209,29 +1210,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&Criterion) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_with_local(
-                        kind,
-                        peer,
-                        messages,
-                        peer_keyexpr_table,
-                        local_matching,
-                    );
-                }
+        // A Declare lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record_with_local`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_with_local(kind, peer, messages, spaces, local_matching);
             }
-            IterationEvent::InPlace(record) => self.dispatch_record_with_local(
-                kind,
-                peer,
-                &record,
-                peer_keyexpr_table,
-                local_matching,
-            ),
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (kind, peer, event, peer_keyexpr_table, local_matching);
     }
 
     /// One record lent where its frame lies, through the table of `kind`: a Declare read as

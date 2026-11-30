@@ -316,10 +316,18 @@ pub fn lent_reassembly_in<'a>(
     LentReassembly::init_in(place, mcu_reassembly_config(policy), chains)
 }
 
+// One name a re-export: a single-name `pub use` is a path the feature diagnostic's derivation
+// names and probes, where a brace group is not.
 #[cfg(feature = "reassembly-slots")]
-pub use in_place::{
-    in_place_reassembly, ArenaChain, InPlaceReassembly, PoolStorage, ReassemblyArena,
-};
+pub use in_place::in_place_reassembly;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::ArenaChain;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::InPlaceReassembly;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::PoolStorage;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::ReassemblyArena;
 
 /// ARCHITECTURE section 9.3 on the MCU: reassembly staged into the slots of
 /// the SCE-generated `reassembly_pool_mcu` table, so a fragment's payload is

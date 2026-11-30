@@ -6,7 +6,7 @@
 //! [`encode_source_info_ext_body`] builds the value bytes of a
 //! `source_info` body-extension (the `(zid, eid, sn)` triple a Put / Del
 //! / Reply emits inside an `ExtZbuf`). It was first lifted with the
-//! Response-builder cluster (R311dv) into [`crate::response_build`], but
+//! Response-builder cluster (R311dv) into `crate::response_build`, but
 //! the same encoder is consumed by the `codec-push` body-extension path
 //! (`session_glue::build_body_extensions`) as well as the
 //! `codec-response` responder path. Housing it under the
@@ -70,7 +70,7 @@ pub const SOURCE_INFO_EXT_ID: u8 = 0x01;
 
 /// R311y80 — build the single `source_info` `ExtEntry` (the `(zid, eid, sn)`
 /// triple in an `ExtZbuf` body under header `ENC_ZBUF | 0x01`): the full-entry
-/// SSOT, parallel to [`crate::attachment::encode_attachment_ext`]. Wraps the
+/// SSOT, parallel to `crate::attachment::encode_attachment_ext`. Wraps the
 /// value-bytes [`encode_source_info_ext_body`] in the ext envelope every
 /// source_info carrier shares (Push / Del body, Reply body, Query body, Err
 /// body), so the `0x40 | 0x01` header constant and the `ExtZbuf` wrap live in

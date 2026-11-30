@@ -793,11 +793,11 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
         };
         let closure = Arc::new(cclosure);
         let sink: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |matching: bool| {
-            let Some(call) = closure.call else {
+            let Some(call) = closure.callback() else {
                 return;
             };
             let status = z_matching_status_t { matching };
-            let ctx = closure.context.0;
+            let ctx = closure.context();
             // SAFETY: `call` is the C callback and `status` outlives it. An
             // unwind out of the callback across `extern "C"` is UB, so it is
             // caught — the drive loop survives a misbehaving callback.

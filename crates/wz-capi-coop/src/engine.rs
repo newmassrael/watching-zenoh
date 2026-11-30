@@ -5638,14 +5638,21 @@ fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -
     )
 }
 
-/// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
-/// a link's dispatch hands it there and to no other plane (`Dispatch::dispatch_push`).
+/// The Push `event` is when it is one lent where its frame lies: what the subscribers' plane alone
+/// reads, so a link's dispatch hands it there by its kind and to no other plane
+/// (`Dispatch::dispatch_push`).
 #[cfg(wz_round)]
-fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
-    matches!(
-        event,
-        wz_session_core::driver_loop::IterationEvent::InPlace(record) if record.push().is_some()
-    )
+fn lent_push<'e, 'a, 'f>(
+    event: &'e wz_session_core::driver_loop::IterationEvent<'a, 'f>,
+) -> Option<&'e wz_session_core::driver_loop::InPlaceRecord<'a, 'f>> {
+    match event {
+        wz_session_core::driver_loop::IterationEvent::InPlace(record)
+            if record.push().is_some() =>
+        {
+            Some(record)
+        }
+        _ => None,
+    }
 }
 
 /// Whether `event` is a Response or a ResponseFinal lent where its frame lies: what the pending
@@ -5727,11 +5734,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         let face = self.face;
         // A Push is no query and no declaration: it is handed to the subscribers alone, and what
         // follows a record (the drains, the Finals owed) is put off to the end of its run.
-        if lent_push(&event) {
+        if let Some(record) = lent_push(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
             let dispatched = self.registry.with(|lent| {
-                lent.parts().dispatch_push(face, event);
+                lent.parts().dispatch_push(face, record);
             });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             self.after_pushes = true;
@@ -5778,7 +5785,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             hand.registry.hear_decl_link(|| actions.peer_session_zid());
-            hand.dispatch_event(face, event);
+            // A record is handed by its kind, an event that is no record to the planes.
+            match event {
+                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                event => hand.dispatch_event(face, event),
+            }
             hand.flush_pending_replies(face, actions);
             for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
@@ -5799,11 +5810,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         let face = self.face;
         // A Push is no query and no declaration: it is handed to the subscribers alone, and what
         // follows a record (the drains) is put off to the end of its run.
-        if lent_push(&event) {
+        if let Some(record) = lent_push(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
             let dispatched = self.registry.with(|lent| {
-                lent.parts().dispatch_push(face, event);
+                lent.parts().dispatch_push(face, record);
             });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             self.after_pushes = true;
@@ -5841,7 +5852,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             hand.registry.hear_decl_link(|| actions.peer_session_zid());
-            hand.dispatch(face, event, actions);
+            // A record is handed by its kind, an event that is no record to the planes; what
+            // either staged is drained after it, the `Final`s with the rest.
+            match event {
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.drain_after(face, actions);
+                }
+                event => hand.dispatch(face, event, actions),
+            }
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }

@@ -520,6 +520,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         false
     }
 
+    /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
+    /// on another thread runs to its end, and the callback is let go of as that call ends, as
+    /// zenoh's undeclare returns unless it is asked to wait for the callbacks
+    /// (`zenoh/src/api/subscriber.rs` @ `wait_callbacks: false,`); an ABI that is asked to
+    /// waits on its own. The provided answer is [`Self::undeclare_entity`]'s, which is this one
+    /// for an engine whose callbacks run on no thread but the one that retracts them.
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        self.undeclare_entity(row);
+    }
+
     /// The id the wire names the entity `row` names by, read off the engine's record of it: what
     /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
     /// identity. `None` for an entity retracted, and for one of a closed session, which zenoh-pico

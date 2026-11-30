@@ -135,6 +135,10 @@ wz-node-time = { path = "../wz-node-time", optional = true, default-features = f
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
+# A test build without `std` takes the port's lock from a critical section (src/sync.rs), which an
+# image links and a test binary does not: critical-section's std one, as the runtime's own tests
+# take it (`wz-runtime-posix`). The kernel's functions come from `src/image_stand_in.rs`.
+critical-section = { version = "1", features = ["std"] }
 # The tests state each statement a publish may make (`publish-statements`), which the refusal of
 # an engine that honours none is read against; the library takes the session core without them.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [

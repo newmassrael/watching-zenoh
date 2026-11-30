@@ -70,6 +70,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::ops::Deref;
 
@@ -130,6 +131,10 @@ compile_error!(
 ))]
 pub mod observation;
 pub mod os;
+// The functions an image links for `os`, in a test build of neither host form: the kernel arm's
+// tests link as an image's code does.
+#[cfg(all(test, not(feature = "std"), not(feature = "os-sys")))]
+mod image_stand_in;
 mod peers;
 mod query;
 mod refusal;
@@ -622,12 +627,56 @@ pub enum LivelinessSink {
     /// A closure given as plain functions over one context, with no heap, as a subscriber's
     /// ([`SubscriberSink::Plain`]).
     Plain(PlainCallback<LivelinessMarshal>),
-    /// A Rust program's closure, shared ([`Self::shared`]).
-    Shared(Arc<SharedLivelinessFn>),
+    /// A Rust program's closure, shared ([`Self::shared`]), or minted for each leg
+    /// ([`Self::per_leg`]).
+    Shared(Arc<dyn SharedLiveliness>),
 }
 
-/// A Rust program's liveliness callback, as [`LivelinessSink::Shared`] shares it.
+/// A Rust program's liveliness callback, as [`LivelinessSink::shared`] takes it and as
+/// [`LivelinessSink::per_leg`] mints one for each leg.
 pub type SharedLivelinessFn = dyn for<'a> Fn(LivelinessSample<'a>) + Send + Sync;
+
+/// A Rust program's liveliness callback, as [`LivelinessSink::Shared`] shares it: called for
+/// each change, and, for one made per leg, minted again for each leg an engine tells the
+/// subscription through.
+pub trait SharedLiveliness: Send + Sync {
+    /// Hand `sample` to the callback.
+    fn call(&self, sample: LivelinessSample<'_>);
+
+    /// The callback of one more leg: one for a callback made per leg ([`LivelinessSink::per_leg`]),
+    /// none for one called the same way through every leg.
+    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>>;
+}
+
+/// A callback called the same way through every leg ([`LivelinessSink::shared`]).
+struct EveryLeg<F>(F);
+
+impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for EveryLeg<F> {
+    fn call(&self, sample: LivelinessSample<'_>) {
+        (self.0)(sample);
+    }
+
+    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
+        None
+    }
+}
+
+/// A callback minted for each leg ([`LivelinessSink::per_leg`]), with the leg minted when it was
+/// made, through which a call made through no leg of its own is told.
+struct PerLeg<M> {
+    mint: M,
+    first: Box<SharedLivelinessFn>,
+}
+
+impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerLeg<M> {
+    fn call(&self, sample: LivelinessSample<'_>) {
+        (self.first)(sample);
+    }
+
+    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
+        Some((self.mint)())
+    }
+}
 
 /// How a plain liveliness callback is called ([`PlainCallback`]), as a subscriber's
 /// ([`SampleMarshal`]).
@@ -713,15 +762,36 @@ impl LivelinessSink {
 
     /// A Rust program's closure, shared.
     pub fn shared(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
-        Self::Shared(Arc::new(call))
+        Self::Shared(Arc::new(EveryLeg(call)))
     }
 
-    /// Hand `sample` to the callback.
+    /// A Rust program's closure minted by `mint` for each leg an engine tells the subscription
+    /// through: a face it holds toward a peer, or the session itself. A subscription told of one
+    /// key by several legs tells them apart by their callbacks, as upstream's routing tables tell
+    /// a session of a key once however many faces hold it; a leg's callback is let go of when the
+    /// leg goes. One leg is minted here, which a call made through no leg of its own is told
+    /// through ([`Self::call`]).
+    pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
+        let first = mint();
+        Self::Shared(Arc::new(PerLeg { mint, first }))
+    }
+
+    /// The callback of one more leg of the subscription, for an engine that tells it through
+    /// several: one for a callback minted per leg ([`Self::per_leg`]), none for one that is
+    /// called the same way through every leg ([`Self::call`]).
+    pub fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Shared(shared) => shared.mint_leg(),
+        }
+    }
+
+    /// Hand `sample` to the callback: one minted per leg is told through the leg it was made with.
     pub fn call(&self, sample: LivelinessSample<'_>) {
         match self {
             // SAFETY: the constructor's contract: the call may be made from here, now.
             Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, sample) },
-            Self::Shared(call) => call(sample),
+            Self::Shared(shared) => shared.call(sample),
         }
     }
 }
@@ -2298,6 +2368,56 @@ mod tests {
         assert_eq!(RAW.load(Ordering::SeqCst), 0x4c, "called with its context");
         drop(rust);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 2, "no drop was given");
+    }
+
+    /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
+    /// made through no leg of its own is told through the leg minted when the sink was made; one
+    /// shared the same way through every leg mints none. Turned red by a `mint_leg` that hands
+    /// back the first leg, or a `call` that mints a leg of its own.
+    #[test]
+    fn a_liveliness_sink_minted_per_leg_tells_its_legs_apart() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        static MINTED: AtomicUsize = AtomicUsize::new(0);
+        static TOLD: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
+            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
+            Box::new(move |_sample: LivelinessSample<'_>| {
+                if let Some(told) = TOLD.get(leg) {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let sample = LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/legs",
+            token_id: 1,
+        };
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            1,
+            "one leg minted with the sink"
+        );
+        sink.call(sample);
+        let second = sink.mint_leg().expect("a callback minted per leg mints");
+        second(sample);
+        second(sample);
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            2,
+            "one more for the leg asked for"
+        );
+        assert_eq!(
+            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
+            [1, 2],
+            "each leg told what came through it"
+        );
+        assert!(
+            LivelinessSink::shared(|_sample: LivelinessSample<'_>| {})
+                .mint_leg()
+                .is_none(),
+            "a shared callback is one for every leg"
+        );
     }
 
     #[test]

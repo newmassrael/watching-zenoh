@@ -507,7 +507,7 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
 #[cfg(all(test, feature = "query-reply", feature = "rx-response"))]
 mod tests {
     use super::*;
-    use crate::driver_loop::{InPlaceRecord, IterationEvent};
+    use crate::driver_loop::InPlaceRecord;
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::response_build::{ResponseErrBuilder, ResponseReplyBuilder};
     use crate::sample::EncodingHint;
@@ -618,13 +618,13 @@ mod tests {
         owned.dispatch_messages(&messages, &peer);
         let (mut lent, lent_log) = recording();
         let decoded = read_of(&wire);
-        lent.dispatch_iteration_event(
-            IterationEvent::InPlace(InPlaceRecord::of_frame(
+        lent.dispatch_record(
+            &InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Response(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
-            )),
+            ),
             &peer,
         );
         let owned_seen = owned_log.lock().expect("not poisoned").clone();

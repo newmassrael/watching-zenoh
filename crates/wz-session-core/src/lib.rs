@@ -182,9 +182,9 @@ pub mod bounded;
 /// Unconditional, like [`bounded`].
 pub mod key_arena;
 
-/// The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
-/// from the allocator at its first value, all at once, and a key an allocation of its own counted
-/// against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
+// The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
+// from the allocator at its first value, all at once, and a key an allocation of its own counted
+// against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
 #[cfg(feature = "alloc")]
 pub mod on_use;
 
@@ -217,9 +217,9 @@ pub mod slot_map;
 /// links it.
 pub mod session_tables;
 
-/// The session's state as its layer holds it, apart from the links and the engine that drives
-/// them: the tables of what it declared and asked, in the engine's own types where its parts are
-/// the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
+// The session's state as its layer holds it, apart from the links and the engine that drives
+// them: the tables of what it declared and asked, in the engine's own types where its parts are
+// the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
 pub mod session_state;
 
 /// One value placed in a span of a session's arena, owned by one owner and reached by handles that
@@ -762,16 +762,16 @@ pub mod credential_identity;
 /// What a handshake step does with a handshake message it does not await (the
 /// `handshake-stray-message` policy). Ungated: a pure judgement on values.
 pub mod handshake_stray;
-/// One row of what a transport keeps for one peer it receives from, a link's peer and a group's
-/// member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
-/// allocates nothing and reads only ungated modules.
+// One row of what a transport keeps for one peer it receives from, a link's peer and a group's
+// member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
+// allocates nothing and reads only ungated modules.
 pub mod peer_rx;
 /// A session's own zid as a value that is one to sixteen bytes by construction.
 /// Ungated for the reason [`credential_identity`] is: it allocates nothing, and
 /// the fixed-memory profile keeps the same value in the session's storage.
 pub mod session_zid;
-/// The zid a node derives from its address and listener ports under the `zid-derivation`
-/// policy's `address-ports` value. Ungated: pure arithmetic on values, no allocation.
+// The zid a node derives from its address and listener ports under the `zid-derivation`
+// policy's `address-ports` value. Ungated: pure arithmetic on values, no allocation.
 pub mod zid_derivation;
 
 /// The rule an identity's two files are provisioned by (make both, keep both, refuse half), and
@@ -827,14 +827,14 @@ pub mod plane_lock;
 /// registered in, as the session's state ends them. Unconditional: its rows are a bounded table.
 pub mod pending_get;
 
-/// The legs of the gets a session holds pending, one relation keyed by face: which of a face's
-/// peer's answers names which get of the session's tables. Unconditional: its rows are a bounded
-/// table.
+// The legs of the gets a session holds pending, one relation keyed by face: which of a face's
+// peer's answers names which get of the session's tables. Unconditional: its rows are a bounded
+// table.
 pub mod get_legs;
 
-/// The session half of a face's row: its number, the life of its link and the columns of what its
-/// peer wrote and what the session asked of it, written where the row lies. Gated as the peer's
-/// tables ([`peer_tables`]) and the life ([`link_life`]) are.
+// The session half of a face's row: its number, the life of its link and the columns of what its
+// peer wrote and what the session asked of it, written where the row lies. Gated as the peer's
+// tables ([`peer_tables`]) and the life ([`link_life`]) are.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod face_row;
 
@@ -1091,15 +1091,15 @@ pub mod sample;
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 
-/// What one publish asks for, independent of the engine that sends it (`PublishOptions`, the
-/// plain-put facts, the typed refusal). Moved down from `wz-runtime-tokio`, which re-exports it,
-/// so a C ABI over the cooperative engine describes a publish without that engine.
+// What one publish asks for, independent of the engine that sends it (`PublishOptions`, the
+// plain-put facts, the typed refusal). Moved down from `wz-runtime-tokio`, which re-exports it,
+// so a C ABI over the cooperative engine describes a publish without that engine.
 #[cfg(feature = "alloc")]
 pub mod publish_options;
 
-/// The droppable publishes a session that holds its faces under one lock keeps for the faces they
-/// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
-/// it keeps are.
+// The droppable publishes a session that holds its faces under one lock keeps for the faces they
+// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
+// it keeps are.
 #[cfg(feature = "alloc")]
 pub mod handed;
 
@@ -1213,8 +1213,8 @@ pub mod serde_codec;
 #[cfg(feature = "storage-profile")]
 pub mod network_message;
 
-/// The facts of one message an interceptor chain judges, read off a record the receive lent or
-/// off a message held whole: the one input of a policy, whichever side of the session asks it.
+// The facts of one message an interceptor chain judges, read off a record the receive lent or
+// off a message held whole: the one input of a policy, whichever side of the session asks it.
 #[cfg(feature = "alloc")]
 pub mod judged;
 
@@ -1280,23 +1280,23 @@ pub mod send_gate;
 /// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
 
-/// A face's link held by value in its row, the generational handle every other holder keeps on it,
-/// and the row whose resolves count their holds where the holders share no lock. Unconditional,
-/// no_std and no_alloc, as the words it is made of are.
+// A face's link held by value in its row, the generational handle every other holder keeps on it,
+// and the row whose resolves count their holds where the holders share no lock. Unconditional,
+// no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
-/// A link's row its session owns by value, the generation its sends resolve moved by a
-/// replacement, for a runtime whose senders share no lock of the session's. Unconditional, no_std
-/// and no_alloc.
+// A link's row its session owns by value, the generation its sends resolve moved by a
+// replacement, for a runtime whose senders share no lock of the session's. Unconditional, no_std
+// and no_alloc.
 pub mod owned_row;
 
-/// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
-/// it. Unconditional, no_std and no_alloc.
+// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
+// it. Unconditional, no_std and no_alloc.
 pub mod due_word;
 
-/// The read half of a face's row: when the face is next due, and the marks a walk of many rows
-/// reads, each a word written by its fact's one holder and read with no lock. Unconditional,
-/// no_std and no_alloc.
+// The read half of a face's row: when the face is next due, and the marks a walk of many rows
+// reads, each a word written by its fact's one holder and read with no lock. Unconditional,
+// no_std and no_alloc.
 pub mod face_read;
 
 /// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
@@ -1469,9 +1469,9 @@ pub mod ext_nodeid;
 #[cfg(feature = "storage-profile")]
 pub mod held_list;
 
-/// The timestamp stack a Push, a Request or a Response may carry (extension `0x7`): the bytes of
-/// its body, and its place in a chain of extensions. What a node records in it, and with what
-/// clock, is the host's.
+// The timestamp stack a Push, a Request or a Response may carry (extension `0x7`): the bytes of
+// its body, and its place in a chain of extensions. What a node records in it, and with what
+// clock, is the host's.
 #[cfg(feature = "pubsub-ts-stack")]
 pub mod ts_stack;
 
@@ -2020,8 +2020,8 @@ pub mod query;
 #[cfg(feature = "storage-profile")]
 pub mod reply_stage;
 
-/// A reply handed on as its queryable makes it, held to the session's payload bound and to no
-/// count of rows: what a callback that runs with no lock of the session held answers through.
+// A reply handed on as its queryable makes it, held to the session's payload bound and to no
+// count of rows: what a callback that runs with no lock of the session held answers through.
 #[cfg(feature = "storage-profile")]
 pub mod reply_pass;
 
@@ -2295,18 +2295,18 @@ pub mod session_timeouts;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod session_actions;
 
-/// What one transport transmits with, held apart from the session around it so that a unicast
-/// session and a multicast group hold the same state: the conduits, the frame numbers and what
-/// its emit counts. What only a unicast session reads of it is gated on `session-unicast` there.
+// What one transport transmits with, held apart from the session around it so that a unicast
+// session and a multicast group hold the same state: the conduits, the frame numbers and what
+// its emit counts. What only a unicast session reads of it is gated on `session-unicast` there.
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "session-unicast", feature = "session-multicast")
 ))]
 pub mod transport_tx;
 
-/// The facts of a link the session reads, copied from its driver where the link is placed: its
-/// frame bounds, its batch framing, its wire reports and the key its peer proved. Kept by the
-/// transmit half of a link (`transport_tx`), and gated as it is.
+// The facts of a link the session reads, copied from its driver where the link is placed: its
+// frame bounds, its batch framing, its wire reports and the key its peer proved. Kept by the
+// transmit half of a link (`transport_tx`), and gated as it is.
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "session-unicast", feature = "session-multicast")
@@ -2318,9 +2318,9 @@ pub mod link_facts;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod link_intent;
 
-/// An owned network message a transport sends, and the one framing of each owned kind, which a
-/// link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
-/// (`transport_tx`) whose message it frames into.
+// An owned network message a transport sends, and the one framing of each owned kind, which a
+// link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
+// (`transport_tx`) whose message it frames into.
 #[cfg(all(
     feature = "alloc",
     feature = "storage-profile",
@@ -2426,9 +2426,9 @@ pub mod reset_generations;
 #[cfg(feature = "lifecycle-contract")]
 pub mod lifecycle_contract;
 
-/// The session lifecycle as a QUERY: close a session and be answered with a
-/// verdict, and ask a node which lifecycle verbs it has. The verb is the one
-/// [`drive::SessionLifecycleInjector`] takes as a Push, with a reply path.
+// The session lifecycle as a QUERY: close a session and be answered with a
+// verdict, and ask a node which lifecycle verbs it has. The verb is the one
+// [`drive::SessionLifecycleInjector`] takes as a Push, with a reply path.
 #[cfg(all(
     feature = "storage-profile",
     feature = "session-unicast",
@@ -2764,14 +2764,14 @@ pub mod unicast_link {
     ));
 }
 
-/// The one link of a session that holds one face as a value with no I/O, with its
-/// [`unicast_link`] machine. Gated as the machine is.
+// The one link of a session that holds one face as a value with no I/O, with its
+// [`unicast_link`] machine. Gated as the machine is.
 #[cfg(feature = "session-unicast")]
 pub mod link_life;
 
-/// The sending side of a session's faces as a value with no I/O: what a droppable publish behind
-/// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
-/// link's life is, the transport's other value a driver carries out.
+// The sending side of a session's faces as a value with no I/O: what a droppable publish behind
+// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
+// link's life is, the transport's other value a driver carries out.
 #[cfg(feature = "session-unicast")]
 pub mod face_send;
 
@@ -2882,10 +2882,10 @@ pub mod multicast_join;
 ))]
 pub mod multicast_rx;
 
-/// The one step of a group's session, whatever holds it (the read that steps the group where it
-/// lies, an MCU image's task): its socket, what its holder sends and runs beside the session's
-/// messages, and its members' fragment chains are parameters of one body. Gated as
-/// [`multicast_rx`], whose walks it hands each datagram to.
+// The one step of a group's session, whatever holds it (the read that steps the group where it
+// lies, an MCU image's task): its socket, what its holder sends and runs beside the session's
+// messages, and its members' fragment chains are parameters of one body. Gated as
+// [`multicast_rx`], whose walks it hands each datagram to.
 #[cfg(all(
     feature = "session-multicast",
     feature = "codec-join",

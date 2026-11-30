@@ -26,7 +26,7 @@
 //!   they fall through `dispatch_request` as no-ops, matching
 //!   zenoh-pico's `_z_handle_request` which dispatches only Query
 //!   bodies through the queryable callback path.
-//! - Callbacks accumulate Replies / Errs via a [`QueryResponder`]
+//! - Callbacks accumulate Replies / Errs via a `QueryResponder`
 //!   into a caller-owned `Vec<QueryReply>`. Actual outbound frame
 //!   encode + send is the caller's concern (R121j-5c wires the
 //!   accumulated Vec through `encode_frame_with_response` +
@@ -49,13 +49,13 @@
 //!   no `Future` in the trait surface; the dispatch path stays
 //!   suitable for the `(c11, bare_metal)` runtime crate target.
 //! - **Separation of concerns**: "what to reply" lives in user code
-//!   ([`QueryResponder::send_reply`] / `_del` / `_err`); "how to
+//!   (`QueryResponder::send_reply` / `_del` / `_err`); "how to
 //!   reply" (frame envelope, sn assignment, link write) lives in
 //!   the runtime (R121j-5c).
 //!
 //! ## QueryResponder lifetime and ownership
 //!
-//! [`QueryResponder`] is a short-lived borrow constructed by
+//! `QueryResponder` is a short-lived borrow constructed by
 //! `dispatch_request` for each matched queryable. It holds the
 //! request id (echoed back into Response.request_id so the
 //! requester correlates the reply) and the resolved keyexpr literal
@@ -1028,11 +1028,11 @@ pub enum ReplyBody {
 /// One outbound Reply or Err record produced by a queryable callback.
 /// The registry accumulates these into a caller-owned `Vec` so the
 /// runtime (R121j-5c) can wire each entry through the corresponding
-/// [`ResponseReplyBuilder`] / [`crate::response_build::ResponseErrBuilder`] + the
+/// `ResponseReplyBuilder` / `crate::response_build::ResponseErrBuilder` + the
 /// `encode_frame_with_response` envelope helper.
 ///
 /// The optional `responder` tuple — set via
-/// [`QueryResponder::with_responder`] before any send_*/send_err call —
+/// `QueryResponder::with_responder` before any send_*/send_err call —
 /// propagates onto the wire as the Response-envelope-level responder
 /// extension (zenoh-pico ext_id 0x03 ZBUF; see
 /// `crate::session_glue::ResponseReplyBuilder::responder`). Same shape
@@ -1060,7 +1060,7 @@ pub enum QueryReply {
         /// the stored value's encoding back so a querier renders it exactly
         /// as published — zenoh `q.reply(..).encoding(entry.encoding)`
         /// (`storages_mgt/service.rs:575-577`). Threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::encoding`].
+        /// `crate::response_build::ResponseReplyBuilder::encoding`.
         encoding: Option<EncodingHint>,
         /// Optional value timestamp carried on the inner `MsgPut` (the
         /// `_Z_FLAG_Z_P_T` T-flag). `None` emits no timestamp; `Some`
@@ -1068,7 +1068,7 @@ pub enum QueryReply {
         /// storage uses so a querier can order the versions it replies
         /// (zenoh `q.reply(..).timestamp(entry.timestamp)`,
         /// `storages_mgt/service.rs:575-577 (wildcard) / :609-611 (non-wild)`). Threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::timestamp`].
+        /// `crate::response_build::ResponseReplyBuilder::timestamp`.
         timestamp: Option<TimestampHint>,
         /// Optional `(zid bytes, eid)` carried as the envelope-level
         /// responder ext on the emitted Response. `None` skips the ext;
@@ -1087,7 +1087,7 @@ pub enum QueryReply {
         /// `replication/core/aligner_query.rs:340-358`). Put-only (zenoh-pico
         /// gates `has_attachment` on `_is_put`), so it rides the Put arm even
         /// for a value-less metadata reply (an empty-payload Put). Threaded
-        /// into [`crate::response_build::ResponseReplyBuilder::attachment`].
+        /// into `crate::response_build::ResponseReplyBuilder::attachment`.
         attachment: Option<Vec<u8>>,
         /// Optional inner-body `source_info` ext (id 0x01: `(zid, eid, sn)`)
         /// carried on the inner Put/Del body. `None` emits no source_info
@@ -1098,7 +1098,7 @@ pub enum QueryReply {
         /// (zenoh replies the cached `Sample` whole, so its `SourceInfo`
         /// rides back). Emitted iff `reply-source-info` is on (the
         /// advanced-recovery gate); threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::source_info`].
+        /// `crate::response_build::ResponseReplyBuilder::source_info`.
         source_info: Option<SourceInfo>,
         /// R2594 — the Response-envelope `ext_qos` this reply goes out with.
         /// Staged from the responder, which holds its QUERY's QoS: upstream's
@@ -3096,7 +3096,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// the terminating `Final`. Returns how many `Declared` items were staged.
     ///
     /// This is the queryable twin of the subscriber chain
-    /// ([`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`])
+    /// (`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`)
     /// and exists for the same reason. A zenoh-pico QUERIER arms a write filter
     /// per `z_declare_querier` (`net/filtering.c` @ `_z_write_filter_create`) and
     /// silently drops every query it is handed until the filter observes a
@@ -3909,9 +3909,9 @@ impl QueryPeer {
     /// `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
     /// surface and forwards to [`Self::dispatch_messages`]. Mirror
     /// of [`crate::pubsub::SubscriberRegistry::dispatch_iteration_event`]
-    /// for the queryable side. A Request the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]) is dispatched as a view over its frame.
-    /// Other `IterationEvent` variants (`Lease`, non-FramePayload Poll
+    /// for the queryable side. A Request the in-place receive path lends is
+    /// taken by its kind ([`Self::dispatch_record`]), not here. Other
+    /// `IterationEvent` variants (`Lease`, non-FramePayload Poll
     /// outcomes) are no-ops.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
@@ -3934,31 +3934,31 @@ impl QueryPeer {
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_with(
-                        queryables,
-                        cx,
-                        messages,
-                        peer_keyexpr_table,
-                        pending_replies,
-                        pending_final_rids,
-                    );
-                }
+        // A Request lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_with(
+                    queryables,
+                    cx,
+                    messages,
+                    spaces,
+                    pending_replies,
+                    pending_final_rids,
+                );
             }
-            IterationEvent::InPlace(record) => self.dispatch_record(
-                queryables,
-                cx,
-                &record,
-                peer_keyexpr_table,
-                pending_replies,
-                pending_final_rids,
-            ),
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (
+            queryables,
+            cx,
+            event,
+            peer_keyexpr_table,
+            pending_replies,
+            pending_final_rids,
+        );
     }
 
     /// One record of the peer lent where its frame lies: a Request dispatched as a view over the

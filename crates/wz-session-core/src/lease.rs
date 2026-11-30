@@ -4,7 +4,7 @@
 //! Lease-deadline check outcome surfaced by the R77 `check_lease_deadline`
 //! helper, plus the lease wire-unit projection SSOT (R311ku). Stage 4b
 //! hoisted the helper itself into the runtime-agnostic
-//! [`crate::drive::check_lease_deadline`] (generic over `R: SessionRuntime`,
+//! `crate::drive::check_lease_deadline` (generic over `R: SessionRuntime`,
 //! reading the baseline stamps through `R::with_mutex_mut`) so the AP tokio
 //! loop and the lwIP MCU sync loop share one comparator; wz-runtime-tokio
 //! re-exports it. This module is no_std + no_alloc clean (the enum predates
@@ -105,7 +105,7 @@ pub enum LeaseCheckOutcome {
 }
 
 /// R311kx — outcome of a single keepalive TX deadline check
-/// ([`crate::drive::check_keepalive_deadline`]) at the end of the link's
+/// (`crate::drive::check_keepalive_deadline`) at the end of the link's
 /// keepalive tick. The TX twin of
 /// [`LeaseCheckOutcome`]: that enum reports whether the PEER's silence
 /// expired the session; this one reports whether OUR silence warranted a
@@ -127,7 +127,7 @@ pub enum KeepAliveCheckOutcome {
     /// another check of the same tick ended it first.
     WithinInterval,
     /// A tick the line was silent in ended: a KeepAlive was emitted through
-    /// [`crate::session_actions::SessionLinkActions::send_keep_alive`],
+    /// `crate::session_actions::SessionLinkActions::send_keep_alive`,
     /// and the next tick starts at the check.
     Emitted,
 }

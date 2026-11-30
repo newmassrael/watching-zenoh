@@ -66,6 +66,7 @@ use wz_runtime_tokio::sync::PlainMutex as WzMutex;
 
 #[cfg(feature = "liveliness")]
 use super::LivelinessSink;
+#[cfg(feature = "liveliness")]
 use super::TokenId;
 #[cfg(feature = "queryable")]
 use super::{queryable_options, QblEntry, QblId};
@@ -837,6 +838,7 @@ impl SharedSession {
     /// each group's declarations say. A group carries no copy of a token: the token is the
     /// declaration, which the group's members read, and the session's own plane holds the
     /// local one.
+    #[cfg(feature = "liveliness")]
     pub(super) fn announce_token_on_groups(
         guard: &Inner,
         id: TokenId,
@@ -858,6 +860,7 @@ impl SharedSession {
 
     /// Retract liveliness token `id` from every group told of it, naming the key it was
     /// announced on.
+    #[cfg(feature = "liveliness")]
     pub(super) fn retract_token_on_groups(
         guard: &Inner,
         id: TokenId,

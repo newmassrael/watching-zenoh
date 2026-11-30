@@ -180,7 +180,7 @@ pub mod body_ext_id {
     ///
     /// `0x03` in the body space is `QueryBody` on a `Query` and `Attachment`
     /// on a `Put` (`put.rs:78`, and it is
-    /// [`ATTACHMENT_EXT_ID_PUSH`](crate::attachment::ATTACHMENT_EXT_ID_PUSH)
+    /// `ATTACHMENT_EXT_ID_PUSH`
     /// here). The same number, two extensions, one space. The module header
     /// above states the rule against the ESTABLISHMENT space; this pair states
     /// it WITHIN the body space, which is the sharper and easier-to-miss form.

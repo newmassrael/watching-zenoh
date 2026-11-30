@@ -82,7 +82,7 @@ impl LinkSnapshot {
     }
 
     /// The link of `row` as [`Self::of_row`] reads it, with what its snapshot says beyond the row
-    /// (`facts`), its texts read from `texts`: the same link [`FaceSnapshot::of_actions`] reads,
+    /// (`facts`), its texts read from `texts`: the same link `FaceSnapshot::of_actions` reads,
     /// where `facts` were read off the same session (`SnapshotFacts::of_actions`).
     pub fn of_row_with<T: RowTexts + ?Sized>(
         row: &FaceLinkRow,

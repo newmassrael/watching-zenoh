@@ -811,7 +811,7 @@ impl TokenHolders {
 /// The keys some face's peer holds a token on, read from the half the faces share: what a history
 /// subscriber registered in the half is replayed, whichever face holds each key. Keys and not
 /// tokens: a face's token id names a token only on the link it came over, and a key several faces
-/// hold is one token present to the subscribers ([`TokenHolders`]).
+/// hold is one token present to the subscribers (`TokenHolders`).
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
 #[derive(Clone, Copy)]
 pub struct TokenPresence<'a> {
@@ -2092,10 +2092,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        // A record is taken by its kind, by the planes it names alone.
-        #[cfg(wz_lent_records)]
+        // A record is no event of the planes: it is taken by its kind, by the planes it names alone,
+        // and a build that lends no record holds nothing in one.
         if let IterationEvent::InPlace(record) = event {
+            #[cfg(wz_lent_records)]
             return self.dispatch_record_among(cx, peers, requesters, &record, others, taken);
+            #[cfg(not(wz_lent_records))]
+            {
+                let _ = (record, others, taken);
+                return 0;
+            }
         }
         let untaken = peers
             .subscribers
@@ -2110,7 +2116,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
     /// side of it (`SubscriberPeer::dispatch_record`), then the one plane its kind names
-    /// ([`Self::planes_of_record`]). Returns one when the record is a Push no subscription took,
+    /// (`Self::planes_of_record`). Returns one when the record is a Push no subscription took,
     /// else none.
     #[inline(never)]
     #[cfg(wz_lent_records)]
@@ -2184,9 +2190,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             replies: true,
             ahead: taken,
         };
-        #[cfg(wz_lent_records)]
+        // A record is no event of the planes, as in `Self::dispatch_event_among`.
         if let IterationEvent::InPlace(record) = event {
+            #[cfg(wz_lent_records)]
             self.planes_of_record(cx, peers, requesters, &record, others, taken);
+            #[cfg(not(wz_lent_records))]
+            let _ = record;
             return;
         }
         self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
