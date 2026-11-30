@@ -251,3 +251,89 @@ fn a_take_is_handed_the_tables_maker() {
     *table.maker_mut() = 0;
     assert_eq!(*table.maker(), 0);
 }
+
+/// The facts a peer `n` of a test said of itself: a zid of `n`s, and port `n`.
+fn facts(n: u8) -> PeerFacts {
+    PeerFacts {
+        zid: SessionZid::from([n; 4]),
+        addr: SocketAddr::from(([10, 0, 0, n], u16::from(n))),
+        whatami: WhatAmI::Peer,
+    }
+}
+
+/// Take place `at` of a table of peers for a group's face, its row tagged `tag`.
+fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize>(
+    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, N>>,
+    at: usize,
+    dropped: &Rc<Cell<u32>>,
+) {
+    // SAFETY: the maker writes the place whole.
+    let made = unsafe {
+        table.take(at, FaceKind::Group, |place, _| {
+            place.write(FacePlace {
+                row: Row {
+                    tag: 0,
+                    dropped: Rc::clone(dropped),
+                },
+                told: 0,
+            });
+        })
+    };
+    assert!(made.is_some(), "a free place");
+}
+
+/// A face's peers are rows of the table chained from the face's place, walked in the order they
+/// came; a walk resumes past a peer that went meanwhile; a peer's key names nothing once it went,
+/// even when another peer takes its row; another face's peer is not dropped through this one; a
+/// peer past the rows is refused; and a face's peers go with it. Turned red by a walk in another
+/// order, a cursor lost with the peer it named, a key that names a row's next peer, or peers left
+/// behind their face.
+#[test]
+fn a_faces_peers_are_walked_in_the_order_they_came_and_go_with_it() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    assert!(
+        table.add_peer(1, facts(1)).is_none(),
+        "no face holds the place"
+    );
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(2, facts(2)).expect("a free row");
+    let c = table.add_peer(1, facts(3)).expect("a free row");
+    let ports = |table: &FaceTable<Place, _, 3, (), PeerRows<4, 3>>, at| {
+        table
+            .peers_of(at)
+            .map(|(_, facts)| facts.addr.port())
+            .collect::<std::vec::Vec<_>>()
+    };
+    assert_eq!(ports(&table, 1), [1, 3], "in the order they came");
+    assert_eq!(ports(&table, 2), [2]);
+    assert_eq!(table.next_peer_after(1, None).map(|(id, _)| id), Some(a));
+    assert!(!table.drop_peer(1, b), "another face's peer");
+    assert!(table.drop_peer(1, a));
+    assert_eq!(
+        table.next_peer_after(1, Some(a)).map(|(id, _)| id),
+        Some(c),
+        "the walk resumes past the peer that went"
+    );
+    assert!(table.peer(a).is_none() && !table.drop_peer(1, a));
+    let d = table.add_peer(2, facts(4)).expect("the row the peer left");
+    assert!(
+        table.peer(a).is_none(),
+        "a key of a peer that went names nothing"
+    );
+    assert_eq!(table.peer(d).map(|facts| facts.addr.port()), Some(4));
+    assert_eq!(ports(&table, 2), [2, 4]);
+    assert!(
+        table.add_peer(2, facts(5)).is_some(),
+        "CONTROL: the last row"
+    );
+    assert!(table.add_peer(2, facts(6)).is_none(), "past the rows");
+    assert!(table.let_go(2));
+    assert!(ports(&table, 2).is_empty(), "the face's peers went with it");
+    assert!(table.peer(b).is_none() && table.peer(d).is_none());
+    assert_eq!(ports(&table, 1), [3], "the other face's stay");
+}
