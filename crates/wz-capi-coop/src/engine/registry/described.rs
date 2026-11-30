@@ -4,7 +4,7 @@
 //! The descriptions of the application's half, of the registry and of one set of face tables, in
 //! the two forms that lay them out at the open: one list of lines for each (`RegionLines`), which
 //! a region of the build's shape places over the rows it lays out beside them (`placed`) and a
-//! plan walks, each line lent the arena's next span (`Registry::init_at`, `FaceRow::lend_set_at`).
+//! plan walks, each line lent the arena's next span (`PartsAt::init`, `FaceRow::lend_set_at`).
 //! The tables' own descriptions are the session core's (`SessionTables::places`,
 //! `SlotObserverOf::places`, `PeerTables::places`, `GetLegs::places`); these join them at the
 //! offsets the application's half, the registry and a set keep them at, so where a table lies and
@@ -131,7 +131,7 @@ pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
 
 /// The bytes of an arena the legs of the session's gets take, `legs` rows of them
 /// (`crate::arena::GetTables::legs`): the lines of the legs' own description, which the state's
-/// gets' part is lent by (`Registry::init_at`). What a plan reports as the session's pending gets
+/// gets' part is lent by (`PartsAt::init`). What a plan reports as the session's pending gets
 /// (`crate::arena::ArenaPart::PendingGets`). `None` past the address space.
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
@@ -219,7 +219,7 @@ impl Departed {
 
 #[cfg(wz_lent)]
 impl AppHold {
-    /// The application's half's description from its start: the lines `Registry::init_at` lends
+    /// The application's half's description from its start: the lines `PartsAt::init` lends
     /// first.
     pub(super) const LINES: RegionLines<APP_LINES> = Self::places(0, AppRowsAt::LENT);
 }
@@ -227,13 +227,13 @@ impl AppHold {
 #[cfg(wz_lent)]
 impl Departed {
     /// The description of what the faces that went owe from its start: the lines
-    /// `Registry::init_at` lends after the application's half's.
+    /// `PartsAt::init` lends after the application's half's.
     pub(super) const LINES: RegionLines<DEPARTED_LINES> = Self::places(0);
 }
 
 #[cfg(all(feature = "query", wz_lent))]
 impl Legs {
-    /// The legs' own description from their start: the lines `Registry::init_at` lends the state's
+    /// The legs' own description from their start: the lines `PartsAt::init` lends the state's
     /// gets' part, after the departed part's, from the same lender.
     pub(super) const LINES: RegionLines<LEG_LINES> = Self::places(0, 0);
 }
@@ -241,7 +241,7 @@ impl Legs {
 /// The bytes of an arena the lines of the application's half's description and of what the faces
 /// that went owe take under `counts`, each line of a count `counts` leaves at none lent no row: a part of
 /// what a plan reports of the registry (`crate::arena::ArenaPart`), the lines of the counts the
-/// part names, so the parts add up to what the open's walks lend (`Registry::init_at`). `None`
+/// part names, so the parts add up to what the open's walks lend (`PartsAt::init`). `None`
 /// past the address space.
 #[cfg(wz_lent)]
 pub(crate) const fn registry_bytes(counts: &RowCounts) -> Option<usize> {

@@ -45,7 +45,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         #[cfg(all(test, feature = "std"))]
-        let lookups = held.0.session.registry.lookups();
+        let lookups = held.0.session.delivery.counts.lookups();
         let mut hand = held.0.hand();
         let push = hand.lend_push(face, record, &mut room);
         #[cfg(test)]
@@ -73,15 +73,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         #[cfg(all(test, feature = "std"))]
-        held.0.session.registry.counted_push(lookups);
+        held.0.session.delivery.counts.counted_push(lookups);
         let Some(sample) = sample else {
             return;
         };
-        let class = held
-            .0
-            .session
-            .registry
-            .peer_class(&held.0.transport.links, face);
+        let class = super::registry::peer_class(&held.0.transport.links, face);
         let mut fan = PinnedFanOut::new(sample.keyexpr, class);
         let reached = self.hand_row_by_row(held, &sample, &mut fan);
         #[cfg(test)]
@@ -183,11 +179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 continue;
             };
             let sample = SampleRef::of(&owned);
-            let class = held
-                .0
-                .session
-                .registry
-                .peer_class(&held.0.transport.links, face);
+            let class = super::registry::peer_class(&held.0.transport.links, face);
             let mut fan = PinnedFanOut::new(sample.keyexpr, class);
             let reached = self.hand_row_by_row(held, &sample, &mut fan);
             #[cfg(test)]

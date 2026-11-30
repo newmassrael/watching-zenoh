@@ -1153,7 +1153,7 @@ fn a_session_announces_the_zid_its_config_states_without_its_trailing_zeros() {
 /// owned projection there as well, which lies nowhere the round reads, and counts it apart
 /// (`RoundCounts::unplaced`). The CONTROL is a key named the same way that fits the row: it is
 /// composed there, heard, and counted nowhere. Turned red by a face whose counts the session does
-/// not read (`Registry::in_place_fallbacks` folding no face). Run under each seed of `SEEDS`,
+/// not read (`registry::in_place_fallbacks` folding no face). Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[test]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {

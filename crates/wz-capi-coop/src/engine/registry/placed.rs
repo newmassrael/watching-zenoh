@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The application's half and the registry of a session whose shape the build fixes, laid out as
-//! fields of the session's region (`crate::region::StateRegion`) instead of lent from an arena:
-//! the two, the rows of the application's tables, of the one face's set and of the legs of the
-//! session's gets, each table placed over its rows by the region's one walk (`place_region`). A
+//! The application's half and the legs of the gets of a session whose shape the build fixes, laid
+//! out as fields of the session's region (`crate::region::StateRegion`) instead of lent from an
+//! arena: the two, the rows of the application's tables, of the one face's set and of the legs of
+//! the session's gets, each table placed over its rows by the region's one walk (`place_region`). A
 //! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
 //! out at the open), so the region holds one face's row, whose set columns are written and placed
 //! at the open and which the dial role's face's record holds from the open on (`RowHold::placed`),
@@ -12,7 +12,7 @@
 //!
 //! Each of the two lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
-//! order, before the round the registry delivers to, as values it held by value would go.
+//! order, before the round the session delivers to, as values it held by value would go.
 
 use core::mem::{offset_of, size_of, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
@@ -27,7 +27,7 @@ use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES};
 use super::described::{LegRows, LEG_LINES};
 #[cfg(feature = "query")]
 use super::Legs;
-use super::{AppHold, CoopSinks, FaceRow, Registry, FACE_SETS};
+use super::{AppHold, CoopSinks, FaceRow, FACE_SETS};
 use crate::engine::CoopRows;
 use crate::region::RegionField;
 use wz_session_core::face_row::FACE_ROW_LINES;
@@ -51,12 +51,11 @@ struct RegistryRows {
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
 unsafe impl ZeroEmpty for RegistryRows {}
 
-/// The application's half, the registry and the legs of the session's gets of a session of the
-/// build's shape and their rows, a field of the session's region. The legs are the state's gets'
+/// The application's half and the legs of the session's gets of a session of the build's shape
+/// and their rows, a field of the session's region. The legs are the state's gets'
 /// part (`SessionParts::Gets`), which the state holds by its handle here.
 pub(crate) struct RegistryRegion {
     app: MaybeUninit<AppHold>,
-    registry: MaybeUninit<Registry>,
     #[cfg(feature = "query")]
     gets: MaybeUninit<Legs>,
     rows: RegistryRows,
@@ -72,12 +71,12 @@ const GETS_LINES: usize = LEG_LINES;
 const GETS_LINES: usize = 0;
 
 /// The lines of a [`RegistryRegion`]'s description, at most: the application's half's, the legs',
-/// and each set's. The registry describes no table of its own.
+/// and each set's.
 pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES + GETS_LINES + FACE_SETS * FACE_ROW_LINES;
 
 impl RegistryRegion {
     /// The description of a registry region at `at` in a region: the application's half's and the
-    /// registry's own descriptions over the rows laid out beside them, and each set's over its
+    /// legs' descriptions over the rows laid out beside them, and each set's over its
     /// rows, the lines that place each of their tables over its rows and hand each its handle to
     /// the region's key arena.
     pub(crate) const fn places(at: usize) -> RegionLines<REGISTRY_REGION_LINES> {
@@ -147,9 +146,9 @@ impl RegistryRegion {
         };
     }
 
-    /// Make the placed registry region at `at` the session's application's half and registry and
-    /// hand back their handles, in that order: the application's tables are held to `tables` and
-    /// every table to `limits`. The set written by [`Self::write_parts`] is the dial role's face's (`Self::dial_set`).
+    /// Make the placed registry region at `at` the session's application's half and hand back its
+    /// handle: the application's tables are held to `tables` and every table to `limits`. The set
+    /// written by [`Self::write_parts`] is the dial role's face's (`Self::dial_set`).
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` that [`Self::write_parts`] wrote and the region's walk
@@ -159,16 +158,15 @@ impl RegistryRegion {
         at: NonNull<Self>,
         limits: &SessionLimits,
         tables: &TableRows,
-    ) -> (RegionField<AppHold>, RegionField<Registry>) {
-        // SAFETY: the caller's contract. Every field of the two holds its value already: the
+    ) -> RegionField<AppHold> {
+        // SAFETY: the caller's contract. Every field of the half holds its value already: the
         // application's tables at zero bytes.
         unsafe {
-            let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
             let mut app = RegionField::new(NonNull::new_unchecked(app));
             app.limit_to(limits);
             app.tables.limit_to(tables);
-            (app, RegionField::new(NonNull::new_unchecked(registry)))
+            app
         }
     }
 }
@@ -226,8 +224,8 @@ mod tests {
 
     impl Drop for Block {
         fn drop(&mut self) {
-            // SAFETY: the region is dropped once, in place (its application's half and registry,
-            // never bound, are `MaybeUninit`s the drop leaves alone and hold nothing to give back);
+            // SAFETY: the region is dropped once, in place (its application's half and legs, never
+            // bound, are `MaybeUninit`s the drop leaves alone and hold nothing to give back);
             // then the block
             // goes back with the layout it was given with.
             unsafe {
