@@ -447,8 +447,9 @@ impl Block {
     /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID`; a ring with no room for a
     /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`), then its plain publisher is declared with `declared`
     /// (`Z_ERR_GENERIC` refused). Answers the publisher, the block with nothing declared beside it,
-    /// the cache [`Self::declare_rest`] declares the queryable of, and the `@adv` key the rest is
-    /// declared on: the rest needs the publisher's place, which its queryable answers over.
+    /// and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv` key the rest
+    /// is declared on written in `adv_keyexpr`: the rest needs the publisher's place, which its
+    /// queryable and its heartbeat's job hold.
     pub(crate) fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
@@ -456,31 +457,29 @@ impl Block {
         options: &BlockOptions<'_>,
         hlc: NodeHlc,
         time: SessionTime,
-    ) -> Result<(PlainPublisher, Self, Option<CacheOf>, AdvKey), ZResult> {
+        adv_keyexpr: &mut AdvKey,
+    ) -> Result<(PlainPublisher, Self, Option<CacheOf>), ZResult> {
         let zid = session.engine.session_zid();
         // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`, written in place: the entity id is the
         // publisher's, which does not exist before it is declared, and is digits that cannot change
         // whether the key parses, so the check reads it with the most digits an id has, and a key
         // that fits then fits with the publisher's own.
-        let adv_keyexpr_for = |eid: u32| {
-            let mut key = AdvKey::new();
+        let write_adv_keyexpr = |key: &mut AdvKey, eid: u32| {
+            key.clear();
             wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
-                &mut key,
+                key,
                 keyexpr,
                 wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
                 zid.as_slice(),
                 (options.sequencing == Sequencing::SequenceNumber).then_some(eid),
                 options.metadata,
             );
-            key
         };
-        {
-            let widest = adv_keyexpr_for(u32::MAX);
-            // A key longer than a session stores is one no session would declare.
-            let widest = widest.finish().map_err(|_| Z_ERR_GENERIC)?;
-            wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
-                .map_err(|_| Z_ERR_INVALID)?;
-        }
+        write_adv_keyexpr(&mut *adv_keyexpr, u32::MAX);
+        // A key longer than a session stores is one no session would declare.
+        let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
+        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
+            .map_err(|_| Z_ERR_INVALID)?;
         let cache = match options.cache {
             Some(config) => {
                 Some(cache_of(session.engine, config).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
@@ -496,7 +495,7 @@ impl Block {
                 return Err(Z_ERR_GENERIC);
             }
         };
-        let adv_keyexpr = adv_keyexpr_for(publisher.entity_id());
+        write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id());
         let block = Self {
             hlc,
             time,
@@ -505,7 +504,7 @@ impl Block {
             cache: None,
             token: None,
         };
-        Ok((publisher, block, cache, adv_keyexpr))
+        Ok((publisher, block, cache))
     }
 
     /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
@@ -1069,42 +1068,39 @@ mod engine_tests {
         .with_trusted_only_stamping(trusted_only)
     }
 
-    /// The publisher and the block `options` ask for on `session`, declared as the door declares
-    /// them ([`Block::begin`], then [`Block::declare_rest`]), with what stood retracted on a
-    /// refusal.
+    /// The advanced publisher `options` ask for on `session`, declared in a place of the session's
+    /// as the door declares it ([`crate::advanced::declare_advanced_in`]), with what stood
+    /// retracted on a refusal.
     fn declared(
         session: PicoSession<'_>,
         keyexpr: &str,
         options: &BlockOptions<'_>,
         hlc: NodeHlc,
         time: SessionTime,
-    ) -> Result<(PlainPublisher, Block), ZResult> {
-        let (publisher, mut block, cache, adv_keyexpr) = Block::begin(
-            session,
-            keyexpr,
-            PublisherQos::pico_default(),
-            options,
-            hlc,
-            time,
-        )?;
-        // SAFETY: the tokio engine's cache answers out of the heap and reads no place.
-        let rest = unsafe {
-            block.declare_rest(
+    ) -> Result<*mut AdvPubState, ZResult> {
+        let slot = crate::object_slot::Slot::take_entity(
+            session.engine,
+            crate::object_slot::Kind::AdvancedPublisher,
+        )
+        .expect("an advanced publisher's place");
+        // SAFETY: the slot is a place of the session's, which the caller holds for the call.
+        unsafe {
+            crate::advanced::declare_advanced_in(
+                slot,
                 session,
-                &publisher,
-                adv_keyexpr.prefix(),
-                cache,
+                keyexpr,
+                PublisherQos::pico_default(),
                 options,
-                core::ptr::null_mut(),
+                hlc,
+                time,
             )
-        };
-        match rest {
-            Ok(()) => Ok((publisher, block)),
-            Err(code) => {
-                block.retract(&publisher, session.engine);
-                Err(code)
-            }
         }
+    }
+
+    /// Let go of the advanced publisher at `state` as its undeclare does.
+    fn undeclared(state: *mut AdvPubState) {
+        // SAFETY: the state is live, and let go of once, here.
+        unsafe { crate::advanced::free_advanced_publisher(state) };
     }
 
     /// Options for a publisher with no cache, no token and no numbers.
@@ -1138,7 +1134,7 @@ mod engine_tests {
                 detection: true,
                 ..plain_options()
             };
-            let (publisher, mut block) = declared(
+            let state = declared(
                 session,
                 "demo/pico/retract",
                 &options,
@@ -1149,16 +1145,15 @@ mod engine_tests {
             if !cached {
                 assert_eq!(
                     Arc::strong_count(&shared),
-                    before,
-                    "the publisher, the token and the block keep no count"
+                    before + 1,
+                    "the publisher, the token and the block keep no count; the state keeps one"
                 );
             }
             assert!(
                 !shared.keyexpr_declarations().is_empty(),
                 "the publisher's key and its `@adv` key are declared"
             );
-            block.retract(&publisher, &engine);
-            drop(block);
+            undeclared(state);
             let left = shared.keyexpr_declarations();
             assert!(
                 left.is_empty(),
@@ -1209,10 +1204,10 @@ mod engine_tests {
     fn declared_over(
         hlc: &NodeHlc,
         time: &SessionTime,
-    ) -> (Arc<SharedSession>, EngineHold, PlainPublisher, Block) {
+    ) -> (Arc<SharedSession>, EngineHold, *mut AdvPubState) {
         let shared = shared_session();
         let engine = shared.as_engine();
-        let (publisher, block) = declared(
+        let state = declared(
             PicoSession {
                 engine: &engine,
                 mode: WhatAmI::Peer,
@@ -1223,7 +1218,7 @@ mod engine_tests {
             time.clone(),
         )
         .expect("the declaration is accepted");
-        (shared, engine, publisher, block)
+        (shared, engine, state)
     }
 
     /// A put, or a delete, with no value metadata.
@@ -1243,7 +1238,9 @@ mod engine_tests {
     fn with_the_policy_off_a_sample_takes_the_sessions_next_time() {
         let hlc = node_clock(false);
         let time = SessionTime::new().learned_by(hlc.clone());
-        let (_shared, engine, publisher, mut block) = declared_over(&hlc, &time);
+        let (_shared, engine, state) = declared_over(&hlc, &time);
+        // SAFETY: the state stands until its undeclare below.
+        let (publisher, block) = unsafe { (*state).parts() };
         assert_eq!(put(&block, &publisher, &engine, SampleKind::Put), Ok(()));
         let next = time.give(0).expect("time left");
         assert!(
@@ -1251,7 +1248,7 @@ mod engine_tests {
             "the sample's time, the node clock's over the system clock, is the last given: {}",
             next >> 32
         );
-        block.retract(&publisher, &engine);
+        undeclared(state);
     }
 
     /// A session that already gave the greatest time there is refuses the sample. Turned red by a
@@ -1261,7 +1258,9 @@ mod engine_tests {
         let hlc = node_clock(false);
         let time = SessionTime::new().learned_by(hlc.clone());
         assert_eq!(time.give(u64::MAX), Some(u64::MAX));
-        let (_shared, engine, publisher, mut block) = declared_over(&hlc, &time);
+        let (_shared, engine, state) = declared_over(&hlc, &time);
+        // SAFETY: the state stands until its undeclare below.
+        let (publisher, block) = unsafe { (*state).parts() };
         assert_eq!(
             put(&block, &publisher, &engine, SampleKind::Put),
             Err(PublishError::TimestampExhausted)
@@ -1270,7 +1269,7 @@ mod engine_tests {
             put(&block, &publisher, &engine, SampleKind::Del),
             Err(PublishError::TimestampExhausted)
         );
-        block.retract(&publisher, &engine);
+        undeclared(state);
     }
 
     /// `trusted-only` refuses a sample until the host reports the clock synchronised, and takes
@@ -1280,7 +1279,9 @@ mod engine_tests {
     fn a_trusted_only_session_refuses_a_sample_until_its_clock_is_trusted() {
         let hlc = node_clock(true);
         let time = SessionTime::new().learned_by(hlc.clone());
-        let (_shared, engine, publisher, mut block) = declared_over(&hlc, &time);
+        let (_shared, engine, state) = declared_over(&hlc, &time);
+        // SAFETY: the state stands until its undeclare below.
+        let (publisher, block) = unsafe { (*state).parts() };
         assert_eq!(
             put(&block, &publisher, &engine, SampleKind::Put),
             Err(PublishError::ClockUntrusted)
@@ -1296,6 +1297,6 @@ mod engine_tests {
             time.give(0).expect("time left") > 2,
             "the sample took a time"
         );
-        block.retract(&publisher, &engine);
+        undeclared(state);
     }
 }
