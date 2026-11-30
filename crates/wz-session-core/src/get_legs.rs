@@ -285,7 +285,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
                 self.unlink(chain, at);
             }
             self.release(at);
-            forgot += 1;
+            // One a row at most, so the count stays within the rows and never saturates.
+            forgot = forgot.saturating_add(1);
         }
         forgot
     }
