@@ -992,6 +992,8 @@ struct SessionLent {
     registry: RegistryHold,
     /// What the faces that went owe, which the session's state keeps beside its registry.
     departed: registry::Departed,
+    /// What builds each face's set, which the session's state keeps beside the faces' records.
+    sets: registry::Sets,
     /// The program's watches of what the peers declare, which the session's state keeps beside its
     /// watchers.
     decl_watches: DeclWatchesOf,
@@ -1456,6 +1458,7 @@ fn lend_session(
                 #[cfg(feature = "query")]
                 gets: NonNull::new_unchecked(addr_of_mut!((*at).gets)),
                 departed: NonNull::new_unchecked(addr_of_mut!((*at).departed)),
+                sets: NonNull::new_unchecked(addr_of_mut!((*at).sets)),
             },
             resolve_limits(config),
             arena.arena_mut(),
@@ -1489,11 +1492,15 @@ fn lend_session(
     #[cfg(wz_on_use)]
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
     #[cfg(wz_on_use)]
-    let registry = Registry::counted(resolve_limits(config), keys, plan.peers());
+    let registry = Registry::counted();
     #[cfg(wz_on_use)]
     let departed = registry::Departed::counted(&plan.peers(), resolve_limits(config));
     #[cfg(not(any(wz_lent, wz_on_use)))]
     let departed = registry::Departed::none();
+    #[cfg(wz_on_use)]
+    let sets = registry::Sets::counted(keys, &plan.peers(), resolve_limits(config));
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    let sets = registry::Sets::none();
     // The legs of the session's gets, each relation taking its memory at its first leg.
     #[cfg(all(feature = "query", wz_on_use))]
     let gets = registry::Legs::counted(plan.gets().legs());
@@ -1515,6 +1522,8 @@ fn lend_session(
         addr_of_mut!((*at).registry).write(registry);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).departed).write(departed);
+        #[cfg(not(wz_lent))]
+        addr_of_mut!((*at).sets).write(sets);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
         addr_of_mut!((*at).delivery).write(delivery);
         // Where the open lends the legs of the gets, the registry's maker wrote them where the lend
@@ -1562,6 +1571,7 @@ fn lend_session(
             app: _,
             registry: _,
             departed: _,
+            sets: _,
             decl_watches: _,
             delivery: _,
             gets: _,
@@ -4145,6 +4155,7 @@ impl SessionParts for CoopSession {
     type App = AppStore;
     type Registry = RegistryHold;
     type Departed = registry::Departed;
+    type Sets = registry::Sets;
     type Callbacks = CoopRows;
     type Storage = RowPolicy;
     type Keys = KeyStore;
@@ -7827,12 +7838,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     ..
                 } = &mut *self;
                 let made = transport.links.vacant_place(at_place).and_then(|place| {
-                    // SAFETY: the registry's maker writes the hold and its row's set columns whole
-                    // into the place it is handed.
+                    // SAFETY: the sets' maker writes the hold and its row's set columns whole into
+                    // the place it is handed.
                     place.fill(|place| unsafe {
-                        Face::group_in(place, id, times, |set| {
-                            session.registry.make_set(at_place, set)
-                        })
+                        Face::group_in(place, id, times, |set| session.sets.make_set(at_place, set))
                     })
                 });
                 let Some(record) = made else {
@@ -9296,14 +9305,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         // The faces' links keep the places the registry lends their tables at: one table of them.
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let places = lent.registry.face_places();
+        let places = lent.sets.face_places();
         // Where the links are tasks of the session, each face's record is the only row it has: the
         // face table keeps its places in rows of its own, a row for each place the registry lends
         // the faces' tables at, lent from the session's arena (`ArenaPlan::lay_face_places`) or,
         // where the tables take their memory on use, of the allocator at the table's making.
         #[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
         let places = {
-            let places = lent.registry.face_places();
+            let places = lent.sets.face_places();
             let bytes =
                 places.saturating_mul(core::mem::size_of::<transport::FacePlaceRow<L, C>>());
             #[cfg(not(wz_on_use))]
@@ -9330,7 +9339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // they lie, the table moved into the engine whole; the face table alone reaches their
         // records' places.
         #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
-        let places = unsafe { direct::RowPlaces::over(&taken, lent.registry.face_places()) };
+        let places = unsafe { direct::RowPlaces::over(&taken, lent.sets.face_places()) };
         // The waits a read makes at once, reserved here while the links hold nothing of what was
         // lent: none grows after.
         let room =
@@ -9490,11 +9499,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 room,
                 |dial| {
                     // SAFETY: the hold and its row's set columns are written whole into the place
-                    // it is handed, by the registry's maker or, in a region, as the region's own
+                    // it is handed, by the sets' maker or, in a region, as the region's own
                     // row, whose set columns the region wrote at the open.
                     Face::build_in(dial, DIAL_FACE, Link::Idle, dial_life, |set| {
                         #[cfg(any(wz_lent, wz_on_use))]
-                        lent.registry.make_set(0, set);
+                        lent.sets.make_set(0, set);
                         // SAFETY: the region's row has its set columns written, is reached by
                         // this record alone from here, and neither moves nor goes back before
                         // the record is dropped (the block is the engine's state's last holder).
@@ -9524,6 +9533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
             addr_of_mut!((*session).registry).write(core::ptr::read(&lent.registry));
             addr_of_mut!((*session).departed).write(core::ptr::read(&lent.departed));
+            addr_of_mut!((*session).sets).write(core::ptr::read(&lent.sets));
             addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
             addr_of_mut!((*session).delivery).write(core::ptr::read(&lent.delivery));
             #[cfg(feature = "connectivity")]
@@ -9659,6 +9669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         app: _,
                         registry: _,
                         departed: _,
+                        sets: _,
                         watchers: _,
                         decl_watches: _,
                         delivery: _,
@@ -9793,6 +9804,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 app: _,
                 registry: _,
                 departed: _,
+                sets: _,
                 decl_watches: _,
                 delivery: _,
                 gets: _,

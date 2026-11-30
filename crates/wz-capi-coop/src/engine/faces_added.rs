@@ -150,14 +150,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // (`Face::make_in`), which lends the place it was given, so the table holds it.
         let placed = place
             .fill(|place| {
-                // SAFETY: the registry's maker writes the set whole into the place it is handed.
+                // SAFETY: the sets' maker writes the set whole into the place it is handed.
                 unsafe {
                     Face::make_in(
                         place,
                         held.id(),
                         link,
                         (times, LinkRole::Taken, endpoints),
-                        |set| session.registry.make_set(held.at(), set),
+                        |set| session.sets.make_set(held.at(), set),
                     )
                 }
             })

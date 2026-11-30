@@ -36,14 +36,16 @@ pub trait SessionParts {
     /// it holds. Dropped first of the state's parts, after the faces' records the engine drops
     /// before the state, whose sets read the keys it holds.
     type App;
-    /// What the session keeps of its faces beside their records: where the application's
-    /// deliveries go, what builds each face's set, what the faces that went still owe. It is the
+    /// What the session keeps of its faces beside their records and its other parts. It is the
     /// session's, so it outlives each link: a new link is dispatched to the same registry.
     type Registry;
     /// What the faces that went still owe the program, kept apart from the faces' records: the
     /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
     /// faces went.
     type Departed;
+    /// What builds each face's set where its record lies as the face is made, and how many places
+    /// the faces take: the face table's own part, kept beside the faces' records.
+    type Sets;
     /// The callbacks the rows of the session's tables hold.
     type Callbacks: RowCallbacks;
     /// Where the session's tables keep their rows.
@@ -122,6 +124,8 @@ pub struct SessionState<P: SessionParts> {
     pub registry: P::Registry,
     /// What the faces that went still owe the program ([`SessionParts::Departed`]).
     pub departed: P::Departed,
+    /// What builds each face's set ([`SessionParts::Sets`]).
+    pub sets: P::Sets,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
     /// The program's watches of what the peers declare.
@@ -287,6 +291,7 @@ mod tests {
                 type Watchers = $watchers;
                 type DeclWatches = ();
                 type Departed = ();
+                type Sets = ();
                 type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
@@ -382,6 +387,7 @@ mod tests {
             App = Tables,
             Registry = (),
             Departed = (),
+            Sets = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -404,6 +410,7 @@ mod tests {
             App = Tables,
             Registry = (),
             Departed = (),
+            Sets = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -419,6 +426,7 @@ mod tests {
             app: Tables::default(),
             registry: (),
             departed: (),
+            sets: (),
             watchers: Default::default(),
             decl_watches: (),
             delivery: (),
