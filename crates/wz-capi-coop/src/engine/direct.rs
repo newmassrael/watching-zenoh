@@ -1982,8 +1982,8 @@ pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> 
     /// The link's session, which the session's sends are lent.
     wire: Option<Wire<C, SinkOf<L>>>,
     /// The actions of the link, which lie in the face's row, dropped there as these parts go,
-    /// after the wire, which holds a reference to them.
-    placed: PlacedActions<L, C>,
+    /// after the wire, which holds a reference to them: held for that drop alone, read by none.
+    _placed: PlacedActions<L, C>,
     of: PhantomData<fn() -> L>,
 }
 
@@ -2078,7 +2078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectParts<L, C> {
     fn holding((wire, placed): (Wire<C, SinkOf<L>>, PlacedActions<L, C>)) -> Self {
         Self {
             wire: Some(wire),
-            placed,
+            _placed: placed,
             of: PhantomData,
         }
     }
