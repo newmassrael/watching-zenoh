@@ -891,8 +891,8 @@ fn keep_numbered(store: &CacheStore, sn: u32, payload: &[u8]) {
             #[cfg(feature = "transport-shm")]
             shared: None,
         },
-        Some(SourceInfo::new(&[0x07], 9, sn)),
-        TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
+        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
 }
 
@@ -909,8 +909,8 @@ fn keep_plain(store: &CacheStore, sn: u32) {
             #[cfg(feature = "transport-shm")]
             shared: None,
         },
-        Some(SourceInfo::new(&[0x07], 9, sn)),
-        TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
+        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
 }
 
@@ -1122,9 +1122,9 @@ fn a_record_past_the_ring_is_refused_and_a_ring_too_short_makes_no_cache() {
         "a byte past it does not"
     );
     assert_eq!(heap.check_room(&body(&PAST)), Ok(()));
-    store.retain(body(&PAST), None, TimestampHint::default());
+    store.retain(body(&PAST), None, &TimestampHint::default());
     assert!(store.is_empty(), "a record past the ring is not kept");
-    store.retain(body(&FILLS), None, TimestampHint::default());
+    store.retain(body(&FILLS), None, &TimestampHint::default());
     assert_eq!(store.len(), 1);
 
     let short = test_ring::HeapRing::new(ring::RING_HEAD_BYTES + 80);
@@ -1217,7 +1217,7 @@ fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
             rows.keep(
                 span,
                 body(&payload[..]),
-                Some(SourceInfo::new(&[0x07], 9, sn)),
+                Some(&SourceInfo::new(&[0x07], 9, sn)),
                 &stamp,
             );
         });
@@ -1298,7 +1298,7 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
                     #[cfg(feature = "transport-shm")]
                     shared: None,
                 },
-                Some(SourceInfo::new(&[0x07], 9, sn)),
+                Some(&SourceInfo::new(&[0x07], 9, sn)),
                 &stamp,
             );
         });

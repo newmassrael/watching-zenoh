@@ -204,7 +204,7 @@ fn word(n: usize) -> u32 {
 /// What a record keeps of its sample beside the body: the stamps a cache answers with, and what
 /// a subscriber hands on with a sample it held.
 pub(super) struct Stamps<'a> {
-    source_info: Option<SourceInfo>,
+    source_info: Option<&'a SourceInfo>,
     timestamp: Option<&'a TimestampHint>,
     #[cfg(feature = "advanced-recovery")]
     qos: Option<QosLevel>,
@@ -215,7 +215,7 @@ pub(super) struct Stamps<'a> {
 impl<'a> Stamps<'a> {
     /// The stamps a put sent its sample with: its source identity and its time, and no QoS or
     /// reliability of the record's own.
-    pub(super) fn sent(source_info: Option<SourceInfo>, timestamp: &'a TimestampHint) -> Self {
+    pub(super) fn sent(source_info: Option<&'a SourceInfo>, timestamp: &'a TimestampHint) -> Self {
         Self {
             source_info,
             timestamp: Some(timestamp),
@@ -489,7 +489,7 @@ impl<'a> RecordRing<'a> {
         body: SampleBody<'_>,
         stamps: &Stamps<'_>,
     ) {
-        let source_info = stamps.source_info.as_ref();
+        let source_info = stamps.source_info;
         let schema = body.encoding.and_then(|encoding| encoding.schema);
         let mut flags = 0;
         if matches!(body.kind, SampleKind::Del) {
@@ -651,7 +651,7 @@ impl<'a> RecordRing<'a> {
                 .and_then(|(time, zid)| TimestampHint::new(time, zid))
         });
         let stamps = Stamps {
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info(),
             timestamp: timestamp.as_ref(),
             qos: view.qos(),
             reliability: view.reliability(),
@@ -935,7 +935,8 @@ mod tests {
             #[cfg(feature = "transport-shm")]
             shared: None,
         };
-        let stamps = Stamps::sent(Some(SourceInfo::new(&zid, 9, 41)), &stamp);
+        let source = SourceInfo::new(&zid, 9, 41);
+        let stamps = Stamps::sent(Some(&source), &stamp);
         assert!(ring.keep(owner, Room::Bounded(4), body, &stamps));
         assert_eq!(ring.live(owner), 1);
         let mut seen = 0;

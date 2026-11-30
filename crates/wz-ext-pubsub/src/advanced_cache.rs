@@ -517,8 +517,8 @@ impl Samples {
     fn keep(
         &self,
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
-        timestamp: TimestampHint,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
     ) -> Option<CachedSample> {
         match self {
             #[cfg(any(test, feature = "cache-heap"))]
@@ -529,16 +529,15 @@ impl Samples {
                     max_samples,
                 } = &mut *held;
                 let evicted = evict_for_one(samples, *max_samples);
-                samples.push_back(body.to_cached(source_info, timestamp));
+                samples.push_back(body.to_cached(source_info.cloned(), timestamp.clone()));
                 evicted
             }
             Self::Ring(cache) => {
                 let (owner, max_samples) = (cache.owner, cache.max_samples);
+                let sent = Stamps::sent(source_info, timestamp);
                 let mut body = Some(body);
-                let mut stamps = Some(source_info);
                 cache.with_ring(&mut |ring| {
-                    if let (Some(body), Some(source_info)) = (body.take(), stamps.take()) {
-                        let sent = Stamps::sent(source_info, &timestamp);
+                    if let Some(body) = body.take() {
                         ring.keep(owner, Room::Bounded(max_samples), body, &sent);
                     }
                 });
@@ -726,8 +725,8 @@ impl CacheStore {
     pub fn retain(
         &self,
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
-        timestamp: TimestampHint,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
     ) {
         if self.check_room(&body).is_err() {
             wz_session_core::diag_warn!(
@@ -763,8 +762,8 @@ impl CacheStore {
         }
         self.retain(
             sample.body(),
-            sample.source_info.clone(),
-            sample.timestamp.clone(),
+            sample.source_info.as_ref(),
+            &sample.timestamp,
         );
     }
 
@@ -881,7 +880,7 @@ impl CacheRows {
         &self,
         span: &mut [u8],
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
+        source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
         if let Some(mut ring) = RecordRing::over(span) {
