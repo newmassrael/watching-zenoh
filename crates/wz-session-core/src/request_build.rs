@@ -985,8 +985,8 @@ impl RequestQueryBuilder {
     pub fn build(self) -> Result<RequestOwned, CodecError> {
         let key = self.key.as_key();
         let mut request = RequestOwned {
-            // MID 0x1C (_Z_MID_N_REQUEST), and N when text follows the key's id. M is the codec's,
-            // from the Local arm; Z is set below with the Request's extensions.
+            // MID 0x1C (_Z_MID_N_REQUEST), M for the sender's space the key is named in, and N
+            // when text follows the key's id; Z is set below with the Request's extensions.
             header: 0x1C | crate::wireexpr_build::key_flags(key),
             rid: self.rid,
             keyexpr: crate::wireexpr_build::key_wireexpr(key)?,
@@ -1388,6 +1388,59 @@ mod tests {
     // `RequestOwned` impl is in scope.
     use wz_codecs_test_support::TestWire;
 
+    /// A Request built or re-keyed here is the Request its own bytes read back as, header included:
+    /// an alias, an alias and a suffix, a literal, one built with metadata, one set to a literal and
+    /// one re-literalized. Turned red by a builder or a setter whose header leaves out a flag its
+    /// key's writer writes, the `M` flag of a key in the sender's mapping among them.
+    #[cfg(feature = "codec-request")]
+    #[test]
+    fn a_built_request_is_the_request_its_bytes_read_back_as() {
+        let read_back = |request: &RequestOwned| {
+            let bytes = request.encode_to_vec();
+            let view = wz_codecs::request::RequestView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+            )
+            .expect("its own bytes decode");
+            crate::wire::request_of_view(&view).expect("the owned form")
+        };
+        let key = |id, suffix| crate::wire_key::WireKey::from_parts(id, suffix).expect("a key");
+        let alias = build_request_query(42, key(7, None)).unwrap();
+        let mut set_literal = alias.clone();
+        set_request_keyexpr_literal(&mut set_literal, "demo/test").unwrap();
+        let requests = [
+            ("alias", alias.clone()),
+            (
+                "alias and suffix",
+                build_request_query(42, key(7, Some("tail"))).unwrap(),
+            ),
+            (
+                "literal",
+                build_request_query(
+                    42,
+                    crate::wire_key::WireKey::literal("demo/test").expect("a literal key"),
+                )
+                .unwrap(),
+            ),
+            (
+                "with metadata",
+                build_request_query_with_meta(
+                    42,
+                    key(7, Some("tail")),
+                    &crate::metadata::QueryMetadata::default(),
+                )
+                .unwrap(),
+            ),
+            ("set to a literal", set_literal),
+            (
+                "re-literalized",
+                reliteralize_request(&alias, "demo/test").unwrap(),
+            ),
+        ];
+        for (case, request) in requests {
+            assert_eq!(read_back(&request), request, "{case}");
+        }
+    }
+
     /// R121j-1 — `build_request_query` produces a Request envelope
     /// carrying a `Query` inner body in the minimal AP MVP shape (no
     /// consolidation, no params, no exts at either level). Three
@@ -1405,9 +1458,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            alias.header, 0x1C,
-            "Request header carries MID 0x1C only (no N since no suffix); \
-             M is codegen-derived from the Local wireexpr arm at encode",
+            alias.header, 0x5C,
+            "Request header carries MID 0x1C | M(0x40) (no N since no suffix): the Local wireexpr arm",
         );
         assert_eq!(alias.rid, 42, "Request.rid must equal the requested rid");
         match &alias.keyexpr.body {
@@ -1442,8 +1494,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            composite.header, 0x3C,
-            "Request header carries MID 0x1C | N(0x20) = 0x3C when suffix present",
+            composite.header, 0x7C,
+            "Request header carries MID 0x1C | M(0x40) | N(0x20) = 0x7C when suffix present",
         );
         match &composite.keyexpr.body {
             WireexprOwnedVariant::WireexprLocal(w) => {
@@ -1464,8 +1516,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            literal.header, 0x3C,
-            "literal case still sets N (suffix present)"
+            literal.header, 0x7C,
+            "literal case still sets M and N (suffix present)"
         );
         match &literal.keyexpr.body {
             WireexprOwnedVariant::WireexprLocal(w) => {

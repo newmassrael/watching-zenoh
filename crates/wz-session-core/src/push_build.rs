@@ -132,16 +132,12 @@ pub use crate::wireexpr_build::literal_wireexpr;
 /// link (no shared alias table) receives a self-contained literal Push, even
 /// when the inbound was a pure-aliased Push whose `N` bit was clear.
 pub fn set_push_keyexpr_literal(push: &mut PushOwned, suffix: &str) -> Result<(), CodecError> {
-    crate::wireexpr_build::set_literal_keyexpr_fields(&mut push.keyexpr, &mut push.header, suffix)?;
-    push.header |= FLAG_PUSH_M;
-    Ok(())
+    crate::wireexpr_build::set_literal_keyexpr_fields(&mut push.keyexpr, &mut push.header, suffix)
 }
 
-/// The `M` flag of a Push header: its key expression's id is in the sender's mapping
-/// (`WireexprLocal`). The Push's writer writes the flag from the key expression's arm, and the
-/// reader keeps the header it read, so a Push built or rewritten here carries the flag its own
-/// bytes carry and is the Push they read back as.
-const FLAG_PUSH_M: u8 = 0x40;
+/// The `M` flag of a Push header ([`crate::wireexpr_build::MAPPING_FLAG`]): every builder here names
+/// its key in the sender's mapping.
+const FLAG_PUSH_M: u8 = crate::wireexpr_build::MAPPING_FLAG;
 
 /// R121g — build a `Push` network-message that references a peer-
 /// declared keyexpr mapping. Mirror of [`build_push_literal`] for
