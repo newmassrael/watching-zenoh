@@ -4613,7 +4613,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn abort_lent_batches(&self) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
-            R::with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
+            self.tx.conduits.with_conduit(priority, |batch| {
                 let Some(open) = batch.stage.lent.take() else {
                     return;
                 };
@@ -4643,7 +4643,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn move_lent_batches_off(&self, link: &crate::transport_tx::LinkTx<R>) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
-            R::with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
+            self.tx.conduits.with_conduit(priority, |batch| {
                 let open = match batch.stage.lent.take() {
                     Some(open)
                         if link
@@ -4700,9 +4700,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one conduit.
     #[cfg(feature = "transport-batching")]
     pub fn batch_staged_messages(&self, priority: Priority) -> usize {
-        R::with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
-            batch.stage.count
-        })
+        self.tx
+            .conduits
+            .with_conduit(priority, |batch| batch.stage.count)
     }
 
     /// ARCHITECTURE section 9.1 -- where this session's batch frames were

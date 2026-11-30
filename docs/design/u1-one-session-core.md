@@ -773,6 +773,22 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   is `transport-multilink`'s, not the twin's, and follows with the multilink facts. Next are
   the conduits under the send place, whose test is a step's flush that finds the place held by a
   send waiting for it rather than writing beside it.
+- **TL4's conduits, in three commits.** C1 (built): every take of a conduit's lock goes through
+  `TxConduits::with_conduit` and `try_with_conduit` (`transport_tx.rs`), the only code that names
+  the lock; the send's push, a drain, the lent batches' send, a group JOIN's `advertise`, the
+  loss's `abort_lent_batches`, `move_lent_batches_off` and the gauge `batch_staged_messages` call
+  them. C2: each take in the direct form with `threads` is made with the face's send place held,
+  checked where it is taken: a test build's take asks the runtime whether the calling thread holds
+  the place (a mark the place's hold writes), and the suites run with the check. The takes that do
+  not hold it today are named by that run; the reading of their callers says which: the loss's
+  `abort_lent_batches` and the reconnect's `move_lent_batches_off` are made at the look, under
+  the session's lock, which a send takes after the place, so they become owed to the place and paid
+  after the lock as `DirectSlot::pay_site` pays the place's change; a flush of the writer's window
+  made by the pump's step takes the place for the flush alone. C3: the conduit's lock is the
+  runtime's choice (a lock kind of its own beside `Runtime::Mutex`), every runtime but the direct
+  form's keeping its mutex, the direct form's a cell whose every take C2's check proved under the
+  place: one lock fewer on every send, and a droppable send's try of a conduit, which another send
+  of the face can no longer hold, becomes its try of the place, which `LinkRooms` already answers.
 
 The commits still to write, in this order:
 
