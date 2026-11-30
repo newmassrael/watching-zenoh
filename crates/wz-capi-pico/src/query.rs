@@ -3097,7 +3097,8 @@ mod tests {
     fn a_queryable_rows_session_reaches_its_callbacks_escape() {
         static CLONED: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn cloning_call(query: *const z_loaned_query_t, _context: *mut c_void) {
-            let mut owned = z_owned_query_t::null_value();
+            // SAFETY: an owned element's null value is all zero bits.
+            let mut owned: z_owned_query_t = unsafe { core::mem::zeroed() };
             // SAFETY: the callback's own loaned query, and a live destination.
             if unsafe { z_query_clone(&mut owned, query) } == Z_OK {
                 CLONED.fetch_add(1, Ordering::SeqCst);
