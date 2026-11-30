@@ -325,7 +325,8 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> Drop for Row
 pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = CountedHandles>
 {
     row: RowCell<D, N, W, H>,
-    gate: Option<CellRc<RowGate<W>, N>>,
+    /// Held for its drop alone: it keeps the gate's cell until `row`'s retire has found the gate.
+    _gate: Option<CellRc<RowGate<W>, N>>,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -337,7 +338,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> GatedHold<D,
     /// `gate`, where given, is a handle on the gate `row`'s place names; where `None`, that gate
     /// stays where it lies until the hold is dropped.
     pub unsafe fn new(row: RowCell<D, N, W, H>, gate: Option<CellRc<RowGate<W>, N>>) -> Self {
-        Self { row, gate }
+        Self { row, _gate: gate }
     }
 
     /// The link, as its owner holds it.
