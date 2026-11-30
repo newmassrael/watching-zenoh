@@ -34,8 +34,8 @@ use crate::ip_stack::heap_link;
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::link_storage::{LinkStores, RxOf, TxOf, TxStore};
 use crate::session_drive::{
-    DynLink, HeldLink, HoldsLink, InputWaiter, LinkOpenError, OpenedLink, OwnedHandles,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    DynLink, HeldLink, HoldsLink, InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink,
+    SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::{StreamLink, StreamSocket};
 #[cfg(feature = "udp-listen")]
@@ -1077,7 +1077,7 @@ pub trait LinkSet<N: CountKind>: 'static {
 
 /// The links of a stack that another stack wraps and adds links of its own to, each held by one
 /// owner, its session's sink, which sends through it behind the driver's table, and read by its
-/// pump through a reference that counts nothing ([`OwnedHandles`]) behind the table of its
+/// pump through a reference that counts nothing ([`CellRef`]) behind the table of its
 /// variant, as every link of the wrapping stack is read. It adds no kind to the stack's: what the
 /// wrapping stack adds are links of its own.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1134,7 +1134,7 @@ impl<N: CountKind> OpenKind<N> for OwnedOpenSet {
 /// [`NoLink`], the default, where the composer adds none. The links the stacks wrapping this one
 /// make are of the kinds `K` names ([`AddedKinds`], [`PlacesLink`]), each an added link too;
 /// [`NoKinds`], the default, where no stack wraps it. Each link is held by one owner, the
-/// session's sink, and read through references that count nothing ([`OwnedHandles`]), so a
+/// session's sink, and read through references that count nothing ([`CellRef`]), so a
 /// session keeps it in a face's row and lets it go in one known order.
 pub struct ClosedSet<X = NoLink, K = NoKinds>(SetOf<X, K>);
 
@@ -1185,7 +1185,7 @@ where
 }
 
 /// The two handles a session holds a link by whose sink owns it, the pump a reference that counts
-/// nothing ([`OwnedHandles`]), for a stack outside the IP stack's closed set (a network stack's own
+/// nothing ([`CellRef`]), for a stack outside the IP stack's closed set (a network stack's own
 /// link type): `whole` handed back when it is not the one handle on its link.
 pub fn owned_link<E, N>(whole: CellRc<E, N>) -> Result<OpenedLink<OwnedLink<E, N>, N>, CellRc<E, N>>
 where
@@ -1249,7 +1249,7 @@ where
 
 /// The two handles a session holds a link of a closed set by whose links are owned, `whole` the one
 /// handle on it in its cell: the sink, which owns the link, and the pump, a reference that counts
-/// nothing ([`OwnedHandles`]).
+/// nothing ([`CellRef`]).
 pub(crate) fn owned_opened<E, N>(whole: CellRc<E, N>) -> OpenedLink<OwnedLink<E, N>, N>
 where
     E: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -1280,10 +1280,9 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> SharedPum
 {
     type Link = E;
     type Sink = E;
-    type Handles = OwnedHandles;
 
-    fn share(self) -> Option<CellRef<E, N>> {
-        Some(self.0)
+    fn share(self) -> CellRef<E, N> {
+        self.0
     }
 }
 
@@ -1292,10 +1291,9 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> SharedPum
 impl<N: CountKind> SharedPump<N> for OwnedLink<dyn SessionDatagramLink, N> {
     type Link = dyn SessionDatagramLink;
     type Sink = dyn BoxedLinkDriver;
-    type Handles = OwnedHandles;
 
-    fn share(self) -> Option<CellRef<dyn SessionDatagramLink, N>> {
-        Some(self.0)
+    fn share(self) -> CellRef<dyn SessionDatagramLink, N> {
+        self.0
     }
 }
 

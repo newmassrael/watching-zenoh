@@ -1073,17 +1073,17 @@ type DirectSite<L, C> = FaceSite<DirectLock, DirectParts<L, C>>;
 /// place: an operation's hold of every face, a publish's leg that holds one face's place alone, or
 /// the take that decides a publish, which holds none.
 #[cfg(wz_face_places)]
-enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = super::LinkHandles> {
+enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// An operation's hold (`CoopEngine::hold_faces`): the faces whose places held a link as the
     /// hold took them in the order of the face table. Reached through the table of its one method,
     /// so what an operation sends through `FaceTx` is one body whatever the engine's links.
-    Every(&'a (dyn HeldFaces<C, D, H> + 'a)),
+    Every(&'a (dyn HeldFaces<C, D> + 'a)),
     /// A publish's leg on the face at place `at` alone, named by the flags its link's end shares
     /// with the read, and that face's wire while its place holds one.
     Alone {
         at: usize,
         face: &'a EndFlags,
-        wire: Option<&'a Wire<C, D, H>>,
+        wire: Option<&'a Wire<C, D>>,
     },
     /// The take of the session that decides a publish and reads which faces its legs go to
     /// (`CoopEngine::put_on_faces`), before any face's place is held.
@@ -1091,22 +1091,22 @@ enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = sup
 }
 
 #[cfg(wz_face_places)]
-impl<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> Clone for Held<'_, C, D, H> {
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> Clone for Held<'_, C, D> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
 #[cfg(wz_face_places)]
-impl<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> Copy for Held<'_, C, D, H> {}
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> Copy for Held<'_, C, D> {}
 
 /// The faces an operation's hold keeps the send places of, as a send under the hold asks for one.
 #[cfg(wz_face_places)]
-trait HeldFaces<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = super::LinkHandles> {
+trait HeldFaces<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The wire of the face whose link ends at `end`, through the place this hold keeps: `None`
     /// while the hold does not keep that face's place, `Some(None)` while it keeps it and the
     /// place holds no wire.
-    fn wire_of(&self, end: &DirectEnd) -> Option<Option<&Wire<C, D, H>>>;
+    fn wire_of(&self, end: &DirectEnd) -> Option<Option<&Wire<C, D>>>;
 }
 
 /// The hold of a face's send place an operation keeps in the face (`FacesMark`), with the mark of
@@ -1238,7 +1238,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FacesMark<'a,
 }
 
 #[cfg(wz_face_places)]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> HeldFaces<C, SinkOf<L>, HandlesOf<L>>
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> HeldFaces<C, SinkOf<L>>
     for FacesMark<'_, L, C>
 {
     fn wire_of(&self, end: &DirectEnd) -> Option<Option<&WireOf<C, L>>> {
@@ -1310,22 +1310,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for FacesHel
 /// walk finds it and no try reaches past it. A build whose faces share one send place, the
 /// session's lock (`wz_one_send_place`), holds no face's: every send is lent its face's link by a
 /// try of the face's place, which no other holder has while the one thread holds the session.
-pub(super) struct FaceTx<
-    'a,
-    C: ClockSource + 'static,
-    D: ?Sized + DynSink,
-    H: HandleKind = super::LinkHandles,
-> {
+pub(super) struct FaceTx<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The faces whose places the hold holds.
     #[cfg(wz_face_places)]
-    held: Held<'a, C, D, H>,
+    held: Held<'a, C, D>,
     /// The dial role's wire while its place holds one; a place that holds none is not held, and
     /// a try of it would find no link either.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    wire: Option<&'a Wire<C, D, H>>,
+    wire: Option<&'a Wire<C, D>>,
     /// No face's wire: the hold is the session's lock alone, which reaches every face.
     #[cfg(wz_one_send_place)]
-    every: PhantomData<&'a Wire<C, D, H>>,
+    every: PhantomData<&'a Wire<C, D>>,
 }
 
 /// The place a send on one of the session's groups is marked at (`CoopEngine::put_on_groups`):
@@ -1369,7 +1364,7 @@ unsafe impl Sync for FaceGate {}
 
 /// The cell the face's link lies in, which the face's send part keeps until no send holds the
 /// link (`DirectParts::held`), its drop retiring the face's gate before the link goes.
-type LinkCellOf<L> = RowCell<SinkOf<L>, LinkCount, LinkWord, HandlesOf<L>>;
+type LinkCellOf<L> = RowCell<SinkOf<L>, LinkCount, LinkWord>;
 
 /// A face row's due word (`DirectFace::due_word`): the session lock kind's word, owned by the row
 /// and lent to each link the row holds (`wz_session_core::due_word`), so the face table holds the
@@ -1802,15 +1797,15 @@ struct Waited {
     awaited_us: Option<u64>,
 }
 
-impl<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> Clone for FaceTx<'_, C, D, H> {
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> Clone for FaceTx<'_, C, D> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> Copy for FaceTx<'_, C, D, H> {}
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> Copy for FaceTx<'_, C, D> {}
 
-impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a, C, D, H> {
+impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// The wire of the face whose record holds `link`, through its place this hold holds: `None`
     /// while that place is not held, and `Some(None)` while it is held and holds no link.
     #[cfg(wz_face_places)]
@@ -1818,7 +1813,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a
     fn held_of<L: CoopLinks + 'static>(
         &self,
         link: &DirectWire<L, C>,
-    ) -> Option<Option<&'a Wire<C, D, H>>> {
+    ) -> Option<Option<&'a Wire<C, D>>> {
         match self.held {
             Held::Every(faces) => faces.wire_of(link.end()),
             Held::Alone { face, wire, .. } => link.end().is_of(face).then_some(wire),
@@ -1843,7 +1838,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a
     pub(super) fn held_wire<L: CoopLinks + 'static>(
         &self,
         link: &DirectWire<L, C>,
-    ) -> Option<Option<&'a Wire<C, D, H>>> {
+    ) -> Option<Option<&'a Wire<C, D>>> {
         self.held_of(link)
     }
 
@@ -1854,7 +1849,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a
     pub(super) fn held_wire<L: CoopLinks + 'static>(
         &self,
         _link: &DirectWire<L, C>,
-    ) -> Option<Option<&'a Wire<C, D, H>>> {
+    ) -> Option<Option<&'a Wire<C, D>>> {
         Some(self.wire)
     }
 
@@ -1865,7 +1860,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a
     pub(super) fn held_wire<L: CoopLinks + 'static>(
         &self,
         _link: &DirectWire<L, C>,
-    ) -> Option<Option<&'a Wire<C, D, H>>> {
+    ) -> Option<Option<&'a Wire<C, D>>> {
         None
     }
 
@@ -1890,7 +1885,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a
     /// leg's send writes with that face's send place held and nothing of the session. `None`
     /// for a hold that reaches every face, or a place that holds no link.
     #[cfg(wz_face_places)]
-    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D, H>> {
+    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D>> {
         match self.held {
             Held::Alone { wire, .. } => wire,
             _ => None,
@@ -1899,13 +1894,13 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind> FaceTx<'a
 
     /// The dial role's wire, while its place holds one: every leg holds that face alone.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D, H>> {
+    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D>> {
         self.wire
     }
 
     /// None where the faces share one send place: the one leg holds no face's alone.
     #[cfg(wz_one_send_place)]
-    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D, H>> {
+    pub(super) fn alone_wire(&self) -> Option<&'a Wire<C, D>> {
         None
     }
 

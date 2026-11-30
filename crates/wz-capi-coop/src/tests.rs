@@ -24,8 +24,7 @@ use wz_runtime_coop::session_drive::Locator;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
 use wz_runtime_coop::session_drive::{
-    OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
-    SharedPump,
+    OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::Shared;
@@ -61,7 +60,7 @@ use crate::{CoopConfig, CoopEngine};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link (`crate::engine::LinkHandles`).
+/// form holds a link.
 pub(crate) type HostLinks =
     <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::OwnedOpen;
 
@@ -679,9 +678,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         clock: C,
     ) -> Self
     where
-        P: SharedPump<Handles = OwnedHandles, Sink = dyn BoxedLinkDriver>
-            + SessionDatagramLink
-            + 'static,
+        P: SharedPump<Sink = dyn BoxedLinkDriver> + SessionDatagramLink + 'static,
     {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");

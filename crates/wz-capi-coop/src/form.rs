@@ -300,25 +300,14 @@ mod tests {
         a_lock_made_in_two_steps_holds_what_was_written::<OneThread>();
     }
 
-    /// A stack that serves the sessions the form's lock counts, holding each link as the form holds
-    /// one (`LinkHandles`), is a stack the engine opens its links over, whichever form is in force.
+    /// A stack that serves the sessions the form's lock counts, holding each link by one owner, is a
+    /// stack the engine opens its links over, whichever form is in force.
     /// Turned red by an engine bound that does not follow the link count of `SessionLock`.
     #[cfg(feature = "app-transport")]
     #[test]
     fn a_stack_of_the_session_locks_count_is_an_engines_stack() {
         fn opens_over<L: crate::CoopLinks>(_: PhantomData<L>) {}
         opens_over(PhantomData::<crate::app_link::AppLinks<super::LinkCount, crate::OwnedOpenSet>>);
-    }
-
-    /// Every form holds each link by one owner, its sink, whether the read steps the link in its
-    /// face's row or the link runs as a task whose end owns it. Turned red by a form that counts
-    /// the handles on a link again.
-    #[test]
-    fn every_form_holds_each_link_by_one_owner() {
-        assert_eq!(
-            core::any::TypeId::of::<crate::engine::LinkHandles>(),
-            core::any::TypeId::of::<wz_runtime_coop::session_drive::OwnedHandles>()
-        );
     }
 
     /// The form in force is the one the build's `threads` names: other threads call in exactly

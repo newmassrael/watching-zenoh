@@ -987,7 +987,7 @@ pub(crate) type HostLinks = TtyLinks;
 /// over them is built once and reached as its own type, with no table of its functions.
 /// The program's transport as a cooperative session's links: counted as the engine's sessions
 /// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
-/// a link, and as the host's links beside them are (`wz_capi_coop::LinkHandles`).
+/// a link, and as the host's links beside them are.
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 pub(crate) type AppLinks =
     wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, wz_capi_coop::OwnedOpenSet>;

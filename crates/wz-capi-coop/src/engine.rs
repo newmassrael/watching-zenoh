@@ -161,8 +161,9 @@ use wz_runtime_coop::faces::{
 };
 // A link's gates and its actions lie in cells of the session's tables where the round holds the
 // links back; the direct read places neither.
+use wz_runtime_coop::link_cells::CellRef;
 #[cfg(wz_round)]
-use wz_runtime_coop::link_cells::CellRc;
+use wz_runtime_coop::link_cells::{CellOwner, CellRc};
 use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 #[cfg(wz_round)]
 use wz_runtime_coop::session_drive::router_session_task_bytes;
@@ -173,8 +174,7 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
 use wz_runtime_coop::session_drive::StackWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, HandleKind, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole,
-    SharedPump,
+    DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -817,7 +817,6 @@ impl From<TransportRefusal> for OpenError {
             TransportRefusal::Unreachable(why) => OpenError::Unreachable(why),
             TransportRefusal::EntropyUnavailable => OpenError::EntropyUnavailable,
             TransportRefusal::NoTask(why) => OpenError::NoTask(why),
-            TransportRefusal::HeapRefused => OpenError::HeapRefused,
         }
     }
 }
@@ -3064,20 +3063,20 @@ enum PlainBy<'r> {
 /// What a publish that found no outbound slot for its put sends again after each wait
 /// (`CoopEngine::wait_for_slots`): the one thing its two waits differ in, so one loop serves both.
 #[cfg(feature = "listen")]
-enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = LinkHandles> {
+enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The fan-out of `put` from the face it stopped at, under the session, through `tx`, what
     /// the publish holds of the faces. A build that sends each face's leg alone makes none.
     #[cfg(not(wz_face_places))]
     Fan {
         put: &'a Publication<'p>,
-        tx: LinkTx<'a, C, D, H>,
+        tx: LinkTx<'a, C, D>,
     },
     /// One face's leg over `alone`, the one wire that face's held send place holds, with nothing
     /// of the session held (`CoopEngine::send_leg_alone`); `place` is the face's mark.
     #[cfg(not(wz_round))]
     Alone {
         leg: &'a LinkLeg<'p>,
-        alone: &'a Wire<C, D, H>,
+        alone: &'a Wire<C, D>,
         place: u64,
     },
 }
@@ -3344,34 +3343,13 @@ pub trait CoopLinks: FormLinks {
 #[cfg(not(feature = "group"))]
 impl<L: FormLinks + ?Sized> CoopLinks for L {}
 
-/// The stacks the engine's form opens its links over, as it holds their handles: where each link
-/// runs as a task (`wz_round`), a stack whose handles are the form's (`LinkHandles`), which its
-/// task's gates are made with; where the read steps each link in its face's row, a stack of either
-/// kind, the closed set the engine composes being owned.
-#[cfg(wz_round)]
-pub trait FormLinks:
-    SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = LinkHandles>>
-{
-}
-
-#[cfg(wz_round)]
-impl<L: SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = LinkHandles>> + ?Sized>
-    FormLinks for L
-{
-}
-
-/// See the task form's.
-#[cfg(not(wz_round))]
+/// The stacks the engine's form opens its links over: each link held by one owner, the link's
+/// sink, and read by references that count nothing. Where the read steps each link in its face's
+/// row, the row lets it go in one known order (`direct::DirectParts`); where each link runs as a
+/// task, the link's end owns it and ends the task first (`RoundEnd`).
 pub trait FormLinks: SessionLinks<LinkCount> {}
 
-#[cfg(not(wz_round))]
 impl<L: SessionLinks<LinkCount> + ?Sized> FormLinks for L {}
-
-/// How the engine's form holds each link (`ComposedLinks::Closed`, `FormLinks`): by one owner,
-/// the link's sink, read by references that count nothing. Where the read steps each link in its
-/// face's row, the row lets it go in one known order (`direct::DirectParts`); where each link runs
-/// as a task, the link's end owns it and ends the task first (`RoundEnd`).
-pub type LinkHandles = wz_runtime_coop::session_drive::OwnedHandles;
 
 /// A stack whose sink holds a group's driver beside its links: a closed set over the driver as the
 /// kind it adds (`ComposedLinks::Closed`), or the driver's table where the set is open.
@@ -4150,7 +4128,7 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// paid after each pass (`run_tasks_at`): declared after the link, so it outlives the end
     /// that may write it.
     #[cfg(wz_round)]
-    owed: wz_runtime_coop::faces::OwedSlot<RoundOwners<C, SinkOf<L>, HandlesOf<L>>>,
+    owed: wz_runtime_coop::faces::OwedSlot<RoundOwners<C, SinkOf<L>>>,
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
@@ -4624,56 +4602,49 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionL
 }
 
 /// One link of the session: its session half ([`LinkSession`]) and what the driver holds of it,
-/// the link's facts held as its stack's handles are made (`H`).
+/// the link's facts read through a reference on the link.
 #[cfg(not(wz_round))]
-type Wire<C, D, H = LinkHandles> =
-    wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount, H>;
+type Wire<C, D> = wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount>;
 /// See the read's form; a link that runs as a task ends with its task, which its end owns the
 /// link and its gates beyond (`RoundEnd`).
 #[cfg(wz_round)]
-type Wire<C, D, H = LinkHandles> =
-    wz_runtime_coop::faces::Wire<LinkSession<C, D>, RoundEnd<C, D, H>, LinkCount, H>;
+type Wire<C, D> = wz_runtime_coop::faces::Wire<LinkSession<C, D>, RoundEnd<C, D>, LinkCount>;
 
 /// What the end of a link that runs as a task owns, dropped in this order after the task: what
 /// keeps its gates' cell (`GateKeeper`), as the gates read the link, then the link's hold, its
 /// owner with the gate its actions send through.
 #[cfg(wz_round)]
-type RoundOwners<C, D, H> = (
+type RoundOwners<C, D> = (
     GateKeeper<C, D>,
     wz_runtime_coop::session_runtime::GatedHold<
         D,
         LinkCount,
         <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
-        H,
     >,
 );
 
 /// The end of a link that runs as a task: its task, ended before what it owns goes
 /// (`HeldTaskEnd`).
 #[cfg(wz_round)]
-type RoundEnd<C, D, H> = wz_runtime_coop::faces::HeldTaskEnd<RoundOwners<C, D, H>>;
-
-/// The handles a stack `L` holds each of its links by (`SharedPump::Handles`).
-pub(crate) type HandlesOf<L> =
-    <<L as SessionLinks<LinkCount>>::Pump as SharedPump<LinkCount>>::Handles;
+type RoundEnd<C, D> = wz_runtime_coop::faces::HeldTaskEnd<RoundOwners<C, D>>;
 
 /// [`Wire`] of a link of the stack `L`.
-type WireOf<C, L> = Wire<C, SinkOf<L>, HandlesOf<L>>;
+type WireOf<C, L> = Wire<C, SinkOf<L>>;
 
 /// [`LinkTx`] of the links of the stack `L`.
-type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>, HandlesOf<L>>;
+type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
 
 /// What an operation that holds a face's send place sends through under the session's lock,
 /// taken inside that place (`CoopEngine::live_on_link`): the face held and its wire, while the
 /// place holds one; every other face is reached by a try of its own place.
 #[cfg(not(wz_round))]
-type LinkTx<'a, C, D, H = LinkHandles> = direct::FaceTx<'a, C, D, H>;
+type LinkTx<'a, C, D> = direct::FaceTx<'a, C, D>;
 
 /// What an operation sends through where each face's record holds its link: nothing beside the
 /// record, which the session's lock alone reaches. That form goes with the record that holds a
 /// link, and this with it.
 #[cfg(wz_round)]
-type LinkTx<'a, C, D, H = LinkHandles> = core::marker::PhantomData<&'a Wire<C, D, H>>;
+type LinkTx<'a, C, D> = core::marker::PhantomData<&'a Wire<C, D>>;
 
 /// What a face holds of its link while the link is up or in its handshake: the link's session
 /// itself where each link runs as a task, or a handle on the face's place that holds the session
@@ -5935,21 +5906,21 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LinkGates<D> for C {
 #[cfg(wz_round)]
 type LinkGate<C, D> = <C as LinkGates<D>>::Gate;
 
-/// The link the round's gates read, behind the table of the session's link, by the form's handle
-/// on it (`LinkHandles`): one type of gate for every stack.
+/// The link the round's gates read, behind the table of the session's link, by a reference on it:
+/// one type of gate for every stack.
 #[cfg(wz_round)]
-type RoundLink = <LinkHandles as HandleKind>::Of<dyn SessionDatagramLink, LinkCount>;
+type RoundLink = CellRef<dyn SessionDatagramLink, LinkCount>;
 
-/// The gates of a link as its session and its pump hold them (`LinkCalls::Gate`): the form's
-/// handle on their cell of the session's table, where the round holds the link back
-/// (`LinkHandles`). Where nothing does, the link's own handle is its gate, with no cell between.
+/// The gates of a link as its session and its pump hold them (`LinkCalls::Gate`): a reference on
+/// their cell of the session's table, where the round holds the link back. Where nothing does, the
+/// link's own reference is its gate, with no cell between.
 #[cfg(wz_round)]
-type HeldGate<C, D> = <LinkHandles as HandleKind>::Of<LinkGate<C, D>, LinkCount>;
+type HeldGate<C, D> = CellRef<LinkGate<C, D>, LinkCount>;
 
-/// What keeps the cell of a link's gates where the form's handles on it count nothing: its owner,
-/// which the link's end lets go of after the task (`RoundOwners`); nothing where they count.
+/// What keeps the cell of a link's gates: its owner, which the link's end lets go of after the
+/// task (`RoundOwners`).
 #[cfg(wz_round)]
-type GateKeeper<C, D> = <LinkHandles as HandleKind>::Keeper<LinkGate<C, D>, LinkCount>;
+type GateKeeper<C, D> = CellOwner<LinkGate<C, D>, LinkCount>;
 
 /// Where a link's gates are placed where they hold the link back (`TransportState::gate_cells`).
 type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
@@ -6198,7 +6169,6 @@ mod link_task_bytes_tests {
             SessionLock,
             dyn SessionDatagramLink,
             Sink,
-            LinkHandles,
         >>::gated_link;
         assert_eq!(bytes_of_task_over(gated), link_task_bytes::<Clock>());
     }
@@ -6239,7 +6209,6 @@ mod link_cells_tests {
             SessionLock,
             dyn SessionDatagramLink,
             Sink,
-            LinkHandles,
         >>::GateOwner;
         assert_eq!(
             cells_of::<Clock, Sink>(64).gate,
@@ -6605,11 +6574,11 @@ impl LinkMaking<'_> {
 /// a task's link is counted (`FormLinks`).
 #[cfg(wz_round)]
 impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
-    LinkCalls<C, SessionLock, L, D, LinkHandles> for LinkMaking<'_>
+    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_>
 {
     type Gate = HeldGate<C, D>;
     // What keeps the gates' cell, which the link's end holds; the task and the session's half
-    // hold the form's handles on it.
+    // hold references on it.
     type GateOwner = GateKeeper<C, D>;
     type Link = dyn SessionDatagramLink;
     type Dispatch = FaceDispatch<C, D>;
@@ -6626,12 +6595,12 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
 
     fn gate(
         &self,
-        pump: <LinkHandles as HandleKind>::Of<L, LinkCount>,
+        pump: CellRef<L, LinkCount>,
         actions: &LinkHandle<C, D>,
         cells: &GateCells,
     ) -> Option<(GateKeeper<C, D>, HeldGate<C, D>)> {
         // The round's gates are one type for every stack, so they read the link behind its table.
-        let pump = LinkHandles::into_dyn::<L, LinkCount>(pump);
+        let pump = L::ref_into_dyn(pump);
         // The session is handed a record of a link only while its round of deliveries has the room
         // one record can take (decision Q4), and with `listen` only once the engine admitted it:
         // the link gives the session nothing between its handshake and the face table's decision
@@ -6648,16 +6617,16 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         // the gate is held by the link's cells, which the session's transport holds, dropped
         // before its state (`Core`'s fields), whose round's owner changes it no more.
         let gate = unsafe { RoundGate::new(pump, self.session.lane.share(), record_room) };
-        // Placed just now, the cell's one handle is kept as the form keeps a link's.
-        CellRc::<_, LinkCount>::in_cells_of(cells, gate)
-            .ok()
-            .and_then(LinkHandles::keep::<LinkGate<C, D>, LinkCount>)
-            .map(|kept| (kept.keeper, kept.handle))
+        // Placed just now, the cell's one handle is its owner, as a link's is.
+        let placed = CellRc::<_, LinkCount>::in_cells_of(cells, gate).ok()?;
+        let owner = CellOwner::of_only(placed).ok()?;
+        let gate = owner.reference();
+        Some((owner, gate))
     }
 
     // The gates' cell, read as the link it gates.
     fn gated_link(gate: &HeldGate<C, D>) -> RoundLink {
-        LinkHandles::into_dyn::<LinkGate<C, D>, LinkCount>(*gate)
+        <LinkGate<C, D> as DynLink>::ref_into_dyn(*gate)
     }
 
     fn wire_parts(
@@ -6671,13 +6640,12 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
 }
 
 /// Each record is handed out as it is read, so nothing holds the link back: the link is its own
-/// gate, read as the stack's links are, by the handle the stack's links are held by (`H`), and
-/// takes no cell of the gates.
+/// gate, read as the stack's links are, by a reference on it, and takes no cell of the gates.
 #[cfg(not(wz_round))]
-impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, H: HandleKind>
-    LinkCalls<C, SessionLock, L, D, H> for LinkMaking<'_>
+impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
+    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_>
 {
-    type Gate = H::Of<L, LinkCount>;
+    type Gate = CellRef<L, LinkCount>;
     // The link is its own gate: nothing else to own.
     type GateOwner = ();
     type Link = L;
@@ -6695,15 +6663,15 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, H: Hand
 
     fn gate(
         &self,
-        pump: H::Of<L, LinkCount>,
+        pump: CellRef<L, LinkCount>,
         _actions: &LinkHandle<C, D>,
         _cells: &GateCells,
-    ) -> Option<((), H::Of<L, LinkCount>)> {
+    ) -> Option<((), CellRef<L, LinkCount>)> {
         Some(((), pump))
     }
 
-    fn gated_link(gate: &H::Of<L, LinkCount>) -> H::Of<L, LinkCount> {
-        gate.clone()
+    fn gated_link(gate: &CellRef<L, LinkCount>) -> CellRef<L, LinkCount> {
+        *gate
     }
 
     fn wire_parts(
@@ -12012,7 +11980,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "listen")]
     fn wait_for_slots(
         &self,
-        again: Again<'_, '_, C, SinkOf<L>, HandlesOf<L>>,
+        again: Again<'_, '_, C, SinkOf<L>>,
         mut run: PublishRun,
         mut waits: OwingWaits,
         mut left_us: u64,
@@ -16018,7 +15986,7 @@ pub trait ComposedLinks {
     /// The links `waited_by_owner` makes.
     type WaitedByOwner;
     /// The links `owned_open` makes, each held by one owner, its session's sink, and read behind
-    /// the tables of its variant ([`LinkHandles`]): an open set the engine opens over.
+    /// the tables of its variant: an open set the engine opens over.
     type OwnedOpen;
     /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
     /// names where its build adds no links of its own beside these. Where the engine joins groups

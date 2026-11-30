@@ -24,7 +24,7 @@ use wz_session_core::session_init_params::SessionInitParams;
 use crate::ip_link::OwnedLink;
 use crate::link_cells::{CellOwner, CellRc, CellRef, HeapCells, HeapHalves};
 use crate::session_drive::{
-    DefaultRouter, DynSink, HeldLink, OpenedLink, OwnedHandles, RxPathCounts, SessionDatagramLink,
+    DefaultRouter, DynSink, HeldLink, OpenedLink, RxPathCounts, SessionDatagramLink,
     SessionDriveConfig, SessionLinks, SessionPump, SharedPump,
 };
 use crate::session_runtime::{CoopActions, EntropyOf, GatedHold, RowCell, SessionHandle};
@@ -44,28 +44,19 @@ pub struct GatedActions<C: ClockSource + 'static, D: ?Sized + DynSink, K: LockKi
 /// with the place of the actions' gate on it, whose drop retires the gate before the link goes,
 /// and a handle on the actions' cell, which keeps the gate where the retire finds it
 /// ([`GatedHold`]).
-pub type OwnedLinkHold<D, K> =
-    GatedHold<D, <K as LockKind>::LinkCount, <K as LockKind>::Word, OwnedHandles>;
+pub type OwnedLinkHold<D, K> = GatedHold<D, <K as LockKind>::LinkCount, <K as LockKind>::Word>;
 
 /// A stack whose links one owner holds, each sent through as the stack's own type: the closed sets
-/// a session made with [`owned_actions`] and spawned with [`spawn_owned_session`] opens over
-/// (`OwnedHandles`). What a node written once for every stack opens its links through.
+/// a session made with [`owned_actions`] and spawned with [`spawn_owned_session`] opens over.
+/// What a node written once for every stack opens its links through.
 pub trait OwnedSetLinks:
-    SessionLinks<
-    Pump: SharedPump<
-        Handles = OwnedHandles,
-        Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static,
-    >,
->
+    SessionLinks<Pump: SharedPump<Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static>>
 {
 }
 
 impl<
         L: SessionLinks<
-            Pump: SharedPump<
-                Handles = OwnedHandles,
-                Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static,
-            >,
+            Pump: SharedPump<Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static>,
         >,
     > OwnedSetLinks for L
 {
@@ -245,7 +236,7 @@ where
     C: ClockSource + 'static,
     D: ?Sized + DynSink,
     K: LockKind,
-    P: SharedPump<K::LinkCount, Handles = OwnedHandles, Sink = D>,
+    P: SharedPump<K::LinkCount, Sink = D>,
     // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
     // a bound on the runtime would stand for its `SessionRuntime` impl too and leave the
     // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
@@ -650,41 +641,6 @@ mod tests {
         assert_eq!(drops.get(), 0, "the link stands while its sink does");
         drop(sink);
         assert_eq!(drops.get(), 1, "the sink lets the link go, once");
-    }
-
-    /// A cell placed just now is kept by its owner, and the handle is a reference that reads it,
-    /// behind the session link's table too, until the owner goes. A cell another handle names is
-    /// no owner's: it is handed back as none and the value stands for that handle. Turned red by a
-    /// keeper that drops the value early, or keeps one two handles share.
-    #[test]
-    fn a_placed_cell_is_kept_by_its_owner_alone() {
-        use crate::session_drive::{HandleKind, Kept};
-
-        let drops = Rc::new(Cell::new(0));
-        let whole =
-            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
-        let second = whole.clone();
-        assert!(
-            OwnedHandles::keep(whole).is_none(),
-            "a cell two handles share is no one's to keep"
-        );
-        assert_eq!(drops.get(), 0, "the value stands for the handle left");
-        drop(second);
-        assert_eq!(drops.get(), 1);
-
-        let only = CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
-        let Kept {
-            keeper: owner,
-            handle: reference,
-        } = OwnedHandles::keep(only).expect("the one handle is its owner's");
-        assert!(OwnedHandles::into_dyn(reference).try_recv().is_none());
-        assert_eq!(
-            drops.get(),
-            1,
-            "the reference counts nothing and lets nothing go"
-        );
-        drop(owner);
-        assert_eq!(drops.get(), 2, "the owner lets the value go, once");
     }
 
     /// Actions over a sink one owner holds reach the link while its hold stands, and the hold lets
