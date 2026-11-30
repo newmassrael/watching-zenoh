@@ -1737,7 +1737,9 @@ pub(crate) fn lies_in_payloads(place: NonNull<u8>) -> bool {
 }
 
 /// Give `place` back to the pool of the region it lies in; `false` when it lies in none, and is
-/// the heap's.
+/// the heap's. One body out of line: every release, slot drop and payload block's return reaches
+/// it, and in line each of them carried the region's lookup and the pool's free-list write.
+#[inline(never)]
 pub(crate) fn give_back(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| {
         reserved
