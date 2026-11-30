@@ -496,7 +496,7 @@ use wz_session_core::face::{
     NumberedRow, RowTexts, SnapshotFacts,
 };
 #[cfg(feature = "connectivity")]
-use wz_session_core::face_plane::Untold;
+use wz_session_core::face_plane::FaceReports;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query::QueryEnvelope;
 
@@ -4228,10 +4228,6 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
-    /// The face's arrival and departure its watchers are not told yet, which the hand-out tells in
-    /// the session's order of its faces' changes (`told`).
-    #[cfg(feature = "connectivity")]
-    untold: Untold<FaceLinkRow>,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from its facts as its link comes up, and kept with the face's place, so a departure untold
     /// is told with the names its row names (`told`).
@@ -4265,8 +4261,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
                 replay: _,
                 facts: _,
                 #[cfg(feature = "connectivity")]
-                    untold: _,
-                #[cfg(feature = "connectivity")]
                     names: _,
                 #[cfg(wz_round)]
                     owed: _,
@@ -4279,8 +4273,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
             core::ptr::addr_of_mut!((*at).facts).write(None);
-            #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
             #[cfg(wz_round)]
             core::ptr::addr_of_mut!((*at).owed).write(wz_runtime_coop::faces::OwedSlot::new());
             #[cfg(feature = "connectivity")]
@@ -4465,8 +4457,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
 
     /// A departure is held only where the session's watchers of its faces are told them.
     #[cfg(feature = "connectivity")]
-    fn owes_departure(&self, _: &FaceTable, _: usize) -> bool {
-        self.untold.owes_departure()
+    fn owes_departure(&self, rows: &FaceTable, at: usize) -> bool {
+        rows.get(at)
+            .is_some_and(|place| place.told.owes_departure())
     }
 }
 
@@ -7520,9 +7513,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // seen to end before the loss.
         #[cfg(feature = "connectivity")]
         if self.session.faces_watched() {
-            if let Some(face) = self.transport.links.face_mut(at) {
+            let SessionState {
+                faces, watchers, ..
+            } = &mut self.session;
+            if let (Some(face), Some(place)) =
+                (self.transport.links.face_mut(at), faces.get_mut(at))
+            {
                 if let Some(row) = face.facts.as_mut().and_then(|facts| facts.row.take()) {
-                    self.session.note_went(&mut face.untold, row);
+                    watchers.went(&mut place.told.untold, row);
                 }
             }
         }
@@ -7760,8 +7758,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.start_replay(at, now_us / 1000);
         #[cfg(feature = "connectivity")]
         if told {
-            if let Some(face) = self.transport.links.face_mut(at) {
-                self.session.note_came(&mut face.untold);
+            let SessionState {
+                faces, watchers, ..
+            } = &mut self.session;
+            if let Some(place) = faces.get_mut(at) {
+                watchers.came(&mut place.told.untold);
             }
         }
     }

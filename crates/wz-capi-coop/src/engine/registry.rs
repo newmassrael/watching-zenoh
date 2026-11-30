@@ -685,17 +685,39 @@ unsafe fn let_go_set(row: &mut RowHold) {
     };
 }
 
-/// What a face's watchers are still to be told of it, a column of its place: whether the face went
-/// and its place is kept for its departure untold alone (`told`).
-#[derive(Default)]
+/// What a face's watchers are still to be told of it, a column of its place: its arrival and
+/// departure not told yet, which the hand-out tells in the session's order of its faces' changes,
+/// and whether the face went and its place is kept for its departure untold alone (`told`).
 pub(super) struct Told {
+    /// The face's arrival and departure its watchers are not told yet.
+    #[cfg(feature = "connectivity")]
+    pub(super) untold: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
     /// The face went: its place is kept for its departure untold alone, and holds no face any walk
     /// or lookup of the faces reads.
     #[cfg(feature = "connectivity")]
     pub(super) departed: bool,
 }
 
+impl Default for Told {
+    /// Nothing told yet of a face that has just come, and the face has not gone.
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "connectivity")]
+            untold: wz_session_core::face_plane::Untold::new(),
+            #[cfg(feature = "connectivity")]
+            departed: false,
+        }
+    }
+}
+
 impl Told {
+    /// Whether the face's place holds the departure of its lost link untold to the session's
+    /// watchers of its faces.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn owes_departure(&self) -> bool {
+        self.untold.owes_departure()
+    }
+
     /// Whether the face went, its place kept for its departure untold alone.
     fn departed(&self) -> bool {
         #[cfg(feature = "connectivity")]
@@ -4780,6 +4802,55 @@ mod tests {
         );
         assert!(held.state.faces.set_mut(five).is_none());
         assert!(held.state.faces.set_mut(dial).is_some(), "CONTROL");
+    }
+
+    /// What a face's watchers are still to be told of it is a column of its place in the table: a
+    /// departure held there is the place's, read through the table, and a place marked departed
+    /// holds no face any lookup or walk finds, while the place stays held. The CONTROL is the same
+    /// place before anything is held untold in it. Turned red by an untold change kept anywhere
+    /// but the place's told column, or a departed place still found as its face.
+    #[cfg(all(feature = "connectivity", any(feature = "listen", feature = "group")))]
+    #[test]
+    fn a_departure_untold_is_held_in_the_places_told_column() {
+        use wz_session_core::face::{FaceLinkRow, FaceSnapshot, LinkSnapshot};
+        use wz_session_core::face_plane::FaceReports;
+        let face = FaceSnapshot {
+            zid: [5; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 512)],
+        };
+        let (row, _) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let five = add_in(&mut held.state, 5).expect("a free place");
+        let told = |held: &Held| {
+            let place = held
+                .state
+                .faces
+                .get(five.at())
+                .expect("the place stays held");
+            (place.told.owes_departure(), place.told.departed)
+        };
+        assert_eq!(told(&held), (false, false), "CONTROL: nothing untold");
+        {
+            let SessionState {
+                faces, watchers, ..
+            } = &mut held.state;
+            let place = faces.get_mut(five.at()).expect("held");
+            watchers.went(&mut place.told.untold, row);
+            place.told.departed = true;
+        }
+        assert_eq!(told(&held), (true, true), "the departure is the place's");
+        assert!(
+            held.state.faces.set_mut(five).is_none(),
+            "a departed place holds no face"
+        );
+        let mut walked = 0;
+        held.state.faces.each(&mut |_, _| walked += 1);
+        assert_eq!(walked, 1, "the dial role's face alone");
     }
 
     /// A session that dials nothing builds its dial role's face a set of no rows, which takes no span
