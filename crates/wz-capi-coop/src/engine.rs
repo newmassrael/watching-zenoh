@@ -1817,14 +1817,14 @@ pub(crate) struct Takes {
     /// so worked out no wait (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
-    /// The turns of a face a read made, each a look at the face's life and a step of its pump
-    /// (`direct`): the open makes none, its handshake being a turn of its own.
+    /// The turns of a face a read or the open made, each a look at the face's life where it is due
+    /// and a step of its pump (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) face_turns: core::sync::atomic::AtomicUsize,
-    /// The looks at the dial role's link's life the open's turns made, each where the turn's step
-    /// moved the link or the life's time came (`direct`).
+    /// The looks at a face's life a turn made after its step, each where the step moved the link
+    /// (its session established, its pump ended) or the life's time came (`direct`).
     #[cfg(not(wz_round))]
-    pub(crate) open_looks: core::sync::atomic::AtomicUsize,
+    pub(crate) walk_looks: core::sync::atomic::AtomicUsize,
     /// The steps of a group's session made at a reading of the clock of their own, no read's
     /// reading handed to them (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]

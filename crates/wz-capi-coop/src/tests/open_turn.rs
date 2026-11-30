@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The open's handshake in the simulated world (`tests::sim`), a turn of its own
-//! (`CoopEngine::open_turn`): each turn steps the dial role's pump and looks at the link's life
-//! only where the step moved the link or the life's time came, and the open returns at the look
-//! that brings the link up, turning no face as a read does (`CoopEngine::face_turn`) and waiting
-//! for nothing after the step that established the link.
+//! The open's handshake in the simulated world (`tests::sim`), turned as a read turns a face
+//! (`CoopEngine::face_turn`): each turn looks at the link's life where it is due, steps the dial
+//! role's pump, and looks again only where the step moved the link or the life's time came, and
+//! the open returns at the turn that brings the link up, waiting for nothing after the step that
+//! established it.
 
 use std::sync::atomic::Ordering;
 
@@ -15,14 +15,14 @@ use super::sim::{each_seed, Sim};
 use super::CatchAll;
 use crate::CoopConfig;
 
-/// An open over a stand-in that answers its handshake returns with its link up, having turned no
-/// face as a read does and looked at its link's life once, after the step that read the OpenAck;
-/// with every wait at rest spending its bound of the world's clock, the clock stands through the
-/// open. Turned red by an open that turns its face through the read's turn (`face_turns`), by a
-/// look made after a step that moved nothing (`open_looks` past one), and by an open that waits
-/// after the step that established its link before it looks at the life: the stand-in, which
-/// declares nothing, sends nothing past its OpenAck, so that wait finds the world at rest and
-/// spends its 10 s.
+/// An open over a stand-in that answers its handshake returns with its link up, having turned its
+/// face as a read does and looked at its link's life after a step once, after the step that read
+/// the OpenAck; with every wait at rest spending its bound of the world's clock, the clock stands
+/// through the open. Turned red by an open that turns its face through a turn of its own
+/// (`face_turns` at none), by a look after a step that moved nothing (`walk_looks` past one),
+/// and by a turn that leaves the look its step owes to the next turn: the open then waits after
+/// the step that established its link, and the stand-in, which declares nothing, sends nothing
+/// past its OpenAck, so that wait finds the world at rest and spends its 10 s.
 #[test]
 fn an_open_brings_its_link_up_at_the_step_that_establishes_it() {
     each_seed(|seed| {
@@ -35,15 +35,14 @@ fn an_open_brings_its_link_up_at_the_step_that_establishes_it() {
             ..sim.config()
         });
         assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
-        assert_eq!(
-            engine.takes.face_turns.load(Ordering::SeqCst),
-            0,
-            "the open turned its face as a read does"
+        assert!(
+            engine.takes.face_turns.load(Ordering::SeqCst) > 0,
+            "the open turns its face as a read does"
         );
         assert_eq!(
-            engine.takes.open_looks.load(Ordering::SeqCst),
+            engine.takes.walk_looks.load(Ordering::SeqCst),
             1,
-            "the open looked at its link's life where no step moved it"
+            "the open looked at its link's life after a step that did not move it"
         );
         assert_eq!(
             sim.clock().now_us() - start,
