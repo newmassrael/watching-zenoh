@@ -9843,7 +9843,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
-            addr_of_mut!((*at).deliveries).write(Deliveries::new());
+            Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             addr_of_mut!((*at).handle_place).write(handle_place);

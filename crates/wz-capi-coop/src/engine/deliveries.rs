@@ -26,6 +26,9 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "threads")]
+use core::ptr::addr_of_mut;
+
+#[cfg(feature = "threads")]
 use portable_atomic::AtomicUsize;
 #[cfg(feature = "threads")]
 use wz_capi_port::os;
@@ -61,6 +64,17 @@ impl OneThreadDeliveries {
             delivering: core::sync::atomic::AtomicBool::new(false),
             deferred: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
         }
+    }
+
+    /// [`Self::new`], made in `at`, as the threads' form is made.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped.
+    #[cfg(not(feature = "threads"))]
+    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
+        // SAFETY: the caller's.
+        unsafe { at.as_ptr().write(Self::new()) };
     }
 
     /// Let go of what `node` names once the delivery in flight has returned, or now with none in
@@ -197,20 +211,43 @@ unsafe impl Send for Others {}
 
 #[cfg(feature = "threads")]
 impl Deliveries {
-    pub(super) fn new() -> Self {
-        Self {
-            owner: AtomicUsize::new(NO_THREAD),
-            beside: AtomicUsize::new(0),
-            others: Lock::new(Others(core::ptr::null())),
-            active: AtomicUsize::new(0),
-            deferred: Lock::new(Deferred(core::ptr::null_mut())),
-            let_go: LetGoNotice {
-                gate: os::Mutex::new(()),
-                told: os::Condvar::new(),
-            },
+    /// The deliveries of an engine no thread delivers for yet, made in `at`, the let-go notice's
+    /// lock and condition variable made where they stay: a kernel's objects are not moved once
+    /// made, so neither is built by value.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. The deliveries are not moved from `at` until they are dropped there.
+    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
+        let at = at.as_ptr();
+        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
+        // so each field is too, and each is written once.
+        unsafe {
+            addr_of_mut!((*at).owner).write(AtomicUsize::new(NO_THREAD));
+            addr_of_mut!((*at).beside).write(AtomicUsize::new(0));
+            addr_of_mut!((*at).others).write(Lock::new(Others(core::ptr::null())));
+            addr_of_mut!((*at).active).write(AtomicUsize::new(0));
+            addr_of_mut!((*at).deferred).write(Lock::new(Deferred(core::ptr::null_mut())));
+            os::mutex_in(
+                core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).let_go.gate)),
+                |gate| gate.write(()),
+            );
+            os::condvar_in(core::ptr::NonNull::new_unchecked(addr_of_mut!(
+                (*at).let_go.told
+            )));
             #[cfg(all(test, feature = "std"))]
-            others_taken: core::sync::atomic::AtomicUsize::new(0),
+            addr_of_mut!((*at).others_taken).write(core::sync::atomic::AtomicUsize::new(0));
         }
+    }
+
+    /// Deliveries made in a box of their own, for a test.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn boxed() -> alloc::boxed::Box<Self> {
+        let mut place = alloc::boxed::Box::<Self>::new_uninit();
+        // SAFETY: the box's place is valid and aligned for a `Self`, and stays where it is.
+        unsafe { Self::init_at(core::ptr::NonNull::from(&mut *place).cast::<Self>()) };
+        // SAFETY: `init_at` wrote every field.
+        unsafe { place.assume_init() }
     }
 
     /// Run `f` as a delivery of this thread's, told whether it is one: `false` when this thread
@@ -507,7 +544,7 @@ mod both_forms {
     #[cfg(feature = "threads")]
     #[test]
     fn the_threads_form_runs_a_deferred_let_go_where_the_delivery_returns() {
-        a_let_go_deferred_inside_a_delivery_runs_after_it(&Deliveries::new());
+        a_let_go_deferred_inside_a_delivery_runs_after_it(&*Deliveries::boxed());
     }
 
     /// A delivery is entered once on the thread: one made inside it (a callback that steps its
@@ -541,7 +578,7 @@ mod both_forms {
     #[cfg(feature = "threads")]
     #[test]
     fn the_threads_form_enters_one_delivery_at_a_time() {
-        one_delivery_at_a_time_on_the_thread(&Deliveries::new());
+        one_delivery_at_a_time_on_the_thread(&*Deliveries::boxed());
     }
 }
 
@@ -555,7 +592,7 @@ mod tests {
     /// look, or that returns while the thing is still held.
     #[test]
     fn a_wait_for_a_let_go_returns_once_told_it_is_gone() {
-        let set = Deliveries::new();
+        let set = Deliveries::boxed();
         let held = std::sync::atomic::AtomicBool::new(true);
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| set.wait_let_go(|| held.load(Ordering::SeqCst)));
@@ -582,7 +619,7 @@ mod tests {
             // SAFETY: the test's counter, which outlives the node.
             unsafe { &*at.cast::<std::sync::atomic::AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
         }
-        let set = Deliveries::new();
+        let set = Deliveries::boxed();
         let runs = std::sync::atomic::AtomicUsize::new(0);
         let at = core::ptr::from_ref(&runs)
             .cast_mut()
@@ -622,7 +659,7 @@ mod tests {
     /// thread delivering is answered with atomics alone, the list of the others never taken.
     #[test]
     fn a_thread_that_delivers_already_enters_no_second_delivery() {
-        let set = Deliveries::new();
+        let set = Deliveries::boxed();
         set.within(|outer| {
             assert!(outer, "the first delivery is entered");
             set.within(|inner| assert!(!inner, "the same thread enters no second"));
@@ -636,7 +673,7 @@ mod tests {
     /// and the owner's thread asks no lock.
     #[test]
     fn a_second_thread_delivers_beside_the_first() {
-        let set = Deliveries::new();
+        let set = Deliveries::boxed();
         let taken = set.within(|owner| {
             assert!(owner, "the owner's delivery");
             std::thread::scope(|scope| {
@@ -668,7 +705,7 @@ mod tests {
     #[test]
     fn a_thread_delivering_beside_the_owner_allocates_nothing() {
         use crate::tests::redial_heap::counted;
-        let set = Deliveries::new();
+        let set = Deliveries::boxed();
         let allocated = set.within(|owner| {
             assert!(owner, "the owner's delivery");
             std::thread::scope(|scope| {
@@ -694,7 +731,7 @@ mod tests {
     #[test]
     fn threads_beside_the_owner_leave_in_any_order() {
         const THREADS: usize = 3;
-        let set = Deliveries::new();
+        let set = Deliveries::boxed();
         // Each thread links in its turn, so the list is the threads in the reverse of their turns
         // and the thread of the middle turn lies in the middle of it.
         let turn = AtomicUsize::new(0);
