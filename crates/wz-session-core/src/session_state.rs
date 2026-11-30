@@ -54,6 +54,9 @@ pub trait SessionParts {
     /// The program's watches of what the peers declare, beside the watchers of the faces: what
     /// the dispatch of a face's records tells them is held for them.
     type DeclWatches;
+    /// Where what the dispatch of a face's records matches goes: handles of the session's round of
+    /// deliveries and of its queryables' plane, which each dispatch borrows.
+    type Delivery;
     /// How many rows each table of the session's own declarations was lent: what a write filter of
     /// each plane is held to.
     type Entities;
@@ -117,6 +120,9 @@ pub struct SessionState<P: SessionParts> {
     pub watchers: P::Watchers,
     /// The program's watches of what the peers declare.
     pub decl_watches: P::DeclWatches,
+    /// Where what the dispatch of a face's records matches goes ([`SessionParts::Delivery`]):
+    /// before the plane and the round it reaches, so it goes before them.
+    pub delivery: P::Delivery,
     /// How many rows each table of the session's own declarations was lent.
     pub entities: P::Entities,
     /// The store the rows of those tables keep their keys in ([`SessionParts::Keys`]).
@@ -259,6 +265,7 @@ mod tests {
                 type Keys = KeySpace;
                 type Watchers = $watchers;
                 type DeclWatches = ();
+                type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
                 type Gets = ();
@@ -353,6 +360,7 @@ mod tests {
             App = Tables,
             Registry = (),
             DeclWatches = (),
+            Delivery = (),
             Entities = (),
             Queryables = (),
             Gets = (),
@@ -373,6 +381,7 @@ mod tests {
             App = Tables,
             Registry = (),
             DeclWatches = (),
+            Delivery = (),
             Entities = (),
             Queryables = (),
             Gets = (),
@@ -387,6 +396,7 @@ mod tests {
             registry: (),
             watchers: Default::default(),
             decl_watches: (),
+            delivery: (),
             entities: (),
             keys: keys(64),
             key_ids: (),
