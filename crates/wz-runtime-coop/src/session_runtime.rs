@@ -60,7 +60,7 @@ use wz_session_core::session_slot::{SlotClaim, SlotRef, SlotSink};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::runtime_impl::CoopRuntime;
 #[cfg(not(feature = "session-slot"))]
-use crate::session_drive::{CountedHandles, DynSink, HandleKind};
+use crate::session_drive::{DynSink, HandleKind, OwnedHandles};
 use crate::sync::LockKind;
 use crate::time::{ClockSource, CoopTime};
 #[cfg(not(feature = "session-slot"))]
@@ -273,14 +273,13 @@ impl Clone for NoLinkSink {
 }
 
 /// The cell a link placed in a face's row lies in (its `RowPlace`), held by the face's handle
-/// on it, as the stack's handles are made (`H`, [`HandleKind::Owner`]): a counted handle, or the
-/// cell's one owner, whose references count nothing. Its drop retires the row's gate, while the gate
-/// still holds this link, before the handle goes, so no handle on the row resolves to the bytes
-/// after; where it is the owner, its drop is the one that lets the link go, after every reference
-/// the face's parts and its read held went (the pump in `drop_pump`, the wire's facts before the
+/// on it, as the stack's handles are made (`H`, [`HandleKind::Owner`]): the cell's one owner,
+/// whose references count nothing. Its drop retires the row's gate, while the gate still holds this
+/// link, before the owner goes, so no handle on the row resolves to the bytes after; its drop is
+/// the one that lets the link go, after every reference the face's parts and its read held went (the pump in `drop_pump`, the wire's facts before the
 /// parts' hold of this cell), which a debug build checks at each read of a reference.
 #[cfg(not(feature = "session-slot"))]
-pub struct RowCell<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = CountedHandles> {
+pub struct RowCell<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = OwnedHandles> {
     place: RowPlace<D, W>,
     cell: H::Owner<D, N>,
 }
@@ -320,8 +319,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> Drop for Row
 /// finds it, whichever of the actions' handles went first. Dropped in the order declared: the
 /// gate retired and the link let go, then the cell's handle.
 #[cfg(not(feature = "session-slot"))]
-pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = CountedHandles>
-{
+pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = OwnedHandles> {
     row: RowCell<D, N, W, H>,
     /// Held for its drop alone: it keeps the gate's cell until `row`'s retire has found the gate.
     _gate: Option<CellRc<RowGate<W>, N>>,
@@ -1053,11 +1051,20 @@ mod link_place_tests {
     /// the gate live on bytes let go of, or that retires a later link.
     #[test]
     fn a_row_cell_retires_its_own_link_as_it_goes() {
+        /// A link of its own in a cell of the heap, held by its one owner.
+        fn owned() -> crate::link_cells::CellOwner<NullDriver, OneTask> {
+            let only = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
+            let Ok(owner) = crate::link_cells::CellOwner::of_only(only) else {
+                panic!("a cell made just now has one handle");
+            };
+            owner
+        }
+
         let gate: RowGate<RowWord> = RowGate::empty();
-        let first = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
+        let first = owned();
         // SAFETY: the gate lies here for the whole test; the cell is let go of by its `RowCell`,
         // whose drop retires the gate first.
-        let first = RowCell::<_, _, _, CountedHandles>::new(
+        let first = RowCell::<_, _, _, OwnedHandles>::new(
             unsafe { gate.place(NonNull::from(&*first)) },
             first,
         );
@@ -1068,15 +1075,15 @@ mod link_place_tests {
         drop(first);
         assert!(stale.resolve().is_none() && !gate.is_live());
 
-        let next = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
-        let after = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
+        let next = owned();
+        let after = owned();
         // SAFETY: as above.
-        let next = RowCell::<_, _, _, CountedHandles>::new(
+        let next = RowCell::<_, _, _, OwnedHandles>::new(
             unsafe { gate.place(NonNull::from(&*next)) },
             next,
         );
         // SAFETY: as above; placing `after` moves the gate off `next`.
-        let after = RowCell::<_, _, _, CountedHandles>::new(
+        let after = RowCell::<_, _, _, OwnedHandles>::new(
             unsafe { gate.place(NonNull::from(&*after)) },
             after,
         );
@@ -1115,7 +1122,6 @@ mod link_place_tests {
     #[test]
     fn a_row_cell_that_owns_its_link_lets_it_go_once_in_the_faces_order() {
         use crate::link_cells::{CellOwner, CellRef};
-        use crate::session_drive::OwnedHandles;
 
         let drops = alloc::rc::Rc::new(core::cell::Cell::new(0));
         let gate: RowGate<RowWord> = RowGate::empty();

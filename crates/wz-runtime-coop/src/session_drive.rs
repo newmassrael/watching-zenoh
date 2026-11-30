@@ -1187,54 +1187,25 @@ pub struct OpenedLink<
     N: crate::link_cells::CountKind = crate::link_cells::OneTask,
 > {
     /// What the session's actions send through: the handle that holds the link
-    /// (`crate::link_cells`), a counted handle on the cell its driver lives in or the cell's one
-    /// owner, as the pump's handles are made ([`SharedPump::Handles`]), of the type the pump names
-    /// for it ([`SharedPump::Sink`]).
+    /// (`crate::link_cells`), the one owner of the cell its driver lives in, as the pump's handles
+    /// are made ([`SharedPump::Handles`]), of the type the pump names for it
+    /// ([`SharedPump::Sink`]).
     pub sink: <P::Handles as HandleKind>::Owner<P::Sink, N>,
     /// What the drive loop services and takes datagrams from.
     pub pump: P,
 }
 
-/// A link of a stack whose set of links is open, as the session holds it: each handle reads the
-/// link behind the table of its trait.
-#[cfg(not(feature = "session-slot"))]
-impl<N: crate::link_cells::CountKind>
-    OpenedLink<crate::link_cells::CellRc<dyn SessionDatagramLink, N>, N>
-{
-    /// The two handles on `link`, the one cell they share: the sink the session's actions send
-    /// through behind [`BoxedLinkDriver`]'s table and the pump its loop reads behind
-    /// [`SessionDatagramLink`]'s, the last of them to go giving the cell back.
-    pub fn behind_tables<K: BoxedLinkDriver + SessionDatagramLink + 'static>(
-        link: crate::link_cells::CellRc<K, N>,
-    ) -> Self {
-        Self {
-            sink: link.clone().into_sink(),
-            pump: link.into_link(),
-        }
-    }
-}
-
-/// A link as a handle on its cell can be read behind the table of [`SessionDatagramLink`]: what
+/// A link as a reference on its cell can be read behind the table of [`SessionDatagramLink`]: what
 /// keeps a link to wait on it reads it so whatever type the stack's links are read as by the session
 /// that pumps them (`crate::faces::Wire`).
 #[cfg(not(feature = "session-slot"))]
 pub trait DynLink: SessionDatagramLink + 'static {
-    /// `link` read behind the table of [`SessionDatagramLink`].
-    fn into_dyn<N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
-
     /// `link` read behind the table of [`LinkReadiness`] alone, as a face keeps it.
-    fn into_facts<N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N>;
-
-    /// [`Self::into_facts`] for a reference that counts nothing.
     fn ref_into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<Self, N>,
     ) -> crate::link_cells::CellRef<dyn LinkReadiness, N>;
 
-    /// [`Self::into_dyn`] for a reference that counts nothing.
+    /// `link` read behind the table of [`SessionDatagramLink`].
     fn ref_into_dyn<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<Self, N>,
     ) -> crate::link_cells::CellRef<dyn SessionDatagramLink, N>;
@@ -1243,19 +1214,6 @@ pub trait DynLink: SessionDatagramLink + 'static {
 /// A link of a type of its own is read behind its type's table.
 #[cfg(not(feature = "session-slot"))]
 impl<T: SessionDatagramLink + 'static> DynLink for T {
-    fn into_dyn<N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
-        link.into_link()
-    }
-
-    fn into_facts<N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
-        // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
-        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
-    }
-
     fn ref_into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<Self, N>,
     ) -> crate::link_cells::CellRef<dyn LinkReadiness, N> {
@@ -1274,20 +1232,6 @@ impl<T: SessionDatagramLink + 'static> DynLink for T {
 /// A link already read behind the table is read so as it is.
 #[cfg(not(feature = "session-slot"))]
 impl DynLink for dyn SessionDatagramLink {
-    fn into_dyn<N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
-        link
-    }
-
-    fn into_facts<N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
-        // SAFETY: the closure is the upcasting coercion of the pointer it is handed to the
-        // link's supertrait.
-        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
-    }
-
     fn ref_into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<Self, N>,
     ) -> crate::link_cells::CellRef<dyn LinkReadiness, N> {
@@ -1305,11 +1249,11 @@ impl DynLink for dyn SessionDatagramLink {
 
 /// How the handles a session reads one of its links by are made ([`SharedPump::Handles`]): the
 /// handle its pump and its gates read the link by, and what the face that waits on the link keeps
-/// of it, the link's facts alone (`crate::faces::Wire`). Every stack's handles are counted handles
-/// on the cell the link lies in ([`CountedHandles`]).
+/// of it, the link's facts alone (`crate::faces::Wire`). Every stack's links are held by one
+/// owner, the session's sink, and read through references that count nothing ([`OwnedHandles`]).
 #[cfg(not(feature = "session-slot"))]
 pub trait HandleKind: 'static {
-    /// A handle on a link read as `T`, counted as `N` counts where the kind counts.
+    /// A handle on a link read as `T`, in a cell whose flags `N` counts.
     type Of<T: ?Sized + DynLink, N: crate::link_cells::CountKind>: Clone
         + core::ops::Deref<Target = T>
         + SessionDatagramLink
@@ -1321,7 +1265,7 @@ pub trait HandleKind: 'static {
     ) -> Self::Of<dyn SessionDatagramLink, N>;
 
     /// What keeps a value placed in a cell where the kind's handles on it count nothing: the
-    /// cell's owner, which lets the value go; nothing where the handles are counted.
+    /// cell's owner, which lets the value go.
     type Keeper<T: ?Sized + 'static, N: crate::link_cells::CountKind>: 'static;
 
     /// `only`, the one handle on a value placed just now, as what keeps the value and a handle
@@ -1340,7 +1284,7 @@ pub trait HandleKind: 'static {
     ) -> Self::Facts<N>;
 
     /// The handle a link is held by as its session's sink ([`OpenedLink::sink`]): the one that
-    /// lets the link go, as the last of the counted handles does or as the owner does.
+    /// lets the link go, the cell's owner.
     type Owner<T: ?Sized + DynSink, N: crate::link_cells::CountKind>: core::ops::Deref<Target = T>
         + 'static;
 
@@ -1355,7 +1299,7 @@ pub trait HandleKind: 'static {
 /// keeps the value, which lets it go, and a handle on it, read while the keeper lives.
 #[cfg(not(feature = "session-slot"))]
 pub struct Kept<K, H> {
-    /// What keeps the value: its owner, or nothing where the handles are counted.
+    /// What keeps the value: its owner.
     pub keeper: K,
     /// A handle on the value.
     pub handle: H,
@@ -1364,49 +1308,6 @@ pub struct Kept<K, H> {
 /// [`Kept`] of a value read as `T`, counted as `N` counts, by the handles of the kind `H`.
 #[cfg(not(feature = "session-slot"))]
 pub type KeptOf<H, T, N> = Kept<<H as HandleKind>::Keeper<T, N>, <H as HandleKind>::Of<T, N>>;
-
-/// Handles counted on the cell a link lies in: the last of them to go gives the cell back.
-#[cfg(not(feature = "session-slot"))]
-pub enum CountedHandles {}
-
-#[cfg(not(feature = "session-slot"))]
-impl HandleKind for CountedHandles {
-    type Of<T: ?Sized + DynLink, N: crate::link_cells::CountKind> = crate::link_cells::CellRc<T, N>;
-    type Facts<N: crate::link_cells::CountKind> = crate::link_cells::CellRc<dyn LinkReadiness, N>;
-
-    fn into_dyn<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<T, N>,
-    ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
-        T::into_dyn(link)
-    }
-
-    // The handles keep the value themselves: the last of them lets it go.
-    type Keeper<T: ?Sized + 'static, N: crate::link_cells::CountKind> = ();
-
-    fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
-        only: crate::link_cells::CellRc<T, N>,
-    ) -> Option<KeptOf<Self, T, N>> {
-        Some(Kept {
-            keeper: (),
-            handle: only,
-        })
-    }
-
-    fn into_facts<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
-        link: crate::link_cells::CellRc<T, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
-        T::into_facts(link)
-    }
-
-    type Owner<T: ?Sized + DynSink, N: crate::link_cells::CountKind> =
-        crate::link_cells::CellRc<T, N>;
-
-    fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
-        owner: crate::link_cells::CellRc<T, N>,
-    ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
-        T::into_dyn_sink(owner)
-    }
-}
 
 /// Handles of a link held by one owner, its sink ([`crate::link_cells::CellOwner`]), whose drop
 /// lets the link go; the pump's, the gates' and the face's are references that count nothing
@@ -1454,17 +1355,13 @@ impl HandleKind for OwnedHandles {
     }
 }
 
-/// What a session's actions send through, as a handle on its cell, can be sent through behind the
+/// What a session's actions send through, as the owner of its cell, can be sent through behind the
 /// table of [`BoxedLinkDriver`]: what joins the sinks of two stacks into one type sends through
 /// them so (`crate::either_links::EitherLinks`).
 #[cfg(not(feature = "session-slot"))]
 pub trait DynSink: BoxedLinkDriver + 'static {
-    /// `sink` sent through behind the table of [`BoxedLinkDriver`].
-    fn into_dyn_sink<N: crate::link_cells::CountKind>(
-        sink: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N>;
-
-    /// [`Self::into_dyn_sink`] for the one owner of the sink's cell.
+    /// `sink`, the one owner of the sink's cell, sent through behind the table of
+    /// [`BoxedLinkDriver`].
     fn owner_into_dyn_sink<N: crate::link_cells::CountKind>(
         sink: crate::link_cells::CellOwner<Self, N>,
     ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N>;
@@ -1473,12 +1370,6 @@ pub trait DynSink: BoxedLinkDriver + 'static {
 /// A driver of a type of its own is sent through behind its type's table.
 #[cfg(not(feature = "session-slot"))]
 impl<T: BoxedLinkDriver + 'static> DynSink for T {
-    fn into_dyn_sink<N: crate::link_cells::CountKind>(
-        sink: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
-        sink.into_sink()
-    }
-
     fn owner_into_dyn_sink<N: crate::link_cells::CountKind>(
         sink: crate::link_cells::CellOwner<Self, N>,
     ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N> {
@@ -1490,12 +1381,6 @@ impl<T: BoxedLinkDriver + 'static> DynSink for T {
 /// A sink already behind the table is sent through so as it is.
 #[cfg(not(feature = "session-slot"))]
 impl DynSink for dyn BoxedLinkDriver {
-    fn into_dyn_sink<N: crate::link_cells::CountKind>(
-        sink: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
-        sink
-    }
-
     fn owner_into_dyn_sink<N: crate::link_cells::CountKind>(
         sink: crate::link_cells::CellOwner<Self, N>,
     ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N> {
@@ -1539,10 +1424,11 @@ impl<X: BoxedLinkDriver + 'static, N: crate::link_cells::CountKind> HoldsLink<X,
 }
 
 /// What a stack's pump ([`SessionLinks::Pump`]) is once whatever reads the link shares it: one
-/// handle on a cell, whose clones the session's gates over the link and its loop read the same link
-/// through, of the type the link is read as ([`Self::Link`]). A pump that is such a handle already
-/// is shared as it is, so its link is behind one pointer and not two, and read as the type it names:
-/// a stack whose links are one closed type has them read as that type, with no table.
+/// reference on the link's cell, counting nothing, whose copies the session's gates over the link
+/// and its loop read the same link through while the sink, its owner, lives, of the type the link
+/// is read as ([`Self::Link`]). The link is behind one pointer and not two, and read as the type
+/// the pump names: a stack whose links are one closed type has them read as that type, with no
+/// table.
 #[cfg(not(feature = "session-slot"))]
 pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTask>:
     SessionDatagramLink + Sized + 'static
@@ -1566,34 +1452,6 @@ pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTas
 #[cfg(not(feature = "session-slot"))]
 pub type HandleOf<P, N> =
     <<P as SharedPump<N>>::Handles as HandleKind>::Of<<P as SharedPump<N>>::Link, N>;
-
-/// A link in a cell is shared already: the pump is the handle the sink is a clone of.
-#[cfg(not(feature = "session-slot"))]
-impl<T: ?Sized + DynLink, N: crate::link_cells::CountKind> SharedPump<N>
-    for crate::link_cells::CellRc<T, N>
-{
-    type Link = T;
-    type Sink = dyn BoxedLinkDriver;
-    type Handles = CountedHandles;
-
-    fn share(self) -> Option<Self> {
-        Some(self)
-    }
-}
-
-/// A pump behind a counted pointer of its own is shared behind a cell's handle of the heap.
-#[cfg(not(feature = "session-slot"))]
-impl<T: ?Sized + SessionDatagramLink + 'static, N: crate::link_cells::CountKind> SharedPump<N>
-    for Rc<T>
-{
-    type Link = Self;
-    type Sink = dyn BoxedLinkDriver;
-    type Handles = CountedHandles;
-
-    fn share(self) -> Option<crate::link_cells::CellRc<Self, N>> {
-        crate::link_cells::CellRc::try_on_heap(self)
-    }
-}
 
 /// What a network stack gives a session shell that is written once for all of
 /// them: the means to open the two ends of a UDP session link.
@@ -1785,27 +1643,6 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = (endpoint, group);
         Err(LinkOpenError::Unsupported)
     }
-}
-
-/// A stack whose set of links is open: the sink of each link it opens is read behind
-/// [`BoxedLinkDriver`]'s table ([`SharedPump::Sink`]), which is the driver a session of the
-/// heap profile's handle sends through ([`SessionHandle`] at its default driver, the handle
-/// [`session_task`] runs). A node that opens such sessions over whichever stack it is given asks
-/// its stack for this; a stack whose set is closed sends through its own type, and a session over
-/// it is one whose actions are keyed on that type. Its links' handles are counted
-/// ([`CountedHandles`]), so the sink is a counted handle on the link's cell.
-///
-/// Absent under `session-slot`, with [`SessionLinks`].
-#[cfg(not(feature = "session-slot"))]
-pub trait OpenSetLinks:
-    SessionLinks<Pump: SharedPump<Sink = dyn BoxedLinkDriver, Handles = CountedHandles>>
-{
-}
-
-#[cfg(not(feature = "session-slot"))]
-impl<L: SessionLinks<Pump: SharedPump<Sink = dyn BoxedLinkDriver, Handles = CountedHandles>>>
-    OpenSetLinks for L
-{
 }
 
 /// The accepting end of a stream protocol: a port a node listens on, and the links of the

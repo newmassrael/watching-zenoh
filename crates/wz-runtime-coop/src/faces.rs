@@ -38,10 +38,10 @@ use wz_session_core::zid_hex::same_zid;
 use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
-use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
+use crate::link_cells::{CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    CountedHandles, DynLink, HandleKind, LinkOpenError, LinkReadiness, LinkWait, LinkWaits,
-    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    DynLink, HandleKind, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink,
+    OwnedHandles, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator};
@@ -381,7 +381,7 @@ impl<G: 'static> Drop for HeldTaskEnd<G> {
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
 /// copying receive among them) are not kept alive by the face. `H` is how the session's handles on
 /// the link are made ([`HandleKind`]).
-pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask, H: HandleKind = CountedHandles> {
+pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask, H: HandleKind = OwnedHandles> {
     session: S,
     end: E,
     link: H::Facts<N>,
@@ -401,20 +401,6 @@ fn waits_for_buffer<L: ?Sized + LinkReadiness>(link: &L) -> bool {
     {
         let _ = link;
         false
-    }
-}
-
-impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
-    /// The link whose session half is `session`, ended by `end`, read through a counted handle on
-    /// its cell ([`Self::over`]).
-    pub fn new<L: ?Sized + DynLink>(
-        session: S,
-        end: E,
-        link: CellRc<L, N>,
-        input_wait: Option<WaitOn>,
-        room_wait: Option<WaitOn>,
-    ) -> Self {
-        Self::over::<L>(session, end, link, input_wait, room_wait)
     }
 }
 
@@ -4001,7 +3987,7 @@ mod tests {
     use wz_session_core::link::RxFrame;
 
     use crate::ip_stack::OwnedHeapLink;
-    use crate::link_cells::{CellOwner, CellRef};
+    use crate::link_cells::{CellOwner, CellRc, CellRef};
     use crate::session_drive::{DynLink, LinkListener, Locator, OwnedHandles};
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
 

@@ -652,31 +652,15 @@ mod tests {
         assert_eq!(drops.get(), 1, "the sink lets the link go, once");
     }
 
-    /// A cell placed just now is kept as each kind keeps a link: counted, its one handle keeps it
-    /// and nothing else does; owned, its owner keeps it and the handle is a reference that reads
-    /// it, behind the session link's table too, until the owner goes. A cell another handle
-    /// names is no owner's: it is handed back as none and the value stands for that handle.
-    /// Turned red by a keeper that drops the value early, or keeps one two handles share.
+    /// A cell placed just now is kept by its owner, and the handle is a reference that reads it,
+    /// behind the session link's table too, until the owner goes. A cell another handle names is
+    /// no owner's: it is handed back as none and the value stands for that handle. Turned red by a
+    /// keeper that drops the value early, or keeps one two handles share.
     #[test]
-    fn a_placed_cell_is_kept_as_each_kind_keeps_a_link() {
-        use crate::session_drive::{CountedHandles, HandleKind, Kept};
+    fn a_placed_cell_is_kept_by_its_owner_alone() {
+        use crate::session_drive::{HandleKind, Kept};
 
         let drops = Rc::new(Cell::new(0));
-        let only = CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
-        let counted = CountedHandles::keep(only)
-            .expect("counted handles keep any cell")
-            .handle;
-        assert!(CountedHandles::into_dyn(counted.clone())
-            .try_recv()
-            .is_none());
-        assert_eq!(
-            CellRc::handles(&counted),
-            1,
-            "the read behind the table counts no more"
-        );
-        drop(counted);
-        assert_eq!(drops.get(), 1, "the last counted handle lets the value go");
-
         let whole =
             CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
         let second = whole.clone();
@@ -684,9 +668,9 @@ mod tests {
             OwnedHandles::keep(whole).is_none(),
             "a cell two handles share is no one's to keep"
         );
-        assert_eq!(drops.get(), 1, "the value stands for the handle left");
+        assert_eq!(drops.get(), 0, "the value stands for the handle left");
         drop(second);
-        assert_eq!(drops.get(), 2);
+        assert_eq!(drops.get(), 1);
 
         let only = CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
         let Kept {
@@ -696,11 +680,11 @@ mod tests {
         assert!(OwnedHandles::into_dyn(reference).try_recv().is_none());
         assert_eq!(
             drops.get(),
-            2,
+            1,
             "the reference counts nothing and lets nothing go"
         );
         drop(owner);
-        assert_eq!(drops.get(), 3, "the owner lets the value go, once");
+        assert_eq!(drops.get(), 2, "the owner lets the value go, once");
     }
 
     /// Actions over a sink one owner holds reach the link while its hold stands, and the hold lets

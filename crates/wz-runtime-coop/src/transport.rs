@@ -23,7 +23,7 @@ use crate::group_transport::SplitGroup;
 use crate::link_cells::CountKind;
 use crate::locator_text::DialRefused;
 use crate::session_drive::{
-    CountedHandles, DynLink, HandleKind, LinkOpenError, LinkWait, SessionDatagramLink,
+    DynLink, HandleKind, LinkOpenError, LinkWait, OwnedHandles, SessionDatagramLink,
 };
 use crate::session_runtime::SessionHandle;
 use crate::sync::LockKind;
@@ -293,7 +293,7 @@ pub trait LinkCalls<
     K: LockKind = crate::sync::Shared,
     L: ?Sized + DynLink = dyn SessionDatagramLink,
     D: ?Sized + BoxedLinkDriver + 'static = dyn BoxedLinkDriver,
-    H: HandleKind = CountedHandles,
+    H: HandleKind = OwnedHandles,
 >
 {
     /// The gates the session puts a link's pump behind, as the link's session and its pump hold
@@ -302,7 +302,7 @@ pub trait LinkCalls<
     type Gate: Clone + 'static;
     /// What owns the gates where they lie in a cell of their own, which the link's end keeps and
     /// lets go of after the link's task (`crate::faces::HeldTaskEnd`): `()` where the gates
-    /// own nothing of their own (the link is its own gate, or the gates' cell is counted).
+    /// own nothing of their own (the link is its own gate).
     type GateOwner: 'static;
     /// The type the pump of a link's session reads the link as behind its gates
     /// ([`Self::gated_link`]): `L` where the link is its own gate, the gates' trait where they
