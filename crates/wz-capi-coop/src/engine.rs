@@ -459,7 +459,7 @@ mod told;
 use wz_session_core::face::FaceRowSink;
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{
-    FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot, LinkFacts, LinkSnapshot,
+    FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot, LinkSnapshot, SnapshotFacts,
 };
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::Untold;
@@ -4203,7 +4203,7 @@ impl UpFacts {
     /// The face's snapshot, as `FaceSnapshot::of_actions` reads it off the link: its row, and
     /// what `link`, read off the link as the snapshot is made, says beyond it.
     #[cfg(feature = "connectivity")]
-    fn snapshot(&self, link: &LinkFacts) -> Option<FaceSnapshot> {
+    fn snapshot(&self, link: &SnapshotFacts) -> Option<FaceSnapshot> {
         let row = self.row.as_ref()?;
         let mut face = FaceSnapshot::of_face_row(row);
         face.links.extend(LinkSnapshot::of_row_with(row, link));
@@ -16031,7 +16031,7 @@ mod up_facts_tests {
     //! What a face's record keeps of its link as it came up, read without a lend of the link.
     use super::UpFacts;
     use alloc::string::String;
-    use wz_session_core::face::{FaceLinkRow, FaceSnapshot, LinkFacts, LinkSnapshot};
+    use wz_session_core::face::{FaceLinkRow, FaceSnapshot, LinkSnapshot, SnapshotFacts};
 
     /// The facts of a face whose peer is `zid`, its row naming `links` links.
     fn facts(zid: u8, links: usize) -> UpFacts {
@@ -16068,7 +16068,7 @@ mod up_facts_tests {
         assert!(alone.standing_row().is_none(), "a face alone");
         assert_eq!(
             alone
-                .snapshot(&LinkFacts::default())
+                .snapshot(&SnapshotFacts::default())
                 .map(|face| face.links.len()),
             Some(0),
             "a face alone stands with no link, as its snapshot read off the link did"
@@ -16079,7 +16079,7 @@ mod up_facts_tests {
         };
         assert!(none.standing_row().is_none(), "a half-open face");
         assert!(
-            none.snapshot(&LinkFacts::default()).is_none(),
+            none.snapshot(&SnapshotFacts::default()).is_none(),
             "a half-open face"
         );
     }
@@ -16090,7 +16090,7 @@ mod up_facts_tests {
     /// which reads each of them as not known.
     #[test]
     fn a_snapshot_from_the_facts_keeps_what_the_link_said_beyond_its_row() {
-        let said = LinkFacts {
+        let said = SnapshotFacts {
             interfaces: Some(alloc::vec![String::from("eth0")]),
             cert_common_name: Some(String::from("router.example")),
             priorities: Some((2, 5)),

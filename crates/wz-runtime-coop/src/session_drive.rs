@@ -82,7 +82,7 @@ use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 /// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
 /// the rest of [`SessionDatagramLink`] (the copying receive among it) is reached by no table. Every
 /// link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
-pub trait LinkFacts {
+pub trait LinkReadiness {
     /// [`SessionDatagramLink::holds_input`].
     fn fact_holds_input(&self) -> bool;
 
@@ -101,7 +101,7 @@ pub trait LinkFacts {
     fn fact_write_owed_now(&self);
 }
 
-impl<T: SessionDatagramLink> LinkFacts for T {
+impl<T: SessionDatagramLink> LinkReadiness for T {
     fn fact_holds_input(&self) -> bool {
         self.holds_input()
     }
@@ -132,7 +132,7 @@ impl<T: SessionDatagramLink> LinkFacts for T {
 /// [`wz_session_core::link::BoxedLinkDriver`], which lives inside the
 /// session's action bundle and is reached by the FSM action methods, not by
 /// the loop. One object usually implements both.
-pub trait SessionDatagramLink: LinkFacts {
+pub trait SessionDatagramLink: LinkReadiness {
     /// Advance the stack's input path by one pass. A stack the loop must
     /// pump (lwIP `NO_SYS`, polled from this thread) does its work here; one
     /// whose input runs on its own thread or ISR does nothing.
@@ -1139,10 +1139,10 @@ pub trait DynLink: SessionDatagramLink + 'static {
         link: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
 
-    /// `link` read behind the table of [`LinkFacts`] alone, as a face keeps it.
+    /// `link` read behind the table of [`LinkReadiness`] alone, as a face keeps it.
     fn into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkFacts, N>;
+    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N>;
 }
 
 /// A link of a type of its own is read behind its type's table.
@@ -1156,9 +1156,9 @@ impl<T: SessionDatagramLink + 'static> DynLink for T {
 
     fn into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
         // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
-        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
     }
 }
 
@@ -1173,10 +1173,10 @@ impl DynLink for dyn SessionDatagramLink {
 
     fn into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
         // SAFETY: the closure is the upcasting coercion of the pointer it is handed to the
         // link's supertrait.
-        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
     }
 }
 

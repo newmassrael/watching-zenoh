@@ -160,13 +160,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
-            let link =
-                match face.link.wire().map(|wire| {
-                    wire.try_session(|session| LinkFacts::of_actions(&*session.actions))
-                }) {
-                    Some(Lend::Lent(link)) => link,
-                    _ => LinkFacts::default(),
-                };
+            let link = match face.link.wire().map(|wire| {
+                wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
+            }) {
+                Some(Lend::Lent(link)) => link,
+                _ => SnapshotFacts::default(),
+            };
             face.facts()?.snapshot(&link)
         });
         #[cfg(feature = "group")]
