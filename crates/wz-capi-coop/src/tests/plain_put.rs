@@ -660,12 +660,10 @@ fn a_put_looks_its_write_filters_row_up_once() {
         engine.publish_filtered(filter, b"v", Some(&options)),
         FilteredPut::Sent(Ok(_))
     ));
-    // The session's own subscribers are handed the put by a take of their own, which reads the
-    // key the row keeps.
     assert_eq!(
         filter_rows(&engine) - before,
-        1 + usize::from(cfg!(feature = "local-subscriber")),
-        "a put with options looks it up once to send"
+        1,
+        "a put with options looks it up once"
     );
     if cfg!(not(feature = "shared-key-ids")) {
         assert_eq!(

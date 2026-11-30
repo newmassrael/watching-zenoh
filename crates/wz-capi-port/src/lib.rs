@@ -2404,6 +2404,28 @@ mod tests {
         assert_eq!(DROPPED.load(Ordering::SeqCst), 2, "no drop was given");
     }
 
+    /// A declaration followed by an empty rest names the key as the declaration of the whole key
+    /// does: the same id and no rest on the wire, the same declaration and row. Turned red by an
+    /// empty tail that writes a rest of no bytes, which a peer reads as a key of its own.
+    #[test]
+    fn an_empty_tail_is_named_on_the_wire_as_the_whole_key() {
+        let key = "demo/x";
+        let tail = WireKey::aliased_tail(5, 0);
+        let whole = WireKey::aliased_whole(5);
+        assert_eq!(tail.names_in(key), whole.names_in(key));
+        assert_eq!(
+            whole.names_in(key),
+            (5, None),
+            "the declaration covers it all"
+        );
+        assert_eq!(tail.declared(), whole.declared());
+        assert_eq!(
+            WireKey::aliased_tail(5, 2).names_in(key),
+            (5, Some("/x")),
+            "CONTROL: a tail of bytes names them"
+        );
+    }
+
     /// A C matching closure is called through its marshal with its own function and context, not
     /// at all with no function, and let go of once: its C drop, then what was held with it, in
     /// that order. Turned red by a matching sink that calls past its marshal, calls a closure

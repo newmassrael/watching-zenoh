@@ -11680,14 +11680,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Where each face's leg is sent apart, the one take that decides the put answers it and
         // writes it on each group's row (`Self::put_on_faces`); a put that take did not decide
         // (no face or group it may reach, or dropped before it) is answered by a take of its own.
+        //
+        // The take that decides a put by options names its key there, from its filter's row for a
+        // write of a filter's entity: kept here for the delivery to the session's own subscribers
+        // after the legs, so one put reads its filter's row once.
+        let named = core::cell::Cell::new(None);
         #[cfg(wz_face_places)]
         let (answer, sent) = {
             let (decided, sent) = if remote {
-                self.put_on_faces(put, droppable)
+                self.put_on_faces(put, &named, droppable)
             } else {
                 (None, Ok(0))
             };
-            (decided.unwrap_or_else(|| self.decide_alone(put)), sent)
+            (
+                decided.unwrap_or_else(|| self.decide_alone(put, &named)),
+                sent,
+            )
         };
         // Where the faces share one send place, the first leg that holds the session answers the
         // put for the legs after it (`Asked`), and the one leg reaches the groups' rows too
@@ -11696,11 +11704,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (answer, sent) = {
             let asked = Asked::new();
             let sent = if remote {
-                self.on_faces(droppable, |tx| self.put_leg(put, &asked, tx))
+                self.on_faces(droppable, |tx| self.put_leg(put, &asked, &named, tx))
             } else {
                 Ok(0)
             };
-            (asked.answer_or(|| self.decide_alone(put)), sent)
+            (asked.answer_or(|| self.decide_alone(put, &named)), sent)
         };
         match answer {
             Answer::HeldBack => return FilteredPut::Suppressed,
@@ -11714,13 +11722,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish.
         #[cfg(feature = "local-subscriber")]
-        let sent = match put.by {
-            PutBy::Options(opts) => match self.publish_to_subscribers(put, opts) {
-                Ok(more) => sent.saturating_add(more),
-                Err(error) => return FilteredPut::Sent(Err(error)),
-            },
-            PutBy::Plain(_) => sent,
-        };
+        {
+            // On the key its caller gave, or the one the take that let it through read from its
+            // filter's row.
+            let keyexpr = match put.named {
+                PutNamed::Given { keyexpr, .. } => Some(keyexpr),
+                PutNamed::Row(_) => named.get(),
+            };
+            if let (PutBy::Options(opts), Some(keyexpr)) = (put.by, keyexpr) {
+                return FilteredPut::Sent(
+                    self.publish_to_subscribers(keyexpr, put.payload, opts)
+                        .map(|more| sent.saturating_add(more)),
+                );
+            }
+        }
         FilteredPut::Sent(Ok(sent))
     }
 
@@ -11731,7 +11746,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// `SessionEngine::write_filter_holds_back` answers.
     // Out of line: a put whose take decided it takes none of this.
     #[inline(never)]
-    fn decide_alone(&self, put: &PutOn<'_>) -> Answer {
+    fn decide_alone<'p>(
+        &self,
+        put: &PutOn<'p>,
+        named: &core::cell::Cell<Option<&'p str>>,
+    ) -> Answer {
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
         if put.filter().is_none() && matches!(put.by, PutBy::Options(_)) {
             return Answer::Through;
@@ -11739,7 +11758,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.live().map_or(Answer::Through, |core| {
             match Self::decide_put(&core.0, put, true) {
                 PutGoes::Unsent(answer) => answer,
-                PutGoes::Plain(..) | PutGoes::Options(..) => Answer::Through,
+                PutGoes::Plain(..) => Answer::Through,
+                PutGoes::Options(_, key) => {
+                    named.set(Some(key.keyexpr));
+                    Answer::Through
+                }
             }
         })
     }
@@ -11855,8 +11878,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 keyexpr,
                 wire: PutWire::Given(wire),
             }),
-            // SAFETY: the filter stands across its entity's put, as the entity's owner retracts it
-            // only after the put returns.
+            // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
+            // retracts it, cannot while the put runs (`Self::row_key`).
             PutNamed::Row(_) => Some(unsafe { Self::row_key(core, row?) }),
         }
     }
@@ -11867,7 +11890,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ///
     /// # Safety
     /// The filter stands for `'p`: the key's text lies in the session's key arena, unmoved while
-    /// it does, and is read past the take `core` is.
+    /// the row does, and is read past the take `core` is. The filter's entity is the one that
+    /// retracts it, by its owner's undeclaration, which cannot run while one of the entity's own
+    /// puts does: a C program that undeclares a publisher on one thread while it puts on the same
+    /// publisher on another already breaks the ABI's contract, which reads the handle the
+    /// undeclaration lets go of.
     #[inline(always)]
     unsafe fn row_key<'p>(
         core: &Core<L, C>,
@@ -11916,10 +11943,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// each face's leg apart decides a put once for its faces instead (`Self::put_on_faces`).
     #[cfg(not(wz_face_places))]
     #[inline(always)]
-    fn put_leg(
+    fn put_leg<'p>(
         &self,
-        put: &PutOn<'_>,
+        put: &PutOn<'p>,
         asked: &Asked,
+        named: &core::cell::Cell<Option<&'p str>>,
         tx: LinkTxOf<'_, C, L>,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
@@ -11947,7 +11975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             if let Some((opts, _)) = &options {
                 if tx.alone_wire().is_some()
-                    && asked.answer_or(|| self.decide_alone(put)) != Answer::Through
+                    && asked.answer_or(|| self.decide_alone(put, named)) != Answer::Through
                 {
                     return Ok(0);
                 }
@@ -11975,7 +12003,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // holds back is not handed.
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                 if let Some((opts, _)) = &options {
-                    if asked.answer_or(|| self.decide_alone(put)) == Answer::Through {
+                    if asked.answer_or(|| self.decide_alone(put, named)) == Answer::Through {
                         self.hand_off(Self::handed_key(put), put.payload, opts, faces);
                     }
                 }
@@ -12069,6 +12097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some((opts, meta)) = &options else {
                     return Ok(0);
                 };
+                named.set(Some(key.keyexpr));
                 let send = wz_session_core::session_actions::SendAs {
                     reliable: opts.reliable_bool(),
                     express: meta.is_express(),
@@ -12199,9 +12228,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // Out of line: a put's faces are sent through this one body, whatever door the put came by.
     #[cfg(wz_face_places)]
     #[inline(never)]
-    fn put_on_faces(
+    fn put_on_faces<'p>(
         &self,
-        put: &PutOn<'_>,
+        put: &PutOn<'p>,
+        named: &core::cell::Cell<Option<&'p str>>,
         droppable: bool,
     ) -> (Option<Answer>, Result<usize, FanoutError>) {
         // A session's groups are rows the take reaches whatever its faces' state.
@@ -12288,6 +12318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     let Some((opts, meta)) = &options else {
                         return (None, Ok(0));
                     };
+                    named.set(Some(key.keyexpr));
                     let send = wz_session_core::session_actions::SendAs {
                         reliable: opts.reliable_bool(),
                         express: meta.is_express(),
@@ -13023,7 +13054,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "local-subscriber", wz_round))]
     fn publish_to_subscribers(
         &self,
-        put: &PutOn<'_>,
+        keyexpr: &str,
+        payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         if !opts.allowed_destination.allows_local() {
@@ -13032,15 +13064,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(mut core) = self.live() else {
             return Ok(0);
         };
-        // A write of a filter's entity is named by the filter's row, read under this take.
-        let row = match put.named {
-            PutNamed::Row(filter) => Self::filter_row(&core.0, Some(filter)),
-            PutNamed::Given { .. } => None,
-        };
-        let Some(key) = Self::key_of(&core.0, put, row) else {
-            return Ok(0);
-        };
-        let sample = opts.loopback_sample(key.keyexpr, put.payload);
+        let sample = opts.loopback_sample(keyexpr, payload);
         // SAFETY: the session's lock is held (`core`).
         unsafe { self.samples.capture() };
         core.0.hand().local_publish(&sample);
