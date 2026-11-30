@@ -8,9 +8,9 @@
 //! module is the [`crate::connect_manager::Dialer`] that does it. A dial asks
 //! the network stack, through `wz_runtime_coop::session_drive::SessionLinks`, for a link towards the endpoint
 //! and spawns an INITIATOR session onto the firmware's local task set with
-//! `wz_runtime_coop::session_drive::spawn_session` — the same call a deploy
-//! `main()` writes for its one configured peer, so a written endpoint and a
-//! compiled-in one are the same kind of session.
+//! `wz_runtime_coop::owned_session::spawn_owned_session`, the session the one owner of
+//! its link — the same call a deploy `main()` writes for its one configured peer, so a
+//! written endpoint and a compiled-in one are the same kind of session.
 //!
 //! R2835-era this was written on lwIP and named for it. Nothing in it is lwIP's
 //! but the four lines that open a socket, so the socket is now the stack's
@@ -404,7 +404,7 @@ mod tests {
     use wz_session_core::session_timeouts::SessionTimeouts;
 
     use crate::connect_manager::{DialFailed, Dialer, Ended};
-    use crate::memory::{MemoryEnd, MemoryLinks, MemoryNetwork, OwnedMemoryLinks};
+    use crate::memory::{MemoryEnd, MemoryLinks, MemoryNetwork};
 
     const NODE: [u8; 4] = [10, 0, 0, 2];
     const FAR: [u8; 4] = [10, 0, 0, 1];
@@ -466,7 +466,7 @@ mod tests {
     /// without an entropy source, so it is given one, as a board's is.
     fn accepting(
         local: &CoopLocalSet<FrozenClock>,
-        far: &OwnedMemoryLinks,
+        far: &MemoryLinks,
         port: u16,
         zid: u8,
     ) -> (
@@ -504,7 +504,7 @@ mod tests {
         use wz_session_core::policy_binding::PolicyValue;
 
         let net = MemoryNetwork::new();
-        let near = Rc::new(MemoryLinks::new(net, NODE).owned());
+        let near = Rc::new(MemoryLinks::new(net, NODE));
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         for width in SnResolution::WIDTHS {
@@ -542,8 +542,8 @@ mod tests {
     fn a_dialled_endpoint_becomes_an_established_session() {
         let net = MemoryNetwork::new();
         // The acceptor's host and the dialling node's are two hosts on one net.
-        let far = MemoryLinks::new(net.clone(), FAR).owned();
-        let near = Rc::new(MemoryLinks::new(net.clone(), NODE).owned());
+        let far = MemoryLinks::new(net.clone(), FAR);
+        let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
@@ -643,8 +643,8 @@ mod tests {
         }
 
         let net = MemoryNetwork::new();
-        let far = MemoryLinks::new(net.clone(), FAR).owned();
-        let near = Rc::new(MemoryLinks::new(net.clone(), NODE).owned());
+        let far = MemoryLinks::new(net.clone(), FAR);
+        let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 

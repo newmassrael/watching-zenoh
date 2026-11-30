@@ -1133,6 +1133,11 @@ engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
     # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
+    # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
+    # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no
+    # default or named build above compiles it. The smallest build that opens an engine on the
+    # host: no defaults, `std` for the host's lock. Scope `lane`: its seconds are not measured yet.
+    "wz-capi-coop|lane|-default,std|--test=no_engine_rows"
     # The crate over the host's own locks (`host-sys`: the port's `os-sys` and the runtime's
     # `host-lock-sys`), the form the pico ABI's `os-host` library runs in without `std`. Beside
     # `std`, which the tests need, the runtime builds that form and not `std`'s (its `cs`): its

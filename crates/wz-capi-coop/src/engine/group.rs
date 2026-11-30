@@ -35,7 +35,6 @@ use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
-use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::{GroupRecord, GroupRows};
 use wz_runtime_coop::ClockSource;
@@ -350,12 +349,35 @@ const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
 /// set can hold it as the one kind it adds (`ComposedLinks::Closed`).
 pub(super) type FaceDriver<G> = GroupDriver<G, DriverPace<G>>;
 
-/// A group's driver as the session's links hold it (`CoopLinks::hold_group`), in one cell: the
-/// sink of the type the links' sessions send through, `K`, and the driver the stage reads.
-pub(super) type HeldGroup<K, G> = (
-    CellRc<K, super::LinkCount>,
-    CellRc<FaceDriver<G>, super::LinkCount>,
+/// A group's driver as the session's links hold it (`CoopLinks::hold_group`), in one cell: its
+/// owner, the sink of the type the links' sessions send through, `K`, and a reference on the
+/// driver the stage reads.
+pub(super) type HeldGroup<K, G> =
+    wz_runtime_coop::session_drive::HeldLink<K, FaceDriver<G>, super::LinkCount>;
+
+/// The typed handle a group's transmit state reads its driver by: the hold that owns the driver's
+/// cell beside the row the state's walk sends through (`place_held`).
+pub(super) type GroupDriverHold<K, G> =
+    wz_runtime_coop::owned_session::TypedHold<FaceDriver<G>, K, super::SessionLock>;
+
+/// A group's driver placed in a row of its own ([`place_group`]): the place the group's walk sends
+/// through, as the engine's runtime names it, and the typed hold on the driver.
+type PlacedGroup<K, C, G> = (
+    <super::LinkRuntime<C, K> as SessionRuntime>::LinkPlace,
+    GroupDriverHold<K, G>,
 );
+
+/// `held`, a group's driver the session's links hold, placed in a row of its own: the place the
+/// group's walk sends through and the typed hold on the driver. `None` when the heap has no room
+/// for the row's gate.
+fn place_group<K, C, G>(held: HeldGroup<K, G>) -> Option<PlacedGroup<K, C, G>>
+where
+    K: ?Sized + wz_runtime_coop::session_drive::DynSink,
+    C: ClockSource + 'static,
+    G: GroupTransport + 'static,
+{
+    wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(held)
+}
 
 /// What a join holds its group's driver with: the session's links' own (`CoopLinks::hold_group`).
 pub(super) type HoldGroup<K, G> = fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
@@ -364,13 +386,12 @@ pub(super) type HoldGroup<K, G> = fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
 /// sink the type the links' sessions send through (`K`, `SinkOf`): the driver is held as a link of
 /// the links' set, so where the set is closed over it the stage's walk is the links' own instance,
 /// and no call through an object is made on a send. Placed in the group's row ([`GroupRow`]).
-pub(super) type GroupCore<K, C, G> =
-    GroupTxCore<super::LinkRuntime<C, K>, CellRc<FaceDriver<G>, super::LinkCount>>;
+pub(super) type GroupCore<K, C, G> = GroupTxCore<super::LinkRuntime<C, K>, GroupDriverHold<K, G>>;
 
 /// A group's stage: a handle on the transmit state its row holds ([`GroupCore`]), which the row
 /// keeps for the session's life.
 pub(super) type GroupStage<K, C, G> =
-    GroupTxStage<'static, super::LinkRuntime<C, K>, CellRc<FaceDriver<G>, super::LinkCount>>;
+    GroupTxStage<'static, super::LinkRuntime<C, K>, GroupDriverHold<K, G>>;
 
 /// What a group's dispatch hands what it answers to: the group's stage, which sends it at once.
 pub(super) type GroupReplies<K, C, G> = MulticastReplySink<GroupStage<K, C, G>>;
@@ -1181,7 +1202,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                         room,
                         link: sender,
                     },
-                    hold,
+                    |driver| place_group::<K, C, G>(hold(driver)?),
                 )
             })
         }?;
@@ -3276,10 +3297,16 @@ mod place_tests {
             params,
             &SessionLimits::BUILD,
             |_link| Idle,
-            <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
-                _,
-                _,
-            >>::hold,
+            |driver| {
+                wz_runtime_coop::owned_session::place_held::<
+                    _,
+                    dyn wz_session_core::link::BoxedLinkDriver,
+                    super::super::SessionLock,
+                >(<dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
+                    _,
+                    _,
+                >>::hold(driver)?)
+            },
         )
         .expect("the heap takes the driver");
         GroupTxStage::of(alloc::boxed::Box::leak(alloc::boxed::Box::new(core))).answers()
@@ -4068,7 +4095,11 @@ mod place_tests {
                     room: None,
                     link: sender,
                 },
-                hold,
+                move |driver| {
+                    super::place_group::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>(
+                        hold(driver)?,
+                    )
+                },
             )
         }
     }

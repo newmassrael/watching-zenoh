@@ -297,7 +297,9 @@ impl SessionDatagramLink for MemoryEnd {
 }
 
 /// A host on a [`MemoryNetwork`]: the [`SessionLinks`] a node under test opens
-/// its links through, bound at one address.
+/// its links through, bound at one address. Each end is opened as itself, its session's sink its
+/// one owner and its pump a reference that counts nothing, so its session counts nothing on it
+/// (`wz_runtime_coop::owned_session`).
 pub struct MemoryLinks {
     net: Rc<MemoryNetwork>,
     host: IpAddr,
@@ -317,11 +319,12 @@ impl MemoryLinks {
         &self.net
     }
 
-    fn opened(end: CellRc<MemoryEnd>) -> OpenedLink<CellRc<MemoryEnd>> {
-        OpenedLink {
-            sink: end.clone().into_sink(),
-            pump: end,
-        }
+    /// The two handles on `end`, an end the network made just now: the sink, its one owner, and
+    /// the pump, a reference. A shared end is refused as a link the network has no room for.
+    fn opened(
+        end: CellRc<MemoryEnd>,
+    ) -> Result<OpenedLink<OwnedLink<MemoryEnd, OneTask>>, LinkOpenError> {
+        owned_link(end).map_err(|_| LinkOpenError::Exhausted)
     }
 
     /// The end of a link dialled to `to`, on a port nobody holds. The network carries datagrams,
@@ -335,65 +338,9 @@ impl MemoryLinks {
         }
         self.net.bind_ephemeral(self.host, Some(ip.at))
     }
-
-    /// The same host's links as a closed set whose links one owner holds: the form a session
-    /// spawned with `wz_runtime_coop::owned_session::spawn_owned_session` opens over.
-    pub fn owned(self) -> OwnedMemoryLinks {
-        OwnedMemoryLinks(self)
-    }
 }
 
 impl SessionLinks for MemoryLinks {
-    type Pump = CellRc<MemoryEnd>;
-
-    type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
-
-    // A memory link joins no group and listens on no port.
-    type Group = wz_runtime_coop::group_transport::NoGroup;
-
-    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
-
-    wz_runtime_coop::with_heap_link_seams! {
-        // Its links name no handle a thread outside them could wait on.
-        type Waits = wz_runtime_coop::session_drive::NoWaits;
-
-        fn waits(&self) -> wz_runtime_coop::session_drive::NoWaits {
-            wz_runtime_coop::session_drive::NoWaits
-        }
-    }
-
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        let end = self.net.bind(SocketAddr::new(self.host, port), None)?;
-        Ok(Self::opened(end))
-    }
-
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        Ok(Self::opened(self.dial_end(to)?))
-    }
-}
-
-/// The links of a [`MemoryLinks`] host as a closed set one owner holds
-/// ([`MemoryLinks::owned`]): each end opened as itself, its session's sink its owner and its
-/// pump a reference that counts nothing, so its session counts nothing on it.
-pub struct OwnedMemoryLinks(MemoryLinks);
-
-impl OwnedMemoryLinks {
-    /// The links as their open set.
-    pub fn links(&self) -> &MemoryLinks {
-        &self.0
-    }
-
-    fn opened(
-        end: CellRc<MemoryEnd>,
-    ) -> Result<OpenedLink<OwnedLink<MemoryEnd, OneTask>>, LinkOpenError> {
-        // An end the network made just now has no handle but this one, so it is its owner's
-        // alone; a shared one is refused as a link the network has no room for.
-        owned_link(end).map_err(|_| LinkOpenError::Exhausted)
-    }
-}
-
-// The open set's seam, each end opened as the network's own type.
-impl SessionLinks for OwnedMemoryLinks {
     type Pump = OwnedLink<MemoryEnd, OneTask>;
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
@@ -413,11 +360,11 @@ impl SessionLinks for OwnedMemoryLinks {
     }
 
     fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        Self::opened(self.0.net.bind(SocketAddr::new(self.0.host, port), None)?)
+        Self::opened(self.net.bind(SocketAddr::new(self.host, port), None)?)
     }
 
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        Self::opened(self.0.dial_end(to)?)
+        Self::opened(self.dial_end(to)?)
     }
 }
 
@@ -576,7 +523,7 @@ mod tests {
             .open_initiator(to_acceptor)
             .expect("open");
 
-        let send = |from: &OpenedLink<CellRc<MemoryEnd>>, bytes: &[u8]| {
+        let send = |from: &OpenedLink<OwnedLink<MemoryEnd, OneTask>>, bytes: &[u8]| {
             std::assert!(matches!(
                 from.sink.send_blocking(bytes, Reliability::Reliable),
                 LinkSendOutcome::Sent
@@ -585,7 +532,7 @@ mod tests {
         send(&stranger, b"early");
         send(&peer, SYN);
         std::assert_eq!(frame_bytes(accepting.pump.try_recv()), Some(SYN.to_vec()));
-        std::assert_eq!(accepting.pump.peer(), Some(peer.pump.local()));
+        std::assert_eq!(accepting.sink.peer(), Some(peer.sink.local()));
 
         send(&stranger, b"stray");
         send(&stranger, SYN);
@@ -594,7 +541,7 @@ mod tests {
         std::assert_eq!(frame_bytes(peer.pump.try_recv()), Some(b"reply".to_vec()));
         std::assert!(frame_bytes(stranger.pump.try_recv()).is_none());
         std::assert_eq!(
-            accepting.pump.foreign(),
+            accepting.sink.foreign(),
             ForeignCounts {
                 strays: 2,
                 refused: 1
@@ -629,7 +576,7 @@ mod tests {
             ),
             "a network of datagrams has no stream to give"
         );
-        std::assert_ne!(out.pump.local().port(), second.pump.local().port());
+        std::assert_ne!(out.sink.local().port(), second.sink.local().port());
     }
 
     /// The network names an IPv6 end in zenoh's bracketed text and carries its datagrams as
@@ -671,32 +618,31 @@ mod tests {
             .expect("bind inside the range");
         let first = links.open_initiator(peer).expect("open");
         std::assert_eq!(
-            first.pump.local().port(),
+            first.sink.local().port(),
             FIRST_EPHEMERAL_PORT + 1,
             "steps over the taken port"
         );
 
         net.next_ephemeral.set(u16::MAX);
         let last = links.open_initiator(peer).expect("open");
-        std::assert_eq!(last.pump.local().port(), u16::MAX);
+        std::assert_eq!(last.sink.local().port(), u16::MAX);
         drop(first);
         let wrapped = links.open_initiator(peer).expect("open");
         std::assert_eq!(
-            wrapped.pump.local().port(),
+            wrapped.sink.local().port(),
             FIRST_EPHEMERAL_PORT + 1,
             "back to the start of the range, past the port still taken there"
         );
     }
 
-    /// An end of the owned set is held by its session's sink alone: the pump reads the end the
-    /// sink owns, and the port is free again once the sink goes, the pump holding nothing.
-    /// CONTROL: a second bind of the port while the end stands is refused. A stream is refused
-    /// as the open set refuses it. Turned red by an owned set that counts its pump, or an owner
-    /// that leaves its port bound.
+    /// An end is held by its session's sink alone: the pump reads the end the sink owns, and the
+    /// port is free again once the sink goes, the pump holding nothing. CONTROL: a second bind of
+    /// the port while the end stands is refused. A stream is refused. Turned red by links that
+    /// count their pump, or an owner that leaves its port bound.
     #[test]
     fn an_owned_end_is_let_go_by_its_sink_and_frees_its_port() {
         let net = MemoryNetwork::new();
-        let links = MemoryLinks::new(net, HOST_A).owned();
+        let links = MemoryLinks::new(net, HOST_A);
         let held = links.open_acceptor(7449).expect("the first bind");
         std::assert!(
             matches!(links.open_acceptor(7449), Err(LinkOpenError::Exhausted)),

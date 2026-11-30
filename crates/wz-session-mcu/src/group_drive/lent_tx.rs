@@ -16,9 +16,11 @@
 
 use wz_runtime_coop::group_transport::GroupTransport;
 #[cfg(not(feature = "session-slot"))]
-use wz_runtime_coop::link_cells::CellRc;
+use wz_runtime_coop::link_cells::{CellOwner, CellRc};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::link_storage::HeapTx;
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::owned_session::{place_held, TypedHold};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
@@ -80,8 +82,9 @@ pub type LentDriver = GroupLinkDriver<LentPort, AtOnce, LentStore>;
 /// state reads only its types.
 pub type LentRuntime<C> = CoopRuntime<C, LentDriver>;
 
-/// The sink a [`GroupTransmit`]'s walk sends through: a counted handle on the driver's cell of
-/// the heap, or on the fixed-memory profile on the driver's place.
+/// The sink a [`GroupTransmit`]'s walk sends through on the fixed-memory profile: a handle on the
+/// driver's place. Elsewhere none is handed: the walk sends through the row the state's typed
+/// hold keeps the driver in (`LentCore`).
 pub type LentSink<C> = <LentRuntime<C> as SessionRuntime>::LinkSink;
 
 /// The place of fixed size a [`GroupTransmit`]'s driver lies in on the fixed-memory profile: a
@@ -117,8 +120,18 @@ fn lent_driver(framing: &MulticastParams) -> Option<LentDriver> {
 /// call that sends: the conduits, frame numbers and walk of `GroupTx`, the reply quota and the
 /// JOIN that advertises the numbers, as the shared stage has them.
 pub struct GroupTransmit<C: ClockSource> {
-    core: GroupTxCore<LentRuntime<C>, LentSink<C>>,
+    core: LentCore<C>,
 }
+
+/// The transmit state a [`GroupTransmit`] keeps: on the heap, over the typed hold that owns the
+/// driver's cell beside the row its walk sends through (`TypedHold`); on the fixed-memory profile,
+/// over the sink on the driver's place.
+#[cfg(not(feature = "session-slot"))]
+pub type LentCore<C> =
+    GroupTxCore<LentRuntime<C>, TypedHold<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>>;
+/// See the heap form of this alias.
+#[cfg(feature = "session-slot")]
+pub type LentCore<C> = GroupTxCore<LentRuntime<C>, LentSink<C>>;
 
 impl<C: ClockSource> GroupTransmit<C> {
     /// The transmit state of the group `params` describes, framed by the transport's datagram
@@ -133,8 +146,16 @@ impl<C: ClockSource> GroupTransmit<C> {
     ) -> Option<Self> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
-        let sink: LentSink<C> = CellRc::try_on_heap(lent_driver(framing)?)?;
-        Some(Self::over(sink, params, framing, limits))
+        let whole = CellRc::try_on_heap(lent_driver(framing)?)?;
+        // Made just now, the cell has the one handle: the state's typed hold owns it, and its walk
+        // sends through the row the hold keeps the driver in.
+        let owner = CellOwner::of_only(whole).ok()?;
+        let typed = owner.reference();
+        let (place, driver) =
+            place_held::<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>((owner, typed))?;
+        Some(Self {
+            core: GroupTxCore::placed(place, driver, params, framing, limits),
+        })
     }
 
     /// [`Self::new`] on the fixed-memory profile: the driver in `place`, which keeps it until the
@@ -149,18 +170,9 @@ impl<C: ClockSource> GroupTransmit<C> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
         let sink = place.place(lent_driver(framing)?).ok()?;
-        Some(Self::over(sink, params, framing, limits))
-    }
-
-    fn over(
-        sink: LentSink<C>,
-        params: &MulticastParams,
-        framing: &MulticastParams,
-        limits: &SessionLimits,
-    ) -> Self {
-        Self {
+        Some(Self {
             core: GroupTxCore::new(sink.clone(), sink, params, framing, limits),
-        }
+        })
     }
 
     /// The driver the state sends through: the one in the cell (or, on the fixed-memory profile,
@@ -182,7 +194,7 @@ impl<C: ClockSource> GroupTransmit<C> {
     pub fn lend<T: GroupTransport, U>(
         &self,
         transport: &mut T,
-        f: impl FnOnce(&GroupTxCore<LentRuntime<C>, LentSink<C>>) -> U,
+        f: impl FnOnce(&LentCore<C>) -> U,
     ) -> U {
         self.driver().port().lend(transport, || f(&self.core))
     }

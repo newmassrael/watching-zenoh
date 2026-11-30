@@ -1345,6 +1345,26 @@ impl<T: ?Sized, N: CountKind> CellRef<T, N> {
         }
     }
 
+    /// This reference as one on a part of the value, a `U` lying inside it (a field), read while
+    /// the owner of the whole value lives, as this one is.
+    ///
+    /// # Safety
+    /// `at` answers a pointer to a `U` that lies inside the value it is handed and lives as long
+    /// as the value does.
+    pub(crate) unsafe fn part<U: ?Sized>(
+        self,
+        at: impl FnOnce(NonNull<T>) -> NonNull<U>,
+    ) -> CellRef<U, N> {
+        CellRef {
+            #[cfg(debug_assertions)]
+            head: self.head,
+            value: at(self.value),
+            #[cfg(debug_assertions)]
+            generation: self.generation,
+            _count: PhantomData,
+        }
+    }
+
     /// The value the reference names, as an address.
     pub fn as_ptr(this: &Self) -> *const T {
         this.value.as_ptr()

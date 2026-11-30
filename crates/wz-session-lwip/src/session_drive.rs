@@ -7,12 +7,11 @@
 //! the network stack. This module is lwIP's side of that seam:
 //! [`LwipSessionLink`] implements `SessionDatagramLink` (pump lwIP's input
 //! path; take the peer's next datagram from the [`LwipUdpDriver`](crate::driver::LwipUdpDriver)),
-//! and `run_session` / `session_task` / `spawn_session`
-//! keep the lwIP-typed signatures every existing caller writes, building the
-//! link and handing it to the shared loop.
+//! and `run_session` keeps the lwIP-typed signature its callers write, handing the link to the
+//! shared loop. A session spawned as a task runs over a link of [`crate::LwipLinks`], which its
+//! sink owns: `session_actions` builds its actions over the link and `spawn_session` hosts its
+//! pump (`wz_runtime_coop::owned_session`); neither is on the `session-slot` profile.
 
-#[cfg(not(feature = "session-slot"))]
-use alloc::rc::Rc;
 use core::ops::Deref;
 
 use wz_link_lwip::LwipLink;
@@ -22,21 +21,33 @@ pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 // `session-slot` with `reassembly`, and with it every one of these.
 #[cfg(feature = "alloc")]
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::session_drive::OpenedLink;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::sync::Shared;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 #[cfg(feature = "alloc")]
 use wz_session_core::link::RxFrame;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::{BoxedLinkDriver, HeapRefused};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::session_init_params::SessionInitParams;
 
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 use crate::driver::DriverHandle;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::links::{LwipLinkParts, LwipPump};
 
 /// lwIP's [`SessionDatagramLink`]: the `NO_SYS` stack is pumped from the
 /// loop's own thread, and inbound datagrams come off the session socket the
@@ -171,38 +182,32 @@ where
     coop_drive::run_session(runtime, link, actions, entropy, clock, config, on_event)
 }
 
-/// The MCU session AS A TASK over lwIP — the shared `session_task` over
-/// [`LwipSessionLink`]. Takes `Rc<LwipLink>` where [`run_session`] takes
-/// `&LwipLink`: a spawned task outlives the call that created it, so it must
-/// own its share of the link.
-///
-/// Absent under `session-slot`, whose pump lives in a cell of a table and whose
-/// task is `wz_runtime_coop::session_drive::pump_task`: the link of a pump there is
-/// a reference to the node's, not a share of it.
-#[cfg(not(feature = "session-slot"))]
-pub async fn session_task<C, F>(
-    runtime: CoopRuntime<C>,
-    link: LwipSessionLink<Rc<LwipLink>>,
-    actions: SessionHandle<C>,
-    entropy: SessionEntropy,
+/// The actions of a session over `opened`, a link of [`crate::LwipLinks`] its sink owns, opened
+/// with `params` on `clock`, and what the session's task keeps of the link ([`LwipLinkParts`]):
+/// `wz_runtime_coop::owned_session::owned_actions` over lwIP's open set. The actions send through
+/// a gate kept beside them, so a send made after the session's task let the link go finds no link.
+/// [`HeapRefused`] when the heap has no room for them, the link let go of.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub fn session_actions<C>(
+    opened: OpenedLink<LwipPump>,
+    params: SessionInitParams,
     clock: CoopTime<C>,
-    config: SessionDriveConfig,
-    on_event: F,
-) -> DriverOutcome
+) -> Result<(SessionHandle<C>, LwipLinkParts), HeapRefused>
 where
-    C: ClockSource,
-    F: FnMut(IterationEvent<'_, '_>),
+    C: ClockSource + 'static,
 {
-    coop_drive::session_task(runtime, link, actions, entropy, clock, config, on_event).await
+    owned_actions::<C, dyn BoxedLinkDriver, Shared, LwipPump>(opened, params, clock)
 }
 
-/// Spawn one MCU session over lwIP onto `local` and return its join handle —
-/// the shared `spawn_session` over [`LwipSessionLink`]. Absent under
-/// `session-slot`, for the reason [`session_task`] is.
-#[cfg(not(feature = "session-slot"))]
+/// Spawn one MCU session over lwIP onto `local` and return its join handle: the session over
+/// `link`, the parts [`session_actions`] made with `actions`, whose task lets the link go as it
+/// ends, after the session's pump (`wz_runtime_coop::owned_session::spawn_owned_session`).
+/// Absent under `session-slot`, whose pump lives in a cell of a table and whose task is
+/// `wz_runtime_coop::session_drive::pump_task`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub fn spawn_session<C, F>(
     local: &CoopLocalSet<C>,
-    link: LwipSessionLink<Rc<LwipLink>>,
+    link: LwipLinkParts,
     actions: SessionHandle<C>,
     entropy: SessionEntropy,
     clock: CoopTime<C>,
@@ -213,25 +218,24 @@ where
     C: ClockSource + 'static,
     F: FnMut(IterationEvent<'_, '_>) + 'static,
 {
-    coop_drive::spawn_session(local, link, actions, entropy, clock, config, on_event)
+    spawn_owned_session(local, link, actions, entropy, clock, config, on_event)
 }
 
 // The tests build sessions with `Rc` handles and sockets, the form every profile
 // but `session-slot` has; the slot profile's own are in `tests/`.
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 mod tests {
     use super::*;
     use alloc::rc::Rc;
     use alloc::vec;
     use core::cell::RefCell;
-    use wz_runtime_coop::link_cells::CellRc;
+    use wz_runtime_coop::link_cells::{CellOwner, CellRc};
 
     use wz_link_lwip::ipv4_addr_loopback;
     // Round 3277 -- see `driver`'s tests: one body on both profiles.
     use wz_link_lwip::test_bind::session_rx as bind_session_rx;
     use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
-    use wz_session_core::session_actions::SessionLinkActions;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::signing_key::SigningKey;
     use wz_session_core::WhatAmI;
@@ -288,6 +292,42 @@ mod tests {
         }
     }
 
+    /// A session's actions over a driver, built in the heap with the gate they send through, the
+    /// hold that owns the driver, and the reference the session's link reads it by while the hold
+    /// stands ([`DriverHandle`]).
+    struct HeldDriver {
+        driver: DriverHandle,
+        actions: SessionHandle<FrozenClock>,
+        _hold: wz_runtime_coop::owned_session::OwnedLinkHold<
+            dyn BoxedLinkDriver,
+            wz_runtime_coop::sync::Shared,
+        >,
+    }
+
+    /// [`HeldDriver`] over `driver`, its session on `clock` with the tests' parameters.
+    fn held_driver(driver: LwipUdpDriver, clock: CoopTime<FrozenClock>) -> HeldDriver {
+        let whole = CellRc::try_boxed(driver).expect("the heap has room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        let driver = owner.reference();
+        let (actions, hold) = wz_runtime_coop::owned_session::held_actions::<
+            FrozenClock,
+            dyn BoxedLinkDriver,
+            wz_runtime_coop::sync::Shared,
+        >(
+            <LwipUdpDriver as wz_runtime_coop::session_drive::DynSink>::owner_into_dyn_sink(owner),
+            test_params(),
+            clock,
+        )
+        .expect("the heap has room");
+        HeldDriver {
+            driver,
+            actions,
+            _hold: hold,
+        }
+    }
+
     /// Stage 4b integration smoke. lwIP under NO_SYS=1 is a process-global
     /// single-init resource (a second `lwip_init` aborts "netif already
     /// added") while cargo runs a binary's tests on parallel threads. R311lu
@@ -338,26 +378,20 @@ mod tests {
             let socket: SharedSessionSocket = Rc::new(RefCell::new(
                 bind_session_rx(&link, port).expect("bind session rx"),
             ));
-            let driver = CellRc::try_boxed(LwipUdpDriver::new(socket, ipv4_addr_loopback(), port))
-                .expect("the heap has room");
-
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let driver_sink = driver.clone().into_sink();
-            // R311ja — `R = CoopRuntime<FrozenClock>` annotated: `new_generic`
-            // returns the non-injective `R::ActionsHandle<T>` (lwIP `Rc`), so
-            // the `Rc<dyn _>` driver arg cannot back-infer `R`.
-            let actions =
-                SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                    driver_sink,
-                    test_params(),
-                    clock.clone(),
-                )
-                .expect("the heap has room");
+            let HeldDriver {
+                driver,
+                actions,
+                _hold,
+            } = held_driver(
+                LwipUdpDriver::new(socket, ipv4_addr_loopback(), port),
+                clock.clone(),
+            );
 
             let outcome = run_session(
                 &runtime,
-                LwipSessionLink::new(&link, driver.clone()),
+                LwipSessionLink::new(&link, driver),
                 &actions,
                 SessionEntropy::try_new(Dry).expect("the heap has room"),
                 &clock,
@@ -385,9 +419,13 @@ mod tests {
         let socket: SharedSessionSocket = Rc::new(RefCell::new(
             bind_session_rx(&link, session_port).expect("bind session rx"),
         ));
-        let driver =
-            CellRc::try_boxed(LwipUdpDriver::accepting(socket)).expect("the heap has room");
-        let session_link = LwipSessionLink::new(&link, driver.clone());
+        let whole = CellRc::try_boxed(LwipUdpDriver::accepting(socket)).expect("the heap has room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        // Read by the session's link while the owner, kept to the end of the test, holds it.
+        let driver = owner.reference();
+        let session_link = LwipSessionLink::new(&link, driver);
         std::assert_eq!(driver.peer(), None);
 
         let speaker: SharedSessionSocket = Rc::new(RefCell::new(
@@ -469,6 +507,7 @@ mod tests {
     #[test]
     fn mcu_session_runs_as_a_task_on_the_cooperative_executor() {
         use core::cell::Cell;
+        use wz_runtime_coop::session_drive::SessionLinks;
         use wz_runtime_coop::CoopLocalSet;
         use wz_runtime_core::Runtime;
 
@@ -479,30 +518,24 @@ mod tests {
             let socket: SharedSessionSocket = Rc::new(RefCell::new(
                 bind_session_rx(&link, port).expect("bind session rx"),
             ));
-            let driver = CellRc::try_boxed(LwipUdpDriver::new(socket, ipv4_addr_loopback(), port))
-                .expect("the heap has room");
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let driver_sink = driver.clone().into_sink();
-            let actions =
-                SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                    driver_sink,
-                    test_params(),
-                    clock.clone(),
-                )
-                .expect("the heap has room");
-            (runtime, clock, driver, actions)
+            let held = held_driver(
+                LwipUdpDriver::new(socket, ipv4_addr_loopback(), port),
+                clock.clone(),
+            );
+            (runtime, clock, held)
         };
 
         // The reference value: the synchronous driver, one permitted
         // iteration. Assertion 3 compares against this rather than against a
         // literal, so the two drivers are pinned to each other.
         let sync_outcome = {
-            let (runtime, clock, driver, actions) = make_session(7452);
+            let (runtime, clock, held) = make_session(7452);
             run_session(
                 &runtime,
-                LwipSessionLink::new(&link, driver.clone()),
-                &actions,
+                LwipSessionLink::new(&link, held.driver),
+                &held.actions,
                 SessionEntropy::try_new(Dry).expect("the heap has room"),
                 &clock,
                 SessionDriveConfig {
@@ -514,7 +547,17 @@ mod tests {
             )
         };
 
-        let (runtime, clock, driver, actions) = make_session(7453);
+        // The task's session runs over a link of the open set, which its sink owns.
+        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, parts) = session_actions(
+            crate::links::test_links(link.clone())
+                .open_acceptor(7453)
+                .expect("bind the session's port"),
+            test_params(),
+            clock.clone(),
+        )
+        .expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // Assertion 5's probe: an ordinary `Send` task on the shared pool,
@@ -533,7 +576,7 @@ mod tests {
 
         let handle = spawn_session(
             &local,
-            LwipSessionLink::new(link.clone(), driver.clone()),
+            parts,
             actions,
             SessionEntropy::try_new(Dry).expect("the heap has room"),
             clock,
@@ -586,23 +629,37 @@ mod tests {
         std::assert_eq!(iterations.get(), 0);
     }
 
-    /// A session over `sink` on `clock`, established as one that completed its handshake
-    /// stands (`SessionLinkActions::enter_established`), so the Push it is handed leaves: a data
-    /// send before establishment is refused.
+    /// `driver` in a cell of its own, held by its one owner, sent through behind the driver's
+    /// table.
+    #[cfg(feature = "codec-push")]
+    fn owned_sink<X: BoxedLinkDriver + 'static>(driver: X) -> CellOwner<dyn BoxedLinkDriver> {
+        let whole = CellRc::try_boxed(driver).expect("the heap has room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        <X as wz_runtime_coop::session_drive::DynSink>::owner_into_dyn_sink(owner)
+    }
+
+    /// A session over `sink` on `clock`, which the returned hold owns, established as one that
+    /// completed its handshake stands (`SessionLinkActions::enter_established`), so the Push it is
+    /// handed leaves: a data send before establishment is refused.
     #[cfg(feature = "codec-push")]
     fn established(
-        sink: CellRc<dyn BoxedLinkDriver>,
+        sink: CellOwner<dyn BoxedLinkDriver>,
         clock: CoopTime<FrozenClock>,
-    ) -> SessionHandle<FrozenClock> {
-        let actions =
-            SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                sink,
-                test_params(),
-                clock,
-            )
-            .expect("the heap has room");
+    ) -> wz_runtime_coop::owned_session::HeldSession<
+        FrozenClock,
+        dyn BoxedLinkDriver,
+        wz_runtime_coop::sync::Shared,
+    > {
+        let (actions, hold) = wz_runtime_coop::owned_session::held_actions::<
+            FrozenClock,
+            dyn BoxedLinkDriver,
+            wz_runtime_coop::sync::Shared,
+        >(sink, test_params(), clock)
+        .expect("the heap has room");
         actions.enter_established();
-        actions
+        (actions, hold)
     }
 
     /// ARCHITECTURE section 9.1 on the MCU profile, the two ends joined: the real
@@ -628,13 +685,11 @@ mod tests {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
         let payload: &[u8] = b"joined at both ends";
 
-        let push_through = |driver_sink: CellRc<dyn BoxedLinkDriver>| {
+        let push_through = |sink: CellOwner<dyn BoxedLinkDriver>| {
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let actions = established(driver_sink, clock);
-            actions
-                .send_push_literal("home/lent", payload, true)
-                .expect("push");
+            let (actions, _hold) = established(sink, clock);
+            actions.send_push_literal("home/lent", payload, true)
         };
         let delivered = |driver: &LwipUdpDriver| {
             link.poll_loopback();
@@ -651,8 +706,8 @@ mod tests {
         /// back to the copying send would pass and prove nothing about the join.
         struct Doors {
             inner: Rc<LwipUdpDriver>,
-            by_slot: core::cell::Cell<usize>,
-            by_bytes: core::cell::Cell<usize>,
+            by_slot: Rc<core::cell::Cell<usize>>,
+            by_bytes: Rc<core::cell::Cell<usize>>,
         }
         impl BoxedLinkDriver for Doors {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
@@ -695,19 +750,24 @@ mod tests {
             ipv4_addr_loopback(),
             7490,
         ));
-        let doors = CellRc::try_boxed(Doors {
+        let (by_slot, by_bytes) = (Rc::default(), Rc::default());
+        push_through(owned_sink(Doors {
             inner: lending.clone(),
-            by_slot: Default::default(),
-            by_bytes: Default::default(),
-        })
-        .expect("the heap has room");
-        push_through(doors.clone().into_sink());
+            by_slot: Rc::clone(&by_slot),
+            by_bytes: Rc::clone(&by_bytes),
+        }))
+        .expect("the lent push leaves");
         std::assert_eq!(
-            (doors.by_slot.get(), doors.by_bytes.get()),
+            (by_slot.get(), by_bytes.get()),
             (1, 0),
             "the push went through the lent slot and not the copying send"
         );
         let lent = delivered(&lending);
+        std::assert_eq!(lent.len(), 1, "one push is one datagram");
+        std::assert!(
+            lent[0].windows(payload.len()).any(|w| w == payload),
+            "and it carries the payload"
+        );
 
         let copying = Rc::new(LwipUdpDriver::new(
             Rc::new(RefCell::new(
@@ -716,18 +776,93 @@ mod tests {
             ipv4_addr_loopback(),
             7491,
         ));
-        push_through(
-            CellRc::try_boxed(NoLend(copying.clone()))
-                .expect("the heap has room")
-                .into_sink(),
-        );
+        let copied_sent = push_through(owned_sink(NoLend(copying.clone())));
         let copied = delivered(&copying);
 
-        std::assert_eq!(lent.len(), 1, "one push is one datagram");
-        std::assert_eq!(lent, copied, "the same datagram either way");
+        // A lend-only session has no copying send: through a driver that lends nothing its push
+        // is refused, counted, and nothing reaches the wire.
+        #[cfg(feature = "tx-lend-only")]
+        {
+            std::assert_eq!(
+                copied_sent,
+                Err(
+                    wz_session_core::send_wire_error::SendWireError::LinkRefused(
+                        wz_session_core::link::LinkDropCause::NoTxSlot
+                    )
+                ),
+                "CONTROL: a lend-only push with no slot lent is refused"
+            );
+            std::assert!(copied.is_empty(), "and puts nothing on the wire");
+        }
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            copied_sent.expect("the copying push leaves");
+            std::assert_eq!(lent, copied, "the same datagram either way");
+        }
+    }
+
+    /// A push a session sends over a link of lwIP's open set, which its sink owns and the session
+    /// sends through behind the driver's table, is written into the slot the link's driver lends
+    /// and leaves as that slot: the owned link passes the lend on to the driver. CONTROL: the
+    /// peer reads the payload. Turned red by an owned link that answers the lend with the trait's
+    /// default (no slot) instead of the driver's, which a lend-only session refuses and any other
+    /// builds on the heap.
+    #[cfg(feature = "codec-push")]
+    #[test]
+    fn a_push_over_an_owned_lwip_link_leaves_as_the_slot_its_driver_lends() {
+        use wz_runtime_coop::session_drive::{Locator, SessionLinks};
+
+        let (_serial, link) = wz_link_lwip::lwip_test_link();
+        let links = crate::links::test_links(Rc::new(link));
+        let port = 7498;
+        let peer = links.open_acceptor(port).expect("bind the peer");
+        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+        let (actions, _owned) = session_actions(
+            links
+                .open_initiator(Locator::udp(core::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    port,
+                ))))
+                .expect("open the link"),
+            test_params(),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+
+        // The peer's link is an acceptor's: an InitSyn header from the session's end binds it.
+        let syn: &[u8] = &[0x01, 0x09];
+        std::assert_eq!(
+            actions
+                .link
+                .tx
+                .hold()
+                .expect("the parts hold the link")
+                .send_blocking(syn, Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        peer.pump.service();
+        std::assert!(peer.pump.try_recv().is_some(), "the InitSyn bound the peer");
+
+        let payload: &[u8] = b"lent over an owned link";
+        let before = actions.frame_lend_counts();
+        actions
+            .send_push_literal("home/owned", payload, true)
+            .expect("the push leaves");
+        let after = actions.frame_lend_counts();
+        std::assert_eq!(
+            (
+                after.slot_frames - before.slot_frames,
+                after.heap_frames - before.heap_frames
+            ),
+            (1, 0),
+            "the push left as the slot the driver lent, none of it on the heap"
+        );
+        peer.pump.service();
+        let frame = peer.pump.try_recv().expect("the peer reads the push");
         std::assert!(
-            lent[0].windows(payload.len()).any(|w| w == payload),
-            "and it carries the payload"
+            frame.bytes.windows(payload.len()).any(|w| w == payload),
+            "CONTROL: the datagram carries the payload"
         );
     }
 
@@ -748,7 +883,9 @@ mod tests {
         use wz_link_lwip::tx_pool::{self, TxPoolStorage};
 
         /// The same driver with the lend taken away: every default method.
+        #[cfg(not(feature = "tx-lend-only"))]
         struct NoLend(Rc<LwipUdpDriver>);
+        #[cfg(not(feature = "tx-lend-only"))]
         impl BoxedLinkDriver for NoLend {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
                 self.0.send_blocking(bytes, reliability)
@@ -759,8 +896,8 @@ mod tests {
         /// The real driver behind a count of which door each frame used.
         struct Doors {
             inner: Rc<LwipUdpDriver>,
-            by_slot: core::cell::Cell<usize>,
-            by_bytes: core::cell::Cell<usize>,
+            by_slot: Rc<core::cell::Cell<usize>>,
+            by_bytes: Rc<core::cell::Cell<usize>>,
         }
         impl BoxedLinkDriver for Doors {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
@@ -810,10 +947,10 @@ mod tests {
         let _pool = InstalledPool;
         let payloads: [&[u8]; 4] = [b"one", b"two", b"three", b"four"];
 
-        let window = |driver_sink: CellRc<dyn BoxedLinkDriver>| {
+        let window = |sink: CellOwner<dyn BoxedLinkDriver>| {
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let actions = established(driver_sink, clock);
+            let (actions, _hold) = established(sink, clock);
             actions.batch_start().expect("batch_start");
             for payload in payloads {
                 actions
@@ -840,17 +977,16 @@ mod tests {
             ipv4_addr_loopback(),
             7492,
         ));
-        let doors = CellRc::try_boxed(Doors {
-            inner: lending.clone(),
-            by_slot: Default::default(),
-            by_bytes: Default::default(),
-        })
-        .expect("the heap has room");
+        let (by_slot, by_bytes) = (Rc::default(), Rc::default());
         let before = tx_pool::stats().expect("installed");
-        let counts = window(doors.clone().into_sink());
+        let counts = window(owned_sink(Doors {
+            inner: lending.clone(),
+            by_slot: Rc::clone(&by_slot),
+            by_bytes: Rc::clone(&by_bytes),
+        }));
         let after = tx_pool::stats().expect("installed");
         std::assert_eq!(
-            (doors.by_slot.get(), doors.by_bytes.get()),
+            (by_slot.get(), by_bytes.get()),
             (1, 0),
             "the window left as its slot, nothing through the copying send"
         );
@@ -861,24 +997,24 @@ mod tests {
             "one pool slot for the whole window: {after:?}"
         );
         let lent = delivered(&lending);
-
-        let copying = Rc::new(LwipUdpDriver::new(
-            Rc::new(RefCell::new(
-                bind_session_rx(&link, 7493).expect("bind copying"),
-            )),
-            ipv4_addr_loopback(),
-            7493,
-        ));
-        let control = window(
-            CellRc::try_boxed(NoLend(copying.clone()))
-                .expect("the heap has room")
-                .into_sink(),
-        );
-        std::assert_eq!(control.heap_no_slot, 1, "CONTROL: the heap stage, counted");
-        let copied = delivered(&copying);
-
         std::assert_eq!(lent.len(), 1, "the whole window is one datagram");
-        std::assert_eq!(lent, copied, "the same datagram either way");
+
+        // The heap stage is the CONTROL where there is one: a lend-only session stages no window
+        // on the heap, and its refusal of a send no slot is lent for is `tx_allocations`'.
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            let copying = Rc::new(LwipUdpDriver::new(
+                Rc::new(RefCell::new(
+                    bind_session_rx(&link, 7493).expect("bind copying"),
+                )),
+                ipv4_addr_loopback(),
+                7493,
+            ));
+            let control = window(owned_sink(NoLend(copying.clone())));
+            std::assert_eq!(control.heap_no_slot, 1, "CONTROL: the heap stage, counted");
+            let copied = delivered(&copying);
+            std::assert_eq!(lent, copied, "the same datagram either way");
+        }
         let s = tx_pool::stats().expect("installed");
         std::assert_eq!(
             s.lent - s.abandoned - s.completed - s.unarmed,

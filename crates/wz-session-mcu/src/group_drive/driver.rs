@@ -36,8 +36,6 @@ use core::cell::{Cell, UnsafeCell};
 use core::ptr::NonNull;
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-#[cfg(not(feature = "session-slot"))]
-use wz_runtime_coop::link_cells::{CellRc, CountKind};
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
@@ -45,7 +43,13 @@ use wz_runtime_coop::link_cells::{CellRc, CountKind};
 ))]
 use wz_runtime_coop::link_storage::HeapTx;
 use wz_runtime_coop::link_storage::{copied_send, TxLender, TxStore};
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::owned_session::TypedHold;
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::session_drive::DynSink;
 use wz_runtime_coop::session_drive::SessionDatagramLink;
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::sync::LockKind;
 #[cfg(feature = "multicast-send-hold")]
 use wz_session_core::inbound::{frame_lane, FrameLane};
 #[cfg(feature = "alloc")]
@@ -438,10 +442,15 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> HeldFrame for GroupLinkDriver<L, 
     }
 }
 
-// The engine keeps a counted handle on the driver beside the sink its group's transmit state sends
-// through, on the same cell (`HoldsLink::hold`), and reads the driver through it.
+// The holder keeps a typed hold on the driver beside the place its group's transmit state sends
+// through, on the same cell (`HoldsLink::hold`, `place_held`), and reads the driver through it.
 #[cfg(not(feature = "session-slot"))]
-impl<X: HeldFrame + ?Sized, N: CountKind> HeldFrame for CellRc<X, N> {
+impl<X, D, K> HeldFrame for TypedHold<X, D, K>
+where
+    X: HeldFrame + ?Sized + 'static,
+    D: ?Sized + DynSink,
+    K: LockKind,
+{
     fn holds(&self) -> bool {
         (**self).holds()
     }
@@ -1012,16 +1021,24 @@ mod tests {
     }
 
     /// With the hold a group's step offers the held frame again without waiting, through the
-    /// counted handle the engine keeps beside the erased one: refused, it stays held; taken, it is
-    /// let go. Turned red by an offer that waits, a frame let go while refused, or a handle that
-    /// answers another driver's state.
+    /// typed hold the holder keeps beside the place it sends through: refused, it stays held;
+    /// taken, it is let go. Turned red by an offer that waits, a frame let go while refused, or a
+    /// handle that answers another driver's state.
     #[cfg(feature = "multicast-send-hold")]
     #[test]
     fn a_held_frame_is_offered_again_by_the_step_without_a_wait() {
-        use wz_runtime_coop::link_cells::{CellRc, OneTask};
+        use wz_runtime_coop::link_cells::OneTask;
+        use wz_runtime_coop::session_drive::HoldsLink;
 
         let (driver, wire) = driver(0, true);
-        let handle = CellRc::<_, OneTask>::try_on_heap(driver).expect("the heap takes the driver");
+        let held = <dyn BoxedLinkDriver as HoldsLink<_, OneTask>>::hold(driver)
+            .expect("the heap takes the driver");
+        let (_place, handle) = wz_runtime_coop::owned_session::place_held::<
+            _,
+            dyn BoxedLinkDriver,
+            wz_runtime_coop::sync::Shared,
+        >(held)
+        .expect("the heap takes the row's gate");
         assert_eq!(
             handle.send_blocking(&[7], Reliability::Reliable),
             LinkSendOutcome::Sent

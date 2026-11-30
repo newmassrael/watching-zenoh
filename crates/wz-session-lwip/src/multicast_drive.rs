@@ -1003,10 +1003,8 @@ mod tests {
                         saw_push = true;
                     }
                 }
-                IterationEvent::InPlace(record) => {
-                    if record.push().is_some() {
-                        saw_push = true;
-                    }
+                IterationEvent::InPlace(record) if record.push().is_some() => {
+                    saw_push = true;
                 }
                 _ => {}
             },
@@ -1501,10 +1499,8 @@ mod tests {
                         saw_push = true;
                     }
                 }
-                IterationEvent::InPlace(record) => {
-                    if record.push().is_some() {
-                        saw_push = true;
-                    }
+                IterationEvent::InPlace(record) if record.push().is_some() => {
+                    saw_push = true;
                 }
                 IterationEvent::ReassemblyDropped(_) => saw_drop = true,
                 _ => {}

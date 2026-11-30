@@ -32,7 +32,7 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
 /// The host's links, counted as the engine's sessions count the parts of a link and waited for by
 /// their owner, as the engine opens over them.
-type PosixLinks = <wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::WaitedByOwner;
+type PosixLinks = <<wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::OwnedOpen as wz_capi_coop::ComposedLinks>::WaitedByOwner;
 type Engine = CoopEngine<PosixLinks, PosixClock>;
 
 /// The arenas the allocator gave and was not given back.
@@ -113,6 +113,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
     Engine::open_made_in(
         wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
             .counted_by::<wz_capi_coop::LinkCount>()
+            .owned_open()
             .waited_by_owner(),
         PosixClock,
         PosixEntropy,

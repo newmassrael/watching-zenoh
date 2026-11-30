@@ -58,7 +58,7 @@ use crate::session_drive::{
     SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{
-    CoopActions, CoopPlace, EntropyCount, GatedHold, RowCell, SessionEntropy, SessionHandle,
+    CoopActions, EntropyCount, GatedHold, RowCell, SessionEntropy, SessionHandle,
 };
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
@@ -550,10 +550,9 @@ struct WireBuilt<
 }
 
 /// What the end of a link over the transport of `T` that runs as a task owns, by the session's
-/// calls `K`: the link's hold, then what owns its gates, dropped in that order after the task
-/// (`crate::faces::HeldTaskEnd`).
+/// calls `K`: what owns its gates, which read the link, then the link's hold, dropped in that
+/// order after the task (`crate::faces::HeldTaskEnd`).
 pub type TaskOwnersOf<T, K> = (
-    TaskHoldOf<T>,
     <K as LinkCalls<
         <T as TransportFaces>::Clock,
         <T as TransportFaces>::Lock,
@@ -561,6 +560,7 @@ pub type TaskOwnersOf<T, K> = (
         SinkOf<T>,
         HandlesOf<T>,
     >>::GateOwner,
+    TaskHoldOf<T>,
 );
 
 /// The wire [`TransportState::make_wire`] makes of a link over the transport of `T` by the
@@ -695,7 +695,7 @@ impl<T: TransportFaces> TransportState<T> {
                 // reference to their field, which the owner keeps where it lies, and drops, only
                 // once every handle on the actions is let go of.
                 let handle = unsafe {
-                    write_actions::<T>(at, CoopPlace::Row(place), params, clock, due);
+                    write_actions::<T>(at, place, params, clock, due);
                     CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(
                         core::ptr::addr_of_mut!((*at).actions),
                     )))
@@ -722,7 +722,7 @@ impl<T: TransportFaces> TransportState<T> {
                         let place = (*gate).place(NonNull::from(&*sink));
                         write_actions::<T>(
                             core::ptr::addr_of_mut!((*at).cell),
-                            CoopPlace::Row(place),
+                            place,
                             params,
                             clock,
                             None,
@@ -1057,7 +1057,7 @@ impl<T: TransportFaces> TransportState<T> {
         // Refused, the task's parts go first and then the owners, which nothing reads after.
         let task = self.spawn_link(local, built.fields, built.dispatch)?;
         // SAFETY: the slot outlives the wire (this function's contract).
-        let end = unsafe { HeldTaskEnd::new(task, (hold, built.gate_owner), owed) };
+        let end = unsafe { HeldTaskEnd::new(task, (built.gate_owner, hold), owed) };
         Ok(Wire::over::<K::Link>(
             built.session,
             end,

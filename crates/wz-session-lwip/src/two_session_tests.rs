@@ -43,10 +43,7 @@ use wz_link_lwip::test_bind::{
     session_multicast_rx as bind_session_multicast_rx, session_rx as bind_session_rx,
 };
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::session_drive::{
-    spawn_session, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
-};
-use wz_runtime_coop::session_runtime::new_session_actions;
+use wz_runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
@@ -54,7 +51,6 @@ use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_tx::multicast_put_literal;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::WhatAmI;
@@ -64,6 +60,7 @@ use crate::multicast_drive::{
     spawn_multicast_session, spawn_multicast_session_seeded, GroupTransmit, GroupTransport,
     LwipMulticastDriver, MulticastSeed, MulticastSession,
 };
+use crate::session_drive::{session_actions, spawn_session};
 
 /// A clock the test moves. Every session reads the one runtime clock, so a
 /// step moves all of them at once, as time does on a device.
@@ -317,15 +314,19 @@ impl TwoSessions {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let links = test_links(link.clone());
 
-        let OpenedLink { sink, pump } = links.open_acceptor(router_port).expect("bind router");
-        let router = new_session_actions(sink, unicast_params(0xa1), CoopTime::new(&runtime))
-            .expect("the heap has room");
+        // Each session owns its link, which its task lets go as it ends.
+        let (router, router_link) = session_actions(
+            links.open_acceptor(router_port).expect("bind router"),
+            unicast_params(0xa1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
         let router_log = Rc::new(RouterLog::default());
         let log = router_log.clone();
         // The fixture runs for the whole test; its handle is never awaited.
         let _router_task = spawn_session(
             &local,
-            pump,
+            router_link,
             router.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
                 .expect("the heap has room"),
@@ -338,22 +339,20 @@ impl TwoSessions {
             move |event| log.puts.borrow_mut().extend(put_payloads(&event)),
         );
 
-        let OpenedLink { sink, pump } = links
-            .open_initiator(Locator::udp(core::net::SocketAddr::from((
-                [127, 0, 0, 1],
-                router_port,
-            ))))
-            .expect("open client");
-        let client =
-            SessionLinkActions::<CoopRuntime<StepClock>, CoopTime<StepClock>>::new_generic(
-                sink,
-                unicast_params(0xb1),
-                CoopTime::new(&runtime),
-            )
-            .expect("the heap has room");
+        let (client, client_link) = session_actions(
+            links
+                .open_initiator(Locator::udp(core::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    router_port,
+                ))))
+                .expect("open client"),
+            unicast_params(0xb1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
         let client_task = spawn_session(
             &local,
-            pump,
+            client_link,
             client.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
                 .expect("the heap has room"),

@@ -30,7 +30,9 @@
 //! its timer table) every window must cost the heap NOTHING, and a full table is a
 //! COUNTED refusal that costs it nothing either. Without it (the profile every
 //! shipped image and the AP run today) the windows that make or host something
-//! must cost it something: that half is the instrument's own control, since a
+//! must cost it something (the runtime, the spawn of each pump, a sleeping task;
+//! a pump of this file's lend-only build stages nothing on the heap and is only
+//! printed there): that half is the instrument's own control, since a
 //! count that read zero on the state that is known to hold boxes, vectors and
 //! reference counts would prove nothing about the state that is meant not to. A
 //! Put makes and hosts nothing, and costs the heap nothing on EVERY profile: it is
@@ -75,9 +77,11 @@ use wz_link_lwip::rx_sockets::bind_session_rx;
 use wz_link_lwip::test_bind::session_rx as bind_session_rx;
 use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
 #[cfg(not(feature = "session-slot"))]
-use wz_runtime_coop::session_drive::SessionPump;
+use wz_runtime_coop::owned_session::OwnedPump;
 use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{
     yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime,
 };
@@ -95,11 +99,14 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
+use wz_session_lwip::app_layer;
 use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
-use wz_session_lwip::{app_layer, LwipSessionLink};
+#[cfg(feature = "session-slot")]
+use wz_session_lwip::LwipSessionLink;
 
 /// The driver of one end over `socket`: a link to `peer` when the end dials it, an
 /// accepting link (bound by the first `InitSyn` it takes) when `peer` is `None`.
+#[cfg(feature = "session-slot")]
 fn driver_over(socket: SessionRxSocket, peer: Option<([u8; 4], u16)>) -> LwipUdpDriver {
     let socket = share_socket(socket);
     match peer {
@@ -485,12 +492,14 @@ use placing_on_the_heap as placing;
 #[cfg(not(feature = "session-slot"))]
 mod placing_on_the_heap {
     use super::*;
-    use wz_runtime_coop::session_runtime::new_session_actions;
-    use wz_session_core::link::BoxedLinkDriver;
-    use wz_session_core::session_actions::SessionLinkActions;
+    use core::mem::MaybeUninit;
+    use wz_runtime_coop::ip_link::owned_behind_tables;
+    use wz_session_lwip::owned_links::LwipOwnedLink;
+    use wz_session_lwip::{session_actions, LwipLinkParts, LwipPump};
 
     pub type LinkHandle = Rc<LwipLink>;
-    pub type Pump = SessionPump<Clk, LwipSessionLink<LinkHandle>, Driver>;
+    /// Each end's pump owns its link and lets it go after itself.
+    pub type Pump = OwnedPump<Clk, Driver, Shared, LwipPump>;
 
     pub fn link_handle(link: LwipLink) -> LinkHandle {
         Rc::new(link)
@@ -511,43 +520,57 @@ mod placing_on_the_heap {
         CoopRuntime::try_new(Clk).expect("the heap has room")
     }
 
+    /// The driver of one end over `socket`, written in `place`, where its link keeps it: a link
+    /// to `peer` when the end dials it, an accepting link when `peer` is `None`.
+    fn driver_in(
+        place: &mut MaybeUninit<LwipUdpDriver>,
+        socket: SessionRxSocket,
+        peer: Option<([u8; 4], u16)>,
+    ) -> &mut LwipUdpDriver {
+        let socket = share_socket(socket);
+        match peer {
+            Some((addr, port)) => {
+                LwipUdpDriver::new_in(place, socket, ipv4_addr_from_octets(addr), port)
+            }
+            None => LwipUdpDriver::accepting_in(place, socket),
+        }
+    }
+
+    /// One end's state: the link in a cell of the heap, the driver beside the lwIP link it
+    /// pumps, owned by the session's sink; the bundle in a cell with the gate it sends through;
+    /// the entropy source. Made outside any window.
     pub fn session(
         link: LinkHandle,
         runtime: &Rt,
         socket: SessionRxSocket,
         peer: Option<([u8; 4], u16)>,
         zid: u8,
-    ) -> (Handle, SessionEntropy, LwipSessionLink<LinkHandle>) {
-        let driver = wz_runtime_coop::link_cells::CellRc::try_boxed(driver_over(socket, peer))
+    ) -> (Handle, SessionEntropy, LwipLinkParts) {
+        let whole = LwipOwnedLink::made(link, |place| driver_in(place, socket, peer))
             .expect("the heap has room");
-        let sink: wz_runtime_coop::link_cells::CellRc<dyn BoxedLinkDriver> =
-            driver.clone().into_sink();
-        let actions = if zid == 0xa1 {
-            new_session_actions(sink, params(zid), CoopTime::new(runtime))
-                .expect("the heap has room")
-        } else {
-            SessionLinkActions::<Rt, CoopTime<Clk>>::new_generic(
-                sink,
-                params(zid),
-                CoopTime::new(runtime),
-            )
-            .expect("the heap has room")
+        let Ok(opened) = owned_behind_tables(whole) else {
+            panic!("a link made just now is its owner's alone");
         };
+        let (actions, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
+            .expect("the heap has room");
         (
             actions,
             SessionEntropy::try_new(Counting(zid)).expect("the heap has room"),
-            LwipSessionLink::new(link, driver),
+            parts,
         )
     }
 
+    /// The pump over the link `link` holds: `SessionPump::try_new` over the reference the parts
+    /// carry, which allocates nothing, so the pump window counts what the pump over the counted
+    /// link counted, and the spawn window one task cell each, as before.
     pub fn pump(
         runtime: &Rt,
-        link: LwipSessionLink<LinkHandle>,
+        link: LwipLinkParts,
         actions: &Handle,
         entropy: SessionEntropy,
         role: SessionRole,
     ) -> Pump {
-        SessionPump::try_new(
+        Pump::try_new(
             runtime.clone(),
             link,
             actions.clone(),
@@ -735,7 +758,10 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
             ),
         )
     });
-    costs.check("the two pumps", n);
+    // Free where nothing is on the heap, and only printed on the heap profile: this file is built
+    // with `tx-lend-only`, whose pump stages no frame on the heap, so a pump may cost it nothing
+    // there too. The runtime, the spawn and the sleeper windows are the instrument's control.
+    costs.check_slot("the two pumps", n);
 
     // SPAWN: each pump hosted as a task.
     let ((acceptor_task, initiator_task), n) = m.count("spawn", || {

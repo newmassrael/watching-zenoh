@@ -18,15 +18,17 @@ use wz_capi_port::{
 };
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
-use wz_runtime_coop::link_cells::CellRc;
+use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::Locator;
-use wz_runtime_coop::session_drive::{
-    spawn_session, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
-};
 #[cfg(feature = "threads")]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
-use wz_runtime_coop::session_runtime::{new_session_actions, SessionHandle};
+use wz_runtime_coop::session_drive::{
+    OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
+    SharedPump,
+};
+use wz_runtime_coop::session_runtime::SessionHandle;
+use wz_runtime_coop::sync::Shared;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
@@ -57,29 +59,37 @@ use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, CoopEngine};
 
-/// The host's links an engine opens over: counted as its sessions count the parts of a link
-/// ([`crate::LinkCount`]), and waited for by their owner, as [`host_links`] made
-/// `waited_by_owner` are.
-pub(crate) type PosixLinks =
-    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+/// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
+/// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
+/// form holds a link (`crate::engine::LinkHandles`).
+pub(crate) type HostLinks =
+    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::OwnedOpen;
+
+/// The host's links an engine opens over: [`HostLinks`], waited for by their owner, as
+/// [`host_links`] made `waited_by_owner` are.
+pub(crate) type PosixLinks = <HostLinks as crate::ComposedLinks>::WaitedByOwner;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
-/// sessions count a link's parts.
-pub(crate) fn host_links(
-    local: impl Into<std::net::IpAddr>,
-    dial: PosixTcpDial,
-) -> wz_runtime_posix::links::PosixLinks<crate::LinkCount> {
-    wz_runtime_posix::links::PosixLinks::new(local, dial).counted_by::<crate::LinkCount>()
+/// sessions count a link's parts and held as its form holds them.
+pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
+    wz_runtime_posix::links::PosixLinks::new(local, dial)
+        .counted_by::<crate::LinkCount>()
+        .owned_open()
 }
 
-/// The program's transport as the engine's links, counted as its sessions count a link's parts.
+/// The program's transport as the engine's links, counted as its sessions count a link's parts and
+/// held as its form holds them.
 #[cfg(feature = "app-transport")]
-pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
+pub(crate) type AppLinks =
+    crate::app_link::AppLinks<crate::LinkCount, wz_runtime_coop::ip_link::OwnedOpenSet>;
 
-/// The links over `transport`, counted as the engine's sessions count a link's parts.
+/// The links over `transport`, counted as the engine's sessions count a link's parts and held as
+/// its form holds them.
 #[cfg(feature = "app-transport")]
 pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
-    crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
+    crate::app_link::AppLinks::new(transport)
+        .counted_by::<crate::LinkCount>()
+        .owned()
 }
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -516,10 +526,12 @@ const ROUTER_TX_SLOTS: usize = 2;
 type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cells::OneTask>;
 
 /// The host's links the router stand-in accepts on: each lends its session [`ROUTER_TX_SLOTS`]
-/// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate.
-fn router_links(batch_size: u16) -> RouterLinks {
+/// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
+/// by the session's sink, its one owner.
+fn router_links(batch_size: u16) -> <RouterLinks as crate::ComposedLinks>::OwnedOpen {
     RouterLinks::new(LOOPBACK, PosixTcpDial)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
+        .owned_open()
 }
 
 /// Which end of its link the stand-in's session is.
@@ -583,7 +595,7 @@ fn run_router(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     let links = router_links(params(whatami, zid).batch_size);
-    let (OpenedLink { sink, pump }, role) = match end {
+    let (opened, role) = match end {
         StandInEnd::Accepts(port) => (
             links.open_acceptor(port).expect("bind the router's end"),
             SessionRole::Acceptor,
@@ -598,8 +610,7 @@ fn run_router(
     };
     let _ = ready.send(());
     let stand_in = StandInSession::start(
-        sink,
-        pump,
+        opened,
         StandInNode {
             zid,
             whatami,
@@ -658,21 +669,25 @@ struct StandInSession<C: ClockSource + 'static> {
 }
 
 impl<C: ClockSource + 'static> StandInSession<C> {
-    /// The stand-in `node` over the link `sink` sends through and `pump` reads, recording what
-    /// reaches it in `seen`, its draws taken from `entropy` and its time from `clock`.
-    fn start<L: SessionDatagramLink + 'static>(
-        sink: CellRc<dyn BoxedLinkDriver>,
-        pump: L,
+    /// The stand-in `node` over the link `opened`, which its session owns, recording what reaches
+    /// it in `seen`, its draws taken from `entropy` and its time from `clock`.
+    fn start<P>(
+        opened: OpenedLink<P>,
         node: StandInNode,
         seen: Arc<Mutex<Seen>>,
         entropy: impl EntropySource + 'static,
         clock: C,
-    ) -> Self {
+    ) -> Self
+    where
+        P: SharedPump<Handles = OwnedHandles, Sink = dyn BoxedLinkDriver>
+            + SessionDatagramLink
+            + 'static,
+    {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
-        let actions = new_session_actions(
-            sink,
+        let (actions, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
+            opened,
             params(node.whatami, node.zid),
             CoopTime::new(&runtime),
         )
@@ -735,9 +750,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let (token_answers, token_answer_sink) = (observer.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
-        let task = spawn_session(
+        let task = spawn_owned_session(
             &local,
-            pump,
+            link,
             actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
@@ -3390,6 +3405,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     let engine = CoopEngine::open(
         IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
             .counted_by::<crate::LinkCount>()
+            .owned_open()
             .waited_by_owner(),
         StoppedClock,
         PosixEntropy,

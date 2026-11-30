@@ -263,9 +263,7 @@ mod tests {
 
         let (acceptor, parts) = owned_session(
             &runtime,
-            MemoryLinks::new(net.clone(), ACCEPTOR)
-                .owned()
-                .open_acceptor(7447),
+            MemoryLinks::new(net.clone(), ACCEPTOR).open_acceptor(7447),
             WhatAmI::Peer,
             0xa1,
         );
@@ -304,7 +302,6 @@ mod tests {
         let (initiator, parts) = owned_session(
             &runtime,
             MemoryLinks::new(net, INITIATOR)
-                .owned()
                 .open_initiator(Locator::udp(std::net::SocketAddr::from((ACCEPTOR, 7447)))),
             WhatAmI::Client,
             0xc1,
@@ -364,9 +361,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let (acceptor, parts) = owned_session(
             &runtime,
-            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
-                .owned()
-                .open_acceptor(7447),
+            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR).open_acceptor(7447),
             WhatAmI::Peer,
             0xa1,
         );
@@ -399,9 +394,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let (acceptor, parts) = owned_session(
             &runtime,
-            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
-                .owned()
-                .open_acceptor(7447),
+            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR).open_acceptor(7447),
             WhatAmI::Peer,
             0xa1,
         );
@@ -445,9 +438,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let (acceptor, _end) = owned_session(
             &runtime,
-            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
-                .owned()
-                .open_acceptor(7447),
+            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR).open_acceptor(7447),
             WhatAmI::Peer,
             0xa1,
         );

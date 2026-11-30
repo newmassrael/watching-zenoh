@@ -30,10 +30,10 @@
 //! at all, so `wz-mcu-session-acceptor` installed a CONSTANT and every board
 //! built from this tree answered every handshake with one cookie per zid — the
 //! exact defect R311y813 closed on the AP side, surviving on the profile whose
-//! e2e is a fixture. This trait is the missing half: the MCU construction seam
-//! (`wz_runtime_coop::session_runtime::new_session_actions` — a downstream
-//! crate, so a code span) takes one of these and draws through it, so a board
-//! integrator supplies a TYPE rather than remembering a call.
+//! e2e is a fixture. This trait is the missing half: the MCU session's source
+//! (`wz_runtime_coop::session_runtime::SessionEntropy` — a downstream crate, so
+//! a code span), which its handshake binding draws through, takes one of these,
+//! so a board integrator supplies a TYPE rather than remembering a call.
 //!
 //! ## Why `try_fill_bytes` and not `next_u64`
 //!

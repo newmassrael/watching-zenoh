@@ -24,7 +24,6 @@ use core::net::SocketAddr;
 use core::ptr::NonNull;
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-use wz_runtime_coop::link_cells::{CellRc, CountKind};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
@@ -199,31 +198,30 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
     }
 }
 
-impl<R, T, P, N> GroupTxCore<R, CellRc<GroupDriver<T, P>, N>>
-where
-    R: SessionRuntime,
-    T: GroupTransport + 'static,
-    P: GroupTxPace + 'static,
-    N: CountKind,
-{
+impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// The transmit state of the group `params` describes, joined over `link` (the transport the
     /// holder placed, which the group's session opens), for the holder to place beside it: over a
     /// driver that sends on the link and waits on the socket's room with what `pace` makes of the
-    /// link's sender. `hold` places the
-    /// driver as a link of the session's set, in a cell, and hands back the sink the stage's walk
-    /// sends through, of the type the runtime's links are sent through (`R::LinkSink`), and the
-    /// typed handle the stage reads the driver by (`wz_runtime_coop::session_drive::HoldsLink`):
-    /// where the set holds the driver as one of its own kinds, the stage's walk is the links' own.
-    /// A transport whose datagram carries less than the group's batch (a raw Ethernet frame) has
-    /// the group's frames and the driver's slots cut to it, while the group's JOIN still states
-    /// its batch. `None` when `hold` found no cell for the driver.
-    pub fn joined(
+    /// link's sender. `hold` places the driver as a link of the session's set, held by one owner
+    /// (`wz_runtime_coop::session_drive::HoldsLink`) in a row of its own, and hands back the place
+    /// the stage's walk sends through, of the runtime's place for its links (`R::LinkPlace`), and
+    /// the typed handle the stage reads the driver by, which keeps the driver
+    /// (`wz_runtime_coop::owned_session::place_held`): where the set holds the driver as one of its
+    /// own kinds, the stage's walk is the links' own. A transport whose datagram carries less than
+    /// the group's batch (a raw Ethernet frame) has the group's frames and the driver's slots cut
+    /// to it, while the group's JOIN still states its batch. `None` when `hold` found no cell for
+    /// the driver or its row.
+    pub fn joined<T, P>(
         link: GroupLink<T>,
         params: &MulticastParams,
         limits: &SessionLimits,
         pace: impl FnOnce(GroupSender<T>) -> P,
-        hold: impl FnOnce(GroupDriver<T, P>) -> Option<(R::LinkSink, CellRc<GroupDriver<T, P>, N>)>,
-    ) -> Option<Self> {
+        hold: impl FnOnce(GroupDriver<T, P>) -> Option<(R::LinkPlace, D)>,
+    ) -> Option<Self>
+    where
+        T: GroupTransport + 'static,
+        P: GroupTxPace + 'static,
+    {
         let framed = params.framed_to(link.frame_budget());
         let framing = framed.as_ref().unwrap_or(params);
         let driver = GroupDriver::new(
@@ -231,8 +229,8 @@ where
             pace(link.sender()),
             usize::from(framing.batch_size),
         );
-        let (sink, driver) = hold(driver)?;
-        Some(Self::new(sink, driver, params, framing, limits))
+        let (place, driver) = hold(driver)?;
+        Some(Self::placed(place, driver, params, framing, limits))
     }
 }
 
@@ -636,7 +634,13 @@ mod tests {
                 wire: Rc::clone(wire),
                 link,
             },
-            <dyn BoxedLinkDriver as HoldsLink<_, _>>::hold,
+            |driver| {
+                wz_runtime_coop::owned_session::place_held::<
+                    _,
+                    dyn BoxedLinkDriver,
+                    wz_runtime_coop::sync::Shared,
+                >(<dyn BoxedLinkDriver as HoldsLink<_, _>>::hold(driver)?)
+            },
         )
         .expect("the heap takes the driver");
         assert!(link.open());

@@ -13,9 +13,9 @@ use wz_session_core::ws_link::{
 };
 
 use super::*;
-use crate::ip_stack::HeapLink;
+use crate::ip_stack::OwnedHeapLink;
 use crate::link_storage::{RxStore, TxStore};
-use crate::session_drive::{Dialled, LinkProto, NoWaits};
+use crate::session_drive::{Dialled, LinkProto, NoWaits, SessionDatagramLink};
 use crate::stream_link::StreamEnds;
 
 /// One TCP connection of the test: the bytes the link reads, the bytes it wrote, whether the
@@ -142,21 +142,21 @@ impl WsSource for Open {
 struct NoLinks;
 
 impl SessionLinks for NoLinks {
-    type Pump = HeapLink;
-    type Dial = Dialled<HeapLink>;
+    type Pump = OwnedHeapLink;
+    type Dial = Dialled<OwnedHeapLink>;
     type Group = crate::group_transport::NoGroup;
-    type Listener = crate::session_drive::NoListener<HeapLink>;
+    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
         NoWaits
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
         Err(LinkOpenError::AddressInUse)
     }
 }
@@ -168,21 +168,21 @@ crate::ip_link::places_behind_tables!(NoLinks);
 struct CelledLinks;
 
 impl SessionLinks for CelledLinks {
-    type Pump = HeapLink;
-    type Dial = Dialled<HeapLink>;
+    type Pump = OwnedHeapLink;
+    type Dial = Dialled<OwnedHeapLink>;
     type Group = crate::group_transport::NoGroup;
-    type Listener = crate::session_drive::NoListener<HeapLink>;
+    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
         NoWaits
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
@@ -204,7 +204,7 @@ const SERVER: SocketAddr = SocketAddr::new(
     7447,
 );
 
-fn received(link: &OpenedLink<HeapLink>) -> Option<Vec<u8>> {
+fn received(link: &OpenedLink<OwnedHeapLink>) -> Option<Vec<u8>> {
     let mut got = None;
     link.pump.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
     got

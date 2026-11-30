@@ -535,6 +535,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
+| `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
 | `crates/wz-runtime-coop/src/raweth_group.rs` | S5 | |
 | `crates/wz-runtime-coop/src/reassembly_rx.rs` | S5 | |
 | `crates/wz-runtime-coop/src/runtime_impl.rs` | S5 | |
@@ -1125,6 +1126,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-lwip/src/links.rs` | S9 | |
 | `crates/wz-session-lwip/src/listener.rs` | S9 | |
 | `crates/wz-session-lwip/src/multicast_drive.rs` | S9 | |
+| `crates/wz-session-lwip/src/owned_links.rs` | S9 | |
 | `crates/wz-session-lwip/src/session_drive.rs` | S9 | |
 | `crates/wz-session-lwip/src/session_host.rs` | S9 | |
 | `crates/wz-session-lwip/src/slot_node.rs` | S9 | |

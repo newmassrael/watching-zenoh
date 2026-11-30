@@ -60,7 +60,7 @@ use wz_session_core::session_slot::{SlotClaim, SlotRef, SlotSink};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::runtime_impl::CoopRuntime;
 #[cfg(not(feature = "session-slot"))]
-use crate::session_drive::{CountedHandles, DynSink, HandleKind};
+use crate::session_drive::{DynSink, HandleKind, OwnedHandles};
 use crate::sync::LockKind;
 use crate::time::{ClockSource, CoopTime};
 #[cfg(not(feature = "session-slot"))]
@@ -124,11 +124,9 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // call the session makes through the link a direct one.
     type Driver = D;
 
-    // The sink is a counted handle on the cell the link's driver lives in, lent from the session's
-    // arena or, for a link no table lends one, on the heap (`crate::link_cells`), counted as the
-    // lock kind counts the parts of one link (`LockKind::LinkCount`).
+    // No sink is handed: every link is placed in the row of its one owner (`NoLinkSink`).
     #[cfg(not(feature = "session-slot"))]
-    type LinkSink = crate::link_cells::CellRc<D, K::LinkCount>;
+    type LinkSink = NoLinkSink;
 
     // Fixed-memory step S5 — under `session-slot` the sink is a reference to the
     // driver the session's own slot holds (`wz_session_core::session_slot`), not
@@ -220,11 +218,11 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
             .ok_or(HeapRefused)
     }
 
-    // The transmit half keeps a handle on the link of a face's row, which resolves to nothing once
-    // the row retired the link, or the counted handle on the link's cell where no row holds it (on
-    // the fixed-memory profile, on the driver's slot), which always resolves (`CoopPlace`).
+    // The transmit half keeps a handle on the link of its owner's row, which resolves to nothing
+    // once the row retired the link (on the fixed-memory profile, on the driver's slot, which
+    // always resolves).
     #[cfg(not(feature = "session-slot"))]
-    type LinkPlace = CoopPlace<D, K::LinkCount, K::Word>;
+    type LinkPlace = RowPlace<D, K::Word>;
     #[cfg(feature = "session-slot")]
     type LinkPlace = SlotSink<D>;
 
@@ -233,12 +231,12 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     where
         Self: 'a;
 
-    // A link handed as its cell is held by the cell; a face that keeps its link in its row places
-    // it there itself (`SessionLinkActions::build_placed`).
+    // No sink is handed (`NoLinkSink`): the owner of a link places it in its row itself
+    // (`SessionLinkActions::build_placed`, `GroupTx::placed`).
     fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
         #[cfg(not(feature = "session-slot"))]
         {
-            CoopPlace::Cell(sink)
+            match sink {}
         }
         #[cfg(feature = "session-slot")]
         {
@@ -258,31 +256,30 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     }
 }
 
-/// Where a cooperative session's transmit half reaches its link ([`SessionRuntime::LinkPlace`]):
-/// the row of the face that keeps the link, through the row's gate, or the counted cell the link
-/// lies in where no face's row holds it.
-///
-/// The `Cell` arm is a transition: the faces of the engine that steps its links itself hold them
-/// in their rows, and the links every other holder keeps (the open set's, a task's) still lie in
-/// counted cells. It goes, with the open set's driver type, in the step that closes every link a
-/// cooperative build holds into the set; a build that still names it after that step is a defect.
+/// The sink a cooperative session is never handed as a value ([`SessionRuntime::LinkSink`]): every
+/// link a cooperative build holds lies in the row of its holder, its one owner's, and a session or a
+/// group's transmit half over it is made over the row's place (`SessionLinkActions::build_placed`,
+/// `GroupTx::placed`). The forms of the session core that place a sink themselves do not compile
+/// for this runtime, so no link is held by counted handles.
 #[cfg(not(feature = "session-slot"))]
-pub enum CoopPlace<D: ?Sized, N: CountKind, W: WordCell> {
-    /// A counted handle on the cell the link lies in: it always resolves.
-    Cell(CellRc<D, N>),
-    /// A handle on the link a face's row holds: it resolves to nothing once the row retired it.
-    Row(RowPlace<D, W>),
+#[derive(Debug)]
+pub enum NoLinkSink {}
+
+#[cfg(not(feature = "session-slot"))]
+impl Clone for NoLinkSink {
+    fn clone(&self) -> Self {
+        match *self {}
+    }
 }
 
-/// The cell a link placed in a face's row lies in ([`CoopPlace::Row`]), held by the face's handle
-/// on it, as the stack's handles are made (`H`, [`HandleKind::Owner`]): a counted handle, or the
-/// cell's one owner, whose references count nothing. Its drop retires the row's gate, while the gate
-/// still holds this link, before the handle goes, so no handle on the row resolves to the bytes
-/// after; where it is the owner, its drop is the one that lets the link go, after every reference
-/// the face's parts and its read held went (the pump in `drop_pump`, the wire's facts before the
+/// The cell a link placed in a face's row lies in (its `RowPlace`), held by the face's handle
+/// on it, as the stack's handles are made (`H`, [`HandleKind::Owner`]): the cell's one owner,
+/// whose references count nothing. Its drop retires the row's gate, while the gate still holds this
+/// link, before the owner goes, so no handle on the row resolves to the bytes after; its drop is
+/// the one that lets the link go, after every reference the face's parts and its read held went (the pump in `drop_pump`, the wire's facts before the
 /// parts' hold of this cell), which a debug build checks at each read of a reference.
 #[cfg(not(feature = "session-slot"))]
-pub struct RowCell<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = CountedHandles> {
+pub struct RowCell<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = OwnedHandles> {
     place: RowPlace<D, W>,
     cell: H::Owner<D, N>,
 }
@@ -322,8 +319,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> Drop for Row
 /// finds it, whichever of the actions' handles went first. Dropped in the order declared: the
 /// gate retired and the link let go, then the cell's handle.
 #[cfg(not(feature = "session-slot"))]
-pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = CountedHandles>
-{
+pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = OwnedHandles> {
     row: RowCell<D, N, W, H>,
     /// Held for its drop alone: it keeps the gate's cell until `row`'s retire has found the gate.
     _gate: Option<CellRc<RowGate<W>, N>>,
@@ -344,18 +340,6 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> GatedHold<D,
     /// The link, as its owner holds it.
     pub fn link(&self) -> &D {
         self.row.link()
-    }
-}
-
-#[cfg(not(feature = "session-slot"))]
-impl<D: ?Sized, N: CountKind, W: WordCell> CoopPlace<D, N, W> {
-    /// The link the place names: the cell's, or the row's while the row holds it live.
-    #[inline]
-    pub fn resolve(&self) -> Option<&D> {
-        match self {
-            CoopPlace::Cell(cell) => Some(&**cell),
-            CoopPlace::Row(row) => row.resolve(),
-        }
     }
 }
 
@@ -598,29 +582,8 @@ fn _session_link_actions_composes_on_lwip<C: ClockSource>(
 ) {
 }
 
-/// R311y819 — the MCU profile's SESSION-BUNDLE CONSTRUCTION SEAM, the exact
-/// counterpart of the AP's `wz_runtime_tokio::session_glue::new_session_actions`.
-///
-/// The bundle is one link's and keeps no entropy: the per-handshake cookie nonce and
-/// challenges are drawn at each InitAck by the session's handshake binding, from the
-/// session's one source ([`SessionEntropy`]) the pump that builds its engine is handed.
-/// Before that, a bundle holds no nonce (`cookie_nonce` is `None`, fail-closed).
-///
-/// [`HeapRefused`] when the heap has no room for the bundle: the open is refused.
-#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-pub fn new_session_actions<C>(
-    driver: crate::link_cells::CellRc<dyn BoxedLinkDriver>,
-    params: wz_session_core::session_init_params::SessionInitParams,
-    clock: CoopTime<C>,
-) -> Result<SessionHandle<C>, HeapRefused>
-where
-    C: ClockSource,
-{
-    SessionLinkActions::<CoopRuntime<C>, CoopTime<C>>::new_generic(driver, params, clock)
-}
-
-/// Fixed-memory step S5 — `new_session_actions` for `session-slot`: the same
-/// seam, with the session built in the slot the caller claimed
+/// Fixed-memory step S5 — the session-bundle construction seam for `session-slot`: the session
+/// built in the slot the caller claimed
 /// ([`SessionSlots::claim`](wz_session_core::session_slot::SessionSlots::claim)),
 /// which already holds the link driver and the board's entropy source by value.
 ///
@@ -740,11 +703,23 @@ mod cookie_nonce_draw_tests {
         }
     }
 
-    fn build() -> SessionHandle<StoppedClock> {
+    /// A session's actions over a driver its hold owns, and the hold, which the test keeps for as
+    /// long as it reads the actions.
+    fn build(
+    ) -> crate::owned_session::HeldSession<StoppedClock, dyn BoxedLinkDriver, crate::sync::Shared>
+    {
         let runtime = CoopRuntime::try_new(StoppedClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let driver = crate::link_cells::heap_sink(NullDriver).expect("the heap has room");
-        new_session_actions(driver, params(), clock).expect("the heap has room")
+        let whole = CellRc::try_boxed(NullDriver).expect("the heap has room");
+        let Ok(owner) = crate::link_cells::CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        crate::owned_session::held_actions(
+            <NullDriver as DynSink>::owner_into_dyn_sink(owner),
+            params(),
+            clock,
+        )
+        .expect("the heap has room")
     }
 
     /// A heap with no room for a shared value's cell, or for the cell of a bundle's handle,
@@ -759,11 +734,27 @@ mod cookie_nonce_draw_tests {
         assert_eq!(shared, Some(HeapRefused));
 
         let runtime = Rt::try_new(StoppedClock).expect("the heap has room");
-        let driver = crate::link_cells::heap_sink(NullDriver).expect("the heap has room");
-        let actions = SessionLinkActions::<Rt, CoopTime<StoppedClock>>::build(
-            driver,
+        let whole = CellRc::try_boxed(NullDriver).expect("the heap has room");
+        let Ok(owner) = crate::link_cells::CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        // The link lies in a row of its own, as every link of a cooperative build does.
+        let (place, _hold) = crate::owned_session::row_placed::<
+            dyn BoxedLinkDriver,
+            crate::sync::Shared,
+        >(<NullDriver as DynSink>::owner_into_dyn_sink(owner))
+        .expect("the heap has room");
+        let actions = SessionLinkActions::<Rt, CoopTime<StoppedClock>>::build_placed(
+            place,
             params(),
             CoopTime::new(&runtime),
+            |halves| {
+                let (link, kernel) = halves.into_values();
+                Ok::<_, HeapRefused>((
+                    <Rt as ShareValues>::share(link)?,
+                    <Rt as ShareValues>::share(kernel)?,
+                ))
+            },
         )
         .expect("the heap has room");
         let wrapped = crate::table_tests::refused(|| Rt::wrap_actions(actions).err());
@@ -778,7 +769,7 @@ mod cookie_nonce_draw_tests {
     /// binding draws one from the session's source.
     #[test]
     fn a_bundle_holds_no_nonce_until_its_binding_draws_one() {
-        let actions = build();
+        let (actions, _hold) = build();
         assert_eq!(actions.cookie_nonce(), None, "no source, no nonce");
         assert!(actions.draw_cookie_nonce(
             &mut SessionEntropy::try_new(Counting(0)).expect("the heap has room")
@@ -789,7 +780,7 @@ mod cookie_nonce_draw_tests {
     /// R2763 — the acceptor re-draws per handshake: two draws on one bundle are two nonces.
     #[test]
     fn two_draws_on_one_bundle_take_two_nonces() {
-        let actions = build();
+        let (actions, _hold) = build();
         let mut entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         assert!(
             actions.draw_cookie_nonce(&mut entropy),
@@ -810,7 +801,7 @@ mod cookie_nonce_draw_tests {
     fn the_drawn_nonce_is_the_sources_own_value() {
         let mut probe = Counting(0);
         let expected = probe.try_next_u64().unwrap();
-        let actions = build();
+        let (actions, _hold) = build();
         assert!(actions.draw_cookie_nonce(
             &mut SessionEntropy::try_new(Counting(0)).expect("the heap has room")
         ));
@@ -824,7 +815,7 @@ mod cookie_nonce_draw_tests {
         let mut probe = Counting(0);
         let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
         let session = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let (a, b) = (build(), build());
+        let ((a, _a_hold), (b, _b_hold)) = (build(), build());
         assert!(a.draw_cookie_nonce(&mut session.clone()));
         assert!(b.draw_cookie_nonce(&mut session.clone()));
         assert_eq!(
@@ -844,7 +835,7 @@ mod cookie_nonce_draw_tests {
         assert!(refused.is_err());
         let mut probe = Counting(0);
         let expected = probe.try_next_u64().unwrap();
-        let actions = build();
+        let (actions, _hold) = build();
         let mut entropy =
             SessionEntropy::<OneTask>::try_held(Counting(0)).expect("room for the cell");
         assert!(actions.draw_cookie_nonce(&mut entropy));
@@ -874,7 +865,7 @@ mod cookie_nonce_draw_tests {
     fn a_dry_source_leaves_the_slot_fail_closed() {
         // Not "no binding" but "admit no OpenSyn". A fallback to a constant
         // here would be indistinguishable from a working binding.
-        let actions = build();
+        let (actions, _hold) = build();
         assert!(!actions
             .draw_cookie_nonce(&mut SessionEntropy::try_new(Dry).expect("the heap has room")));
         assert_eq!(
@@ -903,7 +894,7 @@ mod cookie_nonce_draw_tests {
             }
         }
 
-        let actions = build();
+        let (actions, _hold) = build();
         let mut entropy = SessionEntropy::try_new(DriesUp(true)).expect("the heap has room");
         assert!(
             actions.draw_cookie_nonce(&mut entropy),
@@ -1035,27 +1026,24 @@ mod link_place_tests {
     type RowWord = <crate::sync::Shared as LockKind>::Word;
 
     /// A place in a face's row resolves to the link while the row holds it and to nothing once
-    /// the row retired it, which a send answers as a link whose writer went; a link handed as its
-    /// cell always resolves. Turned red by `hold_link` resolving a row's place without its gate,
-    /// or `place_link` placing a cell's link anywhere but in the cell.
+    /// the row retired it, which a send answers as a link whose writer went. Turned red by
+    /// `hold_link` resolving a row's place without its gate.
     #[test]
     fn a_row_place_resolves_until_its_row_retires_the_link() {
-        let cell = CellRc::try_on_heap(NullDriver).expect("the heap has room");
+        let cell =
+            CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("the heap has room");
         let gate: RowGate<RowWord> = RowGate::empty();
         // SAFETY: the gate and the cell lie here for the whole test, and the cell is let go of
         // only after the retire.
         let row = unsafe { gate.place(NonNull::from(&*cell)) };
-        let place: <Runtime as SessionRuntime>::LinkPlace = CoopPlace::Row(row);
+        let place: <Runtime as SessionRuntime>::LinkPlace = row;
         assert!(<Runtime as SessionRuntime>::hold_link(&place).is_some());
         assert!(gate.retire());
         assert!(
             <Runtime as SessionRuntime>::hold_link(&place).is_none(),
             "a retired row lends no link"
         );
-
-        let counted = <Runtime as SessionRuntime>::place_link(cell);
-        assert!(matches!(counted, CoopPlace::Cell(_)));
-        assert!(<Runtime as SessionRuntime>::hold_link(&counted).is_some());
+        drop(cell);
     }
 
     /// The face's cell of a row's link retires the row's gate as it goes, before the bytes do, and
@@ -1063,11 +1051,20 @@ mod link_place_tests {
     /// the gate live on bytes let go of, or that retires a later link.
     #[test]
     fn a_row_cell_retires_its_own_link_as_it_goes() {
+        /// A link of its own in a cell of the heap, held by its one owner.
+        fn owned() -> crate::link_cells::CellOwner<NullDriver, OneTask> {
+            let only = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
+            let Ok(owner) = crate::link_cells::CellOwner::of_only(only) else {
+                panic!("a cell made just now has one handle");
+            };
+            owner
+        }
+
         let gate: RowGate<RowWord> = RowGate::empty();
-        let first = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
+        let first = owned();
         // SAFETY: the gate lies here for the whole test; the cell is let go of by its `RowCell`,
         // whose drop retires the gate first.
-        let first = RowCell::<_, _, _, CountedHandles>::new(
+        let first = RowCell::<_, _, _, OwnedHandles>::new(
             unsafe { gate.place(NonNull::from(&*first)) },
             first,
         );
@@ -1078,15 +1075,15 @@ mod link_place_tests {
         drop(first);
         assert!(stale.resolve().is_none() && !gate.is_live());
 
-        let next = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
-        let after = CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("room");
+        let next = owned();
+        let after = owned();
         // SAFETY: as above.
-        let next = RowCell::<_, _, _, CountedHandles>::new(
+        let next = RowCell::<_, _, _, OwnedHandles>::new(
             unsafe { gate.place(NonNull::from(&*next)) },
             next,
         );
         // SAFETY: as above; placing `after` moves the gate off `next`.
-        let after = RowCell::<_, _, _, CountedHandles>::new(
+        let after = RowCell::<_, _, _, OwnedHandles>::new(
             unsafe { gate.place(NonNull::from(&*after)) },
             after,
         );
@@ -1125,7 +1122,6 @@ mod link_place_tests {
     #[test]
     fn a_row_cell_that_owns_its_link_lets_it_go_once_in_the_faces_order() {
         use crate::link_cells::{CellOwner, CellRef};
-        use crate::session_drive::OwnedHandles;
 
         let drops = alloc::rc::Rc::new(core::cell::Cell::new(0));
         let gate: RowGate<RowWord> = RowGate::empty();

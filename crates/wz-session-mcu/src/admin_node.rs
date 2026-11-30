@@ -79,6 +79,10 @@ type DialSink<C, D> = Box<dyn FnMut(&SessionHandle<C, D>) -> EventSink>;
 /// A session of the node over the links `L`, which owns its link.
 type NodeSession<C, L> = SessionHandle<C, OwnedSinkOf<L>>;
 
+/// The dialer of a node over the links `L`, each session it dials reporting to the sink made for
+/// it ([`DialSink`]).
+type NodeDialer<'a, L, C, P> = UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>;
+
 /// An MCU node a host can reach, and reconfigure, at runtime.
 pub struct AdminNode<'a, L, C, P, A>
 where
@@ -91,7 +95,7 @@ where
     links: Rc<L>,
     observer: Rc<RefCell<ApplicationLayerObserver>>,
     status: &'static NodeStatus,
-    manager: ConnectManager<UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>>,
+    manager: ConnectManager<NodeDialer<'a, L, C, P>>,
     listen_port: u16,
     timeouts: SessionTimeouts,
     accept: A,
@@ -503,8 +507,8 @@ mod tests {
         static STATUS: NodeStatus = NodeStatus::new(true);
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
-        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]).owned();
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
+        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
@@ -648,7 +652,7 @@ mod tests {
         static LIVES: Lives = Lives::new();
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let mut node = AdminNode::new(
@@ -719,7 +723,7 @@ mod tests {
         static LIVES: Lives = Lives::new();
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let mut room = false;
@@ -781,8 +785,8 @@ mod tests {
         static LIVES: Lives = Lives::new();
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
-        let host_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]).owned();
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
+        let host_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let mut node = AdminNode::new(
@@ -898,7 +902,7 @@ mod tests {
 
         let node = AdminNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned()),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2])),
             &CONTROL,
             &STATUS,
             identity(),
@@ -935,7 +939,7 @@ mod tests {
         // CONTROL: the build's limits take the subscriber the stated ones refused.
         let control = AdminNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3]).owned()),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3])),
             &CONTROL,
             &STATUS,
             identity(),

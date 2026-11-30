@@ -3409,7 +3409,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// registry partition: what it hands over is counted in its wire counters alone.
     pub fn new(driver: R::LinkSink, initial_sn: u64, limits: GroupTxLimits) -> Self {
         Self::made(
-            driver,
+            R::place_link(driver),
             initial_sn,
             limits,
             #[cfg(feature = "transport-stats")]
@@ -3430,18 +3430,51 @@ impl<R: SessionRuntime> GroupTx<R> {
         metrics: crate::stats_registry::TransportMetrics,
         slot: crate::stats_registry::LinkSlot,
     ) -> Self {
-        Self::made(driver, initial_sn, limits, metrics, Some(slot))
+        Self::made(
+            R::place_link(driver),
+            initial_sn,
+            limits,
+            metrics,
+            Some(slot),
+        )
+    }
+
+    /// [`Self::new`] over a link its holder placed already: `place`, the handle the group's
+    /// transmit half keeps on the link, which a holder that keeps the link in a row of its own
+    /// made, and lets go of after the group's state.
+    pub fn placed(place: R::LinkPlace, initial_sn: u64, limits: GroupTxLimits) -> Self {
+        Self::made(
+            place,
+            initial_sn,
+            limits,
+            #[cfg(feature = "transport-stats")]
+            crate::stats_registry::TransportMetrics::default(),
+            #[cfg(feature = "transport-stats")]
+            None,
+        )
+    }
+
+    /// [`Self::with_partition`] over a link its holder placed already ([`Self::placed`]).
+    #[cfg(feature = "transport-stats")]
+    pub fn placed_with_partition(
+        place: R::LinkPlace,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        metrics: crate::stats_registry::TransportMetrics,
+        slot: crate::stats_registry::LinkSlot,
+    ) -> Self {
+        Self::made(place, initial_sn, limits, metrics, Some(slot))
     }
 
     fn made(
-        driver: R::LinkSink,
+        place: R::LinkPlace,
         initial_sn: u64,
         limits: GroupTxLimits,
         #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
         #[cfg(feature = "transport-stats")] slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
-        let link = LinkTx::new(
-            driver,
+        let link = LinkTx::over_place(
+            place,
             #[cfg(feature = "transport-stats")]
             slot,
         );

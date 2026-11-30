@@ -46,10 +46,8 @@ pub const LENT_MAX: usize = 1;
 /// takes a SHARED borrow, because `recv_with` holds one across the dispatch
 /// of the datagram it lends and the dispatch sends replies; only the dequeue
 /// takes the exclusive one, and never while a datagram is lent. `Rc` (not
-/// `Arc`) because the profile is `!Send`: this matches
-/// [`wz_session_core::link::SessionRuntime::LinkSink`] = `Rc<dyn
-/// BoxedLinkDriver>` on the lwIP MCU profile, so no atomic refcount traffic
-/// is incurred on a profile that never crosses threads.
+/// `Arc`) because the profile is `!Send`, so no atomic refcount traffic is
+/// incurred on a profile that never crosses threads.
 ///
 /// Under `session-slot` (fixed-memory step S5) it is not shared by pointer at all:
 /// the driver holds its socket by value, and the one driver is what the drive
@@ -147,12 +145,13 @@ pub struct LwipUdpDriver {
     tx_lent: Cell<bool>,
 }
 
-/// How the drive loop's link holds the driver it reads from: a counted handle on the cell the
-/// driver lives in on every profile but `session-slot` (`wz_runtime_coop::link_cells`), the
-/// handle the session's actions send through is a clone of; and under it a counted handle to the
-/// slot that holds the driver, which keeps the slot for as long as the loop reads.
+/// How the drive loop's link holds the driver it reads from: a reference that counts nothing on the
+/// cell the driver lives in on every profile but `session-slot` (`wz_runtime_coop::link_cells`),
+/// read while the session's hold, the cell's one owner, stands
+/// (`wz_runtime_coop::owned_session::held_actions`); and under it a counted handle to the slot
+/// that holds the driver, which keeps the slot for as long as the loop reads.
 #[cfg(not(feature = "session-slot"))]
-pub type DriverHandle = wz_runtime_coop::link_cells::CellRc<LwipUdpDriver>;
+pub type DriverHandle = wz_runtime_coop::link_cells::CellRef<LwipUdpDriver>;
 /// See the cell form of this alias.
 #[cfg(feature = "session-slot")]
 pub type DriverHandle = wz_session_core::session_slot::SlotDriver<LwipUdpDriver>;

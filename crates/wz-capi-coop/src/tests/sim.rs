@@ -548,14 +548,14 @@ impl Net {
     }
 
     /// An end bound where `claim` says, sending to `peer` (`None`: it learns its peer from the
-    /// first `InitSyn` it takes), its handles counted as `N` counts them. `owner_waits`: its
-    /// owner waits for its input rather than its own loop.
-    fn bind<N: CountKind>(
+    /// first `InitSyn` it takes), in a cell of the heap counted as `N` counts. `owner_waits`:
+    /// its owner waits for its input rather than its own loop.
+    fn bound_end<N: CountKind>(
         &self,
         claim: Claim,
         peer: Option<SocketAddr>,
         owner_waits: bool,
-    ) -> Result<OpenedLink<CellRc<SimEnd, N>, N>, LinkOpenError> {
+    ) -> Result<CellRc<SimEnd, N>, LinkOpenError> {
         let (id, local) = self
             .state()
             .claim(claim)
@@ -575,11 +575,38 @@ impl Net {
             keeping: Cell::new(false),
             rx_drops: RxDrops::new(),
         };
-        let end = CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)?;
-        Ok(OpenedLink {
-            sink: end.clone().into_sink(),
-            pump: end,
-        })
+        CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)
+    }
+
+    /// [`Self::bound_end`] held by one owner, its sink, and read as its own type through a
+    /// reference: an end a test reads as a [`SimEnd`].
+    fn bind<N: CountKind>(
+        &self,
+        claim: Claim,
+        peer: Option<SocketAddr>,
+        owner_waits: bool,
+    ) -> Result<OpenedLink<wz_runtime_coop::ip_link::OwnedLink<SimEnd, N>, N>, LinkOpenError> {
+        // Made just now, the cell has the one handle.
+        wz_runtime_coop::ip_link::owned_link(self.bound_end::<N>(claim, peer, owner_waits)?)
+            .map_err(|_| LinkOpenError::Exhausted)
+    }
+
+    /// [`Self::bound_end`] as a session's link of an open set: held by one owner, its sink, sent
+    /// through behind the driver's table and read behind the link's, as the engine's form holds a
+    /// link of a stack of several types.
+    fn bind_open<N: CountKind>(
+        &self,
+        claim: Claim,
+        peer: Option<SocketAddr>,
+        owner_waits: bool,
+    ) -> Result<wz_runtime_coop::ip_link::OwnedOpenLink<N>, LinkOpenError> {
+        // Made just now, the cell has the one handle.
+        wz_runtime_coop::ip_link::owned_behind_tables(self.bound_end::<N>(
+            claim,
+            peer,
+            owner_waits,
+        )?)
+        .map_err(|_| LinkOpenError::Exhausted)
     }
 
     /// `bytes` from `from` to the end at `to`; a datagram for an end nobody bound is lost, as
@@ -874,7 +901,7 @@ pub(super) struct SimLinks {
 }
 
 impl SessionLinks<crate::LinkCount> for SimLinks {
-    type Pump = CellRc<SimEnd, crate::LinkCount>;
+    type Pump = SimPump;
 
     type Dial = Dialled<Self::Pump, crate::LinkCount>;
 
@@ -897,7 +924,7 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
         port: u16,
     ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
         self.net
-            .bind(Claim::At(SocketAddr::new(self.host, port)), None, true)
+            .bind_open(Claim::At(SocketAddr::new(self.host, port)), None, true)
     }
 
     fn open_initiator(
@@ -912,7 +939,7 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
             return Err(LinkOpenError::Unsupported);
         }
         self.net
-            .bind(Claim::Ephemeral(self.host), Some(ip.at), true)
+            .bind_open(Claim::Ephemeral(self.host), Some(ip.at), true)
     }
 }
 
@@ -1112,7 +1139,10 @@ impl Dials {
 }
 
 /// What the links of the simulated network pump.
-type SimPump = CellRc<SimEnd, crate::LinkCount>;
+type SimPump = wz_runtime_coop::ip_link::OwnedLink<
+    dyn wz_runtime_coop::session_drive::SessionDatagramLink,
+    crate::LinkCount,
+>;
 
 /// The links of the session under test on the simulated network, whose dials meet the plan of
 /// a [`Dials`] on the session's clock.
@@ -1496,9 +1526,10 @@ impl Drop for SimStream {
     }
 }
 
-/// The engine's own IP links over the world's datagram sockets and streams, waited on by their
-/// owner as the host's links the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+/// The engine's own IP links over the world's datagram sockets and streams, each held by its
+/// session's sink as the engine's form holds a link, waited on by their owner as the host's links
+/// the engine opens are (`Sim::open_ip`).
+pub(super) type SimIpLinks = <<IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::OwnedOpen as crate::ComposedLinks>::WaitedByOwner;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
@@ -1846,6 +1877,7 @@ impl Sim {
         CoopEngine::open_with_key_ids(
             IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
+                .owned_open()
                 .waited_by_owner(),
             self.clock(),
             self.entropy_on(host),
@@ -1864,7 +1896,7 @@ impl Sim {
             IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner()
-                .closed_as(),
+                .closed(),
             self.clock(),
             self.entropy_on(SESSION_HOST),
             config,
@@ -2005,14 +2037,14 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
-        let OpenedLink { sink, pump } = self
+        let opened = self
             .net
-            .bind::<OneTask>(Claim::At(at), None, false)
+            .bind_open::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
-        let link = pump.clone();
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        let link = opened.pump.reference();
         let session = StandInSession::start(
-            sink,
-            pump,
+            opened,
             stand_in_node(zid, whatami, catch_all),
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -2034,8 +2066,9 @@ impl Sim {
     /// batch as the host's stand-in's links do (`router_links`).
     pub(super) fn tcp_stand_in(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
         let batch = usize::from(super::params(WhatAmI::Router, zid).batch_size);
-        let listener = StandInLinks::new(at.ip(), SimTcpDial::on(at.ip()))
+        let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
+            .owned_open()
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
@@ -2482,8 +2515,9 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
 }
 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's
-/// own IP links over the world's sockets, counted for the stand-in's one task.
-type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
+/// own IP links over the world's sockets, counted for the stand-in's one task and each held by the
+/// stand-in's session, its one owner.
+type StandInLinks = <IpLinks<SimUdpSocket, SimTcpDial> as crate::ComposedLinks>::OwnedOpen;
 
 /// The link a stand-in's listener takes off its port.
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
@@ -2507,10 +2541,10 @@ impl StandInListening {
         opened: OpenedLink<StandInPump, OneTask>,
         seen: Arc<Mutex<Seen>>,
     ) -> RunningStandIn {
-        let OpenedLink { sink, pump } = opened;
-        let link = pump.clone();
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        let link = opened.pump.reference();
         RunningStandIn::over(
-            StandInSession::start(sink, pump, self.node, seen, self.entropy, self.clock),
+            StandInSession::start(opened, self.node, seen, self.entropy, self.clock),
             link,
         )
     }
@@ -2648,9 +2682,11 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     let net = Net::default();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
     let stranger = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump: end, .. } = net
+    let OpenedLink { pump, sink: _owner } = net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
+    let reference = pump.reference();
+    let end: &SimEnd = &reference;
     assert!(
         end.lends_until_next_receive(),
         "what an end lends stays where it lies until its next receive"
@@ -2766,10 +2802,12 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 #[test]
 fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
     let sim = Sim::new(0x5eed_4004);
-    let OpenedLink { pump: end, .. } = sim
+    let OpenedLink { pump, sink: _owner } = sim
         .net
         .bind::<OneTask>(Claim::Ephemeral(SESSION_HOST), Some(STAND_IN_AT), true)
         .expect("the dynamic range is free");
+    let reference = pump.reference();
+    let end: &SimEnd = &reference;
     let tcp = SimTcpDial::on(SESSION_HOST);
     let _listener = tcp.listen(STAND_IN_AT).expect("the port is free");
     let stream = tcp.dial(STAND_IN_AT).expect("something listens there");
@@ -3798,10 +3836,12 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     let turns = (0..32).map(|_| WORLD.with(World::turns_now)).collect();
     sim.disorder();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump: end, .. } = sim
+    let OpenedLink { pump, sink: _owner } = sim
         .net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
+    let reference = pump.reference();
+    let end: &SimEnd = &reference;
     for index in 0..32u8 {
         sim.net.deliver(peer, STAND_IN_AT, &[index]);
     }

@@ -1174,7 +1174,7 @@ mod tests {
     use wz_session_core::locator_grammar::SerialOptions;
     use wz_session_core::serial_link::{encode_frame, SERIAL_FLAG_RESET};
 
-    use crate::ip_stack::HeapLink;
+    use crate::ip_stack::OwnedHeapLink;
     use crate::session_drive::{Dialled, NoWaits, SerialPath};
 
     /// One direction of a line: the bytes written into it and not read yet.
@@ -1295,21 +1295,21 @@ mod tests {
     }
 
     impl SessionLinks for NoLinks {
-        type Pump = HeapLink;
-        type Dial = Dialled<HeapLink>;
+        type Pump = OwnedHeapLink;
+        type Dial = Dialled<OwnedHeapLink>;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<HeapLink>;
+        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {
             NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }
@@ -1334,7 +1334,7 @@ mod tests {
     }
 
     /// A link dialled over the test's line, its handshake made.
-    fn made(open: &TestOpen) -> OpenedLink<HeapLink> {
+    fn made(open: &TestOpen) -> OpenedLink<OwnedHeapLink> {
         let mut dial = links(open)
             .begin_initiator(serial(50_000, true))
             .expect("a dial");

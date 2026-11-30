@@ -750,6 +750,80 @@ fn a_link_that_names_its_ends_opens_a_stats_slot() {
     );
 }
 
+/// A link that names no ends until its peer is bound, as an accepting datagram link names none
+/// until the first `InitSyn` it hands over.
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+struct AcceptingLink {
+    bound: core::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+impl BoxedLinkDriver for AcceptingLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
+
+    fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
+        self.bound.load(Ordering::SeqCst).then(|| {
+            crate::link::LinkEnds::named(
+                crate::link::LinkKind::UnixsockStream,
+                "accepted-local",
+                "accepted-peer",
+            )
+        })
+    }
+}
+
+/// An accepting link names its ends once the peer's `InitSyn` bound it, after the session was
+/// made over it: the session reads them at that `InitSyn`, so it names the link it accepted.
+/// CONTROL: no ends are held where the link was placed. Turned red by an `InitSyn` arm that
+/// leaves the ends the placement copied.
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+#[test]
+fn an_accepting_link_s_ends_are_read_at_the_init_syn_that_bound_it() {
+    use wz_codecs::wire_const::{FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_INIT};
+
+    let link = Arc::new(AcceptingLink {
+        bound: core::sync::atomic::AtomicBool::new(false),
+    });
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    assert_eq!(
+        held_src(&actions),
+        None,
+        "CONTROL: the link named no ends where it was placed"
+    );
+    // The link binds its peer as it hands the InitSyn over: role peer (wire 1) and a 4-byte zid,
+    // then the size block.
+    link.bound.store(true, Ordering::SeqCst);
+    let init_syn = vec![
+        FLAG_T_INIT_S | T_MID_INIT,
+        PROTOCOL_VERSION,
+        0x31,
+        0xB0,
+        0xB1,
+        0xB2,
+        0xB3,
+        0x00,
+        0x00,
+        0x00,
+    ];
+    actions
+        .handle_inbound(&init_syn)
+        .expect("the InitSyn decodes");
+    assert_eq!(
+        held_src(&actions).as_deref(),
+        Some("accepted-local"),
+        "the ends the link named once bound"
+    );
+}
+
 /// The machine's open and close of the link are intents of the step: the action bodies record
 /// them and do no I/O, and the holder carries them out after the step, once, the open before the
 /// close. Turned red by an action body that opens or closes the link itself, or by a carry that
@@ -5578,7 +5652,7 @@ mod group_tx_tests {
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
     use super::PlainRuntime;
-    use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
+    use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, SessionRuntime};
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
@@ -5938,6 +6012,28 @@ mod group_tx_tests {
             [0, close_us]
         );
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 7, "nothing minted");
+    }
+
+    /// A group made over a link its holder placed sends through that place as one made over a sink
+    /// does, and once the place is retired a send finds no link and nothing more leaves: the group
+    /// reaches its link through the place alone. Turned red by a placed group that keeps a handle
+    /// of its own on the link, or reads it past the place's retirement.
+    #[test]
+    fn a_group_over_a_placed_link_sends_through_the_place_until_it_is_retired() {
+        let socket = Arc::new(Socket::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
+        let group = GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits());
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
+        assert!(
+            group.route().own.place().retire(),
+            "the holder retires its place"
+        );
+        assert!(
+            !matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)),
+            "a send past the retirement reaches no link"
+        );
+        assert_eq!(socket.sent().len(), 1, "and nothing more leaves");
     }
 
     /// A sender is read as holding its conduit while its body is written, and as gone once its
