@@ -285,6 +285,9 @@ pub(crate) struct ConfigState {
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// How the session opened from this config is driven (`zext_config_drive`).
+    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    pub(crate) drive: crate::drive_mode::Drive,
 }
 
 impl ConfigState {
@@ -334,6 +337,8 @@ impl ConfigState {
             addr_of_mut!((*at).key_ids).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
+            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            addr_of_mut!((*at).drive).write(Default::default());
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -347,6 +352,8 @@ impl ConfigState {
             key_ids,
             #[cfg(feature = "time-base")]
             time_base,
+            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            drive,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -356,6 +363,8 @@ impl ConfigState {
         addr_of_mut!((*at).key_ids).write(key_ids.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
+        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        addr_of_mut!((*at).drive).write(*drive);
     }
 }
 

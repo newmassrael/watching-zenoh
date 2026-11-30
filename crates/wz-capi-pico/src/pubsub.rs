@@ -1780,6 +1780,11 @@ impl PlainPublisher {
         if engine.is_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
+        // As a session's put ([`z_put`]) while no link of a session the application drives is up.
+        #[cfg(not(feature = "engine-tokio"))]
+        if engine.write_unlinked() {
+            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        }
         if let Some(opts) = opts.as_deref_mut() {
             self.apply(engine, opts);
         }
@@ -3399,6 +3404,12 @@ unsafe fn session_write(
         // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
         // succeeded. A write meant for this session's subscribers alone sends nothing there either.
         if opts.allowed_destination.allows_remote() && engine.is_closed() {
+            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        }
+        // A session the application drives refuses, and counts, a write made while no link of it
+        // is up, as zenoh-pico answers a write with no transport: nothing is held to send later.
+        #[cfg(not(feature = "engine-tokio"))]
+        if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
         let wire = wire_key_of(keyexpr, engine);

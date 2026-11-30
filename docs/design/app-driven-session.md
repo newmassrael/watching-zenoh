@@ -239,6 +239,31 @@ A datagram or group send made off the drive thread is not made and not silently 
 counts it (`AppLinkTable::sends_not_made`), and the step report hands the count since the last
 report to the application (`sends_not_made`, 6.2), so a lost datagram is always seen.
 
+### 5.8 What the application does while the session is opening
+
+Between `z_open` returning (the dial begun, no link up) and the handshake completing in the steps:
+
+- **A declaration is accepted at once.** A subscriber, a queryable, a liveliness token, a publisher
+  or a key expression declared then answers `Z_OK` and exists in the session's tables; when the
+  link comes up it is declared to the peer by the path a link that comes up again already takes
+  (the replay of the session's declarations), once. Nothing new is written for it.
+- **A write is refused at once and counted.** A put, a delete or a get made while no link of the
+  session is up is not sent and not held: it answers `Z_ERR_TRANSPORT_NOT_AVAILABLE`, the code
+  zenoh-pico answers a write with no transport (`_Z_ERR_TRANSPORT_NOT_AVAILABLE`,
+  `vendor/zenoh-pico/include/zenoh-pico/utils/result.h`), and it is counted: the engine keeps the
+  count (`CoopEngine::write_unlinked`, `CoopEngine::take_writes_not_sent`, set for a session
+  opened with `OpenUntil::DialBegun`), and the step report hands it out beside `sends_not_made`
+  (`writes_not_sent`, 6.2). The doors that check it: `z_put` and `z_delete` (`session_write`),
+  a publisher's put and delete (`PlainPublisher::publish`), and `z_get` and a querier's get
+  (`get_door`). A reply answers a query a link brought, so a reply with no link up has no one to
+  go to and is not counted apart.
+
+Tests: `what_is_done_while_opening_is_declared_once_or_refused_and_counted`
+(`crates/wz-capi-coop/src/tests/step.rs`: a subscriber declared before the first step reaches
+the stand-in once, a write before it is refused and counted and never sent) and
+`an_application_driven_session_refuses_writes_until_its_steps_bring_the_link_up`
+(`crates/wz-capi-pico/src/drive_mode.rs`: through `z_put`).
+
 ## 6. The step door
 
 ### 6.1 One step body, two drivers
@@ -257,6 +282,7 @@ step: the read task's loop and the door.
 typedef struct zext_session_step_report_t {
     uint32_t next_due_ms;    /* how long the session can go unstepped */
     uint32_t sends_not_made; /* datagrams not sent off the drive thread */
+    uint32_t writes_not_sent; /* writes refused with no link up (5.8) */
     uint16_t faces_up;       /* links up: the open is done once > 0 */
     bool     handed;         /* the step ran at least one callback */
 } zext_session_step_report_t;
@@ -285,6 +311,7 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 - `faces_up`: how many of the session's links are up after the step; the application-driven open
   returns before the first is (5.5).
 - `sends_not_made`: 5.7.
+- `writes_not_sent`: 5.8.
 
 An application sleeps for `next_due_ms` (or until its own work or its transport's input wakes it)
 and steps again.

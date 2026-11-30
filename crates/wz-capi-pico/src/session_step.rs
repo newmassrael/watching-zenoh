@@ -46,6 +46,15 @@ pub unsafe extern "C" fn zext_session_step(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
+        // A session the application drives is stepped on its drive thread alone, and never from
+        // inside its own step or a call into its transport.
+        #[cfg(not(feature = "engine-tokio"))]
+        if let Some(drive_thread) = handle.drive_thread.as_ref() {
+            if let Some(code) = drive_thread.refuses_step() {
+                return code;
+            }
+            return result_of(drive_thread.step(|| handle.drive.step_once(timeout_ms)));
+        }
         result_of(handle.drive.step_once(timeout_ms))
     })
 }
