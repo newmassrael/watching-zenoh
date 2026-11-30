@@ -64,7 +64,6 @@ use alloc::string::{String, ToString as _};
 use hashbrown::{HashMap, HashSet};
 use sce_forge_runtime::codec::{Bounded, CodecError};
 
-use crate::driver_loop::DriverLoopOutcome;
 use crate::interest_build::{interest_body, interest_body_mut};
 use crate::keyexpr_prefix::{strip_nonwild_prefix, OwnedNonWildKeyExpr};
 use crate::limit_binding::Quota;
@@ -876,46 +875,6 @@ fn set_view_suffix<'f>(we: &mut WireexprView<'f>, suffix: &'f str) -> bool {
         }
     }
     true
-}
-
-/// Apply the stateful ingress decorator to one driver-loop outcome in place.
-/// For a `FramePayload` batch, strip + drop each decoded message BEFORE the
-/// observer fan-out; `retain_mut` preserves batch order, which the stateful
-/// blocked-id / incomplete-alias correlation in [`NamespaceIngress::apply`]
-/// depends on. Non-`FramePayload` outcomes (FSM advance, KeepAlive, parse
-/// error, link-lost, an un-reassembled fragment) carry no application keyexpr
-/// and pass through untouched. The single integration seam between the
-/// decorator and an owned outcome of a group's receive.
-///
-/// Returns how many of the records it dropped were pushes: the data a publisher
-/// sent, which the session's own exchanges (its declarations and interests) never
-/// are, so a count of them names a put the namespace refused apart from the
-/// session's traffic it refused with it.
-pub fn strip_outcome(ing: &mut NamespaceIngress, outcome: &mut DriverLoopOutcome) -> usize {
-    let mut dropped_pushes: usize = 0;
-    if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
-        messages.retain_mut(|m| {
-            let kept = ing.apply(m);
-            if !kept && is_push(m) {
-                dropped_pushes = dropped_pushes.saturating_add(1);
-            }
-            kept
-        });
-    }
-    dropped_pushes
-}
-
-/// Whether `msg` is a push; a build without the push codec decodes none.
-const fn is_push(msg: &NetworkMessage) -> bool {
-    #[cfg(feature = "codec-push")]
-    {
-        matches!(msg, NetworkMessage::Push(_))
-    }
-    #[cfg(not(feature = "codec-push"))]
-    {
-        let _ = msg;
-        false
-    }
 }
 
 #[cfg(test)]

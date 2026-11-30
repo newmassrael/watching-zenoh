@@ -1638,7 +1638,7 @@ enum Space {
 /// table — the SSOT shared by the unicast router faces (each
 /// `RouterForwarder` per-face `keyexpr_table`) and the
 /// multicast per-peer ingress plane
-/// (`MulticastDispatcher::apply_declared_aliases`, §5.21 router-multicast-faces
+/// (`multicast_dispatch::absorb_declare_view_into`, §5.21 router-multicast-faces
 /// I3a). A `DeclKexpr` resolves its own (possibly itself-aliased) keyexpr
 /// against the table so far, then binds `id -> literal` (zenoh registers the
 /// mapping under the declaring face's resource table); an `UndeclKexpr` drops

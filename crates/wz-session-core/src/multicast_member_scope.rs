@@ -31,10 +31,6 @@
 
 use alloc::vec::Vec;
 
-use crate::transport_profile::owned::DeclareOwnedVariant;
-
-use crate::network_message::NetworkMessage;
-
 /// The tags a dispatcher hands its members, from 1, so no member's scoped id is a raw one.
 #[derive(Debug)]
 pub(crate) struct MemberTags {
@@ -167,7 +163,13 @@ impl MemberDeclarations {
 
     /// Note that this member declared (`declared`) or retracted the raw id `raw` of `kind`, and
     /// answer the id it reaches the observer under; `None` for an id that is not scoped (0, or
-    /// past 32 bits), which is left as sent. The one rule of the owned and the lent forms.
+    /// past 32 bits), which is left as sent. Gated as its one caller, `Self::scope_lent`.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn note(&mut self, kind: DeclKind, raw: u64, declared: bool) -> Option<u64> {
         if raw == 0 || raw > u64::from(u32::MAX) {
             return None;
@@ -196,40 +198,8 @@ impl MemberDeclarations {
         !self.held.is_empty()
     }
 
-    /// Put every subscriber, queryable and token id `messages` declare or retract under this
-    /// member's tag, and keep the raw ids it holds declared.
-    pub(crate) fn scope(&mut self, messages: &mut [NetworkMessage]) {
-        for message in messages.iter_mut() {
-            let NetworkMessage::Declare(declare) = message else {
-                continue;
-            };
-            let (id, kind, declared) = match &mut declare.body {
-                DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
-                    (&mut d.id, DeclKind::Subscriber, true)
-                }
-                DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => {
-                    (&mut u.id, DeclKind::Subscriber, false)
-                }
-                DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
-                    (&mut d.id, DeclKind::Queryable, true)
-                }
-                DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => {
-                    (&mut u.id, DeclKind::Queryable, false)
-                }
-                DeclareOwnedVariant::CodecZenohDeclToken(d) => (&mut d.id, DeclKind::Token, true),
-                DeclareOwnedVariant::CodecZenohUndeclToken(u) => {
-                    (&mut u.id, DeclKind::Token, false)
-                }
-                _ => continue,
-            };
-            if let Some(scoped) = self.note(kind, *id, declared) {
-                *id = scoped;
-            }
-        }
-    }
-
-    /// The lent form of [`Self::scope`] for one Declare read where its frame lies: a copy of it
-    /// with the id under this member's tag, the raw id kept as `scope` keeps it, or the
+    /// Put the subscriber, queryable or token id of one Declare read where its frame lies under
+    /// this member's tag: a copy of it with the id scoped, the raw id kept declared, or the
     /// declaration as it lies for one this does not scope. A keyexpr the member declares or
     /// retracts is noted, and one of a new id past the ids it may hold is refused.
     #[cfg(all(
@@ -317,6 +287,12 @@ pub(crate) enum DeclKind {
 impl DeclKind {
     /// The rank a held id of this kind is kept under (`MemberDeclarations::held`), in the order a
     /// departure retracts the kinds; `None` for a keyexpr, which the member's own rows hold.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     const fn rank(self) -> Option<u64> {
         match self {
             Self::Subscriber => Some(0),
@@ -338,8 +314,7 @@ impl DeclKind {
 }
 
 /// The undeclaration of one declaration a member that left still held, by the id it reached the
-/// session's observer under: handed over owned ([`Self::owned`]) or, where the group's records
-/// are lent, lent (`Self::lent`).
+/// session's observer under, handed over lent (`Self::lent`) as the group's records are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Retraction {
     kind: DeclKind,
@@ -349,24 +324,8 @@ pub(crate) struct Retraction {
 }
 
 impl Retraction {
-    /// The undeclaration as an owned message.
-    pub(crate) fn owned(self) -> NetworkMessage {
-        use crate::declare_build::{
-            build_undeclare_queryable, build_undeclare_subscriber, build_undeclare_token,
-        };
-        let declare = match self.kind {
-            DeclKind::Subscriber => build_undeclare_subscriber(self.id),
-            DeclKind::Queryable => build_undeclare_queryable(self.id),
-            DeclKind::Token => build_undeclare_token(self.id),
-            DeclKind::Keyexpr => crate::declare_build::build_undeclare_kexpr(
-                crate::wire_id::declared_expr_id(self.id),
-            ),
-        };
-        NetworkMessage::Declare(alloc::boxed::Box::new(declare))
-    }
-
     /// The undeclaration as the lent Declare a frame read in place would hand over: the id-only
-    /// form the owned one is, with no extension.
+    /// form, with no extension.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
@@ -422,64 +381,105 @@ impl Retraction {
     }
 }
 
-#[cfg(test)]
+// Every test reads a member's declarations as the group's walk lends them.
+#[cfg(all(
+    test,
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
 mod tests {
     use super::*;
     use alloc::vec::Vec;
 
-    fn declare_subscriber(id: u64) -> NetworkMessage {
-        NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some("demo/mc/**"))
-                .expect("the subscriber builds"),
-        ))
+    /// The id the subscriber, queryable or token declaration (or retraction) `declare` reaches
+    /// the observer under once `member` scopes it; `None` for one it does not scope.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn scope_one(
+        member: &mut MemberDeclarations,
+        declare: crate::transport_profile::owned::DeclareOwned,
+    ) -> Option<u64> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let wire = lent_wire(&declare);
+        let view = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("it decodes");
+        let scoped = member
+            .scope_lent(&view)
+            .expect("within the member's bound")?;
+        let id = match &scoped.body {
+            V::CodecZenohDeclSubscriber(d) => Some(d.id),
+            V::CodecZenohUndeclSubscriber(u) => Some(u.id),
+            V::CodecZenohDeclQueryable(d) => Some(d.id),
+            V::CodecZenohUndeclQueryable(u) => Some(u.id),
+            V::CodecZenohDeclToken(d) => Some(d.id),
+            V::CodecZenohUndeclToken(u) => Some(u.id),
+            _ => None,
+        };
+        id
     }
 
-    fn subscriber_id(message: &NetworkMessage) -> u64 {
-        match message {
-            NetworkMessage::Declare(declare) => match &declare.body {
-                DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => d.id,
-                DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => u.id,
-                _ => panic!("not a subscriber declaration"),
-            },
-            _ => panic!("not a declaration"),
-        }
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn subscriber(id: u64) -> crate::transport_profile::owned::DeclareOwned {
+        crate::declare_build::build_declare_subscriber(id, 0, Some("demo/mc/**"))
+            .expect("the subscriber builds")
     }
 
     /// Two members that declare one id reach the observer under two, and the one that leaves
     /// retracts only its own.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn two_members_one_id_stay_two_declarations() {
         let mut tags = MemberTags::new();
         let mut first = tags.admit();
         let mut second = tags.admit();
-        let mut from_first = [declare_subscriber(2)];
-        let mut from_second = [declare_subscriber(2)];
-        first.scope(&mut from_first);
-        second.scope(&mut from_second);
+        let from_first = scope_one(&mut first, subscriber(2)).expect("scoped");
+        let from_second = scope_one(&mut second, subscriber(2)).expect("scoped");
         assert_ne!(
-            subscriber_id(&from_first[0]),
-            subscriber_id(&from_second[0]),
+            from_first, from_second,
             "one id from two members must reach the observer as two"
         );
-        let retracted: Vec<NetworkMessage> = first.retracted().map(Retraction::owned).collect();
+        let retracted: Vec<u64> = first.retracted().map(|retraction| retraction.id).collect();
         assert_eq!(
-            retracted.iter().map(subscriber_id).collect::<Vec<_>>(),
-            [subscriber_id(&from_first[0])],
+            retracted,
+            [from_first],
             "the leaving member retracts its own declaration and nothing else"
         );
     }
 
     /// A member's undeclaration ends what it holds, so its departure retracts nothing twice.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn an_undeclared_id_is_not_retracted_again() {
         let mut member = MemberTags::new().admit();
-        let mut declared = [declare_subscriber(2)];
-        member.scope(&mut declared);
-        let mut undeclared = [NetworkMessage::Declare(alloc::boxed::Box::new(
+        let declared = scope_one(&mut member, subscriber(2));
+        let undeclared = scope_one(
+            &mut member,
             crate::declare_build::build_undeclare_subscriber(2),
-        ))];
-        member.scope(&mut undeclared);
-        assert_eq!(subscriber_id(&undeclared[0]), subscriber_id(&declared[0]));
+        );
+        assert_eq!(undeclared, declared);
         assert!(member.retracted().next().is_none());
         assert!(!member.owes_retractions());
     }
@@ -489,29 +489,33 @@ mod tests {
     /// undeclared not at all; a member that holds nothing owes nothing. Turned red by a held
     /// vector kept out of order (`note`'s insert at its search's place), a rank out of the
     /// retraction's order (`DeclKind::rank`), or a redeclared id held twice.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_departed_member_retracts_kind_by_kind_in_id_order() {
         use crate::declare_build::{
             build_declare_queryable, build_declare_token, build_undeclare_queryable,
-        };
-        let declare = |message: crate::transport_profile::owned::DeclareOwned| {
-            NetworkMessage::Declare(alloc::boxed::Box::new(message))
         };
         let mut member = MemberTags::new().admit();
         assert!(
             !member.owes_retractions(),
             "CONTROL: an admitted member holds nothing"
         );
-        let mut messages = [
-            declare(build_declare_token(4, 0, Some("demo/mc/t")).expect("a token")),
-            declare_subscriber(5),
-            declare(build_declare_queryable(3, 0, Some("demo/mc/q")).expect("a queryable")),
-            declare_subscriber(2),
-            declare_subscriber(5),
-            declare(build_declare_queryable(1, 0, Some("demo/mc/q")).expect("a queryable")),
-            declare(build_undeclare_queryable(3)),
-        ];
-        member.scope(&mut messages);
+        for declare in [
+            build_declare_token(4, 0, Some("demo/mc/t")).expect("a token"),
+            subscriber(5),
+            build_declare_queryable(3, 0, Some("demo/mc/q")).expect("a queryable"),
+            subscriber(2),
+            subscriber(5),
+            build_declare_queryable(1, 0, Some("demo/mc/q")).expect("a queryable"),
+            build_undeclare_queryable(3),
+        ] {
+            let _ = scope_one(&mut member, declare);
+        }
         assert!(member.owes_retractions());
         let scoped = |id: u64| (member.tag << 32) | id;
         let retracted: Vec<(DeclKind, u64)> = member

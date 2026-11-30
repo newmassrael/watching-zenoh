@@ -37,10 +37,9 @@
 //!   addr, record zid, seed the RX SN baselines); Frame -> the A1b DATA
 //!   plane (below); Fragment -> the R311kn reassembly arm
 //!   (`reassembly`-gated:
-//!   [`ingest_multicast_fragment`](wz_session_core::multicast_dispatch::ingest_multicast_fragment)
-//!   SN-gates per peer, reassembles per (slot, channel) chain, and fans
-//!   the completed message through the same observer event the Frame arm
-//!   uses; without the feature the MID is dropped — pico "Fragment
+//!   the group's fragment ingest SN-gates per peer, reassembles per (slot, channel)
+//!   chain, and lends the completed message's records as the Frame arm lends
+//!   a frame's; without the feature the MID is dropped — pico "Fragment
 //!   dropped because fragmentation feature is deactivated"); KeepAlive ->
 //!   [`refresh_by_src`](MulticastDispatcher::refresh_by_src); Close ->
 //!   [`close_by_src`](MulticastDispatcher::close_by_src) (chains aborted
@@ -1475,9 +1474,7 @@ where
                     // Open-debt item 913 — the members went with the link, and what they
                     // declared with them.
                     #[cfg(feature = "codec-declare")]
-                    if let Some(retracted) = dispatcher.take_member_retractions() {
-                        on_event(IterationEvent::Poll(&retracted));
-                    }
+                    dispatcher.lend_member_retractions(&mut on_event);
                     return MulticastOutcome::LinkLost(cause);
                 }
                 LinkEvent::Ready => {}
@@ -1578,9 +1575,7 @@ where
         // Open-debt item 913 — what the members that left in this turn (an announced Close, an
         // expired lease) declared goes with them, on a dispatcher that keeps members apart.
         #[cfg(feature = "codec-declare")]
-        if let Some(retracted) = dispatcher.take_member_retractions() {
-            on_event(IterationEvent::Poll(&retracted));
-        }
+        dispatcher.lend_member_retractions(&mut on_event);
         // §5.21 router-multicast-faces (I3b) — relay the on-group ROUTER member
         // set to the forwarder when it changes (a JOIN admit in the RX arm or a
         // lease evict in the sweep arm above can move it). Snapshot-diff so the

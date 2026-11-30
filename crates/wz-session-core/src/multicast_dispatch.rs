@@ -96,17 +96,6 @@
 //! which the drive loops of both runtimes perform before they do anything
 //! else.
 
-// The observer event surface is alloc-gated (FramePayload carries Vec),
-// so the full ingest pipeline gates on alloc too; the chain-key + eviction
-// helpers below need only the dispatcher and stay reassembly-only (the
-// no-alloc MCU composition keeps them).
-#[cfg(all(feature = "reassembly", feature = "alloc"))]
-use crate::driver_loop::{reassembled_chain_outcome, DriverLoopOutcome};
-// The event surface and the drop reason of the owned ingest; the in-place ingest of a build
-// with no allocator, or of one that lends a group's records, tells them through the one
-// fragment stage (`driver_loop::rejoin_fragment`).
-#[cfg(all(feature = "reassembly", feature = "alloc", feature = "storage-profile"))]
-use crate::driver_loop::{IterationEvent, ReassemblyDropReason};
 use crate::multicast_peer::{
     MulticastPeerActions, MulticastPeerEvent, MulticastPeerMachine, MulticastPeerPolicy,
     MulticastPeerState,
@@ -596,8 +585,8 @@ struct PeerSlot<W: WordCell> {
     namespace_ingress: core::cell::RefCell<Option<NamespaceIngress>>,
     /// §5.21 router-multicast-faces (I3a) — this peer's `id -> literal` keyexpr
     /// alias table, populated from the `DeclKexpr` declarations it sends over
-    /// the group and read to resolve its aliased `Push`es to literal BEFORE the
-    /// observer fan ([`MulticastDispatcher::apply_declared_aliases`]). PER-PEER
+    /// the group and read to give its aliased records their literal key as the walk lends them
+    /// ([`MulticastDispatcher::absorb_declared_view`]). PER-PEER
     /// because a multicast group multiplexes many senders whose wire ids
     /// collide (peer A's id 5 != peer B's id 5) — the same `src`/slot key every
     /// other multicast correlation already uses (SN gate, lease, reassembly
@@ -613,7 +602,7 @@ struct PeerSlot<W: WordCell> {
     /// §5.21 router-multicast-faces (sub plane, S1) — this peer's
     /// `sub-id -> literal keyexpr` remote-subscription table, populated from the
     /// `DeclareSubscriber` / `UndeclareSubscriber` declarations it sends over the
-    /// group ([`MulticastDispatcher::apply_declared_subscriptions`]) and unioned by
+    /// group ([`MulticastDispatcher::absorb_declared_view`]) and unioned by
     /// [`MulticastDispatcher::group_sub_keyexprs`] into the group's aggregate
     /// subscriber interest advertised into the unicast mesh (S2). Keyed by the wire
     /// SUB id (NOT the keyexpr) because a wz `UndeclSubscriber` carries only the id
@@ -1064,7 +1053,7 @@ pub struct MulticastDispatcher<
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     member_tags: Option<crate::multicast_member_scope::MemberTags>,
     /// The members that left holding declarations, kept whole until the host takes their
-    /// undeclarations ([`Self::take_member_retractions`]): each departure is one row moved here,
+    /// undeclarations ([`Self::lend_member_retractions`]): each departure is one row moved here,
     /// and its undeclarations are read off it when they are handed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
@@ -1385,9 +1374,10 @@ pub type MulticastIngressGate =
     alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
 
 /// One declaration a group member sent, read where its frame lies, absorbed into the member's
-/// alias table and subscription table (`aliases`, `subs`, cells of its row) by the rules and
-/// bounds of the owned absorb (`MulticastDispatcher::apply_declared_aliases`,
-/// `MulticastDispatcher::apply_declared_subscriptions`). A keyexpr that does not fit a composed
+/// alias table and subscription table (`aliases`, `subs`, cells of its row): an alias bound past
+/// `MAX_ALIASES_PER_PEER` or a subscription past `MAX_SUBS_PER_PEER` is refused, a subscription
+/// is held as the literal its alias names and one whose alias is unknown is not held, and a
+/// retraction removes by id. A keyexpr that does not fit a composed
 /// row (`MAX_KEYEXPR_BYTES`) is not absorbed, as the session's own lent tables keep none.
 #[cfg(feature = "multicast-declarations")]
 fn absorb_declare_view_into(
@@ -1731,9 +1721,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// Open-debt item 913 — keep each member's declarations apart for the session's observer
     /// (call on the owned dispatcher before the drive loop spins, as [`Self::set_namespace`]
     /// is): every subscriber, queryable and token id a member declares or retracts reaches the
-    /// observer scoped by the member ([`Self::apply_member_scope`]), and when the member leaves
+    /// observer scoped by the member as the walk lends it, and when the member leaves
     /// or the link goes, an undeclaration of each it still holds is made
-    /// ([`Self::take_member_retractions`]). A host whose observer is one session's, as a C
+    /// ([`Self::lend_member_retractions`]). A host whose observer is one session's, as a C
     /// session's group face is, wants it: two zenoh-pico members number their entities alike,
     /// and zenoh-pico keys what a member declared by the member as well as the id
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
@@ -1747,53 +1737,40 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         }
     }
 
-    /// Scope the declarations of the batch the member at `src` sent
-    /// ([`Self::scope_member_declarations`]). A no-op on a dispatcher that does not keep members
-    /// apart, or for an address no member holds.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-    pub fn apply_member_scope(
-        &self,
-        src: SocketAddr,
-        outcome: &mut crate::driver_loop::DriverLoopOutcome,
+    /// Hand `sink` the undeclarations of what the members that left since the last call held,
+    /// each lent under its member's tag as the Declare a frame read in place carries, as the walk
+    /// of a group's frame hands a member's records. A host that drives the group's link itself
+    /// calls it where a member left (a Close, a lapsed lease, the link lost).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub fn lend_member_retractions<S: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        sink: &mut S,
     ) {
-        let crate::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } = outcome else {
-            return;
-        };
-        let Some(peer) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
-            return;
-        };
-        if let Some(member) = peer.member.borrow_mut().as_mut() {
-            member.scope(messages);
+        while let Some(member) = self.take_departed() {
+            for retraction in member.retracted() {
+                let declare = retraction.lent();
+                sink.record(
+                    crate::driver_loop::InPlaceRecord::of_frame(
+                        crate::driver_loop::RecordView::Declare(&declare),
+                        true,
+                        0,
+                        crate::qos::Priority::DEFAULT,
+                    )
+                    .sent_by(retraction.sender()),
+                );
+            }
         }
-    }
-
-    /// The undeclarations of what the members that left since the last call held, as one batch
-    /// for the session's observer, or `None` when there are none.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-    pub fn take_member_retractions(&mut self) -> Option<crate::driver_loop::DriverLoopOutcome> {
-        if self.departed.is_empty() {
-            return None;
-        }
-        let mut messages = alloc::vec::Vec::new();
-        for member in self.departed.drain(..) {
-            messages.extend(
-                member
-                    .retracted()
-                    .map(crate::multicast_member_scope::Retraction::owned),
-            );
-        }
-        Some(crate::driver_loop::DriverLoopOutcome::FramePayload {
-            reliable: true,
-            sn: 0,
-            messages: crate::driver_loop::frame_records(messages),
-            has_ext: false,
-            extensions: alloc::vec::Vec::new(),
-            priority: crate::qos::Priority::DEFAULT,
-        })
     }
 
     /// Hold the undeclarations of what the member in slot `idx` declared, for
-    /// [`Self::take_member_retractions`]; the slot is about to be freed.
+    /// [`Self::lend_member_retractions`]; the slot is about to be freed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn retire_member(&mut self, idx: usize) {
         let departing = self
@@ -1830,8 +1807,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// The declarations of the member that left first of those whose undeclarations are not handed
     /// yet, taken out: what a build whose group lends its records hands, each lent as the Declare a
-    /// frame read in place carries, once the table is no longer held, where
-    /// [`Self::take_member_retractions`] makes one owned batch of them all.
+    /// frame read in place carries, once the table is no longer held
+    /// ([`Self::lend_member_retractions`] hands them all).
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -2009,25 +1986,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         let _ = admission;
     }
 
-    /// Drop from one owned inbound outcome the messages the installed gate refuses, in place and
-    /// in order, BEFORE the observer fan. Only a `FramePayload` carries application messages; any
-    /// other outcome passes. No gate installed is a no-op, so a host that never calls
-    /// [`Self::set_ingress_gate`] is byte-identical to a build without the feature.
-    #[cfg(feature = "multicast-ingress-gate")]
-    pub fn apply_ingress_gate(&self, outcome: &mut crate::driver_loop::DriverLoopOutcome) {
-        let Some(gate) = self.ingress_gate.as_ref() else {
-            return;
-        };
-        if let crate::driver_loop::DriverLoopOutcome::FramePayload {
-            messages, reliable, ..
-        } = outcome
-        {
-            let reliable = *reliable;
-            messages
-                .retain(|message| gate(&crate::judged::JudgedFacts::of_message(message, reliable)));
-        }
-    }
-
     /// §5.21 routing-namespace — install this session's per-participant keyexpr
     /// namespace at bring-up (call ONCE on the owned dispatcher BEFORE the drive
     /// loop spins; the multicast mirror of the unicast
@@ -2048,44 +2006,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(feature = "routing-namespace")]
     pub fn namespace(&self) -> Option<&OwnedNonWildKeyExpr> {
         self.namespace.as_ref()
-    }
-
-    /// §5.21 routing-namespace — apply the PER-PEER stateful ingress strip to one
-    /// owned drive-loop outcome in place, BEFORE it is fanned to the observer.
-    /// The multicast mirror of the unicast session's ingress over the records it
-    /// walks (`session_actions::NamespaceAdmit`), but keyed per peer: the inbound batch came from ONE peer (`src`), so it strips
-    /// with THAT peer's decorator (lazily seeded from the session namespace),
-    /// keeping each sender's blocked-id / incomplete-alias correlation isolated.
-    /// This method AND both call sites — the whole-Frame seam (`multicast_rx.rs`)
-    /// and the reassembled-Fragment seam (`ingest_multicast_fragment`) — are
-    /// `#[cfg(routing-namespace)]`, so a non-namespace build (INCLUDING the MCU
-    /// `multicast_drive.rs` loop, which never enables the feature) compiles
-    /// neither this method nor its calls: no namespace state, no call cost (full
-    /// cfg-gating, matching the unicast twin `session_actions::NamespaceAdmit`). The `Some(ns) else return` early-out is the
-    /// RUNTIME no-op for a feature-compiled session with NO namespace installed
-    /// (`set_namespace` never called) — distinct from the feature-off case the
-    /// cfg-gate handles. Only an `Admitted` Frame (or a completed fragment chain)
-    /// reaches here, so a live peer slot matches `src`; a `src` with no matching
-    /// slot passes through unstripped.
-    #[cfg(feature = "routing-namespace")]
-    pub fn apply_namespace_ingress(
-        &mut self,
-        src: SocketAddr,
-        outcome: &mut crate::driver_loop::DriverLoopOutcome,
-    ) {
-        let Some(ns) = self.namespace.as_ref() else {
-            return;
-        };
-        if let Some(peer) = self
-            .find_by_src(src)
-            .and_then(|idx| self.peers.get_mut(idx))
-        {
-            let ingress = peer
-                .namespace_ingress
-                .get_mut()
-                .get_or_insert_with(|| NamespaceIngress::new(ns.clone()));
-            crate::namespace::strip_outcome(ingress, outcome);
-        }
     }
 
     /// The namespace ingress of the member at `src`, seeded from the session's namespace the first
@@ -2111,239 +2031,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         }))
     }
 
-    /// §5.21 router-multicast-faces (I3a) — resolve this peer's inbound aliased
-    /// keyexprs against its per-peer `id -> literal` declaration table, IN PLACE,
-    /// BEFORE the batch is fanned to the observer. The keyexpr-alias twin of
-    /// [`apply_namespace_ingress`](Self::apply_namespace_ingress): the inbound
-    /// batch came from ONE peer (`src`), so a `DeclKexpr` / `UndeclKexpr` it
-    /// carries mutates THAT peer's table (`absorb_keyexpr_into`, the shared
-    /// unicast+multicast SSOT) and every `Push` in the batch has its (possibly
-    /// id-only) keyexpr rewritten to the resolved literal — so the downstream
-    /// router-ingress face (which holds NO per-peer alias table) routes an
-    /// already-literal `Push`, exactly as the literal-only I1 plane required. An
-    /// id-only `Push` whose alias this peer never declared resolves to `None` and
-    /// is left untouched (the empty-table sentinel resolution then drops it,
-    /// identical to I1). Declarations stay in the batch (the ingress fold ignores
-    /// non-`Push` messages); only the `Push` keyexprs are rewritten.
-    ///
-    /// Feature-gated end to end (this method, the `PeerSlot` table field, and
-    /// both call sites in `multicast_rx`) so a non-declarations build — INCLUDING
-    /// the no-alloc MCU multicast loop, which never enables the feature —
-    /// compiles neither the table nor this method: no per-peer alias state, no
-    /// call cost. Only an already-admitted Frame (or a completed fragment chain)
-    /// reaches here, so a live slot matches `src`; a `src` with no matching slot
-    /// returns without touching the batch.
-    #[cfg(feature = "multicast-declarations")]
-    pub fn apply_declared_aliases(
-        &mut self,
-        src: SocketAddr,
-        outcome: &mut crate::driver_loop::DriverLoopOutcome,
-    ) {
-        use crate::network_message::NetworkMessage;
-        let crate::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } = outcome else {
-            return;
-        };
-        let Some(slot) = self
-            .find_by_src(src)
-            .and_then(|idx| self.peers.get_mut(idx))
-        else {
-            return;
-        };
-        let aliases = slot.keyexpr_table.get_mut();
-        for msg in messages.iter_mut() {
-            match msg {
-                NetworkMessage::Declare(declare) => {
-                    // Bound the per-peer alias table against an unauthenticated
-                    // multicast peer flooding distinct-id DeclKexpr (memory
-                    // exhaustion). Reject ONLY new growth past the cap — a removal
-                    // (UndeclKexpr) or a re-declare of a known id never grows the
-                    // table, so it always flows (a full table must stay drainable).
-                    let grows_past_cap = aliases.len() >= MAX_ALIASES_PER_PEER
-                        && matches!(
-                            &declare.body,
-                            wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclKexpr(d)
-                                if !aliases.contains_key(&crate::wire_id::declared_peer_key(d.id))
-                        );
-                    if !grows_past_cap {
-                        crate::wireexpr_resolve::absorb_keyexpr_into(aliases, declare);
-                    }
-                    // Open-debt item 913 — an entity this member declares on a key it named
-                    // by its own declaration reaches the session as the literal, as its Push
-                    // does below: the session's observer holds one alias table for the whole
-                    // group, where every member's ids would meet (two zenoh-pico members
-                    // number their keyexprs from the same counter). Upstream's own
-                    // `z_test_peer_multicast.c` at `Z_FEATURE_MULTICAST_DECLARATIONS=1` found
-                    // it: each member's queryable and publisher keys are its own `2:`.
-                    let table = &*aliases;
-                    let named = match &mut declare.body {
-                        wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
-                            Some((&mut d.keyexpr, &mut d.header))
-                        }
-                        wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
-                            Some((&mut d.keyexpr, &mut d.header))
-                        }
-                        wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclToken(d) => {
-                            Some((&mut d.keyexpr, &mut d.header))
-                        }
-                        _ => None,
-                    };
-                    if let Some((keyexpr, header)) = named {
-                        if let Some(literal) =
-                            crate::wireexpr_resolve::resolve_wireexpr(&keyexpr.body, table)
-                        {
-                            let _ = crate::wireexpr_build::set_literal_keyexpr_fields(
-                                keyexpr, header, &literal,
-                            );
-                        }
-                    }
-                }
-                // A member's query and its reply name the key as its Push does.
-                #[cfg(feature = "codec-request")]
-                NetworkMessage::Request(request) => {
-                    if let Some(literal) =
-                        crate::wireexpr_resolve::resolve_wireexpr(&request.keyexpr.body, &*aliases)
-                    {
-                        let _ =
-                            crate::request_build::set_request_keyexpr_literal(request, &literal);
-                    }
-                }
-                #[cfg(feature = "codec-response")]
-                NetworkMessage::Response(response) => {
-                    if let Some(literal) =
-                        crate::wireexpr_resolve::resolve_wireexpr(&response.keyexpr.body, &*aliases)
-                    {
-                        let _ =
-                            crate::response_build::set_response_keyexpr_literal(response, &literal);
-                    }
-                }
-                // And an interest the member restricts to a key it declared.
-                NetworkMessage::Interest(interest) => {
-                    if let Some(body) =
-                        crate::interest_build::interest_body_mut(&mut interest.header_c_or_f)
-                    {
-                        if let Some(keyexpr) = body.keyexpr.as_mut() {
-                            if let Some(literal) =
-                                crate::wireexpr_resolve::resolve_wireexpr(&keyexpr.body, &*aliases)
-                            {
-                                let _ = crate::wireexpr_build::set_literal_keyexpr_fields(
-                                    keyexpr,
-                                    &mut body.header,
-                                    &literal,
-                                );
-                            }
-                        }
-                    }
-                }
-                NetworkMessage::Push(push) => {
-                    if let Some(literal) =
-                        crate::wireexpr_resolve::resolve_wireexpr(&push.keyexpr.body, &*aliases)
-                    {
-                        // Re-literalize the keyexpr AND the header's N
-                        // (suffix-present, 0x20) bit IN SYNC. A pure-aliased Push
-                        // carried the N bit CLEAR; rewriting only `keyexpr` to a
-                        // suffix-bearing literal while leaving N clear forwards
-                        // verbatim through `reliteralize_push`'s already-literal
-                        // shortcut and drops the subscriber's decoder into an
-                        // offset-shifted read. `set_push_keyexpr_literal` is the
-                        // SSOT that sets both (the same the unicast forwarder uses
-                        // on its literal egress). On a codec error the Push is left
-                        // unchanged (id-only -> dropped by the sentinel resolution,
-                        // as an undeclared alias would be).
-                        let _ = crate::push_build::set_push_keyexpr_literal(push, &literal);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// §5.21 router-multicast-faces (sub plane, S1) — ingest this peer's
-    /// `DeclareSubscriber` / `UndeclareSubscriber` declarations from the batch into
-    /// its per-peer `sub-id -> literal keyexpr` `remote_subs`
-    /// table, per peer via `src`. The subscription twin of
-    /// [`apply_declared_aliases`](Self::apply_declared_aliases): the inbound batch
-    /// came from ONE peer, so a `DeclSubscriber` records THAT peer's interest and an
-    /// id-only `UndeclSubscriber` (wz undeclare bodies carry no keyexpr) is
-    /// correlated by id and removed. The sub keyexpr is resolved to LITERAL against
-    /// this peer's `keyexpr_table` (populated by the prior `apply_declared_aliases`
-    /// pass in the SAME batch), so an aliased id-only sub declaration is stored as
-    /// its literal; an unresolvable alias (one the peer never declared) is DROPPED —
-    /// mirroring the literal-only Push ingress (a keyexpr the router cannot resolve
-    /// is one it could never match, and storing it would advertise a garbage keyexpr
-    /// into the mesh at S2). READ-ONLY on the batch: unlike `apply_declared_aliases`
-    /// (which rewrites Push keyexprs) this only POPULATES the per-peer table that
-    /// [`group_sub_keyexprs`](Self::group_sub_keyexprs) unions for the mesh-advertise
-    /// plane — the declarations stay in the batch untouched.
-    ///
-    /// ORDERING: runs AFTER `apply_declared_aliases` (which absorbs the batch's
-    /// `DeclKexpr` into `keyexpr_table`, so an aliased sub resolves) and BEFORE
-    /// `apply_namespace_ingress`. The alias table is namespace-INCLUSIVE (absorbed
-    /// pre-strip), so resolving here keeps the stored keyexpr consistent with the
-    /// table. In a routing-namespace build the stored keyexpr is therefore
-    /// namespace-inclusive; de-namespacing the ingested sub for the combined
-    /// routing-namespace x router-multicast-faces advertise is a NAMED follow-up
-    /// (the sub plane's reachability + cross-impl target is the no-namespace case).
-    ///
-    /// Feature-gated end to end (this method, the `PeerSlot.remote_subs` field, and
-    /// both call sites) so a non-declarations build — INCLUDING the no-alloc MCU
-    /// multicast loop, which never enables the feature — compiles neither the table
-    /// nor this method: no per-peer sub state, no call cost. A `src` with no live
-    /// slot returns without touching state.
-    #[cfg(feature = "multicast-declarations")]
-    pub fn apply_declared_subscriptions(
-        &mut self,
-        src: SocketAddr,
-        outcome: &crate::driver_loop::DriverLoopOutcome,
-    ) {
-        use crate::network_message::NetworkMessage;
-        let crate::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } = outcome else {
-            return;
-        };
-        let Some(slot) = self
-            .find_by_src(src)
-            .and_then(|idx| self.peers.get_mut(idx))
-        else {
-            return;
-        };
-        let (aliases, subs) = (slot.keyexpr_table.get_mut(), slot.remote_subs.get_mut());
-        for msg in messages.iter() {
-            let NetworkMessage::Declare(declare) = msg else {
-                continue;
-            };
-            match &declare.body {
-                wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
-                    // Resolve the (possibly aliased) sub keyexpr against this peer's
-                    // alias table. An id-only alias the peer never declared resolves
-                    // to `None` -> DROP (an unresolvable keyexpr can never be
-                    // matched; storing it would advertise garbage into the mesh).
-                    let Some(literal) =
-                        crate::wireexpr_resolve::resolve_wireexpr(&d.keyexpr.body, aliases)
-                    else {
-                        continue;
-                    };
-                    // Bound the per-peer sub table against an unauthenticated peer
-                    // flooding distinct-id DeclSubscriber. Reject ONLY new growth
-                    // past the cap; a re-declare of a known id (overwrite) or a
-                    // removal never grows it, so a full table stays drainable (the
-                    // `MAX_ALIASES_PER_PEER` idiom).
-                    let grows_past_cap =
-                        subs.len() >= MAX_SUBS_PER_PEER && !subs.contains_key(&d.id);
-                    if !grows_past_cap {
-                        subs.insert(d.id, literal);
-                    }
-                }
-                wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => {
-                    subs.remove(&u.id);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// The lent twin of [`Self::apply_declared_aliases`]'s absorb and of
-    /// [`Self::apply_declared_subscriptions`]: one declaration the member at `src` sent, read
-    /// where its frame lies, absorbed into that member's alias table and subscription table by the
-    /// same rules and bounds, through the table held shared while the walk hands records out (each
+    /// One declaration the member at `src` sent, read where its frame lies, absorbed into that
+    /// member's alias table and subscription table (`absorb_declare_view_into`), through the table held shared while the walk hands records out (each
     /// is a cell of the member's row). A keyexpr that does not fit a composed row
     /// (`MAX_KEYEXPR_BYTES`) is not absorbed, as the session's own lent tables keep none. A `src`
     /// no member holds absorbs nothing.
@@ -3427,59 +3116,6 @@ pub fn multicast_chain_key(peer_idx: usize) -> [u8; 4] {
     (peer_idx as u32).to_le_bytes()
 }
 
-/// Ingest one decoded multicast `T_MID_FRAGMENT`, shared by the AP drive
-/// loop and a future MCU multicast loop (one ingest SSOT).
-///
-/// Pipeline (zenoh-pico `_z_multicast_handle_fragment_inner` parity):
-/// per-peer per-channel SN gate ([`MulticastDispatcher::ingest_fragment_by_src`])
-/// -> on out-of-order, abort the channel's chain (pico dbuf clear) -> on
-/// admission, feed the reassembly Router under the slot-index chain key;
-/// a completed chain re-enters the frame-payload decode
-/// ([`reassembled_chain_outcome`]) and fans to `on_event` as a
-/// [`DriverLoopOutcome::FramePayload`] `Poll` — the SAME event shape the
-/// admitted-Frame arm fans, so one observer routes whole and reassembled
-/// messages alike. A terminal non-completion ingest surfaces as
-/// [`IterationEvent::ReassemblyDropped`]. An unknown-peer / not-running
-/// fragment is dropped silently (pico logs and moves on). Alloc-gated
-/// like the observer surface it fans into ([`crate::driver_loop`]).
-/// The fragment ingest. A caller that does not read the fragment's QoS band or its ext chain
-/// gives `Priority::DEFAULT` and [`FragmentMarkers::NONE`](crate::extfragment::FragmentMarkers::NONE);
-/// only the qos RX classifier ([`crate::multicast_rx`]) passes the fragment's decoded band.
-///
-/// R2417 — an absent marker must read as "this fragment carried none" rather than as a
-/// negotiation verdict — the peer's negotiated LEVEL is what decides whether the
-/// rules run at all, and that comes from the peer table either way.
-#[cfg(all(feature = "reassembly", feature = "alloc"))]
-pub fn ingest_multicast_fragment<
-    const MAX_PEERS: usize,
-    const SLOTS: usize,
-    const CAP: usize,
-    S,
-    F,
-    Grow: TableGrowth,
-    W: WordCell,
-    P,
->(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    fragment: GroupFragment<'_>,
-    now_ms: u64,
-    on_event: &mut F,
-) where
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
-    F: FnMut(IterationEvent<'_, '_>),
-{
-    ingest_multicast_fragment_counted(
-        &mut TableRef::of(dispatcher),
-        reasm,
-        fragment,
-        now_ms,
-        on_event,
-        &mut |_: &[u8], _: &crate::network_message::NetworkMessage| {},
-    )
-}
-
 /// A `Fragment` a group member sent, as its head decodes it: who sent it, its channel and
 /// sequence number, whether more of its chain follows, its QoS band, its chain-boundary
 /// markers and its payload.
@@ -3505,207 +3141,13 @@ pub struct GroupFragment<'a> {
     pub payload: &'a [u8],
 }
 
-/// R2848 — [`ingest_multicast_fragment`], also handing each network
-/// message of a COMPLETED chain to `count`, with the zid of the peer that sent
-/// it. The shared RX dispatch passes its stats recorder through here, so a
-/// reassembled message is counted at the same point of the pipeline as a
-/// whole Frame's: after the peer's aliases resolve it, before the namespace
-/// strip can drop it (see [`count_received_network_messages`]).
-#[cfg(all(feature = "reassembly", feature = "alloc"))]
-pub(crate) fn ingest_multicast_fragment_counted<
-    const MAX_PEERS: usize,
-    const SLOTS: usize,
-    const CAP: usize,
-    S,
-    F,
-    C,
-    Grow: TableGrowth,
-    W: WordCell,
-    P,
->(
-    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    fragment: GroupFragment<'_>,
-    now_ms: u64,
-    on_event: &mut F,
-    count: &mut C,
-) where
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
-    F: FnMut(IterationEvent<'_, '_>),
-    C: FnMut(&[u8], &crate::network_message::NetworkMessage),
-{
-    let GroupFragment {
-        src,
-        reliable,
-        sn,
-        more,
-        priority,
-        markers,
-        payload,
-    } = fragment;
-    // R311y227 — a qos peer's oversize frame fragments ride its per-`priority`
-    // conduit SN ring (the SAME conduit the whole-frame gate uses); admit against
-    // it, and key the reassembly chain by that priority (the Router already keys
-    // per `(peer, reliable, priority)`) so two priorities' chains never collide.
-    // DEFAULT for a non-qos fragment — byte-identical to the pre-R311y227 gate.
-    let (peer_idx, sn_mask) = match dispatcher
-        .get()
-        .ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms)
-    {
-        FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
-        FragmentIngest::OutOfOrder { peer_idx } => {
-            // The rejected channel's in-progress chain must never complete
-            // from mixed generations (pico clears the dbuf + state on an
-            // out-of-order fragment, multicast/rx.c). Abort the SAME
-            // `(peer, priority, reliable)` chain the fragment rode.
-            reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
-            return;
-        }
-        FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
-    };
-    let key = multicast_chain_key(peer_idx);
-    // R2417 — arm the chain-boundary rules from THIS PEER's negotiated patch
-    // level before the fragment is classified, which is where a multicast plane
-    // differs from a unicast one: `crate::drive` writes the settled SESSION
-    // value because a unicast session has exactly one peer, while one multicast
-    // group multiplexes senders at different levels, so the write is per
-    // fragment and its source is the peer table
-    // ([`MulticastDispatcher::peer_honours_fragment_markers`]). The observer's
-    // own per-direction write (`crate::passive`) is the same shape.
-    //
-    // Both references gate the identical block on the identical per-peer value
-    // (read at the 1.10.0 pin): zenoh
-    // `io/zenoh-transport/src/multicast/rx.rs`
-    // @ `if peer.patch.has_fragmentation_markers()`, and zenoh-pico
-    // `src/transport/multicast/rx.c`
-    // @ `_Z_PATCH_HAS_FRAGMENT_MARKERS(entry->common._patch)`.
-    reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
-    let mut completed: Option<DriverLoopOutcome> = None;
-    // ARCHITECTURE section 9.3 -- lent out of the arena when it can be, as the
-    // unicast completion is.
-    let ingest_outcome = reasm.ingest_lending(
-        ReassemblyFragment {
-            peer_key: &key,
-            reliable,
-            sn,
-            more: u8::from(more),
-            payload,
-            // R311y227 — the fragment's decoded band keys the reassembly chain per
-            // `(peer, reliable, priority)`, so a qos peer's two-priority oversize
-            // frames reassemble on independent chains. DEFAULT for a non-qos peer.
-            priority,
-            // R2417 — the `0x2 First` / `0x3 Drop` markers this fragment
-            // carried, honoured iff the level armed above says its sender
-            // promised them. This clause used to read "multicast carries NO
-            // negotiated patch level: a multicast Join advertises no `0x7` ext
-            // and there is no per-peer Init exchange to take a `min()` over",
-            // and BOTH halves are false at the 1.10.0 pin: the JOIN carries the
-            // extension by name in both references -- zenoh
-            // `commons/zenoh-protocol/src/transport/join.rs`
-            // @ `pub type Patch = zextz64!(0x7, false);` inside `join::ext`,
-            // whose comment is "use the same id as Init", and zenoh-pico
-            // `include/zenoh-pico/protocol/ext.h` @ `_Z_MSG_EXT_ID_JOIN_PATCH`
-            // -- and the beacon IS the per-peer exchange the `min()` runs over.
-            // The same clause said upstream's value "comes from the manager
-            // config rather than a per-peer negotiation", which is false at the
-            // same pin: it is a field of the per-peer record,
-            // `io/zenoh-transport/src/multicast/transport.rs`
-            // @ `patch: min(PatchType::CURRENT, join.ext_patch)`.
-            markers,
-        },
-        sn_mask,
-        now_ms,
-        |chain| {
-            // R311y227 — the reassembled outcome carries the chain's priority (the
-            // same band the fragments rode), surfaced to the delivery outcome just
-            // like the whole-frame path. DEFAULT for a non-qos chain.
-            completed = Some(reassembled_chain_outcome(reliable, sn, priority, chain));
-        },
-    );
-    // The chain this fragment ended besides its own (a `0x2 First` restart, or
-    // an eviction from a full pool), reported before the fragment's own chain is
-    // delivered, as it ended first.
-    if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        on_event(IterationEvent::ReassemblyDropped(
-            ReassemblyDropReason::from_displaced(displaced),
-        ));
-    }
-    if let Some(o) = completed {
-        // §5.21 router-multicast-faces (I3a) — resolve this peer's aliased Push
-        // keyexprs on the REASSEMBLED batch too (per-peer via `src`), symmetric
-        // with the whole-Frame seam in `multicast_rx::dispatch_multicast_inbound`
-        // so a fragmented aliased push is not silently dropped for lack of
-        // attribution. The table was populated by the peer's earlier whole-frame
-        // DeclKexpr; here the completed chain carries only the resolvable Push.
-        // Runs BEFORE the namespace strip (id-only -> literal, then prefix strip).
-        #[cfg(feature = "multicast-declarations")]
-        let o = {
-            let mut o = o;
-            // SAFETY: no hand-out is under way: the chain's records are handed after the table's
-            // changes for them are made.
-            let table = unsafe { dispatcher.exclusive() };
-            table.apply_declared_aliases(src, &mut o);
-            // §5.21 router-multicast-faces (sub plane, S1) — ingest a fragmented
-            // DeclareSubscriber on the reassembled batch too, symmetric with the
-            // whole-Frame seam, so a sub declaration split across fragments still
-            // populates the peer's remote-sub table.
-            table.apply_declared_subscriptions(src, &o);
-            o
-        };
-        count_received_network_messages(dispatcher.get(), src, &o, count);
-        // §5.21 routing-namespace — strip the REASSEMBLED batch (per-peer via
-        // `src`) BEFORE the observer fan, symmetric with the whole-Frame seam in
-        // `multicast_rx::dispatch_multicast_inbound`. The shadow keeps `o`
-        // immutable on the off path (no `unused_mut`); the `ingest_fragment_by_src`
-        // borrow already ended at the match above, so `dispatcher` re-borrows free.
-        #[cfg(feature = "routing-namespace")]
-        let o = {
-            let mut o = o;
-            // SAFETY: as for the aliases above.
-            unsafe { dispatcher.exclusive() }.apply_namespace_ingress(src, &mut o);
-            o
-        };
-        // The host's admission gate over the REASSEMBLED batch, symmetric with the whole-Frame
-        // seam in `multicast_rx`: a message split across fragments is judged once, whole.
-        #[cfg(feature = "multicast-ingress-gate")]
-        let o = {
-            let mut o = o;
-            dispatcher.get().apply_ingress_gate(&mut o);
-            o
-        };
-        // Open-debt item 913 — the reassembled batch's declarations scoped by member, as the
-        // whole-Frame seam's are.
-        #[cfg(feature = "codec-declare")]
-        let o = {
-            let mut o = o;
-            dispatcher.get().apply_member_scope(src, &mut o);
-            o
-        };
-        // Item 751 — name the member the reassembled data is from, as the
-        // whole-Frame seam in `multicast_rx` does, so the `Poll` is not anonymous.
-        if let Some(zid) = dispatcher.get().peer_zid_by_src(src) {
-            on_event(IterationEvent::MulticastSource(MulticastPeerId::from_wire(
-                zid,
-            )));
-        }
-        on_event(IterationEvent::Poll(&o));
-    }
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingest_outcome) {
-        on_event(IterationEvent::ReassemblyDropped(reason));
-    }
-}
-
-/// [`ingest_multicast_fragment_counted`] for a build that lends a group's records: one with no
-/// allocator, and a heap build whose every record is lent. The same
-/// pipeline (the per-peer, per-channel SN gate, the abort of the channel's chain on an
+/// Ingest one `Fragment` a group member sent: the
+/// pipeline of zenoh-pico's `_z_multicast_handle_fragment_inner` (the per-peer, per-channel SN gate, the abort of the channel's chain on an
 /// out-of-order fragment, the chain staged under the slot-index key with the peer's
 /// negotiated markers armed), with the completed chain READ IN THE SLOT its fragments
 /// were staged into and handed over record by record, as a `Frame`'s payload is:
 /// ARCHITECTURE section 9.3, the one copy a reassembled message costs is the staging
-/// of its fragments. The owned form decodes the chain into an owned batch and fans it
-/// as one `FramePayload`; this form has no owned batch to build, so each Push, Request
-/// and Response record is lent as
+/// of its fragments. Each Push, Request and Response record is lent as
 /// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace), the
 /// control kinds likewise (a member's declarations scoped by the member, whose column the record
 /// walk is handed),
@@ -3714,8 +3156,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
 /// A completed chain whose records do not decode is dropped after the records before
 /// it were handed over, as the frame walk drops a payload (a multicast peer has no
 /// session to tell: the datagram stays unanswered). A build with `transport-stats` counts each
-/// record lent against the member that sent it, by the class read off the record, as the owned
-/// form counts each message of the chain.
+/// record lent against the member that sent it, by the class read off the record.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -3836,45 +3277,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     );
 }
 
-/// R2848 — hand every network message of a delivered batch to `count`, with the
-/// zid of the peer at `src` that sent it: the one point both the whole-Frame
-/// fan (`multicast_rx`) and the reassembled-chain fan above count at.
-///
-/// It sits AFTER the peer's alias pass, so a message is classified by the
-/// literal key expression its sender meant, and BEFORE the namespace strip,
-/// because upstream counts at its transport's hand-up
-/// (`io/zenoh-transport/src/multicast/rx.rs` @ `peer.stats.inc_network_message(`)
-/// and applies a namespace in the session above it, so a message the strip
-/// drops has still been received. A batch from an address no live peer holds
-/// is not counted: the admission gates in front of every caller already
-/// refuse one, and upstream dispatches only what arrives through a known peer.
-///
-/// Gated on its one caller's gate: the reassembled-chain ingest above, which decodes a chain owned.
-#[cfg(all(feature = "alloc", feature = "reassembly"))]
-pub(crate) fn count_received_network_messages<
-    const MAX_PEERS: usize,
-    C,
-    Grow: TableGrowth,
-    W: WordCell,
->(
-    dispatcher: &MulticastDispatcher<MAX_PEERS, Grow, W>,
-    src: SocketAddr,
-    outcome: &crate::driver_loop::DriverLoopOutcome,
-    count: &mut C,
-) where
-    C: FnMut(&[u8], &crate::network_message::NetworkMessage),
-{
-    let crate::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } = outcome else {
-        return;
-    };
-    let Some(zid) = dispatcher.peer_zid_by_src(src) else {
-        return;
-    };
-    for msg in messages {
-        count(zid, msg);
-    }
-}
-
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)
 /// at eviction — the host's hook for [`MulticastDispatcher::sweep_with`] /
 /// the Close arm, fired BEFORE the slot recycles. zenoh-pico parity: the
@@ -3975,6 +3377,69 @@ mod tests {
             lease_ms: 5_000,
             whatami: None,
         }
+    }
+
+    /// What the session is handed when the member at `src` sends `messages` in one admitted frame,
+    /// lent as the group's receive lends them (`multicast_rx::lend_member_records`, through the
+    /// member's scope, declarations, aliases and namespace and the host's gate): each record's
+    /// kind, and the key it reaches the session under (`id:suffix` for one that names an id).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            feature = "routing-namespace",
+            feature = "multicast-ingress-gate",
+            feature = "multicast-declarations"
+        )
+    ))]
+    fn lent_from<const N: usize>(
+        d: &mut MulticastDispatcher<N>,
+        src: SocketAddr,
+        messages: &[crate::network_message::NetworkMessage],
+    ) -> std::vec::Vec<(
+        crate::driver_loop::RecordKind,
+        Option<alloc::string::String>,
+    )> {
+        use crate::driver_loop::IterationEvent;
+        use crate::judged::{JudgedFacts, JudgedKey};
+        let batch = crate::driver_loop::test_batch(messages);
+        let mut lent = std::vec::Vec::new();
+        crate::multicast_rx::lend_member_records(
+            &mut TableRef::of(d),
+            src,
+            &batch,
+            (true, 0, crate::qos::Priority::DEFAULT),
+            false,
+            &mut |event: IterationEvent<'_, '_>| {
+                let IterationEvent::InPlace(record) = event else {
+                    return;
+                };
+                let facts = JudgedFacts::of_record(&record);
+                #[cfg(feature = "multicast-declarations")]
+                let facts = match record.literal_key() {
+                    Some(literal) => facts.with_literal_key(literal),
+                    None => facts,
+                };
+                let key = match facts.key() {
+                    Some(JudgedKey::Wire { id: 0, suffix, .. }) => suffix.map(Into::into),
+                    Some(JudgedKey::Wire { id, suffix, .. }) => {
+                        Some(alloc::format!("{id}:{}", suffix.unwrap_or_default()))
+                    }
+                    #[cfg(feature = "codec-declare")]
+                    Some(JudgedKey::Retracted { id, suffix }) => {
+                        Some(alloc::format!("{id}:{suffix}"))
+                    }
+                    None => None,
+                };
+                lent.push((record.kind(), key));
+            },
+            &(),
+        )
+        .expect("the batch walks");
+        lent
     }
 
     /// R2859 — the member view is the peer TABLE: who holds a slot, under the
@@ -4203,162 +3668,104 @@ mod tests {
     /// `UndeclareSubscriber id=3` (B's own id-space, no namespace) — per-peer
     /// state keeps B's undeclare; a single per-session ingress would consume A's
     /// block and wrongly drop it.
-    #[cfg(all(feature = "routing-namespace", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn namespace_ingress_is_per_peer() {
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use crate::wireexpr_build::literal_wireexpr;
-        use alloc::boxed::Box;
-        use alloc::vec;
 
         let mut d = running_dispatcher::<4>(5_000);
         d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
 
-        let frame = |msg| DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![msg],
-            has_ext: false,
-            extensions: vec![],
-        };
-        let decl_sub_other = NetworkMessage::Declare(Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohDeclSubscriber(wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                header: 0,
-                id: 3,
-                keyexpr: literal_wireexpr("other/x").unwrap(),
-                extensions: None,
-            }),
-        }));
-        let undecl_sub = NetworkMessage::Declare(Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohUndeclSubscriber(
-                wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
-                    header: 0,
-                    id: 3,
-                    extensions: None,
-                },
-            ),
-        }));
-
         // Peer A's out-of-namespace DeclareSubscriber id=3 -> dropped + blocked
         // in A's per-peer ingress.
-        let mut a = frame(decl_sub_other);
-        d.apply_namespace_ingress(SRC_A, &mut a);
-        let DriverLoopOutcome::FramePayload { messages, .. } = &a else {
-            panic!("framepayload")
-        };
         assert!(
-            messages.is_empty(),
+            lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty(),
             "A's out-of-namespace declare is dropped"
         );
 
         // Peer B's UndeclareSubscriber id=3 -> KEPT (B's per-peer ingress has no
         // block for id 3). A single per-session ingress would wrongly drop it.
-        let mut b = frame(undecl_sub);
-        d.apply_namespace_ingress(SRC_B, &mut b);
-        let DriverLoopOutcome::FramePayload { messages, .. } = &b else {
-            panic!("framepayload")
-        };
         assert_eq!(
-            messages.len(),
+            lent_from(&mut d, SRC_B, &[ns_undecl_sub(3)]).len(),
             1,
             "B's undeclare survives — per-peer ingress isolation"
         );
     }
 
-    /// R311y107 §5.21 routing-namespace — `apply_namespace_ingress` is a
-    /// pass-through when no namespace is installed (the off path): even an
-    /// out-of-namespace keyexpr survives unstripped, so a non-namespaced
-    /// multicast session is byte-for-byte the pre-R311y107 behaviour.
-    #[cfg(all(feature = "routing-namespace", feature = "codec-push"))]
+    /// R311y107 §5.21 routing-namespace — the member's ingress is a pass-through when no
+    /// namespace is installed (the off path): even an out-of-namespace keyexpr survives
+    /// unstripped.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-push",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn namespace_ingress_noop_when_unset() {
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::network_message::NetworkMessage;
         use alloc::boxed::Box;
-        use alloc::vec;
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        let mut o = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Push(Box::new(
-                crate::push_build::build_push_literal("other/x", b"v").unwrap(),
-            ))],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_namespace_ingress(SRC_A, &mut o);
-        let DriverLoopOutcome::FramePayload { messages, .. } = &o else {
-            panic!("framepayload")
-        };
+        let push = NetworkMessage::Push(Box::new(
+            crate::push_build::build_push_literal("other/x", b"v").unwrap(),
+        ));
         assert_eq!(
-            messages.len(),
-            1,
+            lent_from(&mut d, SRC_A, &[push]),
+            [(crate::driver_loop::RecordKind::Push, Some("other/x".into()))],
             "no namespace installed -> no strip, no drop"
         );
     }
 
-    /// An installed ingress gate drops exactly the messages it refuses from an inbound batch,
-    /// keeps the rest IN ORDER, and leaves an outcome that carries no application message
-    /// alone.
-    #[cfg(all(feature = "multicast-ingress-gate", feature = "codec-push"))]
+    /// An installed ingress gate hands none of the records it refuses and keeps the rest in
+    /// order; with no gate, or once it is removed, every record is handed.
+    #[cfg(all(
+        feature = "multicast-ingress-gate",
+        feature = "codec-push",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn ingress_gate_drops_the_refused_messages_and_keeps_the_rest_in_order() {
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::network_message::NetworkMessage;
         use alloc::boxed::Box;
-        use alloc::vec;
 
         let push = |key: &str| {
             NetworkMessage::Push(Box::new(
                 crate::push_build::build_push_literal(key, b"v").unwrap(),
             ))
         };
-        // A literal key: id 0 and the whole key as the suffix.
-        fn key_of(m: &NetworkMessage) -> alloc::string::String {
-            match m {
-                NetworkMessage::Push(p) => crate::wireexpr_resolve::id_and_suffix(&p.keyexpr.body)
-                    .1
-                    .unwrap_or_default()
-                    .into(),
-                _ => alloc::string::String::new(),
-            }
-        }
-        let keys = |o: &DriverLoopOutcome| -> alloc::vec::Vec<alloc::string::String> {
-            let DriverLoopOutcome::FramePayload { messages, .. } = o else {
-                panic!("a frame payload")
-            };
-            messages.iter().map(key_of).collect()
-        };
-        let frame = |messages| DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages,
-            has_ext: false,
-            extensions: vec![],
+        let keys = |d: &mut MulticastDispatcher<4>,
+                    sent: &[&str]|
+         -> std::vec::Vec<alloc::string::String> {
+            let messages: std::vec::Vec<NetworkMessage> = sent.iter().copied().map(push).collect();
+            lent_from(d, SRC_A, &messages)
+                .into_iter()
+                .filter_map(|(_, key)| key)
+                .collect()
         };
 
         let mut d = running_dispatcher::<4>(5_000);
 
         // No gate installed: nothing is dropped.
-        let mut open = frame(vec![push("a/1"), push("secret/2"), push("a/3")]);
-        d.apply_ingress_gate(&mut open);
-        assert_eq!(keys(&open), ["a/1", "secret/2", "a/3"]);
+        assert_eq!(
+            keys(&mut d, &["a/1", "secret/2", "a/3"]),
+            ["a/1", "secret/2", "a/3"]
+        );
 
         // A gate that refuses `secret/**` removes that one and keeps the order of the others.
         d.set_ingress_gate(Some(Box::new(|facts: &crate::judged::JudgedFacts<'_>| {
@@ -4368,20 +3775,11 @@ mod tests {
                     if key.starts_with("secret/")
             )
         })));
-        let mut gated = frame(vec![push("a/1"), push("secret/2"), push("a/3")]);
-        d.apply_ingress_gate(&mut gated);
-        assert_eq!(keys(&gated), ["a/1", "a/3"]);
-
-        // An outcome that is not a frame payload is not touched.
-        let mut other = DriverLoopOutcome::SideEffectOnly;
-        d.apply_ingress_gate(&mut other);
-        assert!(matches!(other, DriverLoopOutcome::SideEffectOnly));
+        assert_eq!(keys(&mut d, &["a/1", "secret/2", "a/3"]), ["a/1", "a/3"]);
 
         // Removing the gate restores the pass-through.
         d.set_ingress_gate(None);
-        let mut open_again = frame(vec![push("secret/2")]);
-        d.apply_ingress_gate(&mut open_again);
-        assert_eq!(keys(&open_again), ["secret/2"]);
+        assert_eq!(keys(&mut d, &["secret/2"]), ["secret/2"]);
     }
 
     /// R311y107 §5.21 routing-namespace — the per-peer ingress state is CLEARED
@@ -4390,43 +3788,24 @@ mod tests {
     /// This GUARDS the load-bearing reset the per-peer design depends on: drop the
     /// reset and a recycled slot index inherits a dead peer's `blocked_*` set,
     /// silently dropping a fresh peer's valid same-id undeclare.
-    #[cfg(all(feature = "routing-namespace", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn namespace_ingress_cleared_on_slot_recycle() {
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use crate::wireexpr_build::literal_wireexpr;
-        use alloc::boxed::Box;
-        use alloc::vec;
 
         let mut d = running_dispatcher::<4>(5_000);
         d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
 
         // Peer A blocks id=3 (an out-of-namespace DeclareSubscriber) in its ingress.
-        let mut a = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(DeclareOwned {
-                header: 0,
-                interest_id: None,
-                extensions: None,
-                body: DV::CodecZenohDeclSubscriber(
-                    wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                        header: 0,
-                        id: 3,
-                        keyexpr: literal_wireexpr("other/x").unwrap(),
-                        extensions: None,
-                    },
-                ),
-            }))],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_namespace_ingress(SRC_A, &mut a);
+        assert!(lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty());
 
         // Evict A (Close) -> the slot recycles, namespace_ingress reset to None.
         assert!(d.close_by_src(SRC_A));
@@ -4436,117 +3815,86 @@ mod tests {
         // The new peer's UndeclareSubscriber id=3 must SURVIVE: the recycled slot
         // carries no inherited block from the dead peer A. (A stale, un-reset
         // ingress would consume A's block and wrongly drop this -> len 0.)
-        let mut c = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(DeclareOwned {
-                header: 0,
-                interest_id: None,
-                extensions: None,
-                body: DV::CodecZenohUndeclSubscriber(
-                    wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
-                        header: 0,
-                        id: 3,
-                        extensions: None,
-                    },
-                ),
-            }))],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_namespace_ingress(SRC_C, &mut c);
-        let DriverLoopOutcome::FramePayload { messages, .. } = &c else {
-            panic!("framepayload")
-        };
         assert_eq!(
-            messages.len(),
+            lent_from(&mut d, SRC_C, &[ns_undecl_sub(3)]).len(),
             1,
             "recycled slot has no inherited block -> the new peer's undeclare survives"
         );
     }
 
-    /// R311y107b — a FramePayload carrying one out-of-namespace DeclareSubscriber
-    /// `id` (blocks `id` in the per-peer ingress when stripped against a
-    /// namespace it does not match).
-    #[cfg(all(feature = "routing-namespace", feature = "codec-declare"))]
-    fn ns_decl_sub_frame(keyexpr: &str, id: u64) -> crate::driver_loop::DriverLoopOutcome {
+    /// R311y107b — one out-of-namespace DeclareSubscriber `id` (blocks `id` in the per-peer
+    /// ingress when stripped against a namespace it does not match).
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn ns_decl_sub(keyexpr: &str, id: u64) -> crate::network_message::NetworkMessage {
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use alloc::boxed::Box;
-        use alloc::vec;
-        crate::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![crate::network_message::NetworkMessage::Declare(Box::new(
-                DeclareOwned {
-                    header: 0,
-                    interest_id: None,
-                    extensions: None,
-                    body: DV::CodecZenohDeclSubscriber(
-                        wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                            header: 0,
-                            id,
-                            keyexpr: crate::wireexpr_build::literal_wireexpr(keyexpr).unwrap(),
-                            extensions: None,
-                        },
-                    ),
-                },
-            ))],
-            has_ext: false,
-            extensions: vec![],
-        }
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(DeclareOwned {
+            header: 0,
+            interest_id: None,
+            extensions: None,
+            body: DV::CodecZenohDeclSubscriber(wz_codecs::decl_subscriber::DeclSubscriberOwned {
+                header: 0,
+                id,
+                keyexpr: crate::wireexpr_build::literal_wireexpr(keyexpr).unwrap(),
+                extensions: None,
+            }),
+        }))
     }
 
-    /// R311y107b — a FramePayload carrying one id-only UndeclareSubscriber `id`
-    /// (dropped iff `id` is still blocked in the per-peer ingress).
-    #[cfg(all(feature = "routing-namespace", feature = "codec-declare"))]
-    fn ns_undecl_sub_frame(id: u64) -> crate::driver_loop::DriverLoopOutcome {
+    /// R311y107b — one id-only UndeclareSubscriber `id` (dropped iff `id` is still blocked in
+    /// the per-peer ingress).
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn ns_undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use alloc::boxed::Box;
-        use alloc::vec;
-        crate::driver_loop::DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![crate::network_message::NetworkMessage::Declare(Box::new(
-                DeclareOwned {
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(DeclareOwned {
+            header: 0,
+            interest_id: None,
+            extensions: None,
+            body: DV::CodecZenohUndeclSubscriber(
+                wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
                     header: 0,
-                    interest_id: None,
+                    id,
                     extensions: None,
-                    body: DV::CodecZenohUndeclSubscriber(
-                        wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
-                            header: 0,
-                            id,
-                            extensions: None,
-                        },
-                    ),
                 },
-            ))],
-            has_ext: false,
-            extensions: vec![],
-        }
+            ),
+        }))
     }
 
     /// R311y107b §5.21 routing-namespace — a re-JOIN to a KNOWN address with a
     /// DIFFERENT zid (a new peer reusing the slot before the old peer's lease
     /// expired) clears the per-peer namespace correlation, so the new peer does
     /// not inherit the dead peer's blocked-ids — the IN-PLACE twin of the
-    /// evict()-recycle reset (the lifecycle gap the R311y107 session review
-    /// found: SN state is JOIN-reset by seed_from_join, the namespace correlation
-    /// was not). Without it the new peer's same-id undeclare is wrongly dropped.
-    #[cfg(all(feature = "routing-namespace", feature = "codec-declare"))]
+    /// evict()-recycle reset. Without it the new peer's same-id undeclare is wrongly dropped.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn namespace_ingress_reset_on_rejoin_with_new_zid() {
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 
         let mut d = running_dispatcher::<4>(5_000);
         d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         // Old peer A blocks id=3 (an out-of-namespace declare).
-        let mut a = ns_decl_sub_frame("other/x", 3);
-        d.apply_namespace_ingress(SRC_A, &mut a);
+        assert!(lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty());
         // A NEW peer (DIFFERENT zid) re-JOINs the SAME address before A's lease
         // expired -> the known-address branch must reset namespace_ingress.
         assert_eq!(
@@ -4554,13 +3902,8 @@ mod tests {
             JoinOutcome::Refreshed
         );
         // The new peer's UndeclareSubscriber id=3 must SURVIVE (no inherited block).
-        let mut b = ns_undecl_sub_frame(3);
-        d.apply_namespace_ingress(SRC_A, &mut b);
-        let DriverLoopOutcome::FramePayload { messages, .. } = &b else {
-            panic!("framepayload")
-        };
         assert_eq!(
-            messages.len(),
+            lent_from(&mut d, SRC_A, &[ns_undecl_sub(3)]).len(),
             1,
             "new-zid re-JOIN clears the dead peer's block -> the undeclare survives"
         );
@@ -4570,17 +3913,22 @@ mod tests {
     /// beacon of a LIVE peer) KEEPS the correlation, so a legitimate in-flight
     /// block is NOT discarded — the inverse bug an UNCONDITIONAL wipe would cause
     /// (leaking a phantom undeclare). The reset is conditional on a zid change.
-    #[cfg(all(feature = "routing-namespace", feature = "codec-declare"))]
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn namespace_ingress_kept_on_rejoin_same_zid() {
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 
         let mut d = running_dispatcher::<4>(5_000);
         d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        let mut a = ns_decl_sub_frame("other/x", 3);
-        d.apply_namespace_ingress(SRC_A, &mut a);
+        assert!(lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty());
         // The SAME peer (same zid) re-JOINs (periodic beacon) -> correlation kept.
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, sn0(), 0),
@@ -4588,14 +3936,8 @@ mod tests {
         );
         // The live peer's own UndeclareSubscriber id=3 is STILL correlated + dropped
         // (its block is legitimately in-flight; an unconditional wipe would leak it).
-        let mut a2 = ns_undecl_sub_frame(3);
-        d.apply_namespace_ingress(SRC_A, &mut a2);
-        let DriverLoopOutcome::FramePayload { messages, .. } = &a2 else {
-            panic!("framepayload")
-        };
-        assert_eq!(
-            messages.len(),
-            0,
+        assert!(
+            lent_from(&mut d, SRC_A, &[ns_undecl_sub(3)]).is_empty(),
             "same-zid re-JOIN keeps the live block -> the undeclare is still dropped"
         );
     }
@@ -5915,16 +5257,25 @@ mod tests {
         );
     }
 
-    // ── ingest_multicast_fragment — the shared multicast fragment-RX
-    //    pipeline (SN gate -> chain key -> reassembly -> re-entry) ──
+    // ── the group's fragment ingest — the shared multicast fragment-RX
+    //    pipeline (SN gate -> chain key -> reassembly -> the chain walked lent) ──
 
-    #[cfg(all(feature = "reassembly", feature = "codec-push"))]
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "codec-push",
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close"
+    ))]
     mod fragment_pipeline {
         use super::*;
-        use crate::driver_loop::{DriverLoopOutcome, IterationEvent, ReassemblyDropReason};
+        use crate::driver_loop::{
+            DriverLoopOutcome, EventSink, InPlaceRecord, IterationEvent, ReassemblyDropReason,
+            RecordKind,
+        };
         use crate::frame_encode::encode_frame_with_push;
         use crate::inbound::{parse_inbound, InboundFrame};
-        use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_literal;
         use crate::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
         use std::vec::Vec;
@@ -5965,24 +5316,69 @@ mod tests {
             }
         }
 
-        /// Events captured from the pipeline: completed FramePayload
-        /// batches (cloned out of the borrow) + drop reasons.
+        /// The group's fragment ingest, as its receive runs it: the chain a fragment completes is
+        /// walked where it was staged and its records lent to `on_event`.
+        fn ingest_multicast_fragment<
+            const MAX_PEERS: usize,
+            const SLOTS: usize,
+            const CAP: usize,
+            S,
+            F,
+            Grow: TableGrowth,
+            W: WordCell,
+            P,
+        >(
+            dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
+            reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
+            fragment: GroupFragment<'_>,
+            now_ms: u64,
+            on_event: &mut F,
+        ) where
+            S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+            P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+            F: EventSink + ?Sized,
+        {
+            ingest_multicast_fragment_in_place(
+                &mut TableRef::of(dispatcher),
+                reasm,
+                fragment,
+                now_ms,
+                on_event,
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                &mut |_: &[u8], _: &crate::network_message::RecordClass<'_>| {},
+            );
+        }
+
+        /// What the pipeline handed: each completed chain as its frame's reliability, SN and
+        /// record count (a chain's records end at `end_records`, an empty chain is an empty
+        /// frame), and each drop reason.
         #[derive(Default)]
         struct Captured {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
+            open: Option<(bool, u64, usize)>,
         }
 
-        fn capture(cap: &mut Captured) -> impl FnMut(IterationEvent<'_, '_>) + '_ {
-            |event| match event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                    reliable,
-                    sn,
-                    messages,
-                    ..
-                }) => cap.payloads.push((*reliable, *sn, messages.len())),
-                IterationEvent::ReassemblyDropped(reason) => cap.drops.push(reason),
-                _ => {}
+        impl EventSink for Captured {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                match event {
+                    IterationEvent::Poll(DriverLoopOutcome::FramePayload {
+                        reliable, sn, ..
+                    }) => self.payloads.push((*reliable, *sn, 0)),
+                    IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
+                    _ => {}
+                }
+            }
+
+            fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+                let (_, _, records) = self.open.get_or_insert((record.reliable(), record.sn(), 0));
+                *records += 1;
+            }
+
+            fn end_records(&mut self) {
+                if let Some(chain) = self.open.take() {
+                    self.payloads.push(chain);
+                }
             }
         }
 
@@ -6008,20 +5404,20 @@ mod tests {
 
             let mut cap = Captured::default();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_A, true, 5, true, head),
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_A, true, 6, false, tail),
                     1,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(
@@ -6137,7 +5533,7 @@ mod tests {
             // Leg 1 — the announcing peer, marker-less chain start: refused.
             let mut cap = Captured::default();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut reasm(),
@@ -6151,7 +5547,7 @@ mod tests {
                         payload: head,
                     },
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(
@@ -6173,7 +5569,7 @@ mod tests {
             let mut cap = Captured::default();
             let mut r = reasm();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
@@ -6187,7 +5583,7 @@ mod tests {
                         payload: head,
                     },
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
                 ingest_multicast_fragment(
                     &mut d,
@@ -6202,7 +5598,7 @@ mod tests {
                         payload: tail,
                     },
                     1,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(
@@ -6220,7 +5616,7 @@ mod tests {
             let mut cap = Captured::default();
             let mut r = reasm();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
@@ -6234,7 +5630,7 @@ mod tests {
                         payload: head,
                     },
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
                 ingest_multicast_fragment(
                     &mut d,
@@ -6249,7 +5645,7 @@ mod tests {
                         payload: tail,
                     },
                     1,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(
@@ -6273,11 +5669,8 @@ mod tests {
             let mut saw_push = false;
             {
                 let mut on_event = |event: IterationEvent<'_, '_>| {
-                    if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                        messages, ..
-                    }) = event
-                    {
-                        assert!(matches!(&messages[0], NetworkMessage::Push(_)));
+                    if let IterationEvent::InPlace(record) = event {
+                        assert_eq!(record.kind(), RecordKind::Push);
                         saw_push = true;
                     }
                 };
@@ -6309,13 +5702,13 @@ mod tests {
             let mut r = reasm();
             let mut cap = Captured::default();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_A, true, 0, true, b"head"),
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
                 // SN jumps 0 -> 2 (admitted by the half-window channel gate,
                 // non-consecutive for the chain).
@@ -6324,7 +5717,7 @@ mod tests {
                     &mut r,
                     frag(SRC_A, true, 2, false, b"tail"),
                     1,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert!(cap.payloads.is_empty(), "aborted chain must not deliver");
@@ -6342,13 +5735,13 @@ mod tests {
             let mut r = reasm();
             let mut cap = Captured::default();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_A, true, 0, true, b"head"),
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
                 assert_eq!(r.active_chains(), 1);
                 // Replay of SN 0: channel-gate reject -> chain aborted.
@@ -6357,7 +5750,7 @@ mod tests {
                     &mut r,
                     frag(SRC_A, true, 0, true, b"head"),
                     1,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(r.active_chains(), 0, "channel reject clears the chain");
@@ -6372,13 +5765,13 @@ mod tests {
             let mut r = reasm();
             let mut cap = Captured::default();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_A, true, 0, true, b"x"),
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(r.active_chains(), 0);
@@ -6397,20 +5790,20 @@ mod tests {
             let mut r = reasm();
             let mut cap = Captured::default();
             {
-                let mut on_event = capture(&mut cap);
+                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_A, true, 0, true, b"a"),
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
                     frag(SRC_B, true, 0, true, b"b"),
                     0,
-                    &mut on_event,
+                    &mut *on_event,
                 );
             }
             assert_eq!(r.active_chains(), 2, "one chain per peer slot");
@@ -6419,103 +5812,71 @@ mod tests {
     }
 
     /// §5.21 router-multicast-faces (I3a) — a peer's `DeclKexpr` populates its
-    /// per-peer alias table so a subsequent id-only `Push` is rewritten to the
-    /// declared literal BEFORE the fan; the downstream literal-only sentinel
-    /// face then resolves it against an EMPTY table. Lifts the I1 literal-only
-    /// restriction, per peer.
-    #[cfg(feature = "multicast-declarations")]
+    /// per-peer alias table so a subsequent id-only `Push` reaches the session carrying the
+    /// declared literal. Lifts the I1 literal-only restriction, per peer.
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn declared_alias_resolves_inbound_push_to_literal() {
         use crate::declare_build::build_declare_kexpr;
-        use crate::driver_loop::DriverLoopOutcome;
+        use crate::driver_loop::RecordKind;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
-        use crate::wireexpr_resolve::resolve_wireexpr;
         use alloc::boxed::Box;
-        use alloc::string::{String, ToString};
-        use alloc::vec;
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
 
         // Peer A declares id 5 -> "demo/keyexpr", then publishes an id-only Push(5).
-        let mut outcome = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![
+        let lent = lent_from(
+            &mut d,
+            SRC_A,
+            &[
                 NetworkMessage::Declare(Box::new(build_declare_kexpr(5, "demo/keyexpr").unwrap())),
                 NetworkMessage::Push(Box::new(build_push_aliased(5, None, b"payload").unwrap())),
             ],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_declared_aliases(SRC_A, &mut outcome);
-
-        let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {
-            unreachable!()
-        };
-        let NetworkMessage::Push(push) = &messages[1] else {
-            panic!("expected the Push at index 1");
-        };
-        let empty: hashbrown::HashMap<u64, String> = hashbrown::HashMap::new();
-        assert_eq!(
-            resolve_wireexpr(&push.keyexpr.body, &empty),
-            Some("demo/keyexpr".to_string()),
-            "declared alias must rewrite the id-only Push to its literal keyexpr",
         );
-        // The header N (suffix-present) bit MUST be set in sync with the now
-        // suffix-bearing literal keyexpr — else `reliteralize_push`'s
-        // already-literal shortcut forwards a malformed Push (N clear, suffix
-        // present) that desyncs the subscriber's decoder.
-        assert_ne!(
-            push.header & 0x20,
-            0,
-            "re-literalized Push must carry the header N bit (keyexpr/header in sync)",
+        assert_eq!(
+            lent.get(1),
+            Some(&(RecordKind::Push, Some("demo/keyexpr".into()))),
+            "the declared alias gives the id-only Push its literal key",
         );
     }
 
     /// §5.21 router-multicast-faces (I3a) — an id-only `Push` with NO prior
-    /// `DeclKexpr` from that peer is left untouched (unresolvable against an
-    /// empty table), exactly as the I1 literal-only plane dropped it: aliasing
-    /// lifts the restriction ONLY for genuinely-declared ids.
-    #[cfg(feature = "multicast-declarations")]
+    /// `DeclKexpr` from that peer reaches the session as the id it named, with no literal:
+    /// aliasing lifts the restriction ONLY for genuinely-declared ids.
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn undeclared_alias_stays_unresolved() {
-        use crate::driver_loop::DriverLoopOutcome;
+        use crate::driver_loop::RecordKind;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
-        use crate::wireexpr_resolve::resolve_wireexpr;
         use alloc::boxed::Box;
-        use alloc::string::String;
-        use alloc::vec;
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-
-        let mut outcome = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Push(Box::new(
-                build_push_aliased(7, None, b"payload").unwrap(),
-            ))],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_declared_aliases(SRC_A, &mut outcome);
-
-        let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {
-            unreachable!()
-        };
-        let NetworkMessage::Push(push) = &messages[0] else {
-            panic!("expected a Push");
-        };
-        let empty: hashbrown::HashMap<u64, String> = hashbrown::HashMap::new();
         assert_eq!(
-            resolve_wireexpr(&push.keyexpr.body, &empty),
-            None,
-            "an undeclared alias must stay id-only (dropped by the sentinel resolution, as in I1)",
+            lent_from(
+                &mut d,
+                SRC_A,
+                &[NetworkMessage::Push(Box::new(
+                    build_push_aliased(7, None, b"payload").unwrap(),
+                ))],
+            ),
+            [(RecordKind::Push, Some("7:".into()))],
+            "an undeclared alias stays id-only",
         );
     }
 
@@ -6523,15 +5884,20 @@ mod tests {
     /// own key: a queryable a member declares, a query it sends and an interest it restricts on
     /// its id reach the session as its literal, not as whatever the other member declared under
     /// that id last.
-    #[cfg(all(feature = "multicast-declarations", feature = "codec-request"))]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-request",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn each_member_names_its_own_key_by_a_shared_id() {
         use crate::declare_build::{build_declare_kexpr, build_declare_queryable};
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::interest_build::{build_interest_exact, InterestKinds};
         use crate::network_message::NetworkMessage;
         use crate::request_build::build_request_query;
-        use crate::wireexpr_resolve::resolve_wireexpr;
         use alloc::boxed::Box;
         use alloc::string::{String, ToString};
         use alloc::vec;
@@ -6540,64 +5906,32 @@ mod tests {
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
-        let empty: hashbrown::HashMap<u64, String> = hashbrown::HashMap::new();
         let mut named = |src, key: &str| -> Vec<Option<String>> {
-            let mut outcome = DriverLoopOutcome::FramePayload {
-                priority: crate::qos::Priority::DEFAULT,
-                reliable: true,
-                sn: 0,
-                messages: vec![
-                    NetworkMessage::Declare(Box::new(build_declare_kexpr(2, key).unwrap())),
-                    NetworkMessage::Declare(Box::new(build_declare_queryable(3, 2, None).unwrap())),
-                    NetworkMessage::Request(Box::new(
-                        build_request_query(
-                            1,
-                            crate::wire_key::WireKey::from_parts(2, None).expect("a key"),
-                        )
-                        .unwrap(),
-                    )),
-                    NetworkMessage::Interest(
-                        build_interest_exact(
-                            4,
-                            InterestKinds::QUERYABLES,
-                            true,
-                            false,
-                            Some((2, None)),
-                        )
-                        .unwrap(),
-                    ),
-                ],
-                has_ext: false,
-                extensions: vec![],
-            };
-            d.apply_declared_aliases(src, &mut outcome);
-            let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {
-                unreachable!()
-            };
-            messages[1..]
-                .iter()
-                // Each arm resolves its own key: a request's key is held in the receive
-                // profile's storage, which is not the heap storage a declaration's is under
-                // every feature set.
-                .map(|message| match message {
-                    NetworkMessage::Declare(declare) => match &declare.body {
-                        wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclQueryable(q) => {
-                            resolve_wireexpr(&q.keyexpr.body, &empty)
-                        }
-                        _ => unreachable!(),
-                    },
-                    NetworkMessage::Request(request) => {
-                        resolve_wireexpr(&request.keyexpr.body, &empty)
-                    }
-                    NetworkMessage::Interest(interest) => resolve_wireexpr(
-                        &crate::interest_build::interest_body(&interest.header_c_or_f)
-                            .and_then(|body| body.keyexpr.as_ref())
-                            .expect("a restricted interest")
-                            .body,
-                        &empty,
-                    ),
-                    _ => unreachable!(),
-                })
+            let messages = [
+                NetworkMessage::Declare(Box::new(build_declare_kexpr(2, key).unwrap())),
+                NetworkMessage::Declare(Box::new(build_declare_queryable(3, 2, None).unwrap())),
+                NetworkMessage::Request(Box::new(
+                    build_request_query(
+                        1,
+                        crate::wire_key::WireKey::from_parts(2, None).expect("a key"),
+                    )
+                    .unwrap(),
+                )),
+                NetworkMessage::Interest(
+                    build_interest_exact(
+                        4,
+                        InterestKinds::QUERYABLES,
+                        true,
+                        false,
+                        Some((2, None)),
+                    )
+                    .unwrap(),
+                ),
+            ];
+            lent_from(&mut d, src, &messages)
+                .into_iter()
+                .skip(1)
+                .map(|(_, key)| key)
                 .collect()
         };
         // Each reaches the session as a literal, readable with no alias table at all.
@@ -6610,60 +5944,45 @@ mod tests {
     /// clears its alias table, so a recycled slot never resolves a new peer's
     /// id-only `Push` against a dead peer's declaration (wz reclaims where zenoh
     /// leaks the mcast_faces shell).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn evict_clears_peer_aliases() {
         use crate::declare_build::build_declare_kexpr;
-        use crate::driver_loop::DriverLoopOutcome;
+        use crate::driver_loop::RecordKind;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
-        use crate::wireexpr_resolve::resolve_wireexpr;
         use alloc::boxed::Box;
-        use alloc::string::String;
-        use alloc::vec;
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-
         // Peer A declares id 5, then departs (Close -> evict).
-        let mut decl = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(
+        let _ = lent_from(
+            &mut d,
+            SRC_A,
+            &[NetworkMessage::Declare(Box::new(
                 build_declare_kexpr(5, "demo/keyexpr").unwrap(),
             ))],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_declared_aliases(SRC_A, &mut decl);
+        );
         assert!(d.close_by_src(SRC_A), "peer A must evict");
 
         // Peer A rejoins the recycled slot and publishes the SAME id 5 — with no
         // fresh DeclKexpr it must NOT resolve against the dead declaration.
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        let mut outcome = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: vec![NetworkMessage::Push(Box::new(
-                build_push_aliased(5, None, b"payload").unwrap(),
-            ))],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_declared_aliases(SRC_A, &mut outcome);
-
-        let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {
-            unreachable!()
-        };
-        let NetworkMessage::Push(push) = &messages[0] else {
-            panic!("expected a Push");
-        };
-        let empty: hashbrown::HashMap<u64, String> = hashbrown::HashMap::new();
         assert_eq!(
-            resolve_wireexpr(&push.keyexpr.body, &empty),
-            None,
+            lent_from(
+                &mut d,
+                SRC_A,
+                &[NetworkMessage::Push(Box::new(
+                    build_push_aliased(5, None, b"payload").unwrap(),
+                ))],
+            ),
+            [(RecordKind::Push, Some("5:".into()))],
             "the recycled slot must NOT inherit peer A's id-5 alias",
         );
     }
@@ -6672,16 +5991,19 @@ mod tests {
     /// an unauthenticated multicast peer cannot flood distinct-id DeclKexpr to
     /// exhaust memory. Growth past the cap is rejected while an in-cap alias
     /// keeps resolving (the table stays usable + drainable).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn per_peer_alias_table_is_capped() {
         use crate::declare_build::build_declare_kexpr;
-        use crate::driver_loop::DriverLoopOutcome;
         use crate::network_message::NetworkMessage;
         use crate::push_build::build_push_aliased;
-        use crate::wireexpr_resolve::resolve_wireexpr;
         use alloc::boxed::Box;
-        use alloc::string::{String, ToString};
         use alloc::{format, vec};
 
         let mut d = running_dispatcher::<4>(5_000);
@@ -6694,67 +6016,39 @@ mod tests {
                 build_declare_kexpr(id, &format!("demo/{id}")).unwrap(),
             )));
         }
-        let mut b0 = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: fill,
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_declared_aliases(SRC_A, &mut b0);
+        let _ = lent_from(&mut d, SRC_A, &fill);
 
         // One id PAST the cap (new growth) + Pushes for the over-cap id and an
         // in-cap id. Growth is rejected; the in-cap alias still resolves.
         let over = MAX_ALIASES_PER_PEER as crate::wire_id::ExprId + 1;
-        let mut b1 = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 1,
-            messages: vec![
+        let lent = lent_from(
+            &mut d,
+            SRC_A,
+            &[
                 NetworkMessage::Declare(Box::new(
                     build_declare_kexpr(over, "demo/overflow").unwrap(),
                 )),
                 NetworkMessage::Push(Box::new(build_push_aliased(over, None, b"x").unwrap())),
                 NetworkMessage::Push(Box::new(build_push_aliased(1, None, b"x").unwrap())),
             ],
-            has_ext: false,
-            extensions: vec![],
-        };
-        d.apply_declared_aliases(SRC_A, &mut b1);
-
-        let DriverLoopOutcome::FramePayload { messages, .. } = &b1 else {
-            unreachable!()
-        };
-        let empty: hashbrown::HashMap<u64, String> = hashbrown::HashMap::new();
-        let NetworkMessage::Push(p_over) = &messages[1] else {
-            panic!("expected the over-cap Push at index 1");
-        };
-        assert_eq!(
-            resolve_wireexpr(&p_over.keyexpr.body, &empty),
-            None,
-            "an alias declared past the per-peer cap must be rejected (unresolved)",
         );
-        let NetworkMessage::Push(p_in) = &messages[2] else {
-            panic!("expected the in-cap Push at index 2");
-        };
+        let keys: vec::Vec<_> = lent.into_iter().skip(1).map(|(_, key)| key).collect();
         assert_eq!(
-            resolve_wireexpr(&p_in.keyexpr.body, &empty),
-            Some("demo/1".to_string()),
-            "an in-cap alias must still resolve after the cap is reached",
+            keys,
+            [Some(format!("{over}:")), Some("demo/1".into())],
+            "an alias past the per-peer cap is refused; an in-cap one still resolves",
         );
     }
 
     // ---- §5.21 router-multicast-faces (sub plane, S1) — per-peer sub ingest ----
 
     /// A member's declarations absorbed where they lie (`MulticastDispatcher::absorb_declared_view`)
-    /// leave its tables as the owned batch of the same bytes does: an alias, a subscription
-    /// named through it, and that subscription's retraction. Turned red by a lent absorb that
-    /// resolves by another rule, skips the alias, or keeps a retracted subscription.
+    /// fill and empty its tables: an alias, a subscription named through it (held as its
+    /// literal), and that subscription's retraction. Turned red by a lent absorb that resolves by
+    /// another rule, skips the alias, or keeps a retracted subscription.
     #[cfg(feature = "multicast-declarations")]
     #[test]
-    fn a_members_declarations_absorbed_lent_leave_its_tables_as_the_owned_batch_does() {
-        use crate::driver_loop::DriverLoopOutcome;
+    fn a_members_declarations_absorbed_lent_fill_and_empty_its_tables() {
         use alloc::string::ToString;
         use wz_codecs::lent::{
             DeclKexpr, DeclSubscriber, Declare, DeclareVariant, UndeclSubscriber, Wireexpr,
@@ -6795,28 +6089,11 @@ mod tests {
         }
         .encode_to_vec();
 
-        let mut owned = running_dispatcher::<4>(5_000);
         let mut lent = running_dispatcher::<4>(5_000);
-        assert_eq!(
-            owned.ingest_join(ZID_A, SRC_A, sn0(), 0),
-            JoinOutcome::Admitted
-        );
         assert_eq!(
             lent.ingest_join(ZID_A, SRC_A, sn0(), 0),
             JoinOutcome::Admitted
         );
-        let read_owned = |d: &mut MulticastDispatcher<4>, wire: &[u8]| {
-            let mut outcome = DriverLoopOutcome::FramePayload {
-                priority: crate::qos::Priority::DEFAULT,
-                reliable: true,
-                sn: 0,
-                messages: crate::network_message::parse_frame_payload(wire).expect("it decodes"),
-                has_ext: false,
-                extensions: alloc::vec![],
-            };
-            d.apply_declared_aliases(SRC_A, &mut outcome);
-            d.apply_declared_subscriptions(SRC_A, &outcome);
-        };
         let read_lent = |d: &MulticastDispatcher<4>, wire: &[u8]| {
             let view = wz_codecs::declare::DeclareView::decode(
                 &mut sce_forge_runtime::codec::SceCursor::new(wire),
@@ -6826,18 +6103,14 @@ mod tests {
         };
 
         for wire in [&alias, &subscribe] {
-            read_owned(&mut owned, wire);
             read_lent(&lent, wire);
         }
         assert_eq!(
-            owned.group_sub_keyexprs(),
+            lent.group_sub_keyexprs(),
             ["grp/k/a".to_string()],
-            "CONTROL: the owned batch resolves the subscription through the alias"
+            "the subscription is held as the literal its alias names"
         );
-        assert_eq!(lent.group_sub_keyexprs(), owned.group_sub_keyexprs());
-        read_owned(&mut owned, &retract);
         read_lent(&lent, &retract);
-        assert!(owned.group_sub_keyexprs().is_empty(), "CONTROL: retracted");
         assert!(
             lent.group_sub_keyexprs().is_empty(),
             "retracted where it lies too"
@@ -6855,7 +6128,13 @@ mod tests {
     }
 
     /// A literal `DeclareSubscriber(id, ke)` network message.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn decl_sub_literal(id: u64, ke: &str) -> crate::network_message::NetworkMessage {
         use crate::network_message::NetworkMessage;
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
@@ -6875,7 +6154,13 @@ mod tests {
 
     /// An ALIASED `DeclareSubscriber(id)` whose keyexpr references the declared
     /// alias `alias_id` (Sender/Local mapping) with an optional trailing suffix.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn decl_sub_aliased(
         id: u64,
         alias_id: crate::wire_id::ExprId,
@@ -6907,7 +6192,13 @@ mod tests {
     }
 
     /// An id-only `UndeclareSubscriber(id)` (wz undeclare bodies carry no keyexpr).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         use crate::network_message::NetworkMessage;
         use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
@@ -6926,31 +6217,32 @@ mod tests {
         }))
     }
 
-    /// Drive a message batch through the two ingress passes the RX seam runs (alias
-    /// resolution then sub ingest), attributed to `src` — the whole-Frame seam
-    /// mirror.
-    #[cfg(feature = "multicast-declarations")]
+    /// Drive a message batch through the member's ingress as the group's receive lends a frame
+    /// (alias absorb, then the subscription ingest), attributed to `src`.
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn drive_batch<const N: usize>(
         d: &mut MulticastDispatcher<N>,
         src: SocketAddr,
         msgs: alloc::vec::Vec<crate::network_message::NetworkMessage>,
     ) {
-        use crate::driver_loop::DriverLoopOutcome;
-        let mut outcome = DriverLoopOutcome::FramePayload {
-            priority: crate::qos::Priority::DEFAULT,
-            reliable: true,
-            sn: 0,
-            messages: msgs,
-            has_ext: false,
-            extensions: alloc::vec![],
-        };
-        d.apply_declared_aliases(src, &mut outcome);
-        d.apply_declared_subscriptions(src, &outcome);
+        let _ = lent_from(d, src, &msgs);
     }
 
     /// A literal `DeclareSubscriber` is recorded in the peer's remote-sub table and
     /// surfaces in the group aggregate.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_ingest_records_literal_sub() {
         use alloc::string::ToString;
@@ -6963,7 +6255,13 @@ mod tests {
     /// An ALIASED `DeclareSubscriber` resolves against the peer's `keyexpr_table`
     /// (populated by the prior alias pass in the same batch) and is stored as its
     /// literal — proving the ordering (sub ingest AFTER alias absorb).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_ingest_resolves_alias() {
         use crate::declare_build::build_declare_kexpr;
@@ -6991,7 +6289,13 @@ mod tests {
 
     /// An id-only `UndeclareSubscriber` removes the correlated sub (the wz undeclare
     /// carries no keyexpr, so the id keying is load-bearing).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_undeclare_removes() {
         let mut d = running_dispatcher::<4>(5_000);
@@ -7008,7 +6312,13 @@ mod tests {
     /// Evicting a peer drops its subs from the aggregate, and a recycled slot never
     /// inherits a dead peer's subscriptions (the derive-not-store withdraw path —
     /// wz reclaims where zenoh leaks the mcast_faces shell).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_evict_clears_and_recycles() {
         let mut d = running_dispatcher::<4>(5_000);
@@ -7035,7 +6345,13 @@ mod tests {
     /// peer's group subscriptions (a phantom mesh advertisement that never withdraws)
     /// NOR its keyexpr aliases (a mis-resolution / group blackhole). The multicast
     /// mirror of the namespace `namespace_ingress = None` in-place guard.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_in_place_rejoin_with_new_zid_drops_dead_peer_declarations() {
         use crate::declare_build::build_declare_kexpr;
@@ -7077,7 +6393,13 @@ mod tests {
     /// The sub union is whatami-AGNOSTIC: a Client-role peer's sub is advertised
     /// even though it is NOT a Designated-Router candidate — the DR-candidate set
     /// (`router_member_zids`, Router-only) and the subscriber set are different.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_union_is_whatami_agnostic() {
         use alloc::string::ToString;
@@ -7100,7 +6422,13 @@ mod tests {
 
     /// Two peers subscribing the SAME keyexpr collapse to ONE aggregate entry (the
     /// forwarder union-refcounts, so the relayed set is deduped).
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_union_dedups_across_peers() {
         use alloc::string::ToString;
@@ -7126,7 +6454,13 @@ mod tests {
 
     /// The per-peer sub table is capped: an unauthenticated peer cannot flood
     /// distinct-id `DeclSubscriber` to exhaust memory; removals still flow.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_table_is_capped() {
         use alloc::format;
@@ -7169,7 +6503,13 @@ mod tests {
 
     /// A sub declared on an alias the peer NEVER declared resolves to `None` and is
     /// DROPPED (never stored / advertised) — mirroring the literal-only Push drop.
-    #[cfg(feature = "multicast-declarations")]
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn mcast_sub_unresolvable_alias_dropped() {
         let mut d = running_dispatcher::<4>(5_000);
@@ -7235,5 +6575,57 @@ mod tests {
             assert_eq!(config.max_sessions, Some(9));
             assert_eq!(config.scope_members, scope);
         }
+    }
+
+    /// The undeclarations of what a member that left held are lent to the host, each a Declare
+    /// under the member's tag, and taken once: a second call hands nothing. Turned red by a
+    /// retraction handed under no tag, one handed owned, or a departed member kept after its
+    /// retractions were lent.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_departed_members_retractions_are_lent_under_its_tag_once() {
+        use crate::driver_loop::{IterationEvent, RecordKind};
+        fn lend(d: &mut MulticastDispatcher<4>) -> std::vec::Vec<(RecordKind, u64)> {
+            let mut lent = std::vec::Vec::new();
+            d.lend_member_retractions(&mut |event: IterationEvent<'_, '_>| match event {
+                IterationEvent::InPlace(record) => lent.push((record.kind(), record.sender())),
+                IterationEvent::Poll(_) => panic!("a retraction is handed lent, not as a batch"),
+                _ => {}
+            });
+            lent
+        }
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut member = crate::multicast_member_scope::MemberTags::new().admit();
+        let wire = crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
+            .expect("the subscriber builds")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("it decodes");
+        assert!(
+            member
+                .scope_lent(&declare)
+                .expect("within the member's bound")
+                .is_some(),
+            "the subscriber is scoped under the member"
+        );
+        let tag = member.tag();
+        d.departed.push(member);
+        assert_eq!(
+            lend(&mut d),
+            [(RecordKind::Declare, tag)],
+            "its subscriber's undeclaration, under its tag"
+        );
+        assert!(lend(&mut d).is_empty(), "taken once");
     }
 }
