@@ -7446,7 +7446,7 @@ mod tests {
     fn a_face_is_built_where_its_place_lies_and_dropped_there() {
         let dial = Rc::new(0_u32);
         let one = Rc::new(1_u32);
-        let mut table = Owned::with_dial(Rc::clone(&dial), rows(3));
+        let mut table = Owned::with_dial(Rc::clone(&dial), rows::<_, ()>(3));
         let made = table
             .vacant(1)
             .and_then(|place| place.fill(|slot| slot.write(Rc::clone(&one))))
@@ -7489,7 +7489,7 @@ mod tests {
     /// assertions; a walk that read the free places reds the `placed` list.
     #[test]
     fn a_table_of_many_faces_keeps_each_face_at_its_place() {
-        let mut table = Owned::with_dial(10_u32, rows(3));
+        let mut table = Owned::with_dial(10_u32, rows::<_, ()>(3));
         assert_eq!(table.places(), 3);
         assert_eq!(
             put(&mut table, 0, 11),
@@ -7524,7 +7524,7 @@ mod tests {
     /// place 4 is taken out; a `reach` that stopped one place short reds the put at place 4.
     #[test]
     fn a_table_of_many_faces_walks_its_places_up_to_the_last_face_held() {
-        let mut table = Owned::with_dial(10_u32, rows(11));
+        let mut table = Owned::with_dial(10_u32, rows::<_, ()>(11));
         assert_eq!(table.0.walk, 1, "the dial role's place alone is walked");
         assert_eq!(put(&mut table, 4, 14), Ok(()));
         assert_eq!(table.0.walk, 5, "the walk reaches the face at place 4");
@@ -7637,7 +7637,7 @@ mod tests {
     /// of the faces beside; a split of a free place that answered reds its `None`.
     #[test]
     fn a_split_face_is_changed_while_the_faces_beside_it_are_read() {
-        let mut table = Owned::with_dial(10_u32, rows(4));
+        let mut table = Owned::with_dial(10_u32, rows::<_, ()>(4));
         assert_eq!(put(&mut table, 1, 11), Ok(()));
         assert_eq!(put(&mut table, 3, 13), Ok(()));
         let (face, beside) = table.split_mut(1).expect("place 1 holds a face");
@@ -7835,13 +7835,13 @@ mod tests {
     #[test]
     fn a_table_of_lent_places_holds_its_faces_in_the_rows() {
         let face = Rc::new(0_u32);
-        let mut rows: Vec<core::cell::UnsafeCell<TablePlace<Rc<u32>, ()>>> = (0..4)
+        let mut cells: Vec<core::cell::UnsafeCell<TablePlace<Rc<u32>, ()>>> = (0..4)
             .map(|_| core::cell::UnsafeCell::new(TablePlace::free()))
             .collect();
         let made = Rc::new(Cell::new(3));
         let lent = ApartRows {
-            first: core::ptr::NonNull::new(rows.as_mut_ptr()).expect("a vec's buffer"),
-            rows: rows.len(),
+            first: core::ptr::NonNull::new(cells.as_mut_ptr()).expect("a vec's buffer"),
+            rows: cells.len(),
             made: Rc::clone(&made),
         };
         let mut table = FaceRows::<LentRows<ApartRows<Rc<u32>>>>::with_dial(Rc::clone(&face), lent);
@@ -7879,10 +7879,10 @@ mod tests {
             3,
             "the table's drop drops no face of the rows"
         );
-        drop(rows);
+        drop(cells);
         assert_eq!(Rc::strong_count(&face), 1, "the rows' drop drops each");
 
-        let owned = Owned::with_dial(Rc::clone(&face), rows(2));
+        let owned = Owned::with_dial(Rc::clone(&face), rows::<_, ()>(2));
         drop(owned);
         assert_eq!(
             Rc::strong_count(&face),
