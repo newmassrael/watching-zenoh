@@ -7702,8 +7702,6 @@ mod reconnect_tx_tests {
 
     use wz_session_core::reconnect::CachedDeclaration;
 
-    use crate::runtime_impl::TokioRuntime;
-
     /// F3 — the peer's `DeclFinal` terminating a liveliness get prunes
     /// exactly that get's cached Interest through the observer's
     /// `flush_pending` drain: a finished one-shot snapshot must not
@@ -8531,8 +8529,6 @@ mod reconnect_tx_tests {
     /// surviving `_z_session_t`).
     #[test]
     fn reset_for_reopen_clears_handshake_scoped_state_only() {
-        use wz_runtime_core::Runtime;
-
         let (actions, driver) = crate::test_fixtures::recording_actions();
         actions
             .send_declare_keyexpr(7, "home/base")
