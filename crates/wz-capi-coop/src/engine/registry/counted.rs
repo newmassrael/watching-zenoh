@@ -326,7 +326,7 @@ mod tests {
         // The legs of the session's gets, counted apart from the other parts, as the open counts
         // them.
         #[cfg(feature = "query")]
-        let gets = super::super::Legs::counted(RequesterRows {
+        let gets = super::super::counted_legs(RequesterRows {
             queries: 3,
             liveliness_gets: 0,
         });

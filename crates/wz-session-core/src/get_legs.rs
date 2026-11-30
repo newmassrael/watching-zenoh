@@ -25,6 +25,7 @@
 
 use crate::bounded::{Arena, BoundedVec, LendRefused, Lent, Profile, Storage};
 use crate::caps;
+use crate::session_tables::GetKind;
 use crate::wire_id::RequestId;
 
 /// The row no leg lies at: the end of a chain, or of the free rows.
@@ -363,6 +364,347 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     /// Whether no leg is held.
     pub fn is_empty(&self) -> bool {
         self.held == 0
+    }
+}
+
+/// A relation of legs a session keeps of one kind of get, or none ([`NoLegs`]): what the session's
+/// legs part ([`Legs`]) asks of each of its relations, so a session that asks no kind of get keeps
+/// no table of it and no branch of it is compiled.
+pub trait LegRelation<F, H> {
+    /// Whether one more leg may be held.
+    fn has_room(&self) -> bool;
+    /// [`GetLegs::hold_owing`].
+    fn hold_owing(
+        &mut self,
+        chain: &mut LegChain,
+        face: F,
+        id: RequestId,
+        get: H,
+        finals: u32,
+    ) -> bool;
+    /// [`GetLegs::forget_on`].
+    fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize;
+    /// [`GetLegs::forget`].
+    fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize;
+    /// [`GetLegs::end_every_leg_of`].
+    fn end_every_leg_of(&mut self, chain: &mut LegChain, ended: impl FnMut(H));
+    /// [`GetLegs::let_go_of`].
+    fn let_go_of(&mut self, gone: impl FnMut(F) -> bool);
+}
+
+impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> LegRelation<F, H>
+    for GetLegs<F, H, P, N>
+{
+    fn has_room(&self) -> bool {
+        GetLegs::has_room(self)
+    }
+
+    fn hold_owing(
+        &mut self,
+        chain: &mut LegChain,
+        face: F,
+        id: RequestId,
+        get: H,
+        finals: u32,
+    ) -> bool {
+        GetLegs::hold_owing(self, chain, face, id, get, finals)
+    }
+
+    fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
+        GetLegs::forget_on(self, chain, get)
+    }
+
+    fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize {
+        GetLegs::forget(self, get, chains)
+    }
+
+    fn end_every_leg_of(&mut self, chain: &mut LegChain, ended: impl FnMut(H)) {
+        GetLegs::end_every_leg_of(self, chain, ended);
+    }
+
+    fn let_go_of(&mut self, gone: impl FnMut(F) -> bool) {
+        GetLegs::let_go_of(self, gone);
+    }
+}
+
+/// No relation of legs, and no chain of the session's own: a session that asks no get of a kind,
+/// or has no queryable of its own, holds no leg of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoLegs;
+
+impl<F, H> LegRelation<F, H> for NoLegs {
+    fn has_room(&self) -> bool {
+        false
+    }
+
+    fn hold_owing(&mut self, _: &mut LegChain, _: F, _: RequestId, _: H, _: u32) -> bool {
+        false
+    }
+
+    fn forget_on(&mut self, _: &mut LegChain, _: H) -> usize {
+        0
+    }
+
+    fn forget(&mut self, _: H, _: &mut dyn LegChains<F>) -> usize {
+        0
+    }
+
+    fn end_every_leg_of(&mut self, _: &mut LegChain, _: impl FnMut(H)) {}
+
+    fn let_go_of(&mut self, _: impl FnMut(F) -> bool) {}
+}
+
+/// The chain of the legs a session asked of its own queryables, which no face's row holds, or
+/// none ([`NoLegs`]).
+pub trait OwnLegs {
+    /// The chain, `None` for a session with no queryable of its own.
+    fn chain(&mut self) -> Option<&mut LegChain>;
+    /// The chain, read.
+    fn chain_ref(&self) -> Option<&LegChain>;
+}
+
+impl OwnLegs for NoLegs {
+    fn chain(&mut self) -> Option<&mut LegChain> {
+        None
+    }
+
+    fn chain_ref(&self) -> Option<&LegChain> {
+        None
+    }
+}
+
+/// The legs a session asked of its own queryables: their chain and how their replies are read, as
+/// a face reads its peer's (the key gate of the session's key-set policy).
+#[derive(Default)]
+pub struct OwnQueryables {
+    /// The chain of the legs on the session's own queryables.
+    pub chain: LegChain,
+    /// How a reply of the session's own queryables is read.
+    pub replies: crate::reply::ReplyReceive,
+}
+
+impl OwnLegs for OwnQueryables {
+    fn chain(&mut self) -> Option<&mut LegChain> {
+        Some(&mut self.chain)
+    }
+
+    fn chain_ref(&self) -> Option<&LegChain> {
+        Some(&self.chain)
+    }
+}
+
+/// The heads of a face's chains of legs, a column of its row: its queries' and, where the session
+/// asks snapshots, its snapshots'.
+pub trait LegHeads {
+    /// The head of the chain of the face's query legs.
+    fn queries(&mut self) -> &mut LegChain;
+    /// The head of the chain of the face's snapshot legs, `None` where the session asks none.
+    fn snapshots(&mut self) -> Option<&mut LegChain>;
+}
+
+/// The face table as the session's legs reach it: the heads of each face's chains, by the face's
+/// key, and which key is the session's own queryables'.
+pub trait LegFaces<F> {
+    /// The heads a face's row holds.
+    type Heads: LegHeads;
+    /// The heads of face `face`'s chains, `None` for a face the table does not hold.
+    fn heads_of(&mut self, face: F) -> Option<&mut Self::Heads>;
+    /// Whether the table holds face `face`.
+    fn holds(&self, face: F) -> bool;
+    /// Whether `face` names the session's own queryables, which no row of the table is.
+    fn is_own(face: F) -> bool;
+}
+
+/// Whether a leg of a get may be held on the face `face` names: a face `faces` holds, or the
+/// session's own queryables. Holding or forgetting a leg is not a write of the face's peer tables:
+/// a leg is the session's own ask, which no answer read off the peers' declarations depends on.
+pub fn asks<F, Fs: LegFaces<F> + ?Sized>(faces: &Fs, face: F) -> bool {
+    Fs::is_own(face) || faces.holds(face)
+}
+
+/// The legs of a session's gets: the relation of its queries' legs (at most `Q`), that of its
+/// snapshots' (`S`, [`NoLegs`] where it asks none) and the chain of the legs on its own
+/// queryables (`O`, [`NoLegs`] where it has none). Each leg is chained from its face's row
+/// ([`LegHeads`], found by [`LegFaces`]); the session's state holds this as its gets' part.
+pub struct Legs<F, H, P: Storage, const Q: usize, S = NoLegs, O = NoLegs> {
+    /// The legs of the session's queries, under their request ids.
+    pub queries: GetLegs<F, H, P, Q>,
+    /// The legs of the session's snapshots, under their Interest ids.
+    pub snapshots: S,
+    /// The legs on the session's own queryables.
+    pub own: O,
+}
+
+impl<F, H, P: Storage, const Q: usize, S: Default, O: Default> Default for Legs<F, H, P, Q, S, O> {
+    fn default() -> Self {
+        Self::of(GetLegs::default(), S::default(), O::default())
+    }
+}
+
+impl<F, H, P: Storage, const Q: usize, S, O> Legs<F, H, P, Q, S, O> {
+    /// The legs part of the relations `queries` and `snapshots` and the own chain `own`.
+    pub fn of(queries: GetLegs<F, H, P, Q>, snapshots: S, own: O) -> Self {
+        Self {
+            queries,
+            snapshots,
+            own,
+        }
+    }
+}
+
+/// Where a walk of every leg of one relation (a get retired) finds the chain of a leg's face: in
+/// the face's row, the relation's head among its heads, or the session's own chain.
+struct ChainsOf<'f, Fs: ?Sized> {
+    faces: &'f mut Fs,
+    snapshots: bool,
+    own: Option<&'f mut LegChain>,
+}
+
+impl<F, Fs: LegFaces<F> + ?Sized> LegChains<F> for ChainsOf<'_, Fs> {
+    fn chain_of(&mut self, face: F) -> Option<&mut LegChain> {
+        if Fs::is_own(face) {
+            return self.own.as_deref_mut();
+        }
+        let heads = self.faces.heads_of(face)?;
+        if self.snapshots {
+            heads.snapshots()
+        } else {
+            Some(heads.queries())
+        }
+    }
+}
+
+impl<F, H, P, const Q: usize, S, O> Legs<F, H, P, Q, S, O>
+where
+    F: Copy + Eq,
+    H: Copy + Eq,
+    P: Storage,
+    S: LegRelation<F, H>,
+    O: OwnLegs,
+{
+    /// Forget every leg of `get`, which its row retired, each taken out of its face's chain, the
+    /// face found in `faces`: no Final it is still owed is waited on.
+    pub fn forget<Fs: LegFaces<F> + ?Sized>(&mut self, get: H, faces: &mut Fs) {
+        self.queries.forget(
+            get,
+            &mut ChainsOf {
+                faces: &mut *faces,
+                snapshots: false,
+                own: self.own.chain(),
+            },
+        );
+        self.snapshots.forget(
+            get,
+            &mut ChainsOf {
+                faces,
+                snapshots: true,
+                own: None,
+            },
+        );
+    }
+
+    /// The face whose heads are `heads` was lost: every leg of its chains ends, each get handed to
+    /// `ended` once for each leg it had there, for the caller to end that leg on the get's row,
+    /// and its chains are left empty.
+    pub fn end_every_leg_of<Hd: LegHeads + ?Sized>(
+        &mut self,
+        heads: &mut Hd,
+        mut ended: impl FnMut(H),
+    ) {
+        self.queries.end_every_leg_of(heads.queries(), &mut ended);
+        if let Some(chain) = heads.snapshots() {
+            self.snapshots.end_every_leg_of(chain, &mut ended);
+        }
+    }
+
+    /// Let go of the legs on every face `gone` answers `true` of, which went with their rows and
+    /// their chains: their loss ended them on their gets' rows already.
+    pub fn let_go_of(&mut self, mut gone: impl FnMut(F) -> bool) {
+        self.queries.let_go_of(&mut gone);
+        self.snapshots.let_go_of(&mut gone);
+    }
+
+    /// Whether one more leg of a get of `kind` may be held: a row of its relation free. A session
+    /// that asks no snapshot holds none.
+    pub fn has_room(&self, kind: GetKind) -> bool {
+        match kind {
+            GetKind::Query => self.queries.has_room(),
+            GetKind::Snapshot => self.snapshots.has_room(),
+        }
+    }
+
+    /// Hold a leg of the get `get` of `kind` on `face`, found in `faces` (or the session's own
+    /// queryables, which a query alone asks), under `rid` (a query's request id, a snapshot's
+    /// Interest id), owing `finals` Finals: whether it was held, `false` for a face the table
+    /// does not hold and where no row is free. One body for both kinds, the relation and the head
+    /// of the face's chain picked by the kind.
+    pub fn hold<Fs: LegFaces<F> + ?Sized>(
+        &mut self,
+        kind: GetKind,
+        faces: &mut Fs,
+        face: F,
+        rid: RequestId,
+        get: H,
+        finals: u32,
+    ) -> bool {
+        if Fs::is_own(face) {
+            return kind == GetKind::Query
+                && match self.own.chain() {
+                    Some(chain) => self.queries.hold_owing(chain, face, rid, get, finals),
+                    None => false,
+                };
+        }
+        let Some(heads) = faces.heads_of(face) else {
+            return false;
+        };
+        match kind {
+            GetKind::Query => self
+                .queries
+                .hold_owing(heads.queries(), face, rid, get, finals),
+            GetKind::Snapshot => match heads.snapshots() {
+                Some(chain) => self.snapshots.hold_owing(chain, face, rid, get, finals),
+                None => false,
+            },
+        }
+    }
+
+    /// Let go of the leg of the get `get` of `kind` on `face` alone, found as [`Self::hold`]
+    /// finds it, whose request or Interest did not go out: how many there were, at most one.
+    pub fn forget_on<Fs: LegFaces<F> + ?Sized>(
+        &mut self,
+        kind: GetKind,
+        faces: &mut Fs,
+        face: F,
+        get: H,
+    ) -> usize {
+        if Fs::is_own(face) {
+            return match (kind, self.own.chain()) {
+                (GetKind::Query, Some(chain)) => self.queries.forget_on(chain, get),
+                _ => 0,
+            };
+        }
+        let Some(heads) = faces.heads_of(face) else {
+            return 0;
+        };
+        match kind {
+            GetKind::Query => self.queries.forget_on(heads.queries(), get),
+            GetKind::Snapshot => match heads.snapshots() {
+                Some(chain) => self.snapshots.forget_on(chain, get),
+                None => 0,
+            },
+        }
+    }
+
+    /// The get the reply of the session's own queryables carrying `rid` is for.
+    pub fn own_get_of(&self, rid: RequestId) -> Option<H> {
+        self.queries.get_of(self.own.chain_ref()?, rid)
+    }
+
+    /// The session's own queryables owe the leg `rid` names its last Final: it ends, its get
+    /// handed back.
+    pub fn end_own_leg(&mut self, rid: RequestId) -> Option<H> {
+        let chain = self.own.chain()?;
+        self.queries.end_leg(chain, rid)
     }
 }
 
