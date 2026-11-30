@@ -84,15 +84,30 @@ wz_abi_stamp::stamp!(
 // The engine this library runs its sessions on. Both engines' libraries are built under one file
 // name, so a harness that links a program to one reads this to refuse the other
 // (`wz_capi_pico_cdylib` in `wz-integration-tests`).
+//
+// And what it does beyond the zenoh-pico preset that a pico program observes: the tokio engine's
+// runtime answers a peer's Interest whatever is named, and the cooperative engine does where
+// `interest-answer` is built (`Cargo.toml`), so a harness holds a wildcard subscriber to the
+// preset's behaviour, where no Interest is answered on a unicast face, or to the extension's.
 wz_abi_stamp::facts!(
-    lists = [(
-        wz_abi_stamp::ENGINE_FACT,
-        &[if cfg!(feature = "engine-tokio") {
-            wz_abi_stamp::ENGINE_TOKIO
-        } else {
-            wz_abi_stamp::ENGINE_COOP
-        }]
-    )]
+    lists = [
+        (
+            wz_abi_stamp::ENGINE_FACT,
+            &[if cfg!(feature = "engine-tokio") {
+                wz_abi_stamp::ENGINE_TOKIO
+            } else {
+                wz_abi_stamp::ENGINE_COOP
+            }]
+        ),
+        (
+            wz_abi_stamp::BEYOND_PRESET_FACT,
+            if cfg!(any(feature = "engine-tokio", feature = "interest-answer")) {
+                &[wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER] as &[&str]
+            } else {
+                &[] as &[&str]
+            }
+        ),
+    ]
 );
 
 #[cfg(all(test, target_os = "linux"))]
@@ -117,5 +132,18 @@ mod tests {
             wz_abi_stamp::ENGINE_COOP
         };
         assert_eq!(words, [engine]);
+        let beyond: Vec<&str> = facts
+            .list(wz_abi_stamp::BEYOND_PRESET_FACT)
+            .expect("the note lists what the build does beyond the preset")
+            .collect();
+        let answers = cfg!(any(feature = "engine-tokio", feature = "interest-answer"));
+        assert_eq!(
+            beyond,
+            if answers {
+                &[wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER][..]
+            } else {
+                &[][..]
+            }
+        );
     }
 }

@@ -923,6 +923,33 @@ pub mod common {
         })
     }
 
+    /// What the pico C library [`wz_capi_pico_cdylib`] finds does beyond the zenoh-pico preset,
+    /// as its facts note lists it ([`wz_abi_stamp::BEYOND_PRESET_FACT`]): the words a leg reads to
+    /// hold a program to the preset's behaviour or to the extension's. A library whose note has no
+    /// such list is refused, as one that names no engine is: what it was built to do cannot be read.
+    pub fn wz_capi_pico_beyond_preset() -> Vec<String> {
+        let found = wz_capi_pico_cdylib();
+        let bytes = std::fs::read(&found)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", found.display()));
+        let facts = wz_abi_stamp::read_facts(&bytes)
+            .unwrap_or_else(|why| {
+                panic!("{} has no readable facts note ({why:?})", found.display())
+            })
+            .unwrap_or_else(|| panic!("{} carries no facts note; rebuild it", found.display()));
+        facts
+            .list(wz_abi_stamp::BEYOND_PRESET_FACT)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} lists nothing under `{}`, so what it does beyond the preset cannot be \
+                     read; rebuild it",
+                    found.display(),
+                    wz_abi_stamp::BEYOND_PRESET_FACT
+                )
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The host's target triple, the directory a build for the host's own target (`--target`)
     /// puts its products under: `<target dir>/<triple>/<profile>/`. Set by this crate's build
     /// script, which is the one place cargo names it.
