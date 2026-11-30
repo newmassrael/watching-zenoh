@@ -588,6 +588,37 @@ reaches the driver through the bundle's sink; K4c hands it the resolved link.
    so a one-row `RowLink` there needs a hold every resolve takes (the work `SwappableLink`'s mutex
    and its clone of the sink per send do today), or a link kept until the session ends.
 
+**K4c as built** (the main session's word on both open seams: a send that is not a step's is
+not an intent; every resolve takes the row's send-place hold). `SessionRuntime` gains
+`LinkPlace`, `LinkHold<'a>` (derefs to the driver), `place_link` and `hold_link`; `LinkTx`
+keeps `place` and no sink, and every send, room question and lent slot of the transmit half and
+of the bundle resolves it per call (`LinkTx::hold`). A place that resolves to nothing answers
+`LinkSendOutcome::Dropped(WriterGone)` into the emit's disposal, which closes the send gate; a
+wait answers `LinkRoom::Gone`, a reservation a trivial permit, a lent slot of a retired link is
+counted lost. `row_link` moved to `wz-session-core` (one shape for every engine) with
+`HeldRow`: the place's hold is a count every resolve takes before it reads the generation and
+the reclaim of a retired link reads after its retire, so the drop waits for no hold and a resolve
+never waits (a flush its link runs on the sender's thread resolves again inside a send). The
+cooperative and the tokio profiles bind their counted sinks as places, which always resolve:
+TL1b turns the cooperative one into the row's `LinkRef`, K4d the tokio one into a row of its own.
+
+- Removed: `LinkTx::driver`, `LinkTx::link_driver` and its calls, `SessionLinkActions::link_driver`
+  and its calls (sends, room, lease pick-up, fences, staged notices, queue shape, writer-only,
+  the carry of the open and the close), the keepalive's wire-report read through the sink.
+- Added: `LinkTx::hold`, `LinkTx::place`, `LinkFacts::none`, `row_link::HeldRow`, `RowHold`.
+- Bytes per link: 0 (the place is the type the sink was, on both profiles).
+
+**K4d and K4e as read, not written.** K4d: the tokio place becomes a row its session owns by
+value (the generation its sends resolve kept as a word the placer moves), replaced by retire,
+reclaim at no hold and place; the session keeps its writer-only ask as a flag of its half and asks
+each link placed again; the idle flush is offered to each placed link by the supervisor, which
+sets the session's batching by the link's answer; `SwappableLink`, `LocalSwappableLink`,
+`LentSlots`, `IdleFlushHold` go with the swap-seam tests of `session_glue`, `lent_slot_send`
+and `session_close_ingress`, which move to the placement. K4e: `link_driver` goes from the trait
+and its three impls, `LinkSeed::open` reads the placed facts' ends, the group's lent transmit
+(`wz-session-mcu` `lent_tx`) reads its driver through its place, and the `LinkSink: Send + Sync`
+bounds of the tokio crate go (each is paired with the bundle's own `Send + Sync` bound).
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
