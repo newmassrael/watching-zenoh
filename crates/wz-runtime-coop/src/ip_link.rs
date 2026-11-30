@@ -902,7 +902,8 @@ pub trait PlacesLink<K: AddedKind, N: CountKind>: SessionLinks<N> {
 
 /// A stack of the tests whose links are read behind their tables places a wrapping stack's link
 /// so too, as an open set does: `places_behind_tables!(Stack)` for a stack of `OneTask`'s sessions.
-#[cfg(test)]
+/// Only the wrapping stacks' tests name it.
+#[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 macro_rules! places_behind_tables {
     ($stack:ty) => {
         impl<K: $crate::ip_link::AddedKind>
@@ -935,7 +936,7 @@ macro_rules! places_behind_tables {
         }
     };
 }
-#[cfg(test)]
+#[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 pub(crate) use places_behind_tables;
 
 /// A link of the driver `V` that `make` writes in a cell of `cells`, of the driver's own type:
