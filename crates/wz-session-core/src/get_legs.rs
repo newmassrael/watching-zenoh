@@ -269,7 +269,7 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     /// Let go of every leg of `get`, which its row retired, each taken out of the chain `chains`
     /// finds for its face: how many there were. No Final it is still owed is waited on.
     pub fn forget(&mut self, get: H, chains: &mut dyn LegChains<F>) -> usize {
-        let mut forgot = 0;
+        let mut forgot: usize = 0;
         for at in 0..self.legs.len() {
             let Some(leg) = self.legs.get(at) else {
                 break;
