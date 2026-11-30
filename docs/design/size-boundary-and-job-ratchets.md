@@ -158,6 +158,8 @@ job. The table is the closure analysis's classifier, reviewed into the ledger, w
 - `heap` is exactly the `heap` area's owners on both sides (`allocator/` on zenoh-pico's);
 - `wz_runtime_coop::cs` and `runtime_cell` are `system`, `due_word` is `tasks`, `once_built` and
   `sce_portable_bytes` are `collections`, zenoh-pico's toolchain files are `collections`;
+- `wz_capi_port::ext_listeners` (the sample-miss and extension listener rows, 1,719 B) is
+  `advanced`, as zenoh-pico's are in `advanced_subscriber.c`;
 - a byte no row places is in `other`, whose ceiling is 0: an owner a change brings fails its
   case's jobs until a row names it, as an unclassified owner fails the areas.
 
@@ -177,7 +179,9 @@ and not graded; `--measure` prints the ceilings its reading sets.
 ### 4.4 The ceilings
 
 Read from the `def2719abe` explain reports (wz bytes are the ceilings; zenoh-pico's are reported
-beside them, before the allocator is counted).
+beside them by owner alone, before the allocator is counted and before the rows of section 4.5 move
+its link, transport and scout doors; those move about 4,200 B of its doors to connectivity and about
+930 B to scouting).
 
 | job | api wz | api zenoh-pico | client wz | client zenoh-pico |
 |---|---:|---:|---:|---:|
@@ -188,8 +192,8 @@ beside them, before the allocator is counted).
 | links | 16,573 | 6,712 | 8,813 | 6,559 |
 | codec | 63,994 | 36,890 | 32,328 | 35,569 |
 | doors | 53,586 | 31,798 | 26,341 | 19,034 |
-| advanced | 36,785 | 29,361 | 56 | 2,369 |
-| connectivity | 8,677 | 5,584 | 0 | 0 |
+| advanced | 38,504 | 29,361 | 56 | 2,369 |
+| connectivity | 6,958 | 5,584 | 0 | 0 |
 | scouting | 8,983 | 2,361 | 0 | 7 |
 | keyexpr | 11,551 | 14,439 | 9,786 | 13,490 |
 | text | 20,022 | 10,041 | 5,180 | 9,380 |
@@ -200,6 +204,41 @@ beside them, before the allocator is counted).
 | other | 0 | 0 | 0 | 0 |
 | total | 582,686 | 280,287 | 182,125 | 170,500 |
 
+### 4.5 The edge parity design's step E0, folded in
+
+`docs/design/edge-parity.md` (step E0) asked the gate for the same table, a ceiling per job that
+only moves down, and ceilings per family of the doors job. They are one mechanism here:
+
+- **Taken.** A row may state a `family` of its job and a `name`, a regular expression over the
+  names of the body that holds the byte (the families are read by the body a line lies in, as that
+  design reads them). The doors job has the design's families: query and get, pubsub, payload
+  values, key expressions, ownership and closures, session and info, liveliness, the connectivity
+  and advanced lines in doors, and `other`. A family is held like a job (`doors/payload` is a key
+  of the case's ceilings).
+- **Taken.** The design's like-for-like readings of section 1.2, as rows rather than a correction:
+  zenoh-pico's link and transport values (`z_info_*`, `z_link_*`, `z_transport_*` and their
+  closures in `api.c`) are `connectivity` and its `z_scout` and hello doors are `scouting`,
+  where wz places the same work; wz's extension listener rows are `advanced` (section 4.2).
+- **Taken.** "A ceiling moved up fails, moved down passes": `--check` compares each ceiling with
+  the ledger at `WZ_SIZE_LEDGER_BASE` (`origin/main` when unset) and fails one raised, unfilled or
+  dropped; a base git cannot read is printed and compares nothing.
+- **Taken, as targets.** The design's family ceilings (query and get 5,000, pubsub 4,100, payload
+  values 9,850 with 9,250 its low end, key expressions 1,750, ownership 3,700, session 2,250,
+  liveliness 1,000, connectivity lines 800, advanced lines 2,400, other 948; 31,798 together) are
+  what the steps aim at, below today's bytes (query and get read about 13,400). As ceilings they
+  would fail the tree they were read from, so they are the twin's `targets`, printed beside each
+  family and never graded. The families' ceilings are today's readings, which no explain report
+  holds per family: they start unfilled and are set from `--measure`, as the `heap` rows are.
+- **Not taken.** A lock's take and release at each call site (section 1.2's fourth row): zenoh-pico
+  charges the call to every caller, wz's in-line take is `wz_host_sync`'s lines in `system`. No
+  owner or name rule can move those bytes, since they are lines of the lock's file inlined into
+  every job; the design gives no reading for them either. They stay where the line tables put
+  them, and the `system` job reads them.
+
+The family rows are written for this gate from the design's family names; that design's own
+classifier is not in the repository. Each family figure the gate reads may differ from the
+design's by the few hundred bytes the design states for its own.
+
 ## 5. What the gate checks, statically
 
 `rule_findings` (every shard and the selftest) refuses: an `allocator` whose tree, tag, commit,
@@ -207,8 +246,9 @@ API or files are malformed or whose files' digests differ; a `transition` that n
 declared, a wz owner rule of the moved area it does not name (or names with no earlier area), a name
 rule placing bytes in the moved area, or a zenoh-pico rule that was counted before; `jobs` whose
 ids are malformed or repeated, whose rows name an undeclared job or are no regular expression, a
-declared job no wz row names, and ceilings for a case the ledger does not hold, or that do not
-state every job and `other` as a byte count.
+declared job or family no wz row places, a row's family not declared for its job, and ceilings
+for a case the ledger does not hold, or that do not state every job, family and `other` as a byte
+count or null.
 
 ## 6. Verification
 

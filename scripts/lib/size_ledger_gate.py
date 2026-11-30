@@ -199,6 +199,33 @@ the area each wz owner rule of it held before, and the zenoh-pico owner rules co
 (`boundary_before`); the rows grade the new boundary only, under which no area but `heap` gains a
 byte on either side.
 
+## The jobs
+
+An area's ratio holds the area's bytes, not where in it they are: a change that removes a body of
+one job and writes its work again in another job of the same area lands at the area's ratio. So
+each case is also read by JOB, a unit of work both libraries do (the session, the tasks, the
+transports, the links, the codec, the doors, ...), and held per job
+(docs/design/size-boundary-and-job-ratchets.md section 4). The ledger's `jobs` holds the jobs,
+the families of a job that has them (the doors', from docs/design/edge-parity.md), and per side an
+ordered table of rows: a byte goes to the first row whose `owner`, a regular expression, matches
+its owner label (`piece_label`: a wz `crate::module`, a zenoh-pico file, or the label of a byte of
+no source line) and whose `name`, when stated, matches a name of its body (`job_of`). A byte of a
+job with families no family row places is that job's `other` family, and a byte no row places is
+the job `other`, reported and held like any job, so an owner a change brings is seen, not
+dropped. zenoh-pico's rows
+place the link and transport values and the scout doors of its `api.c` with connectivity and
+scouting, where wz places the same work, so a job compares like with like.
+
+Each case prints its jobs and families on both sides with their ratio, ceiling and target. A case
+the ledger's `ceilings` names is held: each job's and family's wz bytes at most its ceiling, with no
+tolerance (the wz build is reproducible, so a byte more is a byte a change brought); a reading
+under it prints the lower ceilings to commit; a null ceiling is unfilled and fails with the value
+this run reads. The ceilings this run reads are printed in every mode, never above the ledger's.
+`--check` also compares the ledger's ceilings with the ledger at `WZ_SIZE_LEDGER_BASE`
+(`origin/main` when unset) and fails a ceiling raised, unfilled or dropped there
+(`raised_ceilings`), so a ceiling only moves down; a base git cannot read is said and compares
+nothing. `targets` are a design's bytes for a job or family, printed beside and never graded.
+
 ## The ratchet
 
 Each area of each case has a row, with the rule of a row of the pico ceiling (pico_host_ceiling.py,
@@ -344,7 +371,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "deploy" / "size_ledger.json"
 LEDGER_SCHEMA = 4
 TABLE_KEYS = frozenset(("about", "schema", "cases", "base_case", "unclassified_bytes_at_most",
-                        "unattributed_bytes_at_most", "areas", "rules", "allocator", "transition"))
+                        "unattributed_bytes_at_most", "areas", "rules", "allocator", "transition",
+                        "jobs"))
 SIDES = ("wz", "pico")
 RULE_KINDS = ("names", "owners")
 # The segment separator of an owner path on each side: a Rust path and a source path.
@@ -412,6 +440,15 @@ TRANSITION_KEYS = frozenset(("about", "area", "wz", "pico"))
 C_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+# The job a byte no row of its side places is in, and the family of a job's byte no family row
+# places (module doc, "The jobs"); the keys of the ledger's `jobs`, of a row and of a case's
+# ceilings; and the variable that names the ledger a change's ceilings are compared with.
+JOB_OTHER = "other"
+JOBS_KEYS = frozenset(("about", "ids", "families", "wz", "pico", "ceilings"))
+JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name"))
+CEILING_KEYS = frozenset(("date", "wz_at_most", "targets"))
+LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
+LEDGER_BASE_DEFAULT = "origin/main"
 # How a source file's owner was read (module doc, "Who wrote a byte").
 BY_PATH = "path"
 BY_INCLUDE = "include site"
@@ -2738,7 +2775,8 @@ def rule_findings(table: object, case_ids: Iterable[str]) -> list[str]:
             if area not in named:
                 out.append(f"{where}: no {side} rule names the area {area!r}, so its {side} side "
                            f"would read no byte")
-    return out + allocator_findings(table.get("allocator")) + transition_findings(table, ids)
+    return (out + allocator_findings(table.get("allocator")) + transition_findings(table, ids)
+            + jobs_findings(table, list(cases) if isinstance(cases, dict) else []))
 
 
 def relative_path(text: object) -> bool:
@@ -3008,6 +3046,279 @@ def before_lines(table: dict, pieces: Mapping[str, list[Piece]]) -> list[str]:
     total = f"{wz_total / pico_total:.4f}" if pico_total else "-"
     lines.append(f"  size-ledger:   {'total':<10} {wz_total:>9} {pico_total:>11} {total:>8}")
     return lines
+
+
+# ── the per-job ratchet ────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class JobRow:
+    """One row of a side's job table: the job (and family) of a byte whose owner label `owner`
+    matches and, when `name` is stated, a name of whose body it matches."""
+    job: str
+    family: str | None
+    owner: re.Pattern[str]
+    name: re.Pattern[str] | None
+
+
+def job_rows(table: dict, side: str) -> tuple[JobRow, ...]:
+    return tuple(JobRow(row["job"], row.get("family"), re.compile(row["owner"]),
+                        re.compile(row["name"]) if "name" in row else None)
+                 for row in table["jobs"][side])
+
+
+def job_families(table: dict) -> dict[str, list[str]]:
+    """Each job that has families -> its declared families."""
+    families = table["jobs"].get("families", {})
+    return {job: [entry["id"] for entry in listed] for job, listed in families.items()}
+
+
+def job_keys(table: dict) -> list[str]:
+    """Every key a case's job ceilings state, in order: each job, each of its families and its
+    `other` family after it, and the job `other` last."""
+    families = job_families(table)
+    out: list[str] = []
+    for entry in table["jobs"]["ids"]:
+        job = entry["id"]
+        out.append(job)
+        if job in families:
+            out += [f"{job}/{family}" for family in (*families[job], JOB_OTHER)]
+    return out + [JOB_OTHER]
+
+
+def job_of(rows: Iterable[JobRow], families: Mapping[str, list[str]], label: str,
+           names: Iterable[str]) -> tuple[str, str | None]:
+    """The job and the family of a byte of owner label `label` in a body of `names`: the first row
+    that places it; a job with families whose row names none puts it in its `other` family; no row
+    puts it in the job `other`, which is reported and ratcheted like every job, never dropped."""
+    names = tuple(names)
+    for row in rows:
+        if row.owner.search(label) and (row.name is None
+                                        or any(row.name.search(name) for name in names)):
+            if row.family is None and row.job in families:
+                return row.job, JOB_OTHER
+            return row.job, row.family
+    return JOB_OTHER, None
+
+
+def job_bytes(pieces: Iterable[Piece], rows: tuple[JobRow, ...],
+              families: Mapping[str, list[str]], keys: list[str]) -> dict[str, int]:
+    """One side's bytes of each job and each family (`keys`), each piece by its owner label
+    (`piece_label`) and the names of its body."""
+    out = {key: 0 for key in keys}
+    seen: dict[tuple[str, tuple[str, ...]], tuple[str, str | None]] = {}
+    for piece in pieces:
+        label = piece_label(piece)
+        names = tuple(sorted({clone_base(symbol.name) for symbol in piece.body.names}))
+        placed = seen.get((label, names))
+        if placed is None:
+            placed = seen[(label, names)] = job_of(rows, families, label, names)
+        job, family = placed
+        out[job] += piece.size
+        if family is not None:
+            out[f"{job}/{family}"] += piece.size
+    return out
+
+
+def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int],
+               date: str) -> tuple[list[str], list[str], dict]:
+    """The findings and the notes of a case's wz job bytes against its ceilings, and the ceilings
+    this reading sets: each key at the lower of its ceiling and its reading, the reading where the
+    ceiling is unfilled, so a printed ceiling is never above the ledger's."""
+    at_most = ceiling.get("wz_at_most")
+    assert isinstance(at_most, dict)
+    where = LEDGER.relative_to(ROOT)
+    findings: list[str] = []
+    lower: list[str] = []
+    tighter: dict[str, int] = {}
+    for key, reading in wz.items():
+        bound = at_most.get(key)
+        if type(bound) is not int:
+            findings.append(f"{case_id}: job {key}: wz reads {reading} B and its ceiling in "
+                            f"{where} is unfilled; commit the ceilings this run prints")
+            tighter[key] = reading
+        elif reading > bound:
+            findings.append(f"{case_id}: job {key}: wz reads {reading} B, {reading - bound} "
+                            f"over its ceiling {bound} (set {ceiling.get('date')}): the job's work "
+                            f"was written again larger, or grew; take the bytes back in the job, "
+                            f"as a ceiling only moves down")
+            tighter[key] = bound
+        else:
+            if reading < bound:
+                lower.append(f"{key} {bound} -> {reading}")
+            tighter[key] = reading
+    changed = tighter != {key: at_most.get(key) for key in wz}
+    row: dict = {"date": date if changed else ceiling.get("date"), "wz_at_most": tighter}
+    if "targets" in ceiling:
+        row["targets"] = ceiling["targets"]
+    notes = ([f"{case_id}: jobs under their ceilings ({', '.join(lower)}); commit the lower "
+              f"ceilings this run prints"] if lower else [])
+    return findings, notes, row
+
+
+def job_lines(keys: list[str], wz: Mapping[str, int], pico: Mapping[str, int],
+              ceiling: Mapping[str, object] | None) -> list[str]:
+    """A case's jobs on both sides, each family under its job, with its ceiling and target."""
+    at_most = ceiling.get("wz_at_most", {}) if isinstance(ceiling, Mapping) else {}
+    targets = ceiling.get("targets", {}) if isinstance(ceiling, Mapping) else {}
+    assert isinstance(at_most, dict) and isinstance(targets, dict)
+    lines = [f"  size-ledger:   {'job':<24} {'wz':>9} {'zenoh-pico':>11} {'ratio':>8} "
+             f"{'ceiling':>9} {'target':>9}"]
+    for key in keys:
+        shown = f"  {key.split('/', 1)[1]}" if "/" in key else key
+        ratio = f"{wz[key] / pico[key]:.4f}" if pico[key] else "-"
+        bound = at_most.get(key)
+        target = targets.get(key)
+        lines.append(f"  size-ledger:   {shown:<24} {wz[key]:>9} {pico[key]:>11} {ratio:>8} "
+                     f"{'-' if bound is None else bound:>9} {'-' if target is None else target:>9}")
+    return lines
+
+
+def raised_ceilings(before: object, table: object) -> list[str]:
+    """Each job ceiling of `before` (the ledger a change starts from) that `table` raises, leaves
+    unfilled or drops: a ceiling only moves down."""
+    def ceilings(of: object) -> dict:
+        jobs = of.get("jobs") if isinstance(of, dict) else None
+        found = jobs.get("ceilings") if isinstance(jobs, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    where = LEDGER.relative_to(ROOT)
+    now = ceilings(table)
+    out: list[str] = []
+    for case_id, then in sorted(ceilings(before).items()):
+        was = then.get("wz_at_most") if isinstance(then, dict) else None
+        held = now.get(case_id)
+        held = held.get("wz_at_most") if isinstance(held, dict) else None
+        held = held if isinstance(held, dict) else {}
+        for key, bound in sorted(was.items() if isinstance(was, dict) else []):
+            if type(bound) is not int:
+                continue
+            new = held.get(key)
+            if type(new) is not int:
+                out.append(f"{case_id}: job {key}: its ceiling of {bound} B is gone or unfilled in "
+                           f"{where}; a ceiling only moves down")
+            elif new > bound:
+                out.append(f"{case_id}: job {key}: its ceiling moved up from {bound} to {new} B in "
+                           f"{where}; a ceiling only moves down")
+    return out
+
+
+def base_ledger(ref: str) -> tuple[object, str]:
+    """The ledger as `ref` holds it, or None and why git could not read it there."""
+    done = subprocess.run(["git", "-C", str(ROOT), "show",
+                           f"{ref}:{LEDGER.relative_to(ROOT).as_posix()}"],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        said = done.stderr.strip().splitlines()
+        return None, said[-1] if said else f"git show exited {done.returncode}"
+    try:
+        return json.loads(done.stdout), ""
+    except ValueError as e:
+        return None, f"it does not read: {e}"
+
+
+def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
+    """What keeps the ledger's `jobs` from classifying every byte into one declared job and
+    family and holding the cases it names to a ceiling for each."""
+    where = f"{LEDGER.relative_to(ROOT)}: jobs"
+    jobs = table.get("jobs")
+    if not isinstance(jobs, dict):
+        return [f"{where} is no object: each case's jobs are held there"]
+    out = [f"{where} has the unknown key {key!r}" for key in sorted(set(jobs) - JOBS_KEYS)]
+    missing = sorted(JOBS_KEYS - {"about", "families"} - set(jobs))
+    if missing:
+        return out + [f"{where} states no {', '.join(missing)}"]
+    ids: list[str] = []
+    for n, entry in enumerate(jobs["ids"] if isinstance(jobs["ids"], list) else [None]):
+        if (not isinstance(entry, dict) or set(entry) != {"id", "title"}
+                or not isinstance(entry["id"], str) or not AREA_ID.fullmatch(entry["id"])
+                or entry["id"] == JOB_OTHER or entry["id"] in ids
+                or not isinstance(entry["title"], str) or not entry["title"].strip()):
+            out.append(f"{where}: ids entry {n} is no distinct id of the form {AREA_ID.pattern} "
+                       f"(not {JOB_OTHER!r}) with a title")
+            continue
+        ids.append(entry["id"])
+    families_spec = jobs.get("families", {})
+    families: dict[str, list[str]] = {}
+    if not isinstance(families_spec, dict):
+        out.append(f"{where}: families is no object of each job's families")
+        families_spec = {}
+    for job, listed in families_spec.items():
+        if job not in ids or not isinstance(listed, list):
+            out.append(f"{where}: families of {job!r}, which is no declared job, or no list")
+            continue
+        seen: list[str] = []
+        for entry in listed:
+            if (not isinstance(entry, dict) or set(entry) != {"id", "title"}
+                    or not isinstance(entry["id"], str) or not AREA_ID.fullmatch(entry["id"])
+                    or entry["id"] == JOB_OTHER or entry["id"] in seen):
+                out.append(f"{where}: a family of {job!r} is no distinct id with a title")
+                continue
+            seen.append(entry["id"])
+        families[job] = seen
+    if out:
+        return out
+    placed: dict[str, set[str]] = {"wz": set(), "pico": set()}
+    for side in SIDES:
+        rows = jobs[side]
+        if not isinstance(rows, list) or not rows:
+            out.append(f"{where}: {side} is no list of rows")
+            continue
+        for n, row in enumerate(rows):
+            if (not isinstance(row, dict) or not {"job", "owner"} <= set(row)
+                    or not set(row) <= JOB_ROW_KEYS):
+                out.append(f"{where}: {side} row {n} must state its job and owner, and may state "
+                           f"its family and name")
+                continue
+            if row["job"] not in ids:
+                out.append(f"{where}: {side} row {n} names {row['job']!r}, which is no "
+                           f"declared job")
+                continue
+            family = row.get("family")
+            if family is not None and family not in families.get(row["job"], []):
+                out.append(f"{where}: {side} row {n} names the family {family!r}, which is no "
+                           f"declared family of {row['job']!r}")
+                continue
+            for key in ("owner", "name"):
+                if key in row:
+                    try:
+                        re.compile(row[key])
+                    except (re.error, TypeError) as e:
+                        out.append(f"{where}: {side} row {n}'s {key} is no regular expression "
+                                   f"({e})")
+            placed[side].add(row["job"] if family is None else f"{row['job']}/{family}")
+    out += [f"{where}: no wz row places the job {job!r}" for job in ids
+            if not any(key == job or key.startswith(f"{job}/") for key in placed["wz"])]
+    out += [f"{where}: no wz row places the family {job}/{family}" for job, listed in
+            families.items() for family in listed if f"{job}/{family}" not in placed["wz"]]
+    if out:
+        return out
+    keys = set(job_keys(table))
+    known = set(case_ids)
+    ceilings = jobs["ceilings"]
+    if not isinstance(ceilings, dict):
+        return out + [f"{where}: ceilings is no object of each case's ceilings"]
+    for case_id, ceiling in ceilings.items():
+        if case_id not in known:
+            out.append(f"{where}: ceilings of {case_id!r}, which is no case of the ledger")
+            continue
+        if (not isinstance(ceiling, dict) or not {"date", "wz_at_most"} <= set(ceiling)
+                or not set(ceiling) <= CEILING_KEYS or not isinstance(ceiling["date"], str)):
+            out.append(f"{where}: the ceilings of {case_id} state their date and wz_at_most, and "
+                       f"may state targets")
+            continue
+        at_most = ceiling["wz_at_most"]
+        if not isinstance(at_most, dict) or set(at_most) != keys:
+            out.append(f"{where}: the ceilings of {case_id} state exactly every job, every family "
+                       f"and {JOB_OTHER!r}")
+        elif not all(bound is None or (type(bound) is int and bound >= 0)
+                     for bound in at_most.values()):
+            out.append(f"{where}: a ceiling of {case_id} is no byte count and not null")
+        targets = ceiling.get("targets", {})
+        if (not isinstance(targets, dict) or not set(targets) <= keys
+                or not all(type(t) is int and t >= 0 for t in targets.values())):
+            out.append(f"{where}: the targets of {case_id} are no byte counts of its jobs")
+    return out
 
 
 # ── what holds an area's bytes: --explain ──────────────────────────────────────────────────────
@@ -3702,6 +4013,14 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) 
         print(f"  size-ledger: no case of {LEDGER.relative_to(ROOT)}: {unknown}", file=sys.stderr)
         return 2
     rc = 0
+    base_ref = os.environ.get(LEDGER_BASE_VARIABLE) or LEDGER_BASE_DEFAULT
+    before, unread_base = base_ledger(base_ref)
+    if before is None:
+        print(f"  size-ledger: note: the ledger at {base_ref} could not be read "
+              f"({unread_base}), so no job ceiling was compared with it; set "
+              f"{LEDGER_BASE_VARIABLE} to the ref a change starts from")
+    else:
+        rows_found += raised_ceilings(before, table)
     for finding in rows_found:
         if measure_only:
             print(f"  size-ledger: note: {finding}")
@@ -3796,6 +4115,23 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         graded, said = grade_areas(rows, readings, measure_command(case.id))
         findings += graded
         notes += said
+    keys = job_keys(table)
+    families = job_families(table)
+    by_job = {side: job_bytes(counted.pieces[side], job_rows(table, side), families, keys)
+              for side in SIDES}
+    ceiling = table["jobs"]["ceilings"].get(case.id)
+    print(f"  size-ledger: {case.id}: function bytes by job (`jobs` of "
+          f"{LEDGER.relative_to(ROOT)}), each byte by its owner and the names of its body:")
+    for line in job_lines(keys, by_job["wz"], by_job["pico"], ceiling):
+        print(line)
+    if isinstance(ceiling, dict):
+        graded, said, ceiling_set = grade_jobs(case.id, ceiling, by_job["wz"], today)
+        findings += graded
+        notes += said
+    else:
+        ceiling_set = {"date": today, "wz_at_most": by_job["wz"]}
+        notes.append(f"no job ceilings hold this case; {measure_command(case.id)} prints the ones "
+                     f"its reading sets")
     for note in notes:
         print(f"  size-ledger: {case.id}: {note}")
     if readings:
@@ -3805,6 +4141,9 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         for n, (area, reading) in enumerate(readings.items(), 1):
             row = ceiling_row(reading, row_debt(rows.get(area)))
             print(f"    {format_row(area, row)}{',' if n < len(readings) else ''}")
+    print(f"  size-ledger: {case.id}: the job ceilings this run reads (`jobs`, `ceilings`, "
+          f"{json.dumps(case.id)}; never above the ledger's):")
+    print(f"    {json.dumps(case.id)}: {json.dumps(ceiling_set)}")
     rc = 0
     for finding in findings:
         if measure_only:
@@ -6520,6 +6859,103 @@ def cmd_selftest() -> int:
                committed["rules"]["pico"]["owners"].get(ALLOCATOR_OWNER) == "heap"
                and all(committed["rules"]["wz"]["owners"].get(owner) == "heap"
                        for owner in committed["transition"]["wz"]))
+
+    # The jobs (module doc, "The jobs").
+    jobs_table = {"jobs": {
+        "ids": [{"id": "doors", "title": "d"}, {"id": "heap", "title": "h"}],
+        "families": {"doors": [{"id": "payload", "title": "p"}]},
+        "wz": [{"job": "heap", "owner": "^a::cells(::|$)"},
+               {"job": "doors", "family": "payload", "owner": "^a", "name": "bytes"},
+               {"job": "doors", "owner": "^a"}],
+        "pico": [{"job": "doors", "owner": "^src/api/"}],
+        "ceilings": {}}}
+    job_keys_ = job_keys(jobs_table)
+    job_rows_ = job_rows(jobs_table, "wz")
+    families_ = job_families(jobs_table)
+    expect("a ledger's job keys are each job, its families and its other family, and other last",
+           job_keys_ == ["doors", "doors/payload", "doors/other", "heap", "other"])
+    expect("a byte goes to the first row its owner and its body's names match; a job's byte no "
+           "family row places is its other family, and a byte no row places is the job other",
+           job_of(job_rows_, families_, "a::cells", ["x"]) == ("heap", None)
+           and job_of(job_rows_, families_, "a::b", ["z_bytes_len"]) == ("doors", "payload")
+           and job_of(job_rows_, families_, "a::b", ["z_put"]) == ("doors", "other")
+           and job_of(job_rows_, families_, "b::c", ["z_bytes_len"]) == ("other", None))
+
+    def job_piece(owner_: str, name: str, size: int) -> Piece:
+        symbol = Symbol(0, size, name, (owner_,))
+        return Piece(Body(0, size, (symbol,), "doors", symbol), size, "/x.rs", owner_, "doors")
+
+    by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
+                         job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
+                        job_rows_, families_, job_keys_)
+    expect("a side's bytes sum by job and by family, and an owner no row places is counted in "
+           "other, not dropped",
+           by_job_ == {"doors": 11, "doors/payload": 5, "doors/other": 6, "heap": 4, "other": 7})
+    ceiling_ = {"date": "2026-11-30", "targets": {"doors": 9},
+                "wz_at_most": {"doors": 10, "doors/payload": 6, "doors/other": None, "heap": 4,
+                               "other": 0}}
+    graded_, said_, set_ = grade_jobs("c", ceiling_, by_job_, "2026-12-01")
+    expect("a job over its ceiling fails, the job other included, and an unfilled ceiling fails",
+           any(f.startswith("c: job doors:") and "over its ceiling 10" in f for f in graded_)
+           and any(f.startswith("c: job other:") for f in graded_)
+           and any(f.startswith("c: job doors/other:") and "unfilled" in f for f in graded_)
+           and not any(f.startswith(("c: job heap:", "c: job doors/payload:")) for f in graded_))
+    expect("a job under its ceiling passes and the ceilings printed are each the lower of the "
+           "ceiling and the reading (the reading where unfilled), its targets kept",
+           any("doors/payload 6 -> 5" in n for n in said_)
+           and set_ == {"date": "2026-12-01", "targets": {"doors": 9},
+                        "wz_at_most": {"doors": 10, "doors/payload": 5, "doors/other": 6,
+                                       "heap": 4, "other": 0}})
+    expect("a case's jobs print one line each, a family under its job",
+           len(job_lines(job_keys_, by_job_, dict.fromkeys(job_keys_, 0), ceiling_))
+           == len(job_keys_) + 1
+           and any(line.split()[1] == "payload"
+                   for line in job_lines(job_keys_, by_job_, dict.fromkeys(job_keys_, 0), None)))
+
+    def with_ceilings(values: dict) -> dict:
+        return {"jobs": {"ceilings": {"c": {"date": "d", "wz_at_most": values}}}}
+
+    expect("a ceiling moved down or filled passes, and one moved up, unfilled or dropped fails",
+           raised_ceilings(with_ceilings({"doors": 10, "heap": 4, "x": None}),
+                           with_ceilings({"doors": 9, "heap": 4, "x": 3})) == []
+           and len(raised_ceilings(with_ceilings({"doors": 10}),
+                                   with_ceilings({"doors": 11}))) == 1
+           and len(raised_ceilings(with_ceilings({"doors": 10}),
+                                   with_ceilings({"doors": None}))) == 1
+           and len(raised_ceilings(with_ceilings({"doors": 10}), with_ceilings({}))) == 1
+           and raised_ceilings(None, with_ceilings({"doors": 10})) == [])
+    if isinstance(committed, dict) and isinstance(committed.get("jobs"), dict):
+        def jobs_refused(change: Callable[[dict], object], said: str) -> bool:
+            table = json.loads(json.dumps(committed))
+            change(table)
+            return any(said in finding for finding in ledger_findings(table, cases))
+
+        twin = "pico-api-coop-nostd"
+        expect("a job row naming no declared job or family, or no regular expression, is refused",
+               jobs_refused(lambda t: t["jobs"]["wz"].append({"job": "ghost", "owner": "x"}),
+                            "which is no declared job")
+               and jobs_refused(lambda t: t["jobs"]["wz"].append(
+                   {"job": "doors", "family": "ghost", "owner": "x"}), "no declared family")
+               and jobs_refused(lambda t: t["jobs"]["pico"].append({"job": "doors", "owner": "("}),
+                                "no regular expression"))
+        expect("a declared job no wz row places, and a ledger with no jobs, are refused",
+               jobs_refused(lambda t: t["jobs"]["ids"].append({"id": "lonely", "title": "l"}),
+                            "no wz row places the job 'lonely'")
+               and jobs_refused(lambda t: t.pop("jobs"), "jobs is no object"))
+        expect("ceilings of no case of the ledger, or missing a job, are refused",
+               jobs_refused(lambda t: t["jobs"]["ceilings"].update(
+                   {"ghost": t["jobs"]["ceilings"][twin]}), "which is no case of the ledger")
+               and jobs_refused(lambda t: t["jobs"]["ceilings"][twin]["wz_at_most"].pop(JOB_OTHER),
+                                "state exactly every job"))
+        held_ceilings = committed["jobs"]["ceilings"]
+        expect("the committed ledger holds the twin and the release client to a ceiling for every "
+               "job, the doors' families unfilled until measured, and the twin's doors targets "
+               "sum to zenoh-pico's doors",
+               {twin, "pico-client-coop-nostd"} <= set(held_ceilings)
+               and all(type(held_ceilings[c]["wz_at_most"][key]) is int
+                       for c in (twin, "pico-client-coop-nostd")
+                       for key in job_keys(committed) if "/" not in key)
+               and sum(held_ceilings[twin]["targets"].values()) == 31_798)
 
     dll_selftest(expect)
 

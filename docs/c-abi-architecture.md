@@ -84,7 +84,9 @@ ratchet against zenoh-pico's same area, so a change that grows an area is refuse
 not only in the total. The boundary is symmetric: allocator code is compared with allocator code
 in the `heap` area, wz's no-heap cells against the allocator zenoh-pico's image links (picolibc's,
 built as the reference is), which the reference library itself imports and does not carry
-(`docs/design/size-boundary-and-job-ratchets.md`).
+(`docs/design/size-boundary-and-job-ratchets.md`). Each case is also held per job, a unit of
+work both libraries do: each job's wz bytes at most a ceiling that only moves down, so a change
+that removes a job's code and writes it again in another job of the same area is refused there.
 
 P10. **Typed outcomes, no sentinels.** Every operation that can be refused returns
 `Result<Handle, Refusal>` at every layer boundary (L3 to the port, the port to L4). A handle is a

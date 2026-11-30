@@ -87,6 +87,117 @@
       "allocator": null
     }
   },
+  "jobs": {
+    "about": "The jobs of the per-job ratchet (docs/design/size-boundary-and-job-ratchets.md section 4): units of work both libraries do, each byte of each side given to the first row of its side whose `owner` matches the byte's owner label (a wz crate::module, a zenoh-pico file, or the label of a byte of no source line) and whose `name`, when stated, matches a name of the body that holds it. A row may name a `family` of its job; a byte of a job with families that no family row places is that job's `other` family, and a byte no row places is the job `other`. `ceilings` holds per case each job's and each family's wz bytes at most: a reading over it fails, one under it prints the lower ceilings to commit, a null one is unfilled and fails with the value this run reads, and --check refuses a ceiling the ledger at WZ_SIZE_LEDGER_BASE (origin/main when unset) held lower, so a ceiling only moves down. `targets` are the bytes a design asks a job or family to reach; they are printed, not graded. The doors families and the zenoh-pico rows of its link and transport values and its scout doors (placed with connectivity and scouting, where wz places that work) are the edge parity design's (docs/design/edge-parity.md, step E0).",
+    "ids": [
+      {"id": "session", "title": "the session: its tables, interest and primitives (wz: the engine, the port and session-core; zenoh-pico: session/, net/ and interest)"},
+      {"id": "tasks", "title": "the read and lease tasks and the executor"},
+      {"id": "unicast", "title": "the unicast transport and the transport common to both"},
+      {"id": "multicast", "title": "the multicast (group) transport and its sockets"},
+      {"id": "links", "title": "the links: unicast sockets and the link layer"},
+      {"id": "codec", "title": "the wire codec"},
+      {"id": "doors", "title": "the C ABI doors"},
+      {"id": "advanced", "title": "the advanced publisher and subscriber"},
+      {"id": "connectivity", "title": "connectivity events and the link and transport values"},
+      {"id": "scouting", "title": "scouting and the hello doors"},
+      {"id": "keyexpr", "title": "key expressions"},
+      {"id": "text", "title": "text: locators, endpoints, configuration, ids"},
+      {"id": "system", "title": "system: locks, clock, platform"},
+      {"id": "collections", "title": "collections and language support"},
+      {"id": "heap", "title": "dynamic memory: the heap area"},
+      {"id": "machines", "title": "SCE's table engine (the interpreter)"}
+    ],
+    "families": {
+      "doors": [
+        {"id": "query-get", "title": "query and get"},
+        {"id": "pubsub", "title": "pubsub: declare, write, matching"},
+        {"id": "payload", "title": "payload values: bytes, slice, string, writer, reader, serde, encoding, channels"},
+        {"id": "keyexpr", "title": "key expressions"},
+        {"id": "ownership", "title": "ownership, closures, codes"},
+        {"id": "session", "title": "session and info: open, close, zp_, config"},
+        {"id": "liveliness", "title": "liveliness"},
+        {"id": "connectivity", "title": "connectivity and info lines in doors"},
+        {"id": "advanced", "title": "advanced lines in doors"}
+      ]
+    },
+    "wz": [
+      {"job": "machines", "owner": "^sce_rust_runtime|session_fsm"},
+      {"job": "advanced", "owner": "wz_ext_pubsub|advanced|time_range|wz_node_time|last_timestamp|ntp64|timestamp_visibility|^wz_capi_port::ext_listeners(::|$)"},
+      {"job": "connectivity", "owner": "connectivity|link_events|transport_events|ext_listeners"},
+      {"job": "scouting", "owner": "scout|hello"},
+      {"job": "multicast", "owner": "multicast|group|::join\\b|member|datagram_peer|wz_session_mcu|join_decode|host_group"},
+      {"job": "keyexpr", "owner": "keyexpr_canon|keyexpr_match|named_key"},
+      {"job": "codec", "owner": "^wz_codecs|^sce_forge_runtime|lent_control|lent_response|lent_request|lent_push|lent_layout|network_message|inbound|ext_admit|ext_view|ext_chain|ext_header|frame_encode|handshake_encode|tx_buf::encode|codec_owned|wire_id|vle\\b|extpatch|declare_ext_keyexpr|encoding_ids|init_body"},
+      {"job": "heap", "owner": "^wz_runtime_coop::(kept|link_cells)(::|$)|^wz_session_core::byte_cells(::|$)|^wz_capi_pico::(process_pool|object_slot)(::|$)"},
+      {"job": "system", "owner": "wz_host_sync|plane_lock|wz_capi_pico::sync|portable_atomic|wz_capi_pico::os|wz_capi_pico::platform|runtime_coop::time|^wz_runtime_posix$|wz_runtime_posix::(time|clock)|^core::sync|alloc::sync|^wz_runtime_coop::cs(::|$)|runtime_cell"},
+      {"job": "text", "owner": "text_out|address_text|locator_grammar|locator_text|interfaces|endpoint|zid_hex|credential_identity|wz_capi_pico::config|wz_capi_pico::zid|string_array|core::net|session_zid"},
+      {"job": "session", "owner": "^wz_capi_port|^wz_capi_coop"},
+      {"job": "tasks", "owner": "wz_runtime_coop::(faces|session_drive|transport::state|threads|ticker)|driver_loop|transport_timers|tx_lease|tx_deadline|drive\\b|wz_session_core::lease|due_word"},
+      {"job": "links", "owner": "wz_runtime_coop|wz_runtime_posix"},
+      {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission"},
+      {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|once_built|^sce_portable_bytes"},
+      {"job": "doors", "family": "advanced", "owner": "^wz_capi_pico", "name": "ze_|advanced|Advanced"},
+      {"job": "doors", "family": "connectivity", "owner": "^wz_capi_pico", "name": "z_info_(links|transports)|z_links?_|z_transports?_|z_closure_(link|transport)|connectivity|link_events|transport_events"},
+      {"job": "doors", "family": "liveliness", "owner": "^wz_capi_pico", "name": "liveliness|Liveliness|token|Token"},
+      {"job": "doors", "family": "keyexpr", "owner": "^wz_capi_pico", "name": "keyexpr|Keyexpr|KeyExpr|KeyText|key_from|key_compose|extended_from|canoniz"},
+      {"job": "doors", "family": "query-get", "owner": "^wz_capi_pico", "name": "quer|Quer|repl|Repl|^_?z_get|get_door|GetLeg|Getter|getter"},
+      {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico", "name": "publish|Publish|subscri|Subscri|^_?z_put|^_?z_delete|matching|Matching|sample|Sample|pubsub"},
+      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico", "name": "bytes|Bytes|slice|Slice|string|String|serde|serializ|Serializ|encoding|Encoding|fifo|Fifo|ring_|Ring|channel|Channel|handlers|writer|Writer|reader|Reader"},
+      {"job": "doors", "family": "session", "owner": "^wz_capi_pico", "name": "z_open|z_close|zp_|_config|config_|Config|session_place|SessionPlace|zid|Zid|z_id_"},
+      {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico", "name": "closure|Closure|_drop|_take|_null|_check|_loan|_move|_clone|TypeFacts|abi"},
+      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico::(bytes|serde|encoding|handlers|slice|string)(::|$)"},
+      {"job": "doors", "family": "query-get", "owner": "^wz_capi_pico::(query|get|reply|queryable|querier)(::|$)"},
+      {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico::pubsub(::|$)"},
+      {"job": "doors", "family": "keyexpr", "owner": "^wz_capi_pico::keyexpr(::|$)"},
+      {"job": "doors", "family": "liveliness", "owner": "^wz_capi_pico::liveliness(::|$)"},
+      {"job": "doors", "family": "session", "owner": "^wz_capi_pico::(session|session_place)(::|$)"},
+      {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico::(abi|closures?)(::|$)"},
+      {"job": "doors", "owner": "^wz_capi_pico"},
+      {"job": "session", "owner": "^wz_session_core"}
+    ],
+    "pico": [
+      {"job": "heap", "owner": "^allocator/"},
+      {"job": "collections", "owner": "^toolchain/"},
+      {"job": "connectivity", "owner": "^src/api/api\\.c$", "name": "^_?z_(info|links?|transports?)_|^_?z_closure_(link|transport)"},
+      {"job": "scouting", "owner": "^src/api/api\\.c$", "name": "^_?z_scout|hello"},
+      {"job": "advanced", "owner": "advanced|time_range|seqnumber"},
+      {"job": "connectivity", "owner": "api/connectivity"},
+      {"job": "scouting", "owner": "scout"},
+      {"job": "multicast", "owner": "transport/multicast|link/multicast|udp_multicast"},
+      {"job": "keyexpr", "owner": "keyexpr"},
+      {"job": "text", "owner": "link/endpoint|link/config|/address\\.c|common/endpoints|net/config|utils/string|utils/uuid|protocol/config"},
+      {"job": "codec", "owner": "protocol/(codec|definitions|core|ext)|protocol/codec\\.c"},
+      {"job": "links", "owner": "system/unix/network"},
+      {"job": "system", "owner": "src/system/|utils/sleep|utils/pointers|collections/atomic|platform"},
+      {"job": "tasks", "owner": "runtime/|transport/unicast/(read|lease)|transport/common/(read|lease)"},
+      {"job": "links", "owner": "src/link/|link/transport|link/link\\.h|link/endpoint\\.h|transport/raweth"},
+      {"job": "unicast", "owner": "transport/"},
+      {"job": "collections", "owner": "collections|iobuf|utils/"},
+      {"job": "doors", "family": "advanced", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?ze_|advanced"},
+      {"job": "doors", "family": "liveliness", "owner": "^src/api/liveliness\\.c$"},
+      {"job": "doors", "family": "payload", "owner": "^src/api/(serialization|encoding)\\.c$|^include/zenoh-pico/api/serialization\\.h$"},
+      {"job": "doors", "family": "liveliness", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "liveliness|token"},
+      {"job": "doors", "family": "keyexpr", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "keyexpr"},
+      {"job": "doors", "family": "query-get", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "quer|repl|^_?z_get"},
+      {"job": "doors", "family": "pubsub", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "publisher|subscriber|^_?z_put|^_?z_delete|matching|sample"},
+      {"job": "doors", "family": "payload", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "bytes|slice|string|serializ|encoding|fifo|ring|channel|writer|reader"},
+      {"job": "doors", "family": "session", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?z_open|^_?z_close|^_?zp_|config|session|z_info_zid|^_?z_id_"},
+      {"job": "doors", "family": "ownership", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "closure|_drop$|_take|_null$|_check$|_loan|_move$|_clone$"},
+      {"job": "doors", "owner": "src/api/|include/zenoh-pico/api/"},
+      {"job": "session", "owner": "session/|net/"}
+    ],
+    "ceilings": {
+      "pico-api-coop-nostd": {
+        "date": "2026-11-30",
+        "wz_at_most": {"session": 167726, "tasks": 28087, "unicast": 22898, "multicast": 55681, "links": 16573, "codec": 63994, "doors": 53586, "doors/query-get": null, "doors/pubsub": null, "doors/payload": null, "doors/keyexpr": null, "doors/ownership": null, "doors/session": null, "doors/liveliness": null, "doors/connectivity": null, "doors/advanced": null, "doors/other": null, "advanced": 38504, "connectivity": 6958, "scouting": 8983, "keyexpr": 11551, "text": 20022, "system": 25954, "collections": 42680, "heap": 11131, "machines": 8358, "other": 0},
+        "targets": {"doors/query-get": 5000, "doors/pubsub": 4100, "doors/payload": 9850, "doors/keyexpr": 1750, "doors/ownership": 3700, "doors/session": 2250, "doors/liveliness": 1000, "doors/connectivity": 800, "doors/advanced": 2400, "doors/other": 948}
+      },
+      "pico-client-coop-nostd": {
+        "date": "2026-11-30",
+        "wz_at_most": {"session": 43728, "tasks": 10690, "unicast": 13843, "multicast": 561, "links": 8813, "codec": 32328, "doors": 26341, "doors/query-get": null, "doors/pubsub": null, "doors/payload": null, "doors/keyexpr": null, "doors/ownership": null, "doors/session": null, "doors/liveliness": null, "doors/connectivity": null, "doors/advanced": null, "doors/other": null, "advanced": 56, "connectivity": 0, "scouting": 0, "keyexpr": 9786, "text": 5180, "system": 5599, "collections": 14374, "heap": 5663, "machines": 5163, "other": 0}
+      }
+    }
+  },
   "rules": {
     "wz": {
       "names": {
