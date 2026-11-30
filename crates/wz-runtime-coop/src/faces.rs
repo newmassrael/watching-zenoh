@@ -265,38 +265,52 @@ impl LinkEnd for TaskEnd {
     }
 }
 
-/// What the ends of links let go of while a pass of the session's set was polling the link's own
-/// task ([`HeldTaskEnd`]): kept here, never dropped under that pass, and dropped by the session's
-/// owner once the pass is over ([`Self::pay`]).
-pub struct OwedDrops(core::cell::RefCell<alloc::vec::Vec<alloc::boxed::Box<dyn core::any::Any>>>);
+/// What the end of a face's link let go of while a pass of the session's set was polling the
+/// link's own task ([`HeldTaskEnd`]): kept here, in the face's row, never dropped under that pass,
+/// and dropped by the session's owner once the pass is over ([`Self::pay`]). One slot, as a face
+/// holds one link at a time: nothing is allocated for it.
+pub struct OwedSlot<G>(core::cell::Cell<Option<G>>);
 
-impl OwedDrops {
-    /// A list that owes nothing.
+impl<G> OwedSlot<G> {
+    /// A slot that owes nothing.
     pub const fn new() -> Self {
-        Self(core::cell::RefCell::new(alloc::vec::Vec::new()))
+        Self(core::cell::Cell::new(None))
     }
 
-    /// Keep `owners` until the next payment.
-    fn owe(&self, owners: alloc::boxed::Box<dyn core::any::Any>) {
-        self.0.borrow_mut().push(owners);
+    /// Keep `owners` until the next payment. A slot owes one face's link's owners, and a face's
+    /// link is made and let go of by the session's step, outside the passes of its set, so a
+    /// second debt before a payment is a step made inside a pass: asserted in a debug build, and
+    /// in a release build the earlier owners are kept from being dropped under the pass by being
+    /// forgotten.
+    fn owe(&self, owners: G) {
+        let earlier = self.0.replace(Some(owners));
+        debug_assert!(
+            earlier.is_none(),
+            "a face's link let go of twice inside one pass"
+        );
+        if let Some(earlier) = earlier {
+            core::mem::forget(earlier);
+        }
     }
 
-    /// Drop what is owed, outside any pass of the session's set: how many there were. What is
-    /// dropped is taken out first, so a drop that owes again is kept for the next payment.
-    pub fn pay(&self) -> usize {
-        let owed = core::mem::take(&mut *self.0.borrow_mut());
-        let paid = owed.len();
+    /// Drop what is owed, outside any pass of the session's set: whether there was any.
+    pub fn pay(&self) -> bool {
+        let owed = self.0.take();
+        let paid = owed.is_some();
         drop(owed);
         paid
     }
 
     /// Whether nothing is owed.
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        let owed = self.0.take();
+        let empty = owed.is_none();
+        self.0.set(owed);
+        empty
     }
 }
 
-impl Default for OwedDrops {
+impl<G> Default for OwedSlot<G> {
     fn default() -> Self {
         Self::new()
     }
@@ -311,21 +325,21 @@ impl Default for OwedDrops {
 /// ends the task first, its future dropped in place before the owners go
 /// (`CoopLocalJoinHandle::end_now`), so the task never outlives them. A drop made inside a pass
 /// that is polling that very task cannot end it there; the owners are then owed to `owed`, the
-/// task aborted, and the owners dropped when the session's owner pays the list after the pass
-/// ([`OwedDrops::pay`]), never under it.
+/// task aborted, and the owners dropped when the session's owner pays the face's slot after the
+/// pass ([`OwedSlot::pay`]), never under it.
 pub struct HeldTaskEnd<G: 'static> {
     task: TaskEnd,
     owners: core::mem::ManuallyDrop<G>,
-    owed: core::ptr::NonNull<OwedDrops>,
+    owed: core::ptr::NonNull<OwedSlot<G>>,
 }
 
 impl<G: 'static> HeldTaskEnd<G> {
     /// The end of `task`, which owns `owners`.
     ///
     /// # Safety
-    /// `owed` lies where it is, and is paid, for as long as this end lives: the session's
-    /// transport holds both, the list dropped after every end.
-    pub unsafe fn new(task: TaskEnd, owners: G, owed: &OwedDrops) -> Self {
+    /// `owed` lies where it is, and is paid, for as long as this end lives: the face's row holds
+    /// it, longer than the face's link.
+    pub unsafe fn new(task: TaskEnd, owners: G, owed: &OwedSlot<G>) -> Self {
         Self {
             task,
             owners: core::mem::ManuallyDrop::new(owners),
@@ -354,8 +368,8 @@ impl<G: 'static> Drop for HeldTaskEnd<G> {
             // Inside the pass that polls the task: it goes when the pass settles it, the owners
             // when the list is paid after the pass.
             self.task.abort();
-            // SAFETY: the list outlives this end (`Self::new`'s contract).
-            unsafe { self.owed.as_ref() }.owe(alloc::boxed::Box::new(owners));
+            // SAFETY: the slot outlives this end (`Self::new`'s contract).
+            unsafe { self.owed.as_ref() }.owe(owners);
         }
     }
 }
@@ -8158,7 +8172,7 @@ mod held_task_end_tests {
         }
     }
 
-    /// An end dropped inside a pass that polls its own task owes its owners to the list instead
+    /// An end dropped inside a pass that polls its own task owes its owners to the slot instead
     /// of dropping them under the pass, and the payment after the pass drops them, once. CONTROL:
     /// an end dropped between passes ends its task and drops its owners at once, owing nothing.
     /// Turned red by an end that drops its owners under its task's pass, or loses them.
@@ -8167,7 +8181,7 @@ mod held_task_end_tests {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let drops = Rc::new(Cell::new(0));
-        let owed = OwedDrops::new();
+        let owed = OwedSlot::new();
 
         let task = local.spawn_local(core::future::pending::<DriverOutcome>());
         local.run_until_idle();
@@ -8197,9 +8211,9 @@ mod held_task_end_tests {
         );
         assert_eq!(drops.get(), 1, "nothing owned was dropped under the pass");
         assert!(!owed.is_empty(), "the owners are owed");
-        assert_eq!(owed.pay(), 1, "the payment after the pass drops them");
+        assert!(owed.pay(), "the payment after the pass drops them");
         assert_eq!(drops.get(), 2, "once");
-        assert_eq!(owed.pay(), 0, "and owes nothing more");
+        assert!(!owed.pay(), "and owes nothing more");
         local.run_until_idle();
     }
 }
