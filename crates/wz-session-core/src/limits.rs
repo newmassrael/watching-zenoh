@@ -33,7 +33,12 @@ pub use generated::*;
 /// Each bound a table enforces, read through the door its creator uses: with nothing stated the
 /// table admits what it admitted while it read the build's constant, and a stated quota refuses
 /// the next entry with the path's own refusal and changes nothing. Two tests per bound.
-#[cfg(all(test, feature = "alloc"))]
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames)
+))]
 mod enforcement {
     use super::*;
     use crate::caps;

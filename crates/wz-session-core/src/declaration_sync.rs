@@ -121,42 +121,25 @@ impl DeclarationSync {
 
 /// Calls `each` with the interest id of every `Declare(DeclFinal)` that `event` delivers.
 ///
-/// A final carries the id of the interest it ends in the envelope of the declaration: read from
-/// the owned batch of a delivered frame, or from the Declare a build that lends its control records
-/// hands over where its frame lies.
+/// A final carries the id of the interest it ends in the envelope of the declaration, read from
+/// the Declare the receive lends where its frame lies.
 #[cfg(feature = "codec-declare")]
 pub fn finals_in_event(
     event: crate::driver_loop::IterationEvent<'_, '_>,
     mut each: impl FnMut(u64),
 ) {
-    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
-    use crate::network_message::NetworkMessage;
-    use crate::transport_profile::owned::DeclareOwnedVariant;
+    use crate::driver_loop::IterationEvent;
 
-    match event {
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-            for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
-                if let NetworkMessage::Declare(declare) = message {
-                    if let (Some(interest_id), DeclareOwnedVariant::CodecZenohDeclFinal(_)) =
-                        (declare.interest_id, &declare.body)
-                    {
-                        each(interest_id);
-                    }
-                }
+    if let IterationEvent::InPlace(record) = event {
+        if let Some(declare) = record.declare() {
+            if let (
+                Some(interest_id),
+                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
+            ) = (declare.interest_id, &declare.body)
+            {
+                each(interest_id);
             }
         }
-        IterationEvent::InPlace(record) => {
-            if let Some(declare) = record.declare() {
-                if let (
-                    Some(interest_id),
-                    wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
-                ) = (declare.interest_id, &declare.body)
-                {
-                    each(interest_id);
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -171,14 +154,13 @@ pub struct DeclarationProgress {
     pub initial_scope: bool,
 }
 
-/// [`DeclarationProgress`] of `event`, read from the owned batch of a delivered frame or from a
-/// lent Declare, as [`finals_in_event`] reads the finals.
+/// [`DeclarationProgress`] of `event`, read from a lent Declare, as [`finals_in_event`] reads
+/// the finals.
 #[cfg(feature = "codec-declare")]
 pub fn declaration_progress_in(
     event: crate::driver_loop::IterationEvent<'_, '_>,
 ) -> DeclarationProgress {
-    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
-    use crate::network_message::NetworkMessage;
+    use crate::driver_loop::IterationEvent;
 
     let mut progress = DeclarationProgress::default();
     let mut note = |interest_id: Option<u64>| {
@@ -187,20 +169,10 @@ pub fn declaration_progress_in(
             progress.initial_scope = true;
         }
     };
-    match event {
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-            for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
-                if let NetworkMessage::Declare(declare) = message {
-                    note(declare.interest_id);
-                }
-            }
+    if let IterationEvent::InPlace(record) = event {
+        if let Some(declare) = record.declare() {
+            note(declare.interest_id);
         }
-        IterationEvent::InPlace(record) => {
-            if let Some(declare) = record.declare() {
-                note(declare.interest_id);
-            }
-        }
-        _ => {}
     }
     progress
 }
@@ -272,9 +244,9 @@ mod tests {
 
     const TIMEOUT: u64 = 1_000;
 
-    /// A build that lends its control records reads the peer's sync off the Declare lent where its
-    /// frame lies as off the owned one: the final of an interest is seen with its id, a declaration
-    /// of the initial interest is progress in its scope, and a record of another kind is neither.
+    /// The peer's sync is read off the Declare lent where its frame lies: the final of an interest
+    /// is seen with its id, a declaration of the initial interest is progress in its scope, and an
+    /// event that lends no Declare is neither.
     #[cfg(all(
         feature = "codec-declare",
         feature = "declare-final",

@@ -3117,6 +3117,8 @@ fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, request
 
 #[cfg(all(
     test,
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     feature = "codec-push",
     feature = "codec-declare",
     feature = "pubsub-put",
