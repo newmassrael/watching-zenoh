@@ -69,6 +69,7 @@ use wz_codecs::wire_const;
 use wz_runtime_core::Runtime;
 
 use crate::caps;
+use crate::ext_admit::{ChainAdmission, ExtCarrier, ScoutingExtRule};
 use crate::limits::{MaxLocatorLenHeld, RuntimeLimits};
 use crate::link::LostCause;
 pub use crate::scout_initiator::hello_advances_window;
@@ -388,10 +389,10 @@ pub struct ScoutedHello {
 /// `bytes` is the whole datagram, read by the message's document
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
-/// announces. The caller has already matched the MID.
+/// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
-    let view = ScoutingHelloView::decode(&mut SceCursor::new(bytes)).ok()?;
-    let hello = view.body;
+    let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
     let zid = SessionZid::new(hello.zid.into_inner()).ok()?;
@@ -405,6 +406,18 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
             .map(|locs| locs.inner().iter().map(|l| l.locator.to_string()).collect())
             .unwrap_or_default(),
     })
+}
+
+/// The Hello `bytes` hold, read as a participant reads it: each entry of its chain shown to the
+/// chain admission as the read decodes it, and the message refused where `rule` refuses the
+/// verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule` refuses. The
+/// one read of a Hello for both forms a window keeps it in, and the one hook its chain is shown
+/// to, which the session's control reads show theirs to as well.
+fn read_hello(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutingHelloView<'_>> {
+    let mut hook = ChainAdmission::new(ExtCarrier::Scouting(wire_const::S_MID_HELLO));
+    let mut view = ScoutingHelloView::default();
+    ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
+    (!rule.refuses(hook.verdict())).then_some(view)
 }
 
 /// What a delivered Hello says, whichever form holds it: the [`ScoutedHello`] a host keeps, or
@@ -506,7 +519,7 @@ impl HelloRow {
     /// to `locator_len`, the `MAX_LOCATOR_LEN` of the window's runtime limits: `false` when it is
     /// no well-formed Hello naming a zid, the row then holding no Hello to read.
     pub fn decode_into(&mut self, bytes: &[u8], locator_len: MaxLocatorLenHeld) -> bool {
-        let Ok(view) = ScoutingHelloView::decode(&mut SceCursor::new(bytes)) else {
+        let Some(view) = read_hello(bytes, ScoutingExtRule::BUILD) else {
             return false;
         };
         let hello = view.body;

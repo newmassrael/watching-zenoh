@@ -124,6 +124,7 @@ default = [
     "dial-address-reader",
     "handshake-regions",
     "ext-body-rules",
+    "scouting-ext-read-past",
     "outbound-key-canon",
     "config-limits",
     "multicast-locator-keys",
@@ -740,6 +741,14 @@ handshake-regions = ["wz-capi-core?/handshake-regions", "wz-capi-coop?/handshake
 # The session core's feature of the same name, through the cooperative engine's; the tokio
 # engine's runtime takes the session core with its defaults, so it applies them whatever is named.
 ext-body-rules = ["wz-capi-core?/ext-body-rules", "wz-capi-coop?/ext-body-rules"]
+# `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory
+# extension, which neither message declares, is read past, as zenoh's reader does. On in a build
+# that names nothing and off in the zenoh-pico preset, whose scouting decode refuses such a message
+# (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`):
+# off, a scouting window does not take the Hello. The session core's feature of the same name,
+# through the cooperative engine's; the tokio engine's runtime takes the session core with its
+# defaults, so it reads past whatever is named.
+scouting-ext-read-past = ["wz-capi-core?/scouting-ext-read-past", "wz-capi-coop?/scouting-ext-read-past"]
 # `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
 # or sends is refused when it is not in canon form (`Z_EINVAL`), and one a door declares or asks
 # when a zenoh-pico peer's canonizer aborts on it (`Z_ERR_INVALID`), before anything is declared,
