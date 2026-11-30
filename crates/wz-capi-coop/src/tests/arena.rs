@@ -2371,7 +2371,10 @@ fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
         let _router = sim.stand_in(CatchAll::None);
-        sim.reads_until(&engine, "the link dialled again up", || {
+        // The read that saw the loss dialled its first round with no stand-in to answer it, so the
+        // link dialled again comes up only past a deadline of the clock (that round's end, then
+        // the redial wait), which reads with the clock standing never reach.
+        sim.steps_with_time(&engine, 10, "the link dialled again up", || {
             engine.faces_up() == 1
         });
         assert_eq!(engine.link_actions_in_use(), None);

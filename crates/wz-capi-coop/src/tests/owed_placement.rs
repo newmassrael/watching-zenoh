@@ -23,9 +23,14 @@ use wz_session_core::link_life::LinkPhase;
 
 use super::sim::{each_seed, DialPlan, Dials, Sim};
 use super::{CatchAll, Command};
+use crate::CoopConfig;
 
 /// The reads the read's thread makes at most to reach the owed handshake.
 const READS: usize = 4_096;
+
+/// The session's wait between rounds of dials. Only its presence is read: a session with none
+/// ends with its link, and the first round after a loss is dialled at once.
+const REDIAL_MS: u64 = 50;
 
 /// What the read's thread tells the test's: that its turn is about to pay an owed change of the
 /// place (`Pay`), or that its reads ended, whether the handshake was owed by then (`Done`).
@@ -56,7 +61,13 @@ fn a_link_placed_while_the_last_parts_are_owed_waits_for_the_pay() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let dials = Dials::new();
-        let engine = sim.open_dialling(sim.config(), &dials);
+        let engine = sim.open_dialling(
+            CoopConfig {
+                redial_ms: Some(REDIAL_MS),
+                ..sim.config()
+            },
+            &dials,
+        );
         let owed = || engine.takes.handshakes_owed.load(Ordering::SeqCst);
         let begun = || engine.takes.owed_handshakes_begun.load(Ordering::SeqCst);
 
