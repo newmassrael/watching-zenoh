@@ -1058,6 +1058,10 @@ pub struct InPlaceRecord<'a, 'f> {
     // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
     #[cfg(feature = "alloc")]
     effective_qos: Option<crate::sample::QosLevel>,
+    // The storage the link read the record's unit into, where it lent it as shareable bytes: a
+    // range of the record a consumer keeps past the call is taken out of it, not copied.
+    #[cfg(feature = "rx-shared-bytes")]
+    frame: Option<&'a crate::link::RxBytes>,
     _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
 }
 
@@ -1280,6 +1284,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             past_sender_bound: false,
             #[cfg(feature = "alloc")]
             effective_qos: None,
+            #[cfg(feature = "rx-shared-bytes")]
+            frame: None,
             _frame: core::marker::PhantomData,
         }
     }
@@ -1308,6 +1314,28 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn with_effective_qos(mut self, qos: crate::sample::QosLevel) -> Self {
         self.effective_qos = Some(qos);
         self
+    }
+
+    /// This record, lent with `frame`, the shareable storage the link read the unit it was
+    /// walked out of into ([`Self::frame`]).
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn in_frame<'b>(self, frame: &'b crate::link::RxBytes) -> InPlaceRecord<'b, 'f>
+    where
+        'a: 'b,
+    {
+        let mut record: InPlaceRecord<'b, 'f> = self;
+        record.frame = Some(frame);
+        record
+    }
+
+    /// The shareable storage the record's unit lies in, where the receive lent it
+    /// ([`Self::in_frame`]): a consumer that keeps a range of the record past the call takes
+    /// that range of it, a second reference and not a copy. `None` where the link read the unit
+    /// into no shareable storage. A part of the record that does not lie in it (a message
+    /// rejoined from fragments lies in its chain's buffer) is no range of it.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn frame(&self) -> Option<&'a crate::link::RxBytes> {
+        self.frame
     }
 
     /// The carrying frame's sequence number.

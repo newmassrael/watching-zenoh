@@ -3965,6 +3965,8 @@ impl QueryPeer {
                     view: request,
                     #[cfg(feature = "alloc")]
                     effective_qos: record.effective_qos(),
+                    #[cfg(feature = "rx-shared-bytes")]
+                    frame: record.frame(),
                 },
                 MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
                 pending_replies,

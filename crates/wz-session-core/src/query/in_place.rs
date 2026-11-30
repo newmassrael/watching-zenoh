@@ -128,9 +128,10 @@ impl<'f> QueryExts<'f> {
 }
 
 /// What a queryable is shown of `query` read in place, each field under the
-/// gate the owned projection reads it under. The shareable forms are `None`:
-/// the bytes are the link's, lent for the call, and a queryable that keeps them
-/// copies them.
+/// gate the owned projection reads it under. The shareable forms are `None`
+/// here: the bytes are the link's, lent for the call. A Request lent with the
+/// shareable storage its unit lies in has them made of that storage
+/// (`lend_frame_ranges`); a queryable that keeps the others copies them.
 ///
 /// The attachment, the source info and the value are read off the entries `exts` found in the
 /// Query's one walk of its chain, each by the reader the held chain is read by, and the bytes they
@@ -194,6 +195,54 @@ pub(super) struct LentRequest<'r, 'f> {
     pub(super) view: &'r RequestView<'f>,
     #[cfg(feature = "alloc")]
     pub(super) effective_qos: Option<crate::sample::QosLevel>,
+    /// The shareable storage the link read the Request's unit into, where it lent it
+    /// ([`InPlaceRecord::frame`](crate::driver_loop::InPlaceRecord::frame)).
+    #[cfg(feature = "rx-shared-bytes")]
+    pub(super) frame: Option<&'r crate::link::RxBytes>,
+}
+
+/// `projection` with its value and its attachment lent as the ranges of `frame` they are,
+/// `frame` being the storage the link read the Request's unit into: a queryable that keeps the
+/// query takes a second reference to that storage and not a copy, as it does of the owned form a
+/// frame decodes to (`extract_query_value_shared`, `extract_query_attachment_shared`). A part
+/// that is no range of a shareable frame keeps its `None` and is read where it lies.
+#[cfg(feature = "rx-shared-bytes")]
+fn lend_frame_ranges<'q>(
+    projection: QueryProjection<'q>,
+    frame: &crate::link::RxBytes,
+) -> QueryProjection<'q> {
+    // Owned bytes have no storage to share: a range of them would be a copy.
+    if !frame.is_shared() {
+        return projection;
+    }
+    #[cfg(any(feature = "query-value", feature = "query-attachment"))]
+    let mut projection = projection;
+    #[cfg(feature = "query-value")]
+    if let Some(parts) = projection.plain_value {
+        projection.shared_value = range_of_frame(frame, parts.payload).map(|bytes| {
+            let encoding = crate::sample::EncodingHint {
+                packed_id: parts.packed_id,
+                schema: parts.schema.map(<[u8]>::to_vec),
+            };
+            (encoding, bytes)
+        });
+    }
+    #[cfg(feature = "query-attachment")]
+    if let Some(attachment) = projection.attachment {
+        projection.attachment_shared = range_of_frame(frame, attachment);
+    }
+    projection
+}
+
+/// The range of `frame` that `part` is, sharing its storage; `None` when `part` does not lie in
+/// it, which the addresses decide.
+#[cfg(all(
+    feature = "rx-shared-bytes",
+    any(feature = "query-value", feature = "query-attachment")
+))]
+fn range_of_frame(frame: &crate::link::RxBytes, part: &[u8]) -> Option<crate::link::RxBytes> {
+    sce_forge_runtime::codec::subrange_of(frame.as_slice(), part)
+        .and_then(|range| frame.subslice(range))
 }
 
 impl QueryPeer {
@@ -241,7 +290,7 @@ impl QueryPeer {
             target,
             qos,
         };
-        match self.dispatch_lent(queryables, cx, request, spaces, envelope, pending_replies) {
+        match self.dispatch_lent(queryables, cx, lent, spaces, envelope, pending_replies) {
             Ok(outcome) => {
                 if outcome.owes_final(self.answers_unresolved_queries()) {
                     // The terminator carries the query's QoS, read by the rule
@@ -397,7 +446,7 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        request: &RequestView<'_>,
+        lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         envelope: QueryEnvelope,
         replies: &mut ReplyStage<S>,
@@ -405,6 +454,7 @@ impl QueryPeer {
     where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
+        let request = lent.view;
         // Only the Query body arm reaches the table.
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(DispatchOutcome::NOT_DISPATCHED);
@@ -432,6 +482,11 @@ impl QueryPeer {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack.as_ref(),
         );
+        #[cfg(feature = "rx-shared-bytes")]
+        let projection = match lent.frame {
+            Some(frame) => lend_frame_ranges(projection, frame),
+            None => projection,
+        };
         let matched = self.fire_projection(queryables, cx, envelope, keyexpr, projection, replies);
         Ok(DispatchOutcome::routed(matched))
     }
@@ -742,6 +797,107 @@ mod tests {
             finals += owned.2.len();
         }
         assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
+    }
+
+    /// A Request lent with the shareable storage its unit lies in shows a queryable its value and
+    /// its attachment as ranges of that storage, as the owned form a frame decodes to shows them:
+    /// a queryable that keeps the query takes a second reference to the frame, not a copy.
+    /// CONTROLS: the same record lent with no frame, with a frame of owned bytes, and with a
+    /// shareable frame it does not lie in shows neither. Turned red by a lent dispatch that leaves
+    /// the shareable forms `None` (`lend_frame_ranges` not reached, or not reading the frame).
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        feature = "query-value",
+        feature = "query-attachment"
+    ))]
+    #[test]
+    fn a_lent_querys_value_and_attachment_are_ranges_of_its_shared_frame() {
+        use crate::link::RxBytes;
+        type Held = Option<(bool, Vec<u8>)>;
+        fn held(bytes: Option<&RxBytes>) -> Held {
+            bytes.map(|bytes| (bytes.is_shared(), bytes.as_slice().to_vec()))
+        }
+        // What the queryable is shown as shareable of the Request `frame` holds, the record lent
+        // with `lent_with`.
+        fn lent(frame: &RxBytes, lent_with: Option<&RxBytes>) -> (Held, Held) {
+            let mut registry = Registry::new();
+            let seen = Arc::new(Mutex::new(None));
+            let into = seen.clone();
+            registry
+                .register("demo/**", move |view, _out| {
+                    *into.lock().expect("not poisoned") =
+                        Some((held(view.payload_shared()), held(view.attachment_shared())));
+                })
+                .expect("no quota is stated on this table");
+            let decoded = RequestView::decode(&mut SceCursor::new(frame.as_slice()))
+                .expect("the record decodes");
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let record = match lent_with {
+                Some(storage) => record.in_frame(storage),
+                None => record,
+            };
+            let peer = peer();
+            let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+            QueryPeer::default().dispatch_iteration_event(
+                &mut registry,
+                &mut (),
+                IterationEvent::InPlace(record),
+                &peer,
+                &mut replies,
+                &mut finals,
+            );
+            let shown = seen.lock().expect("not poisoned").take();
+            shown.expect("the queryable ran")
+        }
+        let wire = RequestQueryBuilder::new(
+            21,
+            crate::wire_key::WireKey::literal("demo/kept").expect("a literal key"),
+        )
+        .query_attachment(b"att")
+        .query_value(
+            b"value",
+            EncodingHint {
+                packed_id: 0x0B,
+                schema: None,
+            },
+        )
+        .build()
+        .expect("build")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+        let frame = RxBytes::lend(wire.clone());
+        assert_eq!(
+            lent(&frame, Some(&frame)),
+            (
+                Some((true, b"value".to_vec())),
+                Some((true, b"att".to_vec()))
+            ),
+            "the value and the attachment are ranges of the frame"
+        );
+        assert_eq!(
+            lent(&frame, None),
+            (None, None),
+            "CONTROL: no frame was lent with the record"
+        );
+        let owned = RxBytes::from(wire.clone());
+        assert!(!owned.is_shared());
+        assert_eq!(
+            lent(&owned, Some(&owned)),
+            (None, None),
+            "owned bytes have no storage to share"
+        );
+        let elsewhere = RxBytes::lend(wire);
+        assert_eq!(
+            lent(&frame, Some(&elsewhere)),
+            (None, None),
+            "a frame the record does not lie in lends none of it"
+        );
     }
 
     /// A Query whose chain carries its source info, its value and its attachment twice each is
