@@ -1815,7 +1815,7 @@ impl Dispatch<'_> {
             faces,
         } = self;
         faces.split_with(face, &mut |set, others| {
-            with(&mut **app, &mut registry.delivery, set, others)
+            with(app, &mut registry.delivery, set, others)
         })
     }
 

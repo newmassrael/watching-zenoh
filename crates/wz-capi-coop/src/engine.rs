@@ -4296,7 +4296,7 @@ where
         let beside = BesideSets(beside);
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let beside = NoOtherSets;
-        with(&mut *record.set, &beside);
+        with(&mut record.set, &beside);
         true
     }
 
@@ -4311,7 +4311,7 @@ where
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceTables)) {
         for record in self.faces() {
             if record.holds(record.id) {
-                each(record.id, &*record.set);
+                each(record.id, &record.set);
             }
         }
     }
@@ -4319,7 +4319,7 @@ where
     #[cfg(any(feature = "query", feature = "liveliness"))]
     fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool) {
         for (_, record) in self.records_mut() {
-            if record.holds(record.id) && !each(record.id, &mut *record.set) {
+            if record.holds(record.id) && !each(record.id, &mut record.set) {
                 return;
             }
         }
@@ -4341,7 +4341,7 @@ where
         self.0
             .clone()
             .filter(|record| record.holds(record.id))
-            .any(|record| holds(&*record.set))
+            .any(|record| holds(&record.set))
     }
 }
 
