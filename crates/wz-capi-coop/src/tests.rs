@@ -57,29 +57,37 @@ use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, CoopEngine};
 
-/// The host's links an engine opens over: counted as its sessions count the parts of a link
-/// ([`crate::LinkCount`]), and waited for by their owner, as [`host_links`] made
-/// `waited_by_owner` are.
-pub(crate) type PosixLinks =
-    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+/// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
+/// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
+/// form holds a link (`crate::engine::LinkHandles`).
+pub(crate) type HostLinks =
+    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::OwnedOpen;
+
+/// The host's links an engine opens over: [`HostLinks`], waited for by their owner, as
+/// [`host_links`] made `waited_by_owner` are.
+pub(crate) type PosixLinks = <HostLinks as crate::ComposedLinks>::WaitedByOwner;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
-/// sessions count a link's parts.
-pub(crate) fn host_links(
-    local: impl Into<std::net::IpAddr>,
-    dial: PosixTcpDial,
-) -> wz_runtime_posix::links::PosixLinks<crate::LinkCount> {
-    wz_runtime_posix::links::PosixLinks::new(local, dial).counted_by::<crate::LinkCount>()
+/// sessions count a link's parts and held as its form holds them.
+pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
+    wz_runtime_posix::links::PosixLinks::new(local, dial)
+        .counted_by::<crate::LinkCount>()
+        .owned_open()
 }
 
-/// The program's transport as the engine's links, counted as its sessions count a link's parts.
+/// The program's transport as the engine's links, counted as its sessions count a link's parts and
+/// held as its form holds them.
 #[cfg(feature = "app-transport")]
-pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
+pub(crate) type AppLinks =
+    crate::app_link::AppLinks<crate::LinkCount, wz_runtime_coop::ip_link::OwnedOpenSet>;
 
-/// The links over `transport`, counted as the engine's sessions count a link's parts.
+/// The links over `transport`, counted as the engine's sessions count a link's parts and held as
+/// its form holds them.
 #[cfg(feature = "app-transport")]
 pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
-    crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
+    crate::app_link::AppLinks::new(transport)
+        .counted_by::<crate::LinkCount>()
+        .owned()
 }
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -3390,6 +3398,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     let engine = CoopEngine::open(
         IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
             .counted_by::<crate::LinkCount>()
+            .owned_open()
             .waited_by_owner(),
         StoppedClock,
         PosixEntropy,

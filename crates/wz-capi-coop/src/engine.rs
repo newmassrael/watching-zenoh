@@ -3364,13 +3364,10 @@ pub trait FormLinks: SessionLinks<LinkCount> {}
 #[cfg(not(wz_round))]
 impl<L: SessionLinks<LinkCount> + ?Sized> FormLinks for L {}
 
-/// How the closed set the engine composes holds its links (`ComposedLinks::Closed`): counted
-/// where each link runs as a task, owned by its sink where the read steps it in its face's row,
-/// which lets it go in one known order (`direct::DirectParts`).
-#[cfg(wz_round)]
-pub type LinkHandles = CountedHandles;
-/// See the task form's.
-#[cfg(not(wz_round))]
+/// How the engine's form holds each link (`ComposedLinks::Closed`, `FormLinks`): by one owner,
+/// the link's sink, read by references that count nothing. Where the read steps each link in its
+/// face's row, the row lets it go in one known order (`direct::DirectParts`); where each link runs
+/// as a task, the link's end owns it and ends the task first (`RoundEnd`).
 pub type LinkHandles = wz_runtime_coop::session_drive::OwnedHandles;
 
 /// A stack whose sink holds a group's driver beside its links: a closed set over the driver as the
@@ -15934,6 +15931,9 @@ pub trait ComposedLinks {
     type WithGroups<J>;
     /// The links `waited_by_owner` makes.
     type WaitedByOwner;
+    /// The links `owned_open` makes, each held by one owner, its session's sink, and read behind
+    /// the tables of its variant ([`LinkHandles`]): an open set the engine opens over.
+    type OwnedOpen;
     /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
     /// names where its build adds no links of its own beside these. Where the engine joins groups
     /// the set is closed over the group's driver too, as the one kind the engine adds
@@ -15961,6 +15961,15 @@ where
         N,
         wz_runtime_coop::session_drive::WaitedByOwner,
         F,
+    >;
+    type OwnedOpen = wz_runtime_coop::ip_stack::IpLinks<
+        U,
+        D,
+        L,
+        G,
+        N,
+        W,
+        wz_runtime_coop::ip_link::OwnedOpenSet,
     >;
     type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]

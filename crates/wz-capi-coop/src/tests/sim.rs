@@ -548,14 +548,14 @@ impl Net {
     }
 
     /// An end bound where `claim` says, sending to `peer` (`None`: it learns its peer from the
-    /// first `InitSyn` it takes), its handles counted as `N` counts them. `owner_waits`: its
-    /// owner waits for its input rather than its own loop.
-    fn bind<N: CountKind>(
+    /// first `InitSyn` it takes), in a cell of the heap counted as `N` counts. `owner_waits`:
+    /// its owner waits for its input rather than its own loop.
+    fn bound_end<N: CountKind>(
         &self,
         claim: Claim,
         peer: Option<SocketAddr>,
         owner_waits: bool,
-    ) -> Result<OpenedLink<CellRc<SimEnd, N>, N>, LinkOpenError> {
+    ) -> Result<CellRc<SimEnd, N>, LinkOpenError> {
         let (id, local) = self
             .state()
             .claim(claim)
@@ -575,11 +575,38 @@ impl Net {
             keeping: Cell::new(false),
             rx_drops: RxDrops::new(),
         };
-        let end = CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)?;
-        Ok(OpenedLink {
-            sink: end.clone().into_sink(),
-            pump: end,
-        })
+        CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)
+    }
+
+    /// [`Self::bound_end`] held by one owner, its sink, and read as its own type through a
+    /// reference: an end a test reads as a [`SimEnd`].
+    fn bind<N: CountKind>(
+        &self,
+        claim: Claim,
+        peer: Option<SocketAddr>,
+        owner_waits: bool,
+    ) -> Result<OpenedLink<wz_runtime_coop::ip_link::OwnedLink<SimEnd, N>, N>, LinkOpenError> {
+        // Made just now, the cell has the one handle.
+        wz_runtime_coop::ip_link::owned_link(self.bound_end::<N>(claim, peer, owner_waits)?)
+            .map_err(|_| LinkOpenError::Exhausted)
+    }
+
+    /// [`Self::bound_end`] as a session's link of an open set: held by one owner, its sink, sent
+    /// through behind the driver's table and read behind the link's, as the engine's form holds a
+    /// link of a stack of several types.
+    fn bind_open<N: CountKind>(
+        &self,
+        claim: Claim,
+        peer: Option<SocketAddr>,
+        owner_waits: bool,
+    ) -> Result<wz_runtime_coop::ip_link::OwnedOpenLink<N>, LinkOpenError> {
+        // Made just now, the cell has the one handle.
+        wz_runtime_coop::ip_link::owned_behind_tables(self.bound_end::<N>(
+            claim,
+            peer,
+            owner_waits,
+        )?)
+        .map_err(|_| LinkOpenError::Exhausted)
     }
 
     /// `bytes` from `from` to the end at `to`; a datagram for an end nobody bound is lost, as
@@ -874,7 +901,7 @@ pub(super) struct SimLinks {
 }
 
 impl SessionLinks<crate::LinkCount> for SimLinks {
-    type Pump = CellRc<SimEnd, crate::LinkCount>;
+    type Pump = SimPump;
 
     type Dial = Dialled<Self::Pump, crate::LinkCount>;
 
@@ -897,7 +924,7 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
         port: u16,
     ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
         self.net
-            .bind(Claim::At(SocketAddr::new(self.host, port)), None, true)
+            .bind_open(Claim::At(SocketAddr::new(self.host, port)), None, true)
     }
 
     fn open_initiator(
@@ -912,7 +939,7 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
             return Err(LinkOpenError::Unsupported);
         }
         self.net
-            .bind(Claim::Ephemeral(self.host), Some(ip.at), true)
+            .bind_open(Claim::Ephemeral(self.host), Some(ip.at), true)
     }
 }
 
@@ -1112,7 +1139,10 @@ impl Dials {
 }
 
 /// What the links of the simulated network pump.
-type SimPump = CellRc<SimEnd, crate::LinkCount>;
+type SimPump = wz_runtime_coop::ip_link::OwnedLink<
+    dyn wz_runtime_coop::session_drive::SessionDatagramLink,
+    crate::LinkCount,
+>;
 
 /// The links of the session under test on the simulated network, whose dials meet the plan of
 /// a [`Dials`] on the session's clock.
@@ -2648,9 +2678,11 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     let net = Net::default();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
     let stranger = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump: end, .. } = net
+    let OpenedLink { pump, sink: _owner } = net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
+    let reference = pump.reference();
+    let end: &SimEnd = &reference;
     assert!(
         end.lends_until_next_receive(),
         "what an end lends stays where it lies until its next receive"
@@ -2766,10 +2798,12 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 #[test]
 fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
     let sim = Sim::new(0x5eed_4004);
-    let OpenedLink { pump: end, .. } = sim
+    let OpenedLink { pump, sink: _owner } = sim
         .net
         .bind::<OneTask>(Claim::Ephemeral(SESSION_HOST), Some(STAND_IN_AT), true)
         .expect("the dynamic range is free");
+    let reference = pump.reference();
+    let end: &SimEnd = &reference;
     let tcp = SimTcpDial::on(SESSION_HOST);
     let _listener = tcp.listen(STAND_IN_AT).expect("the port is free");
     let stream = tcp.dial(STAND_IN_AT).expect("something listens there");
@@ -3798,10 +3832,12 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     let turns = (0..32).map(|_| WORLD.with(World::turns_now)).collect();
     sim.disorder();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump: end, .. } = sim
+    let OpenedLink { pump, sink: _owner } = sim
         .net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
+    let reference = pump.reference();
+    let end: &SimEnd = &reference;
     for index in 0..32u8 {
         sim.net.deliver(peer, STAND_IN_AT, &[index]);
     }

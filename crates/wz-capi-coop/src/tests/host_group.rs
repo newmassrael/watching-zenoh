@@ -42,7 +42,8 @@ use crate::host_group::HostGroups;
 use crate::{CoopConfig, CoopEngine};
 
 /// The host's links, joining groups on the host's sockets, counted as the engine counts the links
-/// it opens over (`host_links` hands them so) and waited for by their owner.
+/// it opens over and held as its form holds them (`host_links` hands them so), and waited for by
+/// their owner.
 type Links = IpLinks<
     PosixUdpSocket,
     PosixTcpDial,
@@ -50,6 +51,7 @@ type Links = IpLinks<
     HostGroups<PosixUdpSocket>,
     crate::LinkCount,
     WaitedByOwner,
+    wz_runtime_coop::ip_link::OwnedOpenSet,
 >;
 
 type Engine = CoopEngine<Links, PosixClock>;

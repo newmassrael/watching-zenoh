@@ -90,8 +90,13 @@ type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 /// datagrams are the harness's queue; nothing listens.
 struct Links(Queue);
 
+/// The fed link as its session reads it: a reference on the link its sink owns, read behind the
+/// table of the session's link, as the engine's form holds a link.
+type FedPump =
+    wz_runtime_coop::ip_link::OwnedLink<dyn SessionDatagramLink, wz_capi_coop::LinkCount>;
+
 impl SessionLinks<wz_capi_coop::LinkCount> for Links {
-    type Pump = Feed;
+    type Pump = FedPump;
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump, wz_capi_coop::LinkCount>;
 
@@ -110,29 +115,28 @@ impl SessionLinks<wz_capi_coop::LinkCount> for Links {
     fn open_acceptor(
         &self,
         _port: u16,
-    ) -> Result<OpenedLink<Feed, wz_capi_coop::LinkCount>, LinkOpenError> {
+    ) -> Result<OpenedLink<FedPump, wz_capi_coop::LinkCount>, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
     fn open_initiator(
         &self,
         _to: Locator,
-    ) -> Result<OpenedLink<Feed, wz_capi_coop::LinkCount>, LinkOpenError> {
-        Ok(OpenedLink {
-            sink: wz_runtime_coop::link_cells::CellRc::<_, wz_capi_coop::LinkCount>::try_on_heap(
-                Nowhere,
-            )
-            .ok_or(LinkOpenError::Exhausted)?
-            .into_sink(),
-            pump: Feed(self.0.clone()),
-        })
+    ) -> Result<OpenedLink<FedPump, wz_capi_coop::LinkCount>, LinkOpenError> {
+        let whole = wz_runtime_coop::link_cells::CellRc::<_, wz_capi_coop::LinkCount>::try_on_heap(
+            Fed(self.0.clone()),
+        )
+        .ok_or(LinkOpenError::Exhausted)?;
+        // Made just now, the cell has the one handle: its owner is the session's sink.
+        wz_runtime_coop::ip_link::owned_behind_tables(whole).map_err(|_| LinkOpenError::Exhausted)
     }
 }
 
-/// The link's outbound half: what the session sends is taken and goes nowhere.
-struct Nowhere;
+/// The one link: what the session sends is taken and goes nowhere, and what it reads is the far
+/// end's datagrams, in order.
+struct Fed(Queue);
 
-impl BoxedLinkDriver for Nowhere {
+impl BoxedLinkDriver for Fed {
     fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         LinkSendOutcome::Sent
     }
@@ -142,28 +146,11 @@ impl BoxedLinkDriver for Nowhere {
     fn close_blocking(&self) {}
 }
 
-/// The link's inbound half: the far end's datagrams, in order.
-struct Feed(Queue);
-
-impl SessionDatagramLink for Feed {
+impl SessionDatagramLink for Fed {
     fn service(&self) {}
 
     fn try_recv(&self) -> Option<RxFrame> {
         self.0.borrow_mut().pop_front().map(RxFrame::new)
-    }
-}
-
-/// The pump is put behind a cell's handle of the heap when its session shares it, and read as its
-/// own type.
-impl<N: wz_runtime_coop::link_cells::CountKind> wz_runtime_coop::session_drive::SharedPump<N>
-    for Feed
-{
-    type Link = Self;
-    type Sink = dyn BoxedLinkDriver;
-    type Handles = wz_runtime_coop::session_drive::CountedHandles;
-
-    fn share(self) -> Option<wz_runtime_coop::link_cells::CellRc<Self, N>> {
-        wz_runtime_coop::link_cells::CellRc::try_on_heap(self)
     }
 }
 
