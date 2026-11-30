@@ -1229,6 +1229,11 @@ pub trait DynLink: SessionDatagramLink + 'static {
     fn ref_into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<Self, N>,
     ) -> crate::link_cells::CellRef<dyn LinkReadiness, N>;
+
+    /// [`Self::into_dyn`] for a reference that counts nothing.
+    fn ref_into_dyn<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRef<Self, N>,
+    ) -> crate::link_cells::CellRef<dyn SessionDatagramLink, N>;
 }
 
 /// A link of a type of its own is read behind its type's table.
@@ -1252,6 +1257,13 @@ impl<T: SessionDatagramLink + 'static> DynLink for T {
     ) -> crate::link_cells::CellRef<dyn LinkReadiness, N> {
         // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
         unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
+    }
+
+    fn ref_into_dyn<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRef<Self, N>,
+    ) -> crate::link_cells::CellRef<dyn SessionDatagramLink, N> {
+        // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn SessionDatagramLink> { value }) }
     }
 }
 
@@ -1279,6 +1291,12 @@ impl DynLink for dyn SessionDatagramLink {
         // link's supertrait.
         unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
     }
+
+    fn ref_into_dyn<N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRef<Self, N>,
+    ) -> crate::link_cells::CellRef<dyn SessionDatagramLink, N> {
+        link
+    }
 }
 
 /// How the handles a session reads one of its links by are made ([`SharedPump::Handles`]): the
@@ -1289,8 +1307,24 @@ impl DynLink for dyn SessionDatagramLink {
 pub trait HandleKind: 'static {
     /// A handle on a link read as `T`, counted as `N` counts where the kind counts.
     type Of<T: ?Sized + DynLink, N: crate::link_cells::CountKind>: Clone
+        + core::ops::Deref<Target = T>
         + SessionDatagramLink
         + 'static;
+
+    /// `link` read behind the table of [`SessionDatagramLink`].
+    fn into_dyn<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
+        link: Self::Of<T, N>,
+    ) -> Self::Of<dyn SessionDatagramLink, N>;
+
+    /// What keeps a value placed in a cell where the kind's handles on it count nothing: the
+    /// cell's owner, which lets the value go; nothing where the handles are counted.
+    type Keeper<T: ?Sized + 'static, N: crate::link_cells::CountKind>: 'static;
+
+    /// `only`, the one handle on a value placed just now, as what keeps the value and a handle
+    /// on it; `None`, the value let go of, where `only` is not the one handle.
+    fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
+        only: crate::link_cells::CellRc<T, N>,
+    ) -> Option<(Self::Keeper<T, N>, Self::Of<T, N>)>;
 
     /// A handle on a link's facts alone, read behind the table of [`LinkReadiness`].
     type Facts<N: crate::link_cells::CountKind>: core::ops::Deref<Target = dyn LinkReadiness>
@@ -1323,6 +1357,21 @@ impl HandleKind for CountedHandles {
     type Of<T: ?Sized + DynLink, N: crate::link_cells::CountKind> = crate::link_cells::CellRc<T, N>;
     type Facts<N: crate::link_cells::CountKind> = crate::link_cells::CellRc<dyn LinkReadiness, N>;
 
+    fn into_dyn<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRc<T, N>,
+    ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N> {
+        T::into_dyn(link)
+    }
+
+    // The handles keep the value themselves: the last of them lets it go.
+    type Keeper<T: ?Sized + 'static, N: crate::link_cells::CountKind> = ();
+
+    fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
+        only: crate::link_cells::CellRc<T, N>,
+    ) -> Option<((), crate::link_cells::CellRc<T, N>)> {
+        Some(((), only))
+    }
+
     fn into_facts<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<T, N>,
     ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
@@ -1351,6 +1400,26 @@ impl HandleKind for OwnedHandles {
     type Of<T: ?Sized + DynLink, N: crate::link_cells::CountKind> =
         crate::link_cells::CellRef<T, N>;
     type Facts<N: crate::link_cells::CountKind> = crate::link_cells::CellRef<dyn LinkReadiness, N>;
+
+    fn into_dyn<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
+        link: crate::link_cells::CellRef<T, N>,
+    ) -> crate::link_cells::CellRef<dyn SessionDatagramLink, N> {
+        T::ref_into_dyn(link)
+    }
+
+    type Keeper<T: ?Sized + 'static, N: crate::link_cells::CountKind> =
+        crate::link_cells::CellOwner<T, N>;
+
+    fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
+        only: crate::link_cells::CellRc<T, N>,
+    ) -> Option<(
+        crate::link_cells::CellOwner<T, N>,
+        crate::link_cells::CellRef<T, N>,
+    )> {
+        let owner = crate::link_cells::CellOwner::of_only(only).ok()?;
+        let reference = owner.reference();
+        Some((owner, reference))
+    }
 
     fn into_facts<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRef<T, N>,

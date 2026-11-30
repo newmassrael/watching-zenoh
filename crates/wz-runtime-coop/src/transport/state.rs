@@ -550,10 +550,9 @@ struct WireBuilt<
 }
 
 /// What the end of a link over the transport of `T` that runs as a task owns, by the session's
-/// calls `K`: the link's hold, then what owns its gates, dropped in that order after the task
-/// (`crate::faces::HeldTaskEnd`).
+/// calls `K`: what owns its gates, which read the link, then the link's hold, dropped in that
+/// order after the task (`crate::faces::HeldTaskEnd`).
 pub type TaskOwnersOf<T, K> = (
-    TaskHoldOf<T>,
     <K as LinkCalls<
         <T as TransportFaces>::Clock,
         <T as TransportFaces>::Lock,
@@ -561,6 +560,7 @@ pub type TaskOwnersOf<T, K> = (
         SinkOf<T>,
         HandlesOf<T>,
     >>::GateOwner,
+    TaskHoldOf<T>,
 );
 
 /// The wire [`TransportState::make_wire`] makes of a link over the transport of `T` by the
@@ -1057,7 +1057,7 @@ impl<T: TransportFaces> TransportState<T> {
         // Refused, the task's parts go first and then the owners, which nothing reads after.
         let task = self.spawn_link(local, built.fields, built.dispatch)?;
         // SAFETY: the slot outlives the wire (this function's contract).
-        let end = unsafe { HeldTaskEnd::new(task, (hold, built.gate_owner), owed) };
+        let end = unsafe { HeldTaskEnd::new(task, (built.gate_owner, hold), owed) };
         Ok(Wire::over::<K::Link>(
             built.session,
             end,
