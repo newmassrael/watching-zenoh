@@ -65,6 +65,16 @@ impl EntityKind {
         Self::AdvancedSubscriber,
         Self::LinkEventsListener,
     ];
+
+    /// Whether an ABI keeps a place of its own beside the kind's rows. A subscriber, a queryable, a
+    /// token and a liveliness subscriber keep none: their C handle is their engine and their row,
+    /// and what an ABI lends of them (a key's loan) lies in the row's own words.
+    pub const fn keeps_place(self) -> bool {
+        !matches!(
+            self,
+            Self::Subscriber | Self::Queryable | Self::Token | Self::LivelinessSubscriber
+        )
+    }
 }
 
 /// One place a session lent the ABI for an entity of a kind ([`PlaceLender::claim_place`]), held by

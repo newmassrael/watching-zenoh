@@ -3712,7 +3712,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use wz_session_core::policy::SessionPolicy;
 
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Subscriber, layout);
+    let held = HeldPlaces::NONE.with_entity(EntityKind::MatchingListener, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
             host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3733,9 +3733,9 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::Subscriber);
-    assert!(rows > 0, "the session keeps subscribers");
-    assert_eq!(one.place_counts(EntityKind::Subscriber), (0, rows));
+        .of_kind(EntityKind::MatchingListener);
+    assert!(rows > 0, "the session keeps matching listeners");
+    assert_eq!(one.place_counts(EntityKind::MatchingListener), (0, rows));
     assert_eq!(
         one.place_counts(EntityKind::Publisher),
         (0, 0),
@@ -3745,34 +3745,34 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
 
     let mut lent: Vec<_> = (0..rows)
         .map(|_| {
-            one.claim_place(EntityKind::Subscriber)
+            one.claim_place(EntityKind::MatchingListener)
                 .expect("a place for each row")
         })
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::Subscriber
+        place.kind() == EntityKind::MatchingListener
             && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
     assert_eq!(
-        one.claim_place(EntityKind::Subscriber),
+        one.claim_place(EntityKind::MatchingListener),
         None,
         "none past them"
     );
     let theirs = other
-        .claim_place(EntityKind::Subscriber)
+        .claim_place(EntityKind::MatchingListener)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::Subscriber), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::MatchingListener), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::Subscriber), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::MatchingListener), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::Subscriber)
+        .claim_place(EntityKind::MatchingListener)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -3783,8 +3783,8 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::Subscriber), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::Subscriber), (0, rows));
+    assert_eq!(one.place_counts(EntityKind::MatchingListener), (0, rows));
+    assert_eq!(other.place_counts(EntityKind::MatchingListener), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a
@@ -3802,7 +3802,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     use wz_session_core::policy::SessionPolicy;
 
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Subscriber, layout);
+    let held = HeldPlaces::NONE.with_entity(EntityKind::MatchingListener, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3818,8 +3818,8 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     )
     .expect("the session opens");
     let place = engine
-        .claim_place(EntityKind::Subscriber)
-        .expect("a place for a subscriber");
+        .claim_place(EntityKind::MatchingListener)
+        .expect("a place for a matching listener");
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
