@@ -7,7 +7,8 @@
 //! one that accepts on a port, one that dials an address. This is what each is on
 //! lwIP: a session socket bound on the port for an acceptor, on a port lwIP
 //! picks for an initiator, wrapped in the [`LwipUdpDriver`] that is the session's
-//! outbound sink and paired with the [`LwipSessionLink`] the drive loop pumps.
+//! outbound sink, in one cell with the lwIP link the drive loop pumps
+//! (`crate::owned_links::LwipOwnedLink`), held by the session's sink alone.
 //!
 //! These are the four lines the admin node and its dialer used to carry for
 //! themselves (`bind_session_rx`, `LwipUdpDriver::new`, the pair handed to
@@ -26,11 +27,25 @@ use wz_link_lwip::rx_sockets::SessionRxSocket;
 use wz_link_lwip::rx_sockets::SessionSocketSource;
 use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
 
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::ip_link::{owned_behind_tables, OwnedLink, OwnedOpenLink};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::link_cells::OneTask;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::owned_session::OwnedLinkParts;
 use wz_runtime_coop::session_drive::LinkOpenError;
-#[cfg(not(feature = "session-slot"))]
-use wz_runtime_coop::session_drive::{LinkProto, Locator, OpenedLink, SessionLinks};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::session_drive::{
+    LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
+};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::sync::Shared;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::BoxedLinkDriver;
 
 use crate::driver::{share_socket, DriverHandle, LwipUdpDriver, SharedSessionSocket};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::owned_links::LwipOwnedLink;
 use crate::session_drive::LwipSessionLink;
 
 /// The handle a [`LwipLinks`] holds the lwIP stack by, unless it is given another:
@@ -43,6 +58,17 @@ pub type StackHandle = Rc<LwipLink>;
 /// See the `Rc` form of this alias.
 #[cfg(feature = "session-slot")]
 pub type StackHandle = &'static LwipLink;
+
+/// What the drive loop reads a link of [`LwipLinks`] through: a reference that counts nothing on
+/// the link its session's sink owns, behind the table of the session's link.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type LwipPump = OwnedLink<dyn SessionDatagramLink, OneTask>;
+
+/// What the task of a session over a link of [`LwipLinks`] keeps of it: the pump that reads it and
+/// the hold that owns it, which lets it go after the pump
+/// (`wz_runtime_coop::owned_session::OwnedLinkParts`).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type LwipLinkParts = OwnedLinkParts<dyn BoxedLinkDriver, Shared, LwipPump>;
 
 /// The links of a node whose network stack is lwIP.
 ///
@@ -150,31 +176,29 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
         LwipSessionLink::new(self.link.clone(), driver)
     }
 
-    /// The two halves of a link over the driver `make` writes in the cell it is kept in:
-    /// the driver carries its outbound slot, which made in a frame and moved into the
-    /// cell would first be a value on the stack that opens the link.
-    #[cfg(not(feature = "session-slot"))]
+    /// The two handles on a link over the driver `make` writes in the cell it is kept in
+    /// ([`LwipOwnedLink::made`]): the sink, the link's one owner, and the pump, a reference that
+    /// counts nothing, each behind its trait's table. The driver carries its outbound slot,
+    /// which made in a frame and moved into the cell would first be a value on the stack that
+    /// opens the link.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn opened(
         &self,
         make: impl FnOnce(&mut MaybeUninit<LwipUdpDriver>) -> &mut LwipUdpDriver,
-    ) -> Result<OpenedLink<<Self as SessionLinks>::Pump>, LinkOpenError>
+    ) -> Result<OwnedOpenLink<OneTask>, LinkOpenError>
     where
         L: 'static,
     {
-        let driver = wz_runtime_coop::link_cells::CellRc::<LwipUdpDriver>::claim(None)
-            .and_then(|cell| cell.made(make))
-            .ok_or(LinkOpenError::Exhausted)?;
-        Ok(OpenedLink {
-            sink: driver.clone().into_sink(),
-            pump: self.pump_over(driver),
-        })
+        let whole = LwipOwnedLink::made(self.link.clone(), make).ok_or(LinkOpenError::Exhausted)?;
+        // A cell made just now has no handle but this one, so it is its owner's alone.
+        owned_behind_tables(whole).map_err(|_| LinkOpenError::Exhausted)
     }
 }
 
 /// Links for a host test: `LwipLinks::new` on the default profile, and with
 /// `static-link-storage` over a leaked pool of sockets (a test is host code and may
 /// allocate; a firmware declares a `static` pool instead).
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 pub(crate) fn test_links(link: Rc<LwipLink>) -> LwipLinks {
     #[cfg(not(feature = "static-link-storage"))]
     {
@@ -186,27 +210,13 @@ pub(crate) fn test_links(link: Rc<LwipLink>) -> LwipLinks {
     }
 }
 
-/// The pump is put behind a cell's handle of the heap when its session shares it, and read as its
-/// own type.
-#[cfg(not(feature = "session-slot"))]
-impl<L: Deref<Target = LwipLink> + 'static, N: wz_runtime_coop::link_cells::CountKind>
-    wz_runtime_coop::session_drive::SharedPump<N> for LwipSessionLink<L>
-{
-    type Link = Self;
-    type Sink = dyn wz_session_core::link::BoxedLinkDriver;
-    type Handles = wz_runtime_coop::session_drive::CountedHandles;
-
-    fn share(self) -> Option<wz_runtime_coop::link_cells::CellRc<Self, N>> {
-        wz_runtime_coop::link_cells::CellRc::try_on_heap(self)
-    }
-}
-
-// The seam opens a link as an `Rc` of its driver, the form every profile but
-// `session-slot` has; under it a link is opened by `bind_driver` and the slot
-// that takes the driver, which no shell is written against yet (steps S8, S9).
-#[cfg(not(feature = "session-slot"))]
+// The open set: every link the driver and the lwIP link in one cell of the heap, the session's
+// sink its one owner, read and sent through behind the tables; the closed set of the same links
+// is `crate::owned_links::OwnedLwipLinks`. Under `session-slot` a link is opened by
+// `bind_driver` and the slot that takes the driver.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<L: Deref<Target = LwipLink> + Clone + 'static> SessionLinks for LwipLinks<L> {
-    type Pump = LwipSessionLink<L>;
+    type Pump = LwipPump;
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
 
@@ -250,7 +260,7 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> SessionLinks for LwipLinks<L
     }
 }
 
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 mod tests {
     use super::*;
 
@@ -311,13 +321,14 @@ mod tests {
         use super::*;
         use alloc::vec;
 
-        use wz_runtime_coop::session_drive::{spawn_session, SessionDriveConfig, SessionRole};
-        use wz_runtime_coop::session_runtime::new_session_actions;
+        use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
+        use wz_runtime_coop::session_runtime::SessionEntropy;
         use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
-        use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
-        use wz_session_core::session_actions::SessionLinkActions;
+        use wz_session_core::link::LinkEndsText;
         use wz_session_core::session_init_params::SessionInitParams;
         use wz_session_core::session_timeouts::SessionTimeouts;
+
+        use crate::session_drive::{session_actions, spawn_session};
 
         #[derive(Clone, Default)]
         struct FrozenClock;
@@ -379,57 +390,45 @@ mod tests {
             let links = test_links(Rc::new(link));
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+            let config = |role| SessionDriveConfig {
+                timeouts: SessionTimeouts::from_build(),
+                role,
+                max_iters: None,
+            };
 
-            let OpenedLink {
-                sink: acceptor_sink,
-                pump: acceptor_pump,
-            } = links.open_acceptor(7541).expect("bind acceptor");
-            let acceptor_link = acceptor_sink.clone();
-            let acceptor_actions =
-                new_session_actions(acceptor_sink, params(0xa1), CoopTime::new(&runtime))
-                    .expect("the heap has room");
+            // Each session owns its link: the actions send through the gate beside them, the
+            // task holds the link and lets it go as it ends.
+            let (acceptor_actions, acceptor_link) = session_actions(
+                links.open_acceptor(7541).expect("bind acceptor"),
+                params(0xa1),
+                CoopTime::new(&runtime),
+            )
+            .expect("the heap has room");
             let _acceptor = spawn_session(
                 &local,
-                acceptor_pump,
+                acceptor_link,
                 acceptor_actions.clone(),
-                wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
-                    .expect("the heap has room"),
+                SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
                 CoopTime::new(&runtime),
-                SessionDriveConfig {
-                    timeouts: SessionTimeouts::from_build(),
-                    role: SessionRole::Acceptor,
-                    max_iters: None,
-                },
+                config(SessionRole::Acceptor),
                 |_| {},
             );
 
-            let OpenedLink {
-                sink: initiator_sink,
-                pump: initiator_pump,
-            } = links
-                .open_initiator(Locator::udp(SocketAddr::from(([127, 0, 0, 1], 7541))))
-                .expect("open initiator");
-            let initiator_link: wz_runtime_coop::link_cells::CellRc<dyn BoxedLinkDriver> =
-                initiator_sink.clone();
-            let initiator_actions = SessionLinkActions::<
-                CoopRuntime<FrozenClock>,
-                CoopTime<FrozenClock>,
-            >::new_generic(
-                initiator_sink, params(0xb1), CoopTime::new(&runtime)
+            let (initiator_actions, initiator_link) = session_actions(
+                links
+                    .open_initiator(Locator::udp(SocketAddr::from(([127, 0, 0, 1], 7541))))
+                    .expect("open initiator"),
+                params(0xb1),
+                CoopTime::new(&runtime),
             )
             .expect("the heap has room");
             let _initiator = spawn_session(
                 &local,
-                initiator_pump,
+                initiator_link,
                 initiator_actions.clone(),
-                wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
-                    .expect("the heap has room"),
+                SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
                 CoopTime::new(&runtime),
-                SessionDriveConfig {
-                    timeouts: SessionTimeouts::from_build(),
-                    role: SessionRole::Initiator,
-                    max_iters: None,
-                },
+                config(SessionRole::Initiator),
                 |_| {},
             );
 
@@ -447,10 +446,14 @@ mod tests {
             );
             std::assert!(acceptor_actions.is_established(), "on both ends");
 
-            // R2841 — the link's ends, as upstream renders them. The dialled side's
-            // dst is the endpoint it was given; its src is the routed address and
-            // the port lwIP chose, never zero.
-            let dialled = initiator_link
+            // R2841 — the link's ends, as upstream renders them, read through each session's
+            // gate while its task holds the link. The dialled side's dst is the endpoint it was
+            // given; its src is the routed address and the port lwIP chose, never zero.
+            let dialled = initiator_actions
+                .link
+                .tx
+                .hold()
+                .expect("the initiator's task holds its link")
                 .link_endpoints()
                 .expect("a dialled link has ends");
             std::assert_eq!(dialled.dst, "udp/127.0.0.1:7541");
@@ -460,7 +463,11 @@ mod tests {
                 dialled.src
             );
             // ... and the accepting side names the same link from its end.
-            let accepted = acceptor_link
+            let accepted = acceptor_actions
+                .link
+                .tx
+                .hold()
+                .expect("the acceptor's task holds its link")
                 .link_endpoints()
                 .expect("learnt from the first datagram");
             std::assert_eq!(accepted.src, "udp/127.0.0.1:7541");

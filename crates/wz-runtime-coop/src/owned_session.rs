@@ -25,8 +25,8 @@ use wz_session_core::session_init_params::SessionInitParams;
 use crate::ip_link::OwnedLink;
 use crate::link_cells::{CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
-    DefaultRouter, DynSink, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig,
-    SessionLinks, SessionPump, SharedPump,
+    DefaultRouter, DynSink, OpenedLink, OwnedHandles, RxPathCounts, SessionDatagramLink,
+    SessionDriveConfig, SessionLinks, SessionPump, SharedPump,
 };
 use crate::session_runtime::{
     CoopActions, CoopPlace, EntropyOf, GatedHold, RowCell, SessionHandle,
@@ -230,6 +230,12 @@ where
     /// between steps (`SessionPump::runtime`).
     pub fn runtime(&self) -> &CoopRuntime<C, D, K> {
         self.pump.runtime()
+    }
+
+    /// The units the session dispatched so far, by the path they took
+    /// ([`SessionPump::rx_path_counts`]).
+    pub fn rx_path_counts(&self) -> RxPathCounts {
+        self.pump.rx_path_counts()
     }
 
     /// The link, as its hold owns it: what the caller reads off the link while the session stands

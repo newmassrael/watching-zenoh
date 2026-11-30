@@ -33,17 +33,15 @@ use wz::link_lwip::rx_sockets::{
     SESSION_MULTICAST_GROUP_DEFAULT, SESSION_MULTICAST_RX_SLOTS,
 };
 use wz::link_lwip::LwipLink;
-use wz::runtime_coop::session_drive::{
-    spawn_session, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
-};
-use wz::runtime_coop::session_runtime::{new_session_actions, SessionEntropy, SessionHandle};
+use wz::runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
+use wz::runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz::runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz::runtime_freertos::{FreertosClock, FreertosEntropy};
 use wz::session_lwip::multicast_drive::{
     spawn_multicast_session_seeded, GroupTransmit, GroupTransport, LwipMulticastDriver,
     MulticastSeed,
 };
-use wz::session_lwip::LwipLinks;
+use wz::session_lwip::{session_actions, spawn_session, LwipLinks};
 use wz_codecs::push::PushOwnedVariant;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
@@ -53,7 +51,6 @@ use wz_session_core::multicast_params::{GroupJoinRule, MulticastOutcome, Multica
 use wz_session_core::multicast_tx::multicast_put_literal;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
@@ -306,7 +303,7 @@ impl TwoSessions {
         let limits = resolve_limits();
 
         let before = heap_free_bytes();
-        let OpenedLink { sink, pump } = links
+        let router_link = links
             .open_acceptor(router_port)
             .map_err(|e| format!("bind router: {:?}", e))?;
         let router_cost = before.saturating_sub(heap_free_bytes());
@@ -314,8 +311,9 @@ impl TwoSessions {
         // through a handle on it.
         let entropy = SessionEntropy::try_new(FreertosEntropy)
             .map_err(|_| String::from("the heap has no room for the board's entropy source"))?;
-        let router = new_session_actions(
-            sink,
+        // Each session owns its link, which its task lets go as it ends.
+        let (router, router_link) = session_actions(
+            router_link,
             unicast_params(0xa1, &policy, &limits)?,
             CoopTime::new(&runtime),
         )
@@ -325,7 +323,7 @@ impl TwoSessions {
         // The fixture runs for the whole scenario; its handle is never awaited.
         let _router_task = spawn_session(
             &local,
-            pump,
+            router_link,
             router.clone(),
             entropy.clone(),
             CoopTime::new(&runtime),
@@ -338,22 +336,22 @@ impl TwoSessions {
         );
 
         let before = heap_free_bytes();
-        let OpenedLink { sink, pump } = links
+        let client_link = links
             .open_initiator(Locator::udp(core::net::SocketAddr::from((
                 [127, 0, 0, 1],
                 router_port,
             ))))
             .map_err(|e| format!("open client: {:?}", e))?;
         let client_cost = before.saturating_sub(heap_free_bytes());
-        let client = SessionLinkActions::<CoopRuntime<Clock>, CoopTime<Clock>>::new_generic(
-            sink,
+        let (client, client_link) = session_actions(
+            client_link,
             unicast_params(0xb1, &policy, &limits)?,
             CoopTime::new(&runtime),
         )
         .map_err(|_| String::from("the heap has no room for the client's session"))?;
         let client_task = spawn_session(
             &local,
-            pump,
+            client_link,
             client.clone(),
             entropy,
             CoopTime::new(&runtime),

@@ -5,7 +5,8 @@
 //!
 //! A real session pair on the host lwIP loopback: an acceptor (the session
 //! under measurement, driven one iteration at a time through the shared
-//! [`SessionPump`] and the MCU application layer) and an initiator that dials
+//! session pump over a link it owns ([`OwnedPump`]) and the MCU application layer) and an
+//! initiator that dials
 //! it. Once both are established the initiator's socket sends ONE datagram, a
 //! `Frame` carrying `N` Push(Put) messages, and the acceptor's single drive
 //! iteration that receives it, decodes it and delivers every Put to a
@@ -54,10 +55,9 @@ use std::sync::{Arc, Mutex};
 use wz_codecs::push::PushOwnedVariant;
 use wz_codecs::wire_const;
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::session_drive::{
-    Locator, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
-};
-use wz_runtime_coop::session_runtime::new_session_actions;
+use wz_runtime_coop::owned_session::OwnedPump;
+use wz_runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
+use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
 use wz_session_core::link::BoxedLinkDriver;
@@ -66,12 +66,11 @@ use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::{app_layer, LwipLinks, LwipSessionLink};
+use wz_session_lwip::{app_layer, session_actions, LwipLinks, LwipPump};
 
 /// The links the test opens its sockets with: `LwipLinks::new` by default, and with
 /// `static-link-storage` (Round 3277) over a leaked pool, since a test is host code
@@ -256,7 +255,9 @@ fn decoded_puts(payload: &[u8]) -> Vec<(Vec<u8>, String)> {
     out
 }
 
-type Pump = SessionPump<Frozen, LwipSessionLink<Rc<LwipLink>>>;
+/// A session's pump over a link of `LwipLinks` it owns: the pump reads the link through a
+/// reference, and lets the link go after itself as it is dropped.
+type Pump = OwnedPump<Frozen, dyn BoxedLinkDriver, Shared, LwipPump>;
 
 /// The drive outcomes one frame turn reported, by kind: kept so a run that
 /// delivers nothing says what it did instead. Counted in a `Cell`, so keeping
@@ -325,8 +326,9 @@ struct Pair {
     /// The initiator's session: whose transmit SN each measured frame takes,
     /// so the acceptor's SN gate admits it as the initiator's next frame.
     initiator: wz_runtime_coop::session_runtime::SessionHandle<Frozen>,
-    /// The initiator's socket: what the measured frames are sent from.
-    initiator_sink: wz_runtime_coop::link_cells::CellRc<dyn BoxedLinkDriver>,
+    /// The initiator's pump, never stepped once the pair is established: it owns the
+    /// initiator's link, whose socket the measured frames are sent from.
+    initiator_pump: Pump,
     /// Every Put the subscriber was handed, in order. Its capacity is reserved
     /// before anything is measured, so recording a delivery does not itself
     /// allocate.
@@ -347,13 +349,18 @@ impl Pair {
             max_iters: None,
         };
 
-        let opened = links.open_acceptor(port).expect("bind the acceptor");
-        let acceptor_actions =
-            new_session_actions(opened.sink, params(0xa1), CoopTime::new(&runtime))
-                .expect("the heap has room");
-        let mut acceptor = SessionPump::try_new(
+        // Each session owns its link. Nothing here is measured: the windows below are one
+        // acceptor iteration each, which reads the link where the socket holds it whichever
+        // handle the pump reads it by.
+        let (acceptor_actions, acceptor_link) = session_actions(
+            links.open_acceptor(port).expect("bind the acceptor"),
+            params(0xa1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        let mut acceptor = Pump::try_new(
             runtime.clone(),
-            opened.pump,
+            acceptor_link,
             acceptor_actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
                 .expect("the heap has room"),
@@ -362,23 +369,20 @@ impl Pair {
         )
         .expect("the heap has room");
 
-        let opened = links
-            .open_initiator(Locator::udp(std::net::SocketAddr::from((
-                [127, 0, 0, 1],
-                port,
-            ))))
-            .expect("open the initiator");
-        let initiator_sink = opened.sink.clone();
-        let initiator_actions =
-            SessionLinkActions::<CoopRuntime<Frozen>, CoopTime<Frozen>>::new_generic(
-                opened.sink,
-                params(0xb1),
-                CoopTime::new(&runtime),
-            )
-            .expect("the heap has room");
-        let mut initiator = SessionPump::try_new(
+        let (initiator_actions, initiator_link) = session_actions(
+            links
+                .open_initiator(Locator::udp(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    port,
+                ))))
+                .expect("open the initiator"),
+            params(0xb1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        let mut initiator = Pump::try_new(
             runtime.clone(),
-            opened.pump,
+            initiator_link,
             initiator_actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
                 .expect("the heap has room"),
@@ -471,7 +475,7 @@ impl Pair {
             polls,
             frame_exts,
             initiator: initiator_actions,
-            initiator_sink,
+            initiator_pump: initiator,
             delivered,
             observer,
         }
@@ -524,7 +528,8 @@ impl Pair {
         self.delivered.lock().expect("not poisoned").clear();
         self.polls.set(PollTally::default());
         let sent = self
-            .initiator_sink
+            .initiator_pump
+            .link()
             .send_blocking(wire, Reliability::Reliable);
         assert_eq!(
             sent,

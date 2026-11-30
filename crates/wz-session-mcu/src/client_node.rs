@@ -47,6 +47,10 @@ use crate::dial::{EventSink, McuActions, UdpDialer};
 /// Builds the sink each dialled session reports to.
 type DialSink<C, D> = Box<dyn FnMut(&SessionHandle<C, D>) -> EventSink>;
 
+/// The dialer of a node over the links `L`, each session it dials reporting to the sink made for
+/// it ([`DialSink`]).
+type NodeDialer<'a, L, C, P> = UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>;
+
 /// What the application asked the node to declare on every session.
 enum Declaration {
     Queryable(String),
@@ -61,7 +65,7 @@ where
     P: FnMut() -> SessionInitParams,
 {
     observer: Rc<RefCell<ApplicationLayerObserver>>,
-    manager: ConnectManager<UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>>,
+    manager: ConnectManager<NodeDialer<'a, L, C, P>>,
     /// The declarations, in the order they were registered. A declaration's id on the wire is its
     /// index plus one; ids are per session.
     declarations: Vec<Declaration>,
@@ -337,8 +341,8 @@ mod tests {
         static ENDPOINTS: StaticEndpoints = StaticEndpoints::new(&["udp/10.0.0.1:7447"]);
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
-        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]).owned();
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
+        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
@@ -504,7 +508,7 @@ mod tests {
 
         let mut node = ClientNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned()),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2])),
             &ENDPOINTS,
             SessionTimeouts::from_build(),
             move || SessionInitParams {
@@ -534,7 +538,7 @@ mod tests {
         // CONTROL: the build's limits take the subscriber the stated ones refused.
         let mut control = ClientNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3]).owned()),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3])),
             &ENDPOINTS,
             SessionTimeouts::from_build(),
             || params(0xb2),

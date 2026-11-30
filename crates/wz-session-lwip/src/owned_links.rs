@@ -5,8 +5,8 @@
 //! the stack's own type ([`LwipOwnedLink`], the driver and the lwIP link it pumps, in one cell),
 //! its session's sink owns it and its pump reads it through a reference that counts nothing, so
 //! a session spawned over it (`wz_runtime_coop::owned_session`) counts nothing on the link and
-//! sends through the driver's own type, no table between. [`LwipLinks`] is the open set, whose
-//! links are behind the driver's table and counted.
+//! sends through the driver's own type, no table between. [`LwipLinks`] is the open set: the
+//! same link in the same cell, one owner's too, read and sent through behind the tables.
 
 use core::mem::MaybeUninit;
 use core::ops::Deref;
@@ -55,6 +55,39 @@ impl<L: Deref<Target = LwipLink>> SessionDatagramLink for LwipOwnedLink<L> {
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.driver.recv_with(f)
+    }
+}
+
+impl<L: Deref<Target = LwipLink>> LwipOwnedLink<L> {
+    /// A link in a cell of the heap of its own: the driver `make` writes in the place it is
+    /// handed, where the link keeps it (`LwipUdpDriver::new_in`, `accepting_in`), beside `link`,
+    /// the lwIP link it pumps. The cell is made just now, so its one handle is its owner's to take
+    /// (`wz_runtime_coop::ip_link::owned_link`, `owned_behind_tables`). `None` when the heap
+    /// refuses the cell, or when `make` lends back a driver other than the one in its place, the
+    /// cell then given back unread.
+    pub fn made(
+        link: L,
+        make: impl FnOnce(&mut MaybeUninit<LwipUdpDriver>) -> &mut LwipUdpDriver,
+    ) -> Option<CellRc<Self>> {
+        let claim = CellRc::<Self>::claim(None)?;
+        // SAFETY: on `Ok` every field of the place is written once: the driver by `make`, checked
+        // to be the one in its place, then the lwIP link and the drops. On `Err` nothing of the
+        // place was written by this maker, and what `make` wrote elsewhere stays its own.
+        let made = unsafe {
+            claim.try_made(|place| {
+                let at = place.as_mut_ptr();
+                let driver = addr_of_mut!((*at).driver);
+                let lent: *mut LwipUdpDriver =
+                    make(&mut *driver.cast::<MaybeUninit<LwipUdpDriver>>());
+                if !core::ptr::eq(lent, driver) {
+                    return Err(());
+                }
+                addr_of_mut!((*at).link).write(link);
+                addr_of_mut!((*at).rx_drops).write(RxDrops::new());
+                Ok(())
+            })
+        };
+        made.ok().map(|(whole, ())| whole)
     }
 }
 
@@ -126,33 +159,15 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> OwnedLwipLinks<L> {
         &self.0
     }
 
-    /// A link over the driver `make` writes in the cell the link is kept in, beside the lwIP link
-    /// these pump: its owner the session's sink, its pump a reference. `make` is one of the
-    /// driver's makers in place (`LwipUdpDriver::new_in`, `accepting_in`), which write every
-    /// field of the place they are handed and lend it back.
+    /// A link over the driver `make` writes in the cell the link is kept in
+    /// ([`LwipOwnedLink::made`]), beside the lwIP link these pump: its owner the session's sink,
+    /// its pump a reference.
     fn opened(
         &self,
         make: impl FnOnce(&mut MaybeUninit<LwipUdpDriver>) -> &mut LwipUdpDriver,
     ) -> Result<OpenedLink<<Self as SessionLinks>::Pump>, LinkOpenError> {
-        let link = self.0.link().clone();
-        let whole = CellRc::<LwipOwnedLink<L>>::claim(None)
-            .and_then(|claim| {
-                claim.made(|place| {
-                    let at = place.as_mut_ptr();
-                    // SAFETY: each field's place lies in `place`, unwritten and reached by nothing
-                    // else, and is written once here: the driver by `make` where it lies, then the
-                    // lwIP link and the drops. Every field written, the place is a whole value.
-                    unsafe {
-                        let driver =
-                            addr_of_mut!((*at).driver).cast::<MaybeUninit<LwipUdpDriver>>();
-                        make(&mut *driver);
-                        addr_of_mut!((*at).link).write(link);
-                        addr_of_mut!((*at).rx_drops).write(RxDrops::new());
-                        place.assume_init_mut()
-                    }
-                })
-            })
-            .ok_or(LinkOpenError::Exhausted)?;
+        let whole =
+            LwipOwnedLink::made(self.0.link().clone(), make).ok_or(LinkOpenError::Exhausted)?;
         // A cell made just now has no handle but this one, so it is its owner's alone.
         owned_link(whole).map_err(|_| LinkOpenError::Exhausted)
     }

@@ -121,6 +121,7 @@ pub mod slot_node;
 // both handshake halves, the multicast loop and a payload to carry.
 #[cfg(all(
     test,
+    feature = "alloc",
     feature = "transport-multicast",
     feature = "session-unicast-open",
     feature = "session-unicast-accept",
@@ -133,6 +134,7 @@ mod two_session_tests;
 // lwIP loopback, counted by the pool against the sessions' own traces.
 #[cfg(all(
     test,
+    feature = "alloc",
     feature = "transport-keepalive",
     feature = "session-unicast-open",
     feature = "session-unicast-accept",
@@ -142,10 +144,12 @@ mod tx_pool_session_tests;
 
 pub use driver::LwipUdpDriver;
 pub use links::LwipLinks;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub use links::{LwipLinkParts, LwipPump};
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 pub use session_drive::run_session;
 #[cfg(feature = "session-slot")]
 pub use session_drive::PumpSlots;
-#[cfg(not(feature = "session-slot"))]
-pub use session_drive::{session_task, spawn_session};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub use session_drive::{session_actions, spawn_session};
 pub use session_drive::{LwipSessionLink, SessionDriveConfig, SessionPump, SessionRole};

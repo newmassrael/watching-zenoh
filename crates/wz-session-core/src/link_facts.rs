@@ -274,6 +274,17 @@ impl<R: SessionRuntime> PlacedFacts<R> {
         R::with_mutex_mut(&self.subject, |held| *held = subject);
     }
 
+    /// The ends of a link that named none where it was placed, written once it names them: an
+    /// accepting datagram link learns its peer from the first `InitSyn` it hands over, after the
+    /// session was made over it. Ends held already are kept, as every fact a placement copied is.
+    pub fn learn_ends(&self, ends: Option<LinkEnds<'_>>) {
+        R::with_mutex_mut(&self.ends, |held| {
+            if held.is_none() {
+                *held = ends.and_then(HeldLinkEnds::of);
+            }
+        });
+    }
+
     /// The scalar facts, each read with a load.
     #[inline]
     pub fn words(&self) -> &FactWords<R::Word> {
