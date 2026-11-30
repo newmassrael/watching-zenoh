@@ -384,6 +384,20 @@ What TL1 removes from the twin: the closed set's `heap_link` claim and its refus
 the actions' cell, and every count of `OneFace` on the closed link's and the actions' cells. Not
 estimated in bytes: read off the twin's explain before TL1b and written here with it.
 
+**TL1a** (wz-runtime-coop `row_link`). `RowLink<E, W>`, the row's link place: the link's bytes and
+one word of the face's lock kind (`W: WordCell`, an atomic where the faces are reached from several
+threads) holding the generation and the place's state, empty, live or owed. `place` writes a link at
+a new generation and answers its handle (`LinkRef<E, W>`: the row and the word it was placed at,
+`Copy`, counting nothing), refused with the link handed back while the place is live or owed;
+`retire` moves the generation and leaves the bytes; `drop_retired`, unsafe, is the drop a holder of
+every hold the link is resolved under makes; `resolve` answers the link while the word is the
+handle's. No caller yet: no body of the twin moves (removed: none, 0 B). Tests:
+`a_stale_handle_resolves_to_nothing` (red if `resolve_word` reads the bytes without comparing the
+whole word, or `retire` leaves the generation), `a_retired_link_is_dropped_once_by_drop_retired`
+(red if `drop_retired` drops a live place or leaves the state owed, or the row's drop drops an
+empty one), `a_place_owed_a_drop_refuses_the_next` (red if `place` tests only for a live link),
+`a_row_of_an_atomic_word_keeps_the_same_generations`.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would

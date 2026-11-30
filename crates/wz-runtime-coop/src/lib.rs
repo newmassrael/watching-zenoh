@@ -222,6 +222,11 @@ pub mod link_storage;
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
 pub mod link_cells;
 
+// A face's link held by value in the face's row, and the generational handle every other holder
+// keeps on it. Documented in its own `//!`.
+#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+pub mod row_link;
+
 // The session's link over a byte stream (TCP), written once for every stack with BSD-style
 // sockets under a cooperative loop, as the datagram link is: a platform supplies the socket
 // (`stream_link::StreamSocket`), and the batch framing and the driver are here.
