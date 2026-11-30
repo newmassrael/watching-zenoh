@@ -9,6 +9,17 @@
 //! parse (`decode_one_record`), which projects the view into its owned message.
 
 use sce_forge_runtime::codec::{CodecError, SceCursor};
+// The entries a lent Push's read keeps, as `read_push`'s readers are.
+#[cfg(any(
+    test,
+    all(
+        feature = "rx-push",
+        any(
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::push::PushView;
 
@@ -21,7 +32,17 @@ use wz_codecs::push::PushIn;
 
 /// What the chain hook keeps of a Push's chains for its delivery: of the entries it is shown,
 /// each the last of its identity, as a later entry of an identity replaces an earlier one
-/// ([`crate::ext_view::last_by_eid`]).
+/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Push alone ([`read_push`]).
+#[cfg(any(
+    test,
+    all(
+        feature = "rx-push",
+        any(
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 impl<'f> PushExts<'f> {
     /// The next entry of the Push's own chain.
     #[inline(always)]
@@ -61,6 +82,18 @@ impl<'f> PushExts<'f> {
 /// The Push at the cursor, read into `out`, and the verdict on its chains: its own, then its
 /// body's. The entries the delivery reads are kept in `exts` from the read's one decode of each.
 /// The cursor is past the record on success; on an error neither `out` nor `exts` is to be read.
+// Read by the record walk's Push (`super::read_push`, a receive that reads Pushes) and by the
+// tests of every reader of a lent Push.
+#[cfg(any(
+    test,
+    all(
+        feature = "rx-push",
+        any(
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 pub(crate) fn read_push<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut PushView<'f>,

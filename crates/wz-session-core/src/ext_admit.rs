@@ -860,6 +860,16 @@ pub(crate) struct ChainAdmission<'a> {
                 feature = "rx-push",
                 any(test, feature = "session-unicast", feature = "session-multicast")
             )
+        ),
+        any(
+            test,
+            all(
+                feature = "rx-push",
+                any(
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            )
         )
     ))]
     push: Option<crate::network_message::PushExts<'a>>,
@@ -1151,6 +1161,16 @@ impl<'a> ChainAdmission<'a> {
                         feature = "rx-push",
                         any(test, feature = "session-unicast", feature = "session-multicast")
                     )
+                ),
+                any(
+                    test,
+                    all(
+                        feature = "rx-push",
+                        any(
+                            feature = "session-unicast",
+                            all(feature = "session-multicast", not(feature = "alloc"))
+                        )
+                    )
                 )
             ))]
             push: None,
@@ -1244,6 +1264,16 @@ impl<'a> ChainAdmission<'a> {
                 feature = "rx-push",
                 any(test, feature = "session-unicast", feature = "session-multicast")
             )
+        ),
+        any(
+            test,
+            all(
+                feature = "rx-push",
+                any(
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            )
         )
     ))]
     pub(crate) fn push() -> Self {
@@ -1263,6 +1293,16 @@ impl<'a> ChainAdmission<'a> {
             all(
                 feature = "rx-push",
                 any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        ),
+        any(
+            test,
+            all(
+                feature = "rx-push",
+                any(
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
             )
         )
     ))]
@@ -1561,6 +1601,16 @@ impl<'a> ChainAdmission<'a> {
                 all(
                     feature = "rx-push",
                     any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            ),
+            any(
+                test,
+                all(
+                    feature = "rx-push",
+                    any(
+                        feature = "session-unicast",
+                        all(feature = "session-multicast", not(feature = "alloc"))
+                    )
                 )
             )
         ))]
