@@ -4174,21 +4174,34 @@ def cmd_explain_dll(case_id: str, dll: pathlib.Path, pdb: pathlib.Path | None,
 # ── one feature at a time: --per-feature ────────────────────────────────────────────────────────
 
 
+#: The selectors a build of the pico ABI holds one of (`crates/wz-capi-pico/src/lib.rs`, its
+#: `compile_error!`s): a step whose feature turns one on drops each feature of the chain its row
+#: names, so the chain from a base of one arm reaches a case of the other.
+EXCLUSIVE_SELECTORS: dict[str, frozenset[str]] = {
+    "single-thread": frozenset({"multi-thread", "engine-tokio"}),
+    "multi-thread": frozenset({"single-thread"}),
+    "engine-tokio": frozenset({"single-thread"}),
+}
+
+
 def feature_steps(start: list[str], target: list[str], enabled: Callable[[list[str]], set[str]]
                   ) -> tuple[list[tuple[str, list[str]]], list[str]]:
     """The chain from the features `start` to those of `target`: each feature of `target`, in
     its order, that the features before it do not already turn on (`enabled`, cargo's resolution
-    of a list), with the list its step builds (`start` and every feature added up to it); and the
-    features `start` turns on that `target` does not, which every step keeps."""
+    of a list), with the list its step builds (`start` and every feature added up to it, less
+    those a selector it turns on excludes, `EXCLUSIVE_SELECTORS`); and the features `start` turns
+    on that `target` does not and no step dropped, which every step keeps."""
     current = list(start)
     steps: list[tuple[str, list[str]]] = []
     for feature in target:
         if feature in enabled(current):
             continue
-        current = [*current, feature]
+        refused = set().union(*(EXCLUSIVE_SELECTORS.get(on, frozenset())
+                                for on in enabled([feature])))
+        current = [*(f for f in current if f not in refused), feature]
         steps.append((feature, current))
-    goal = enabled(target)
-    return steps, sorted(f for f in enabled(start) if f not in goal)
+    goal, still = enabled(target), enabled(current)
+    return steps, sorted(f for f in enabled(start) if f not in goal and f in still)
 
 
 def step_id(base_id: str, features: list[str]) -> str:
@@ -4231,6 +4244,8 @@ class Step:
     switches: Mapping[str, int]
     wz: Mapping[str, int]
     pico: Mapping[str, int]
+    #: The features of the step before it this step's selector excludes (`EXCLUSIVE_SELECTORS`).
+    drops: tuple[str, ...] = ()
 
 
 def per_feature_report(case_id: str, base_id: str, pin: str, toolchain: str, date: str,
@@ -4243,7 +4258,7 @@ def per_feature_report(case_id: str, base_id: str, pin: str, toolchain: str, dat
         wz = added_bytes(before.wz, step.wz)
         pico = added_bytes(before.pico, step.pico)
         rows.append({"feature": step.feature, "features": list(step.features),
-                     "turns_on": list(step.turns_on),
+                     "turns_on": list(step.turns_on), "drops": list(step.drops),
                      "switches": switch_moves(before.switches, step.switches),
                      "wz": dict(step.wz), "pico": dict(step.pico), "wz_added": wz,
                      "pico_added": pico, "excess": {key: wz[key] - pico[key] for key in wz}})
@@ -4273,6 +4288,8 @@ def per_feature_lines(report: dict, areas: list[str]) -> list[str]:
     for n, step in enumerate(report["steps"], 1):
         wz, pico, excess = step["wz_added"], step["pico_added"], step["excess"]
         also = f", which turns on {', '.join(step['turns_on'])}" if step["turns_on"] else ""
+        if step.get("drops"):
+            also += f", dropping {', '.join(step['drops'])}, which it is refused beside"
         moved = (f"zenoh-pico {', '.join(step['switches'])}" if step["switches"]
                  else "zenoh-pico built as before: no switch of its answers it")
         lines.append(f"{head}: step {n} +{step['feature']}{also} ({moved}): "
@@ -4366,7 +4383,7 @@ def cmd_per_feature(only: Iterable[str]) -> int:
         if on not in measured:
             step = replace(base, id=step_id(base.id, features), features=",".join(features),
                            features_from=None)
-            added = features[len(start):]
+            added = [f for f in features if f not in start]
             print(f"  size-ledger per-feature: reading {step.id} "
                   f"({'+' + ', +'.join(added) if added else 'the base'})")
             try:
@@ -4395,14 +4412,16 @@ def cmd_per_feature(only: Iterable[str]) -> int:
         chain, kept = feature_steps(start, [f for f in lists[case_id].split(",") if f], enabled)
         steps: list[Step] = []
         before: set[str] = set()
+        listed: list[str] = start
         for feature, features in [(None, start), *chain]:
             got = measure(features)
             if got is None:
                 break
             on = enabled(features)
             also = tuple(sorted(on - before - {feature})) if feature is not None else ()
-            steps.append(Step(feature, tuple(features), also, *got))
-            before = on
+            drops = tuple(f for f in listed if f not in features)
+            steps.append(Step(feature, tuple(features), also, *got, drops))
+            before, listed = on, features
         if len(steps) != len(chain) + 1:
             rc = 1
             continue
@@ -5875,6 +5894,33 @@ def cmd_selftest() -> int:
            == ([("b", ["a", "b"]), ("d", ["a", "b", "d"])], [])
            and feature_steps(["a", "x"], ["b"], turned_on) == ([("b", ["a", "x", "b"])], ["x"])
            and feature_steps(["a"], ["a"], turned_on) == ([], []))
+    arms = {"a": [], "b": [], "single-thread": [], "multi-thread": [],
+            "mt-aggregate": ["multi-thread"]}
+
+    def arm_on(features: list[str]) -> set[str]:
+        return wz_config.enabled_features(arms, features)
+
+    expect("a step whose selector excludes a feature of the chain drops it, directly or through "
+           "a feature that turns the selector on, and the base's dropped selector is not kept",
+           feature_steps(["a", "single-thread"], ["multi-thread", "b"], arm_on)
+           == ([("multi-thread", ["a", "multi-thread"]), ("b", ["a", "multi-thread", "b"])],
+               ["a"])
+           and feature_steps(["single-thread", "a"], ["mt-aggregate"], arm_on)
+           == ([("mt-aggregate", ["a", "mt-aggregate"])], ["a"])
+           and feature_steps(["a", "single-thread"], ["b"], arm_on)
+           == ([("b", ["a", "single-thread", "b"])], ["a", "single-thread"]))
+    dropping = per_feature_lines(per_feature_report(
+        "t", "base", "p", "cc 1", "2026-11-30", [],
+        [Step(None, ("single-thread",), (), {}, {"x": 1, UNCLASSIFIED_AREA: 0,
+                                                 UNATTRIBUTED_AREA: 0},
+              {"x": 1, UNCLASSIFIED_AREA: 0, UNATTRIBUTED_AREA: 0}),
+         Step("multi-thread", ("multi-thread",), (), {}, {"x": 2, UNCLASSIFIED_AREA: 0,
+                                                          UNATTRIBUTED_AREA: 0},
+              {"x": 1, UNCLASSIFIED_AREA: 0, UNATTRIBUTED_AREA: 0}, ("single-thread",))]), ["x"])
+    expect("a step that drops a selector says so",
+           any(line.startswith("  size-ledger per-feature: t: step 1 +multi-thread, dropping "
+                               "single-thread, which it is refused beside")
+               for line in dropping))
     forty = [f"capability-number-{n:02d}-of-a-long-chain" for n in range(40)]
     long_step = step_id("pico-client-coop-nostd", ["os-host", "link-udp", *forty])
     expect("a step of forty features is named under NAME_MAX, by its list and nothing else",
