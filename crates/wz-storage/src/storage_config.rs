@@ -5,7 +5,7 @@
 //! [`StorageConfig`] a storage
 //! MANAGER uses to create + drive one named storage, the wz mirror of zenoh
 //! `zenoh-backend-traits` `StorageConfig` (`plugins/zenoh-backend-traits/src/config.rs:60`)
-//! + `GarbageCollectionConfig` (`:155`). The FOUNDATIONAL data model the
+//! and `GarbageCollectionConfig` (`:155`). The FOUNDATIONAL data model the
 //! manager/behavior atoms (multi-storage-host / strip-prefix / complete-flag /
 //! garbage-collection) read; this atom is the typed model only, the behaviors are
 //! its own atoms.
