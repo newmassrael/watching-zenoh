@@ -162,6 +162,9 @@ pub(super) struct EngineState {
 /// the record), what it counts, and the matching listeners declared on it, which go with it.
 struct FilterRecord {
     key: Box<str>,
+    /// The declaration a write of the filter's entity names the whole key by, `0` for the
+    /// literal, as the declaring ABI made it.
+    mapping_id: wz_session_core::wire_id::ExprId,
     plane: FilterPlane,
     count_local: bool,
     listeners: Vec<MatchId>,
@@ -209,6 +212,7 @@ impl EngineState {
     fn filter_declared(
         &self,
         keyexpr: &str,
+        mapping_id: wz_session_core::wire_id::ExprId,
         plane: FilterPlane,
         count_local: bool,
     ) -> wz_capi_port::Declared<FilterId> {
@@ -224,12 +228,26 @@ impl EngineState {
                 id,
                 FilterRecord {
                     key,
+                    mapping_id,
                     plane,
                     count_local,
                     listeners: Vec::new(),
                 },
             );
         wz_capi_port::Declared { id, key: lent }
+    }
+
+    /// The key a write of filter `id`'s entity is published on and how the wire names it, as the
+    /// record keeps them; `None` when no filter is `id`.
+    fn filter_wire(&self, id: FilterId) -> Option<(String, WireKey)> {
+        let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = filters.get(&id)?;
+        let wire = if record.mapping_id == 0 {
+            WireKey::literal()
+        } else {
+            WireKey::aliased_tail(record.mapping_id, 0)
+        };
+        Some((record.key.to_string(), wire))
     }
 
     /// What filter `id` counts, on which key and whether the session's own count; `None` when
@@ -683,14 +701,16 @@ impl SessionEngine for RouterState {
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        _wire: &WireKey,
+        wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
         count_local: bool,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A node holds no write back: the router forwards by what the faces declared, and asks
         // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
         // and what it counts, which its matching listeners read.
-        Ok(self.engine.filter_declared(keyexpr, plane, count_local))
+        Ok(self
+            .engine
+            .filter_declared(keyexpr, wire.mapping_id, plane, count_local))
     }
 
     fn write_filter_active(&self, _id: FilterId) -> bool {
@@ -712,8 +732,6 @@ impl SessionEngine for RouterState {
     fn put_plain_filtered(
         &self,
         _filter: FilterId,
-        _keyexpr: &str,
-        _declared: wz_session_core::session_tables::KeyexprRef,
         _payload: &[u8],
         _params: &PlainPutParams,
     ) -> FilteredPut {
@@ -731,17 +749,21 @@ impl SessionEngine for RouterState {
 
     fn publish_filtered(
         &self,
-        _filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
+        filter: FilterId,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut {
         // The node's filters hold nothing back; a bare write is answered for the caller to send
-        // the general way.
-        match opts {
-            Some(opts) => FilteredPut::Sent(self.publish_on_wire_all(keyexpr, wire, payload, opts)),
-            None => FilteredPut::NotPlain,
+        // the general way. A write goes on the key its filter's record keeps, as it names it; a
+        // filter gone has no entity to write for.
+        let Some(opts) = opts else {
+            return FilteredPut::NotPlain;
+        };
+        match self.engine.filter_wire(filter) {
+            Some((keyexpr, wire)) => {
+                FilteredPut::Sent(self.publish_on_wire_all(&keyexpr, &wire, payload, opts))
+            }
+            None => FilteredPut::Suppressed,
         }
     }
 
@@ -1194,7 +1216,7 @@ mod tests {
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
-        } = state.filter_declared(key, FilterPlane::Subscribers, false);
+        } = state.filter_declared(key, 0, FilterPlane::Subscribers, false);
         assert_eq!(lent.own, None, "a node names every key whole");
         assert_ne!(
             lent.start,
@@ -1206,6 +1228,7 @@ mod tests {
                 state
                     .filter_declared(
                         &format!("demo/node/other/{at}"),
+                        0,
                         FilterPlane::Subscribers,
                         false,
                     )

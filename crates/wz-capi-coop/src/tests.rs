@@ -2607,13 +2607,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         .plain_put_params()
         .expect("a plain put");
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -2631,13 +2625,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         !engine.write_filter_active(filter)
     });
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0)),
     );
     until(&engine, "the router to receive the put", || {
@@ -2675,14 +2663,13 @@ fn a_filtered_publish_is_held_back_then_sent() {
         router.seen(|s| s.interests) > 0
     });
     let opts = PublishOptions::put();
-    let literal = WireKey::literal();
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", Some(&opts)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Suppressed,
         "a bare put is held back the same"
     );
@@ -2700,14 +2687,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", Some(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::NotPlain,
         "a row that keeps no plain form sends nothing itself"
     );
@@ -2720,7 +2707,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )),
     );
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
