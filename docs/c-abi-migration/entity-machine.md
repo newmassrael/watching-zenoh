@@ -357,5 +357,10 @@ turned it into the order in the key step; with the key step's take and settle in
 declarations, the client's two key-step bodies were 2,322 bytes against the 974 of the pico
 doors' key steps they replaced, em16 against the base.) An undeclaration reads the kind off the row: given a row of another kind it
 retracts that row's entity, every kind being a row of the one table, so the per-kind refusal the
-port documented is gone with the per-kind methods. The doors' half (pico's queryable door family
-into the subscriber's, `clone_query_marshal`'s drops) is the next step.
+port documented is gone with the per-kind methods. The doors' half landed after it for pico:
+`f00baa86f8` declares both queryable doors by one body, `10a149a92b` keeps a queryable as a row
+with a subscriber's state (`declare_queryable_in` gone, `declare_queryable_on` the one body over
+`declare_entity`), and `eb66c6c33e` lets an escaped query's copies go at one refusal
+(`clone_query_marshal`). The zenoh-c doors (wz-capi-c) still declare through the registry's
+per-kind methods and not through the port; moving them onto `declare_entity` and
+`undeclare_entity` is lane em-e5c, after which those methods go.
