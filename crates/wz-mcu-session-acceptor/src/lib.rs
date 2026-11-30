@@ -723,7 +723,7 @@ where
     let Some(opened) = topology.acceptor_link() else {
         return Run::new(data_mode).report(false, 0, 0);
     };
-    let Ok((actions, link)) = owned_actions::<C, T::Link, Shared>(opened, params, clock.clone())
+    let Ok((actions, link)) = owned_actions::<C, T::Link, Shared, _>(opened, params, clock.clone())
     else {
         return Run::new(data_mode).report(false, 0, 0);
     };

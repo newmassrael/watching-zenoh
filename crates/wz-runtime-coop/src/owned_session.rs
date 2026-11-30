@@ -25,7 +25,8 @@ use wz_session_core::session_init_params::SessionInitParams;
 use crate::ip_link::OwnedLink;
 use crate::link_cells::{CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
-    DefaultRouter, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionPump,
+    DefaultRouter, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionLinks,
+    SessionPump, SharedPump,
 };
 use crate::session_runtime::{
     CoopActions, CoopPlace, EntropyOf, GatedHold, RowCell, SessionHandle,
@@ -48,6 +49,36 @@ pub struct GatedActions<C: ClockSource + 'static, D: BoxedLinkDriver + 'static, 
 /// ([`GatedHold`]).
 pub type OwnedLinkHold<D, K> =
     GatedHold<D, <K as LockKind>::LinkCount, <K as LockKind>::Word, OwnedHandles>;
+
+/// A stack whose links one owner holds, each sent through as the stack's own type: the closed sets
+/// a session made with [`owned_actions`] and spawned with [`spawn_owned_session`] opens over
+/// (`OwnedHandles`). What a node written once for every stack opens its links through.
+pub trait OwnedSetLinks:
+    SessionLinks<
+    Pump: SharedPump<
+        Handles = OwnedHandles,
+        Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static,
+    >,
+>
+{
+}
+
+impl<
+        L: SessionLinks<
+            Pump: SharedPump<
+                Handles = OwnedHandles,
+                Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static,
+            >,
+        >,
+    > OwnedSetLinks for L
+{
+}
+
+/// The type a session over the owned set `L` sends through: the stack's own link.
+pub type OwnedSinkOf<L> = <<L as SessionLinks>::Pump as SharedPump>::Sink;
+
+/// The pump a session over the owned set `L` reads its link through.
+pub type OwnedPumpOf<L> = <L as SessionLinks>::Pump;
 
 /// What a session's task keeps of its link ([`spawn_owned_session`]): the pump that reads the
 /// link, the reference [`owned_actions`] made or what [`Self::wrap_pump`] put around it, and
@@ -79,19 +110,21 @@ impl<D: BoxedLinkDriver + 'static, K: LockKind, L> OwnedLinkParts<D, K, L> {
     }
 }
 
-/// The actions of a session over `opened`, a link of a closed set its sink owns, opened with
-/// `params` on `clock`, built in one cell of the heap with the gate they send through, and what
-/// the session's task keeps of the link ([`OwnedLinkParts`]). [`HeapRefused`] when the heap has no
-/// room for the cell or the actions' halves, the link let go of.
-pub fn owned_actions<C, D, K>(
-    opened: OpenedLink<OwnedLink<D, K::LinkCount>, K::LinkCount>,
+/// The actions of a session over `opened`, a link of a closed set its sink owns (sent through as
+/// `D`, read through the pump `P`), opened with `params` on `clock`, built in one cell of the
+/// heap with the gate they send through, and what the session's task keeps of the link
+/// ([`OwnedLinkParts`]). [`HeapRefused`] when the heap has no room for the cell or the actions'
+/// halves, the link let go of.
+pub fn owned_actions<C, D, K, P>(
+    opened: OpenedLink<P, K::LinkCount>,
     params: SessionInitParams,
     clock: CoopTime<C>,
-) -> Result<(SessionHandle<C, D, K>, OwnedLinkParts<D, K>), HeapRefused>
+) -> Result<(SessionHandle<C, D, K>, OwnedLinkParts<D, K, P>), HeapRefused>
 where
     C: ClockSource + 'static,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
+    P: SharedPump<K::LinkCount, Handles = OwnedHandles, Sink = D>,
     // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
     // a bound on the runtime would stand for its `SessionRuntime` impl too and leave the
     // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
@@ -351,7 +384,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, link) =
-            owned_actions::<Stopped, Dropping, crate::sync::Shared>(opened, params(), clock)
+            owned_actions::<Stopped, Dropping, crate::sync::Shared, _>(opened, params(), clock)
                 .expect("the heap has room");
         let reaches = |actions: &SessionHandle<Stopped, Dropping, crate::sync::Shared>| {
             actions.link.tx.place().resolve().is_some()
@@ -433,7 +466,7 @@ mod tests {
             CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared>(
+        let (actions, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared, _>(
             crate::ip_link::owned_opened(whole),
             params(),
             clock.clone(),
@@ -484,7 +517,7 @@ mod tests {
         let whole =
             CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-        let (actions, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared>(
+        let (actions, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared, _>(
             crate::ip_link::owned_opened(whole),
             params(),
             CoopTime::new(&runtime),

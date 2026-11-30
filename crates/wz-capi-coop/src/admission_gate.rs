@@ -236,7 +236,7 @@ mod tests {
         SessionHandle<Frozen, MemoryEnd>,
         OwnedLinkParts<MemoryEnd, Shared>,
     ) {
-        owned_actions::<Frozen, MemoryEnd, Shared>(
+        owned_actions::<Frozen, MemoryEnd, Shared, _>(
             opened.expect("open the end"),
             params(whatami, zid),
             CoopTime::new(runtime),
