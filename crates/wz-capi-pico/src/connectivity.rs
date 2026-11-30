@@ -96,7 +96,7 @@ use wz_capi_port::lodge::{Lent, Strong};
 use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
-use wz_session_core::face::{FaceEventKind, FaceLinkRow, NumberedRow};
+use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
 use wz_session_core::text_out::{SliceText, TextOut};
 
 use crate::abi::z_owned_string_t;
@@ -442,8 +442,9 @@ fn pico_transport(zid: [u8; 16], whatami: u8, is_multicast: bool) -> z_loaned_tr
 /// each group the session joined, which pico lists as a multicast transport of its own
 /// (`vendor/zenoh-pico/src/api/api.c` @
 /// `z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_transport_t *callback) {`).
-/// No lock of the session is held between two rows, so a program's callback runs between them.
-fn rows(engine: &Engine) -> impl Iterator<Item = FaceLinkRow> + '_ {
+/// No lock of the session is held between two rows, so a program's callback runs between them:
+/// each is handed with the texts it names copied out of the session's.
+fn rows(engine: &Engine) -> impl Iterator<Item = (FaceLinkRow, LinkTexts)> + '_ {
     let mut at = 0;
     core::iter::from_fn(move || {
         let row = SessionEngine::face_link_at(engine, at)?;
@@ -489,8 +490,8 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
 /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `entry->common._link_src = _z_endpoint_to_string(&ztm->_common._link->_endpoint);`),
 /// written as pico writes an endpoint ([`write_group_text`]) from the endpoint the member's row
-/// counts ([`FaceLinkRow::group`]): the one the session's open joined, read where it is handed
-/// out, so the session keeps no text of it beside the row. Its other fields are those of the
+/// names ([`FaceLinkRow::group`]): the one the session's open joined, copied out of the session's
+/// list of groups with the row (`texts`), so the session keeps no text of it beside the list. Its other fields are those of the
 /// group's own link, which pico reads off the transport
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `*mtu = transport->_link->_mtu;`):
 /// a raweth group's link is a 1514-byte frame (`vendor/zenoh-pico/src/transport/raweth/link.c`
@@ -503,9 +504,9 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
 /// `addr->len = sizeof(ETH_ALEN);`). MEASURED against the real library: `dst=` and `mtu=1514`.
 ///
 /// Each end is written here, once, into the string handed out, from the facts the row holds of
-/// it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
-fn link_of_row(row: &FaceLinkRow) -> z_loaned_link_t {
-    let group = row.group.as_deref();
+/// it and the texts handed with it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
+fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> z_loaned_link_t {
+    let group = row.group_endpoint(texts);
     let raweth = group.is_some_and(|endpoint| endpoint.starts_with("reth/"));
     let (mtu, is_streamed, is_reliable) = if raweth {
         (1514, false, false)
@@ -516,8 +517,8 @@ fn link_of_row(row: &FaceLinkRow) -> z_loaned_link_t {
     let end = |src: bool| {
         ConnText::written(|text| match group {
             Some(endpoint) if src => write_group_text(endpoint, text),
-            _ if src => row.write_src(text),
-            _ => row.write_dst(text),
+            _ if src => row.write_src(texts, text),
+            _ => row.write_dst(texts, text),
         })
     };
     let src = end(true);
@@ -943,8 +944,13 @@ unsafe fn count_closure(object: *const ListenerState) {
 }
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
-/// transport, or its link.
-fn event_of_row(plane: ListenerPlane, kind: z_sample_kind_t, row: &FaceLinkRow) -> ConnEvent {
+/// transport, or its link, its ends written from the row and `texts`.
+fn event_of_row(
+    plane: ListenerPlane,
+    kind: z_sample_kind_t,
+    row: &FaceLinkRow,
+    texts: &LinkTexts,
+) -> ConnEvent {
     match plane {
         ListenerPlane::Transports => ConnEvent::Transport(z_loaned_transport_event_t {
             kind,
@@ -952,7 +958,7 @@ fn event_of_row(plane: ListenerPlane, kind: z_sample_kind_t, row: &FaceLinkRow) 
         }),
         ListenerPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
             kind,
-            link: link_of_row(row),
+            link: link_of_row(row, texts),
         }),
     }
 }
@@ -1098,7 +1104,9 @@ impl Connectivity {
             // SAFETY: `hold` keeps the place, and so its listener, standing for the call.
             let listener = unsafe { listener_at(object) };
             if listener.wants(row) {
-                listener.delivery.call(event_of_row(plane, kind, row));
+                listener
+                    .delivery
+                    .call(event_of_row(plane, kind, row, &told.texts));
             }
             drop(hold);
         }
@@ -1192,13 +1200,13 @@ impl Connectivity {
             // SAFETY: the owner holds the place for the length of the history.
             let listener = unsafe { listener_at(object) };
             let mut at = 0;
-            while let Some(row) = SessionEngine::announced_face_link_at(engine, at) {
+            while let Some((row, texts)) = SessionEngine::announced_face_link_at(engine, at) {
                 // No engine holds a row at `usize::MAX`, so the walk ends there.
                 at = at.saturating_add(1);
                 if listener.hears(&row) {
                     listener
                         .delivery
-                        .call(event_of_row(plane, Z_SAMPLE_KIND_PUT, &row));
+                        .call(event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, &texts));
                 }
             }
         }
@@ -1932,7 +1940,7 @@ pub unsafe extern "C" fn z_info_transports(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
-        for row in rows(engine_ref(handle)).filter(|row| row.link == 0) {
+        for (row, _) in rows(engine_ref(handle)).filter(|(row, _)| row.link == 0) {
             let mut transport = transport_of_row(&row);
             if let Some(call) = closure.call {
                 call(&mut transport, closure.context.0);
@@ -2004,13 +2012,13 @@ pub unsafe extern "C" fn z_info_links(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
-        for row in rows(engine_ref(handle)) {
+        for (row, texts) in rows(engine_ref(handle)) {
             if let Some((zid, multicast)) = filter {
                 if zid != row.zid || multicast != row.is_multicast {
                     continue;
                 }
             }
-            let mut held = HeldLink(link_of_row(&row));
+            let mut held = HeldLink(link_of_row(&row, &texts));
             if let Some(call) = closure.call {
                 call(&mut held.0, closure.context.0);
             }
@@ -2580,7 +2588,9 @@ pub(crate) mod tests {
 
     /// Tell `hub` of `face` as the change numbered `at`.
     fn tell_numbered(hub: &Connectivity, kind: FaceEventKind, face: &FaceSnapshot, at: u64) {
-        FaceLinkRow::each_of_snapshot(face, |row| hub.on_face_row(kind, &NumberedRow { at, row }));
+        FaceLinkRow::each_of_snapshot(face, |row, texts| {
+            hub.on_face_row(kind, &NumberedRow { at, row, texts })
+        });
     }
 
     /// The transport pico reports for `face`, read off its first row as an event's is.
@@ -2598,7 +2608,8 @@ pub(crate) mod tests {
             is_shm: false,
             links: vec![link.clone()],
         };
-        link_of_row(&FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link"))
+        let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
+        link_of_row(&row, &texts)
     }
 
     fn face(first: u8, multicast: bool, src: &str) -> FaceSnapshot {
@@ -3628,7 +3639,7 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod told_tests {
     use super::*;
-    use wz_session_core::face::{LentEnd, RowEnds, RowText};
+    use wz_session_core::face::{EndNames, LentEnd, RowEnds};
     use wz_session_core::link::{LinkEnds, LinkKind};
 
     /// A link's two ends are written into the strings handed out from the facts its row holds,
@@ -3648,9 +3659,11 @@ mod told_tests {
             LinkEnds::ip(LinkKind::Tcp, local, peer),
             LinkEnds::named(LinkKind::Unixpipe, "/tmp/a", &long),
         ] {
-            let mut told = row(1, "");
-            told.ends = RowEnds::lent(Some(lent));
-            let held = HeldLink(link_of_row(&told));
+            let (mut told, _) = row(1, "");
+            let mut names = EndNames::default();
+            told.ends = names.keep(Some(lent));
+            let (told, texts) = LinkTexts::copied(&told, &names);
+            let held = HeldLink(link_of_row(&told, &texts));
             let (mut src, mut dst) = (String::new(), String::new());
             lent.write_src(&mut src);
             lent.write_dst(&mut dst);
@@ -3660,13 +3673,13 @@ mod told_tests {
                 "{lent:?}"
             );
         }
-        let mut told = row(1, "");
+        let (mut told, _) = row(1, "");
         told.ends = RowEnds::Lent {
             kind: LinkKind::Tcp,
             src: LentEnd::Ip(local),
             dst: LentEnd::Ip(peer),
         };
-        let held = HeldLink(link_of_row(&told));
+        let held = HeldLink(link_of_row(&told, &LinkTexts::none()));
         assert_eq!(held.0.dst.as_bytes(), b"tcp/10.0.0.1:7447");
     }
 
@@ -3698,8 +3711,8 @@ mod told_tests {
     #[test]
     fn a_members_link_starts_at_its_groups_text() {
         let joined = "udp/224.0.0.224:7447#iface=lo";
-        let member = member_of(joined);
-        let held = HeldLink(link_of_row(&member));
+        let (member, texts) = member_of(joined);
+        let held = HeldLink(link_of_row(&member, &texts));
         assert_eq!(
             (held.0.src.as_bytes(), held.0.dst.as_bytes()),
             (
@@ -3707,8 +3720,8 @@ mod told_tests {
                 &b"udp/192.0.2.9:7447"[..]
             )
         );
-        let unicast = row(3, "tcp/127.0.0.1:7447");
-        let held = HeldLink(link_of_row(&unicast));
+        let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
+        let held = HeldLink(link_of_row(&unicast, &texts));
         assert_eq!(held.0.src.as_bytes(), b"tcp/127.0.0.1:7447");
     }
 
@@ -3719,7 +3732,8 @@ mod told_tests {
     fn a_groups_text_past_the_bound_is_written_whole() {
         let iface = "i".repeat(wz_session_core::caps::MAX_LOCATOR_LEN);
         let joined = format!("udp/224.0.0.224:7447#iface={iface}");
-        let held = HeldLink(link_of_row(&member_of(&joined)));
+        let (member, texts) = member_of(&joined);
+        let held = HeldLink(link_of_row(&member, &texts));
         assert_eq!(
             held.0.src.as_bytes(),
             format!("udp/224.0.0.224:7447iface={iface}").as_bytes()
@@ -3727,22 +3741,25 @@ mod told_tests {
         assert_eq!(held.0.dst.as_bytes(), b"udp/192.0.2.9:7447");
     }
 
-    /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`.
-    fn member_of(joined: &str) -> FaceLinkRow {
-        let mut member = row(2, "");
+    /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it
+    /// names: the group's endpoint.
+    fn member_of(joined: &str) -> (FaceLinkRow, LinkTexts) {
+        let (mut member, _) = row(2, "");
+        let (_, group, texts) = LinkTexts::written("", "", Some(joined));
         member.is_multicast = true;
         member.ends = RowEnds::Member {
             at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
-        member.group = Some(wz_session_core::face::GroupEndpoint::of(joined));
-        member
+        member.group = group;
+        (member, texts)
     }
 
-    /// The row of a peer whose zid starts with `n`'s bytes, from `src`.
-    fn row(n: usize, src: &str) -> FaceLinkRow {
+    /// The row of a peer whose zid starts with `n`'s bytes, from `src`, with the texts it names.
+    fn row(n: usize, src: &str) -> (FaceLinkRow, LinkTexts) {
         let mut zid = [0u8; 16];
         zid[..8].copy_from_slice(&u64::try_from(n).expect("a small n").to_le_bytes());
-        FaceLinkRow {
+        let (ends, group, texts) = LinkTexts::written(src, "tcp/127.0.0.1:1", None);
+        let row = FaceLinkRow {
             zid,
             whatami: 1,
             is_qos: false,
@@ -3750,14 +3767,12 @@ mod told_tests {
             is_shm: false,
             link: 0,
             links: 1,
-            ends: RowEnds::Written {
-                src: RowText::of(src),
-                dst: RowText::of("tcp/127.0.0.1:1"),
-            },
+            ends,
             kind: None,
             mtu: 0,
-            group: None,
-        }
+            group,
+        };
+        (row, texts)
     }
 }
 

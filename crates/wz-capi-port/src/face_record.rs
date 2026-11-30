@@ -24,7 +24,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_session_core::face::{
-    FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, NumberedRow,
+    FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts, NumberedRow,
 };
 
 use crate::os::Mutex;
@@ -196,9 +196,11 @@ impl FaceRecord {
                 for (_, watcher) in &watchers {
                     match watcher {
                         Watcher::Faces(sink) => sink.tell(kind, &face),
-                        Watcher::Rows(sink) => FaceLinkRow::each_of_snapshot(&face, |row| {
-                            sink.tell(kind, &NumberedRow { at, row })
-                        }),
+                        Watcher::Rows(sink) => {
+                            FaceLinkRow::each_of_snapshot(&face, |row, texts| {
+                                sink.tell(kind, &NumberedRow { at, row, texts })
+                            })
+                        }
                     }
                 }
             }
@@ -238,14 +240,16 @@ impl FaceRecord {
     /// The row at cursor `at` of the faces as the changes taken out left them: each face's links
     /// in order, a face with no link one row, the faces in the order they came; `None` past the
     /// last.
-    pub fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    pub fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let record = self.state.lock();
         let mut at = at;
         for face in &record.announced {
             let rows = face.links.len().max(1);
             match at.checked_sub(rows) {
                 Some(rest) => at = rest,
-                None if face.links.is_empty() => return Some(FaceLinkRow::of_face_alone(face)),
+                None if face.links.is_empty() => {
+                    return Some((FaceLinkRow::of_face_alone(face), LinkTexts::none()))
+                }
                 None => return FaceLinkRow::of_snapshot(face, at),
             }
         }
@@ -404,7 +408,7 @@ mod tests {
         );
         let read: Vec<_> = (0..)
             .map_while(|at| record.announced_face_link_at(at))
-            .map(|row| (row.zid[0], row.links))
+            .map(|(row, _)| (row.zid[0], row.links))
             .collect();
         assert_eq!(
             read,
@@ -429,7 +433,7 @@ mod tests {
         record.begin_history(&engine, &mut |at| since = Some(at));
         assert_eq!(since, Some(0));
         assert_eq!(
-            record.announced_face_link_at(0).map(|row| row.zid[0]),
+            record.announced_face_link_at(0).map(|(row, _)| row.zid[0]),
             Some(4)
         );
         assert!(record.announced_face_link_at(1).is_none());

@@ -462,7 +462,8 @@ mod told;
 use wz_session_core::face::FaceRowSink;
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{
-    FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot, LinkSnapshot, SnapshotFacts,
+    EndNames, FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot, LinkSnapshot, LinkTexts,
+    NumberedRow, RowTexts, SnapshotFacts,
 };
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::Untold;
@@ -4136,6 +4137,11 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// the session's order of its faces' changes (`told`).
     #[cfg(feature = "connectivity")]
     untold: Untold<FaceLinkRow>,
+    /// The names of the ends of the face's link its rows name, the face's table of texts: taken
+    /// from its facts as its link comes up, and kept with the face's place, so a departure untold
+    /// is told with the names its row names (`told`).
+    #[cfg(feature = "connectivity")]
+    names: EndNames,
     /// The face's row of the session core ([`FaceRow`]): its number, the life of its link (where
     /// the link stands, the one state of it the session keeps), and what its peer declared and
     /// what the session asked of it. Built where the record lies as the face is made, gone with it
@@ -4191,6 +4197,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
                     departed: _,
                 #[cfg(feature = "connectivity")]
                     untold: _,
+                #[cfg(feature = "connectivity")]
+                    names: _,
                 row: _,
                 #[cfg(wz_round)]
                     owed: _,
@@ -4211,6 +4219,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
             core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
             #[cfg(wz_round)]
             core::ptr::addr_of_mut!((*at).owed).write(wz_runtime_coop::faces::OwedSlot::new());
+            #[cfg(feature = "connectivity")]
+            core::ptr::addr_of_mut!((*at).names).write(EndNames::default());
             let row = core::ptr::addr_of_mut!((*at).row);
             make_row(&mut *row.cast::<core::mem::MaybeUninit<RowHold>>());
             FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
@@ -4266,6 +4276,10 @@ struct UpFacts {
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
     row: Option<FaceLinkRow>,
+    /// The names of the link's ends the row names, as they were read with it: the face's record
+    /// takes them as it keeps these facts (`Core::bring_up_with`), the one holder of them after.
+    #[cfg(feature = "connectivity")]
+    names: EndNames,
 }
 
 impl UpFacts {
@@ -4291,7 +4305,9 @@ impl UpFacts {
         actions: &LinkActions<C, D>,
     ) -> Self {
         #[cfg(feature = "connectivity")]
-        let row = FaceLinkRow::first_of_actions(actions);
+        let mut names = EndNames::default();
+        #[cfg(feature = "connectivity")]
+        let row = FaceLinkRow::first_of_actions(actions, &mut names);
         Self {
             peer: actions.peer_session_zid(),
             whatami: actions.peer_whatami_wire(),
@@ -4302,6 +4318,8 @@ impl UpFacts {
             ended: false,
             #[cfg(feature = "connectivity")]
             row,
+            #[cfg(feature = "connectivity")]
+            names,
         }
     }
 
@@ -4309,6 +4327,14 @@ impl UpFacts {
     #[cfg(feature = "queryable")]
     fn under(self, generation: u64) -> Self {
         Self { generation, ..self }
+    }
+
+    /// These facts, the names of the link's ends they were read with handed into `names`, the
+    /// face's table of texts, which holds them from here on.
+    #[cfg(feature = "connectivity")]
+    fn names_into(mut self, names: &mut EndNames) -> Self {
+        *names = core::mem::take(&mut self.names);
+        self
     }
 
     /// These facts, while the session they were read off stands.
@@ -4328,13 +4354,19 @@ impl UpFacts {
         self.row.as_ref().filter(|row| row.links != 0)
     }
 
-    /// The face's snapshot, as `FaceSnapshot::of_actions` reads it off the link: its row, and
-    /// what `link`, read off the link as the snapshot is made, says beyond it.
+    /// The face's snapshot, as `FaceSnapshot::of_actions` reads it off the link: its row, its
+    /// texts read from `texts`, and what `link`, read off the link as the snapshot is made, says
+    /// beyond it.
     #[cfg(feature = "connectivity")]
-    fn snapshot(&self, link: &SnapshotFacts) -> Option<FaceSnapshot> {
+    fn snapshot<T: RowTexts + ?Sized>(
+        &self,
+        link: &SnapshotFacts,
+        texts: &T,
+    ) -> Option<FaceSnapshot> {
         let row = self.row.as_ref()?;
         let mut face = FaceSnapshot::of_face_row(row);
-        face.links.extend(LinkSnapshot::of_row_with(row, link));
+        face.links
+            .extend(LinkSnapshot::of_row_with(row, texts, link));
         Some(face)
     }
 }
@@ -7530,6 +7562,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(any(wz_interest_answer, feature = "listen"))]
         let peer_hat = facts.peer_hat;
         if let Some(face) = self.transport.links.face_mut(at) {
+            // The names the row names are the face's from here on, kept with its place.
+            #[cfg(feature = "connectivity")]
+            let facts = facts.names_into(&mut face.names);
             face.facts = Some(facts);
         }
         // The link is now one the session's sends go through: what was planned over the links
@@ -7699,7 +7734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face,
             declarations: join.declarations,
             #[cfg(feature = "connectivity")]
-            label: group::GroupLabel::of(join),
+            label: group::GroupLabel::of(join, row),
             row,
             transport: halves.transport,
             receive: halves.receive,
@@ -11035,7 +11070,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// owed, which is answered with no lock taken. A pass that finds none clears the plane's word
     /// under the lock every change is held under, so a change held after it keeps its word.
     #[cfg(feature = "connectivity")]
-    fn next_face_change(&self) -> Option<(u64, FaceEventKind, FaceLinkRow)> {
+    fn next_face_change(&self) -> Option<(FaceEventKind, NumberedRow)> {
         if !self.faces.owed() {
             return None;
         }
@@ -12798,8 +12833,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 match tables_mut(&mut core.session.app).declare_entity(keyexpr, form, ask) {
                     Ok(declared) => declared,
                     // What the program handed is let go of after the lock; a token's and a write
-                    // filter's refusal hands back nothing.
+                    // filter's refusal hands back nothing. A hold the refusal could not give back,
+                    // the last of its declaration, is let go of as a holder's last one goes: the
+                    // table lets the declaration go and the links are told it is retracted.
                     Err(why) => {
+                        let (prefix, named) = why.kept;
+                        for kept in [prefix, named].into_iter().flatten() {
+                            core.let_go_of_keyexpr(kept, tx);
+                        }
                         refused = Some(why.callback);
                         return Err(Declined::from(why.why));
                     }
@@ -14715,7 +14756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     #[cfg(feature = "connectivity")]
-    fn face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         self.live().and_then(|core| core.0.face_link_at(at))
     }
 
@@ -14730,7 +14771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are still
     // told and which were announced as standing; one its close let go of holds none.
     #[cfg(feature = "connectivity")]
-    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let guard = self.core.lock();
         let core = &guard.0;
         if core.released {
@@ -16358,10 +16399,17 @@ mod up_facts_tests {
     //! What a face's record keeps of its link as it came up, read without a lend of the link.
     use super::UpFacts;
     use alloc::string::String;
-    use wz_session_core::face::{FaceLinkRow, FaceSnapshot, LinkSnapshot, SnapshotFacts};
+    use wz_session_core::face::{
+        EndNames, FaceLinkRow, FaceSnapshot, LinkSnapshot, LinkTexts, SnapshotFacts,
+    };
 
     /// The facts of a face whose peer is `zid`, its row naming `links` links.
     fn facts(zid: u8, links: usize) -> UpFacts {
+        facts_and_texts(zid, links).0
+    }
+
+    /// [`facts`], with the texts its row names.
+    fn facts_and_texts(zid: u8, links: usize) -> (UpFacts, LinkTexts) {
         let face = FaceSnapshot {
             zid: [zid; 16],
             whatami: 1,
@@ -16370,9 +16418,9 @@ mod up_facts_tests {
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tls/a:1", "tls/b:2", None, 512)],
         };
-        let mut row = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
+        let (mut row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         row.links = links;
-        UpFacts {
+        let facts = UpFacts {
             peer: None,
             whatami: None,
             #[cfg(any(wz_interest_answer, feature = "listen"))]
@@ -16381,7 +16429,9 @@ mod up_facts_tests {
             generation: 0,
             ended: false,
             row: Some(row),
-        }
+            names: EndNames::default(),
+        };
+        (facts, texts)
     }
 
     /// A face whose row names its link stands with that row; the row of a face alone, which
@@ -16391,11 +16441,11 @@ mod up_facts_tests {
     fn only_a_row_that_names_its_link_stands() {
         let up = facts(7, 1);
         assert_eq!(up.standing_row().map(|row| row.zid), Some([7; 16]));
-        let alone = facts(7, 0);
+        let (alone, texts) = facts_and_texts(7, 0);
         assert!(alone.standing_row().is_none(), "a face alone");
         assert_eq!(
             alone
-                .snapshot(&SnapshotFacts::default())
+                .snapshot(&SnapshotFacts::default(), &texts)
                 .map(|face| face.links.len()),
             Some(0),
             "a face alone stands with no link, as its snapshot read off the link did"
@@ -16406,7 +16456,7 @@ mod up_facts_tests {
         };
         assert!(none.standing_row().is_none(), "a half-open face");
         assert!(
-            none.snapshot(&SnapshotFacts::default()).is_none(),
+            none.snapshot(&SnapshotFacts::default(), &texts).is_none(),
             "a half-open face"
         );
     }
@@ -16423,7 +16473,8 @@ mod up_facts_tests {
             priorities: Some((2, 5)),
             reliable: Some(false),
         };
-        let face = facts(3, 1).snapshot(&said).expect("a face that stands");
+        let (up, texts) = facts_and_texts(3, 1);
+        let face = up.snapshot(&said, &texts).expect("a face that stands");
         assert_eq!(face.zid, [3; 16]);
         assert!(face.is_qos);
         let links = face.links.as_slice();

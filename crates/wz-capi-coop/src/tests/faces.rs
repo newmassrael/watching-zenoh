@@ -172,8 +172,8 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
     });
 }
 
-/// Walking the faces a row at a time allocates nothing: a row's ends are written into the row in
-/// place under the session's lock, and the row is handed out whole. Turned red by a walk that
+/// Walking the faces a row at a time allocates nothing: a row and the texts it names are copied
+/// out in place under the session's lock, and handed out whole. Turned red by a walk that
 /// builds the face's snapshot or a list of them, which the control below shows allocates.
 #[test]
 fn walking_the_faces_a_row_at_a_time_allocates_nothing() {

@@ -28,7 +28,7 @@ use wz_capi_port::{
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
-use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot};
+use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -356,7 +356,7 @@ impl SessionEngine for RouterState {
         self.engine.face_record.begin_history(self, register);
     }
 
-    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         self.engine.face_record.announced_face_link_at(at)
     }
 

@@ -8,11 +8,9 @@
 //! faces of [`crate::faces`] answers its program with these refusals, inside its own refusal of
 //! an open where the open has reasons of its own (an identity, an arena).
 
-use alloc::vec::Vec;
-
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::face::{FaceLinkRow, FaceSnapshot};
+use wz_session_core::face::FaceLinkRow;
 use wz_session_core::group_locator::GroupLocatorError;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::policy::KeyWireForm;
@@ -400,15 +398,11 @@ pub trait GroupRecord {
         0
     }
 
-    /// The `at`-th of the rows [`Self::member_rows`] counts.
+    /// The `at`-th of the rows [`Self::member_rows`] counts: a row of its maker's, which names
+    /// the group's endpoint by its row of the session's list of groups.
     fn member_row(&self, at: usize) -> Option<FaceLinkRow> {
         let _ = at;
         None
-    }
-
-    /// The members the group holds, each as the transport it is reported as.
-    fn member_snapshots(&self) -> Vec<FaceSnapshot> {
-        Vec::new()
     }
 }
 
@@ -591,7 +585,6 @@ mod tests {
         assert!(group.answer_sink(3).is_none());
         assert_eq!(group.member_rows(), 0);
         assert!(group.member_row(0).is_none());
-        assert!(group.member_snapshots().is_empty());
         assert_eq!(group.id(), 7);
     }
 }
