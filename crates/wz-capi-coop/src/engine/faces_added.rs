@@ -163,7 +163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             })
             .is_some();
         if placed {
-            session.registry.face_came();
+            session.matching.wrote();
         }
         placed
     }

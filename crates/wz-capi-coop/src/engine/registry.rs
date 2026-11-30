@@ -86,7 +86,7 @@ use super::{RoundDelivery, SubscriberRow};
 use crate::arena::{FacePeers, GetTables};
 #[cfg(feature = "query")]
 use wz_session_core::get_legs::{GetLegs, LegChain, LegChains};
-use wz_session_core::session_state::SessionState;
+use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 
@@ -493,6 +493,43 @@ impl Departed {
             return;
         }
         self.owed.owe(face, &mut set.peer.tokens);
+    }
+
+    /// The next token a face whose link was lost owes the liveliness subscribers, its row
+    /// unbound and its `Delete` written into `news`, for a read that hands it to them one row at
+    /// a time with the session let go of: whether there was one. They go in the order
+    /// `Dispatch::retract_owed` hands them where the round does: those of the faces `faces` holds
+    /// first, then those of the faces that went, in the order they went, each face's in ascending
+    /// id. A face left owing none retracts no more, and the tokens a face that went owed are let
+    /// go of, their rows back in the session's pool, once the last is taken.
+    #[cfg(all(feature = "liveliness", not(wz_round)))]
+    pub(super) fn take_lost_token(
+        &mut self,
+        matching: &MatchingRead,
+        faces: &mut dyn FaceSets,
+        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
+    ) -> bool {
+        self.retractions_changed();
+        let mut taken = false;
+        faces.each_mut(&mut |_, set| {
+            if !set.retracting {
+                return true;
+            }
+            taken = set.peer.tokens.take_lost(&mut *news);
+            if taken {
+                return false;
+            }
+            set.retracting = false;
+            true
+        });
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if !taken {
+            taken = self.owed.take_lost(news);
+        }
+        if taken {
+            matching.wrote();
+        }
+        taken
     }
 
     /// Whether a face may be added beside those `faces` holds: the tokens every face that may go
@@ -1095,6 +1132,8 @@ impl<'a> Dispatch<'a> {
 /// ([`Registry::peers_declare`]).
 pub(super) struct Peers<'a> {
     registry: &'a Registry,
+    /// The count of the faces' writes the verdicts read off them hold at.
+    matching: &'a MatchingRead,
     faces: &'a dyn FaceSets,
 }
 
@@ -1104,7 +1143,7 @@ impl PeerDeclarations for Peers<'_> {
     }
 
     fn written(&self) -> u64 {
-        self.registry.faces_written
+        self.matching.written()
     }
 }
 
@@ -1173,12 +1212,6 @@ pub(super) struct Registry {
     /// its one face's set out builds none.
     #[cfg(any(wz_lent, wz_on_use))]
     sets: sets::SetSource,
-    /// Moves each time a face's peer tables are handed out to a write that may change what its
-    /// peer declared, and each time a face comes or goes: an answer read off what the peers
-    /// declared ([`Self::peers_declare`]) holds for as long as this reads what it read when the
-    /// answer was taken. A Push and the drains after a run of them write no declaration and move
-    /// it not (`Self::with_face` unwritten), so a stream of samples owes the step no bookkeeping.
-    faces_written: u64,
     /// How often a face's tables were looked up to be handed out, written or not: what a test of
     /// the cost of one received sample counts.
     #[cfg(all(test, feature = "std"))]
@@ -1329,7 +1362,6 @@ impl Registry {
             gets_at.as_ptr().write(Legs::default());
             departed_at.as_ptr().write(Departed::rowless());
             addr_of_mut!((*registry).sets).write(sets);
-            addr_of_mut!((*registry).faces_written).write(0);
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*registry).face_lookups).write(0);
             #[cfg(test)]
@@ -1348,7 +1380,6 @@ impl Registry {
         let _every_field_is_written = |registry: &Self| {
             let Self {
                 sets: _,
-                faces_written: _,
                 #[cfg(all(test, feature = "std"))]
                     face_lookups: _,
                 #[cfg(test)]
@@ -1509,23 +1540,6 @@ impl Registry {
         }
     }
 
-    /// The count [`Self::peers_declare`]'s answers are good for: one taken while this read the
-    /// same still holds.
-    pub(super) fn faces_written(&self) -> u64 {
-        self.faces_written
-    }
-
-    /// A face's peer tables may be written from here on, or a face came or went.
-    fn writing(&mut self) {
-        self.faces_written = self.faces_written.wrapping_add(1);
-    }
-
-    /// A face came, or the key ids its tables read changed: what was read off the peers'
-    /// declarations is read again.
-    pub(super) fn face_came(&mut self) {
-        self.writing();
-    }
-
     /// Whether `faces`' peers declare what `plane` counts on `keyexpr`: the answer to a write
     /// filter's or a matching listener's poll.
     pub(super) fn peers_declare(&self, faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
@@ -1536,9 +1550,14 @@ impl Registry {
 
     /// What the peers of `faces` declared, as a write filter's verdict and a matching listener's
     /// read it.
-    pub(super) fn peers<'a>(&'a self, faces: &'a dyn FaceSets) -> Peers<'a> {
+    pub(super) fn peers<'a>(
+        &'a self,
+        matching: &'a MatchingRead,
+        faces: &'a dyn FaceSets,
+    ) -> Peers<'a> {
         Peers {
             registry: self,
+            matching,
             faces,
         }
     }
@@ -1607,12 +1626,13 @@ impl Registry {
     /// for the tests, as a lookup either way.
     fn face_set<'f>(
         &mut self,
+        matching: &MatchingRead,
         faces: &'f mut dyn FaceSets,
         face: HeldFace,
         written: bool,
     ) -> Option<&'f mut FaceRow> {
         if written {
-            self.writing();
+            matching.wrote();
         }
         #[cfg(all(test, feature = "std"))]
         {
@@ -1623,7 +1643,7 @@ impl Registry {
 
     /// Whether a leg of a get may be held on the face `id` names: a face `faces` holds, or the
     /// session's own queryables for `LOCAL_FACE`. Holding or forgetting a leg is not a write of
-    /// the face's peer tables ([`Self::faces_written`]): a leg is the session's own ask, which no
+    /// the face's peer tables (`MatchingRead::written`): a leg is the session's own ask, which no
     /// answer read off the peers' declarations depends on, so it owes neither the session's
     /// bookkeeping, nor a read of the matching listeners, nor a new send epoch; its deadline owes
     /// the bookkeeping by time instead (`Ledger::owe_leg_due`).
@@ -1645,13 +1665,14 @@ impl Registry {
         &mut self,
         #[cfg(feature = "query")] legs: &mut Legs,
         departed: &mut Departed,
+        matching: &MatchingRead,
         faces: &mut dyn FaceSets,
         face: HeldFace,
     ) {
         if face.id == DIAL_FACE {
             return;
         }
-        self.writing();
+        matching.wrote();
         #[cfg(feature = "query")]
         legs.let_go_of(|id| id == face.id);
         #[cfg(feature = "liveliness")]
@@ -1670,13 +1691,14 @@ impl Registry {
         &mut self,
         #[cfg(feature = "query")] legs: &mut Legs,
         departed: &mut Departed,
+        matching: &MatchingRead,
         faces: &mut dyn FaceSets,
         face: HeldFace,
     ) {
         if face.id == DIAL_FACE {
             return;
         }
-        self.writing();
+        matching.wrote();
         #[cfg(feature = "query")]
         legs.let_go_of(|id| id == face.id);
         if let Some(set) = faces.set_mut(face) {
@@ -1696,8 +1718,9 @@ impl Registry {
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] legs: &mut Legs,
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         departed: &mut Departed,
+        matching: &MatchingRead,
     ) {
-        self.writing();
+        matching.wrote();
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         departed.owed.clear();
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
@@ -1719,11 +1742,11 @@ impl Registry {
     #[cfg(feature = "queryable")]
     #[inline(never)]
     pub(super) fn take_pending_final_rids(
-        &mut self,
+        matching: &MatchingRead,
         faces: &mut dyn FaceSets,
         face: HeldFace,
     ) -> FinalStage<Static> {
-        self.writing();
+        matching.wrote();
         faces
             .set_mut(face)
             .map(|set| set.peer.finals.take_owed())
@@ -1748,43 +1771,6 @@ impl Registry {
     #[cfg(all(test, feature = "std", not(wz_round)))]
     pub(super) fn lookups(&self) -> u64 {
         self.face_lookups
-    }
-
-    /// The next token a face whose link was lost owes the liveliness subscribers, its row
-    /// unbound and its `Delete` written into `news`, for a read that hands it to them one row at
-    /// a time with the session let go of: whether there was one. They go in the order
-    /// `Self::retract_owed` hands them where the round does: those of the faces `faces` holds
-    /// first, then those of the faces that went, in the order they went, each face's in ascending
-    /// id. A face left owing none retracts no more, and the tokens a face that went owed are let
-    /// go of, their rows back in the session's pool, once the last is taken.
-    #[cfg(all(feature = "liveliness", not(wz_round)))]
-    pub(super) fn take_lost_token(
-        &mut self,
-        departed: &mut Departed,
-        faces: &mut dyn FaceSets,
-        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> bool {
-        departed.retractions_changed();
-        let mut taken = false;
-        faces.each_mut(&mut |_, set| {
-            if !set.retracting {
-                return true;
-            }
-            taken = set.peer.tokens.take_lost(&mut *news);
-            if taken {
-                return false;
-            }
-            set.retracting = false;
-            true
-        });
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if !taken {
-            taken = departed.owed.take_lost(news);
-        }
-        if taken {
-            self.writing();
-        }
-        taken
     }
 }
 
@@ -1848,7 +1834,7 @@ impl Dispatch<'_> {
     #[inline(never)]
     fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_>) -> bool {
         if written {
-            self.state.registry.writing();
+            self.state.matching.wrote();
         }
         #[cfg(all(test, feature = "std"))]
         {
@@ -2090,7 +2076,7 @@ impl Dispatch<'_> {
     #[cfg(wz_interest_future)]
     fn reconcile_subscribers(&mut self, face: HeldFace) {
         // Handed out to be written, as `Self::with_face` hands a face's tables out.
-        self.state.registry.writing();
+        self.state.matching.wrote();
         if let Some(set) = self.faces.set_mut(face) {
             reconcile_face(&self.state.app, set);
         }
@@ -2240,7 +2226,11 @@ impl Dispatch<'_> {
     /// delivery after the hold hands out.
     #[cfg(feature = "query")]
     fn end_get_leg(&mut self, face: HeldFace, rid: wz_session_core::wire_id::RequestId) {
-        let Some(set) = self.state.registry.face_set(self.faces, face, false) else {
+        let Some(set) = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)
+        else {
             return;
         };
         if let Some(get) = self.state.gets.queries.end_leg(&mut set.legs.queries, rid) {
@@ -2253,7 +2243,11 @@ impl Dispatch<'_> {
     /// as a query's leg ends at its Final ([`Self::end_get_leg`]).
     #[cfg(feature = "liveliness-get")]
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
-        let Some(set) = self.state.registry.face_set(self.faces, face, false) else {
+        let Some(set) = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)
+        else {
             return;
         };
         let leg = snapshot_leg(interest_id);
@@ -2315,7 +2309,11 @@ impl Dispatch<'_> {
         record: &InPlaceRecord<'a, '_>,
         room: &'s mut PeerRoom,
     ) -> LentPush<'s> {
-        match self.state.registry.face_set(self.faces, face, false) {
+        match self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)
+        {
             Some(set) => set
                 .peer
                 .subscribers
@@ -2339,7 +2337,10 @@ impl Dispatch<'_> {
         Option<wz_session_core::query::pinned::PinnedQuery<'s>>,
         wz_session_core::driver_loop::OwedToProjection,
     > {
-        let looked = self.state.registry.face_set(self.faces, face, false);
+        let looked = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false);
         let app = &*self.state.app;
         let Some(face) = looked else {
             return Ok(None);
@@ -2366,7 +2367,10 @@ impl Dispatch<'_> {
         #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> TokenLent {
-        let looked = self.state.registry.face_set(self.faces, face, true);
+        let looked = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, true);
         let app = &*self.state.app;
         let Some(face) = looked else {
             return TokenLent::Nothing;
@@ -2429,7 +2433,10 @@ impl Dispatch<'_> {
         message: &wz_session_core::network_message::NetworkMessage,
         reliability: wz_session_core::sample::Reliability,
     ) -> Option<wz_session_core::sample::Sample> {
-        let set = self.state.registry.face_set(self.faces, face, true)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, true)?;
         set.peer
             .subscribers
             .take_record(&mut self.state.app.tables, message, reliability)
@@ -2444,7 +2451,10 @@ impl Dispatch<'_> {
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::sample::Sample> {
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         set.peer
             .subscribers
             .project_in_place(&self.state.app.tables, record)
@@ -2470,7 +2480,11 @@ impl Dispatch<'_> {
         {
             self.state.registry.replies_alone += 1;
         }
-        match self.state.registry.face_set(self.faces, face, false) {
+        match self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)
+        {
             Some(set) => {
                 let own =
                     wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
@@ -2495,7 +2509,10 @@ impl Dispatch<'_> {
         record: &InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::reply::InboundReply> {
         let response = record.response()?;
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set
             .peer
@@ -2515,7 +2532,10 @@ impl Dispatch<'_> {
         face: HeldFace,
         response: &wz_session_core::wire::ResponseOwned,
     ) -> Option<wz_session_core::reply::InboundReply> {
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set.peer.subscribers.mapping_spaces_over(own);
         set.replies.take_response(response, spaces)
@@ -2533,7 +2553,10 @@ impl Dispatch<'_> {
         face: HeldFace,
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         // The face's key gate, then the get the id names in the tables: every leg to a peer
         // carries its get's one id, so no leg is read for a reply.
         if !set.replies.admits_key(reply) {
@@ -2580,7 +2603,10 @@ impl Dispatch<'_> {
         declare: &wz_session_core::transport_profile::owned::DeclareOwned,
         room: &mut dyn wz_session_core::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let chain = set.legs.snapshots;
         let spaces = set.peer.subscribers.mapping_spaces_over(own);
@@ -2606,7 +2632,10 @@ impl Dispatch<'_> {
         room: &mut dyn wz_session_core::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
         let declare = record.declare()?;
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         let chain = set.legs.snapshots;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set
@@ -2639,7 +2668,10 @@ impl Dispatch<'_> {
         request: &'q wz_session_core::wire::RequestOwned,
         room: &'q mut wz_session_core::query::pinned::QueryRoom,
     ) -> Option<wz_session_core::query::pinned::PinnedQuery<'q>> {
-        let set = self.state.registry.face_set(self.faces, face, false)?;
+        let set = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, false)?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set.peer.subscribers.mapping_spaces_over(own);
         set.peer
@@ -2661,7 +2693,7 @@ impl Dispatch<'_> {
         let chain = self
             .state
             .registry
-            .face_set(self.faces, face, false)?
+            .face_set(&self.state.matching, self.faces, face, false)?
             .legs
             .snapshots;
         let get = self
@@ -2684,9 +2716,14 @@ impl Dispatch<'_> {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
         let Self { state, faces } = self;
-        let SessionState { app, registry, .. } = &mut **state;
+        let SessionState {
+            app,
+            registry,
+            matching,
+            ..
+        } = &mut **state;
         let registry: &mut Registry = registry;
-        if let Some(set) = registry.face_set(&mut **faces, face, false) {
+        if let Some(set) = registry.face_set(matching, &mut **faces, face, false) {
             settle_set(app, registry, set, actions);
         }
     }
@@ -2743,9 +2780,14 @@ impl Dispatch<'_> {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
         let Self { state, faces } = self;
-        let SessionState { app, registry, .. } = &mut **state;
+        let SessionState {
+            app,
+            registry,
+            matching,
+            ..
+        } = &mut **state;
         let registry: &mut Registry = registry;
-        if let Some(set) = registry.face_set(&mut **faces, face, false) {
+        if let Some(set) = registry.face_set(matching, &mut **faces, face, false) {
             settle_set(app, registry, set, actions);
         }
     }
@@ -2768,7 +2810,7 @@ impl Dispatch<'_> {
     /// owed any more. The tokens left wait where they are, in order.
     #[cfg(all(feature = "liveliness", wz_round))]
     pub(super) fn retract_owed(&mut self, room: &mut dyn FnMut() -> bool) -> bool {
-        self.state.registry.writing();
+        self.state.matching.wrote();
         let Self { state, faces } = self;
         let SessionState {
             app,
@@ -2815,7 +2857,11 @@ impl Dispatch<'_> {
         declare: &wz_session_core::transport_profile::owned::DeclareOwned,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> bool {
-        let Some(set) = self.state.registry.face_set(self.faces, face, true) else {
+        let Some(set) = self
+            .state
+            .registry
+            .face_set(&self.state.matching, self.faces, face, true)
+        else {
             return false;
         };
         #[cfg(feature = "liveliness-get")]
@@ -3153,7 +3199,6 @@ pub(super) mod test_faces {
             // life are written here once, as the engine's record writes them.
             unsafe { FaceRow::write_face(RowHold::row_at(hold.as_mut_ptr()), id, TIMES, role, 0) };
             self.ids[at] = Some(id);
-            registry.face_came();
             HeldFace::new(at, id)
         }
 
@@ -3183,6 +3228,7 @@ pub(super) mod test_faces {
                 #[cfg(feature = "query")]
                 &mut Legs::default(),
                 departed,
+                &MatchingRead::default(),
                 self,
                 face,
             );
@@ -4045,6 +4091,7 @@ mod tests {
         let SessionState {
             keys,
             registry,
+            matching,
             app,
             ..
         } = state;
@@ -4055,10 +4102,11 @@ mod tests {
             "the key went with the application's half"
         );
         assert_eq!(
-            registry.faces_written(),
+            matching.written(),
             0,
-            "the registry stands apart from it, untouched"
+            "the faces' writes stand apart from it, untouched"
         );
+        drop(registry);
     }
 
     /// Each face's set is lent its rows from its own place's span, reserved at the open: faces that
@@ -4307,11 +4355,11 @@ mod tests {
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while held.state.registry.take_lost_token(
-                &mut held.state.departed,
-                &mut faces,
-                &mut news,
-            ) {
+            while held
+                .state
+                .departed
+                .take_lost_token(&held.state.matching, &mut faces, &mut news)
+            {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,

@@ -44,7 +44,6 @@ impl Registry {
         let sets = super::sets::SetSource::counted(keys, &peers, *limits);
         Self {
             sets,
-            faces_written: 0,
             #[cfg(all(test, feature = "std"))]
             face_lookups: 0,
             #[cfg(test)]
@@ -442,8 +441,8 @@ mod tests {
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
             while state
-                .registry
-                .take_lost_token(&mut state.departed, &mut faces, &mut news)
+                .departed
+                .take_lost_token(&state.matching, &mut faces, &mut news)
             {
                 let sample = news.sample();
                 assert!(

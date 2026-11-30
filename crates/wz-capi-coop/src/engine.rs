@@ -5897,10 +5897,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, actions);
-            for (rid, qos) in hand
-                .state
-                .registry
-                .take_pending_final_rids(hand.faces, face)
+            for (rid, qos) in
+                Registry::take_pending_final_rids(&hand.state.matching, hand.faces, face)
             {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     actions.send_response_final(rid, qos);
@@ -7125,7 +7123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         // What the peers declared is read again under the ids the face's tables read now.
         if reads_key_ids {
-            self.session.registry.face_came();
+            self.session.matching.wrote();
         }
     }
 
@@ -7326,7 +7324,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn seen(&self) -> Seen {
         Seen {
             moves: self.transport.links.moves(),
-            written: self.session.registry.faces_written(),
+            written: self.session.matching.written(),
         }
     }
 
@@ -7850,7 +7848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 if let Some(ids) = &session.key_ids {
                     set.read_shared_key_ids(ids.clone());
                 }
-                session.registry.face_came();
+                session.matching.wrote();
             }
             let held = HeldFace::new(at_place, id);
             let group = match self.join_group(held, at) {
@@ -7860,6 +7858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         #[cfg(feature = "query")]
                         &mut self.session.gets,
                         &mut self.session.departed,
+                        &self.session.matching,
                         &mut self.transport.links,
                         held,
                     );
@@ -8320,6 +8319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 #[cfg(feature = "query")]
                 &mut self.session.gets,
                 &mut self.session.departed,
+                &self.session.matching,
                 &mut self.transport.links,
                 HeldFace::new(at, id),
             );
@@ -8453,7 +8453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.transport
             .links
             .generation()
-            .wrapping_add(self.session.registry.faces_written())
+            .wrapping_add(self.session.matching.written())
             .wrapping_add(wz_session_core::pubsub::LocalSubscribers::epoch(tables(
                 &self.session.app,
             )))
@@ -8531,7 +8531,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         DueInputs {
             ledger: self.ledger.moves(),
             links: self.transport.links.moves(),
-            written: self.session.registry.faces_written(),
+            written: self.session.matching.written(),
             ports: self.transport.links.ports_to_ask(),
             #[cfg(feature = "ticker")]
             tickers: self.tickers.moves(),
@@ -8750,6 +8750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             &mut self.session.gets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             &mut self.session.departed,
+            &self.session.matching,
         );
         // Each link's task sees its end. The one link a read steps itself is no task: its session
         // goes with the face that holds it (`direct`).
@@ -10504,7 +10505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How often the faces' tables were handed out to a write since the open
-    /// (`Registry::faces_written`): what a test of the bookkeeping a received sample owes counts.
+    /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts.
     /// Read under the lock, uncounted as a take.
     #[cfg(all(
         test,
@@ -10515,7 +10516,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         not(wz_round)
     ))]
     pub(crate) fn faces_written(&self) -> u64 {
-        self.core.lock().0.session.registry.faces_written()
+        self.core.lock().0.session.matching.written()
     }
 
     /// How often a pass of the session's tasks read the clock to wake its timers since the open
@@ -11541,8 +11542,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if first
             && !Self::filters_left_unasked(core)
             && row.is_some_and(|row| {
-                !tables(&core.session.app)
-                    .write_filter_row_open(row, &registry.peers(&core.transport.links))
+                !tables(&core.session.app).write_filter_row_open(
+                    row,
+                    &registry.peers(&core.session.matching, &core.transport.links),
+                )
             })
         {
             return PutGoes::Unsent(Answer::HeldBack);
@@ -14325,7 +14328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         core.ask_groups_for_keyexprs();
         // What the peers declared moved only where a face's tables were written since the
         // listeners were last read.
-        let written = core.session.registry.faces_written();
+        let written = core.session.matching.written();
         if core.session.matching.moved(written) {
             self.read_matching(core);
         }
@@ -14471,8 +14474,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn read_matching(&self, core: &Core<L, C>) {
         // The registry itself, not its holder: the tables' walk reads it as what the peers declare.
         let registry: &Registry = &core.session.registry;
-        let peers = registry.peers(&core.transport.links);
-        core.session.matching.read_at(registry.faces_written());
+        let peers = registry.peers(&core.session.matching, &core.transport.links);
+        core.session
+            .matching
+            .read_at(core.session.matching.written());
         let mut cursor = 0;
         while tables(&core.session.app)
             .next_matching_change(&mut cursor, &peers)
@@ -14580,8 +14585,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The registry itself, not its holder: the filter reads it as what the peers declare.
         let registry: &Registry = &core.session.registry;
         // What the peers answered is kept by the filter's row until a face's tables are written.
-        let open = tables(&core.session.app)
-            .write_filter_open(handle, &registry.peers(&core.transport.links));
+        let open = tables(&core.session.app).write_filter_open(
+            handle,
+            &registry.peers(&core.session.matching, &core.transport.links),
+        );
         open.is_some_and(|open| !open)
     }
 

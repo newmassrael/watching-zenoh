@@ -287,6 +287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "query")]
             &mut self.session.gets,
             &mut self.session.departed,
+            &self.session.matching,
             &mut self.transport.links,
             HeldFace::new(at, id),
         );

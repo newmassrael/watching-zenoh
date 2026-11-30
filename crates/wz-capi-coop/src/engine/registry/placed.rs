@@ -161,7 +161,7 @@ impl RegistryRegion {
         tables: &TableRows,
     ) -> (RegionField<AppHold>, RegionField<Registry>) {
         // SAFETY: the caller's contract. Every field of the two holds its value already: the
-        // application's tables and the count of the faces' writes at zero bytes.
+        // application's tables at zero bytes.
         unsafe {
             let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
