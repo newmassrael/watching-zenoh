@@ -2770,9 +2770,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The in-place receive that delivers only what it can lend (`rx-lent-only`, a selector): a
     # Push or a Response the lent form cannot carry is refused where it lies and counted, which the
     # tests of the two lent deliveries assert in this build where every other asserts the owned
-    # projection. The filters are the two modules' paths.
-    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply|pubsub::in_place::"
-    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply|reply::in_place::"
+    # projection. The filters are the two modules' paths. A Push and a Response are lent only by a
+    # build that reads them off the wire (`rx-push`, `rx-response`), which their tests need.
+    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply,rx-push,rx-response|pubsub::in_place::"
+    "wz-session-core|hook|rx-lent-only,pubsub-put,query-reply,rx-push,rx-response|reply::in_place::"
     # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
     # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a
     # dictionary and a parsed document; the filter is the module path. Its reply-frame tests also

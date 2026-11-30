@@ -519,7 +519,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
 // deliver what the copying path delivers and be counted, and the self-echo rule
 // must hold on both. The allocation count of the path is the lwIP harness's
 // (`wz-session-lwip/tests/rx_frame_allocations.rs`), which runs it end to end.
-#[cfg(all(test, feature = "alloc", feature = "pubsub-put"))]
+// A Push is lent only by a build that reads one off the wire (`rx-push`).
+#[cfg(all(test, feature = "alloc", feature = "pubsub-put", feature = "rx-push"))]
 mod tests {
     use super::*;
     use crate::driver_loop::IterationEvent;

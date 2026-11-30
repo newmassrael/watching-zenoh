@@ -3167,11 +3167,16 @@ mod reassembled_batch_tests {
 ))]
 mod record_view_tests {
     use super::*;
-    use crate::network_message::{PushRead, WalkedRecord};
+    // A Push is lent only by a build that reads one off the wire (`rx-push`), and so are the
+    // tests of a lent Push.
+    #[cfg(feature = "rx-push")]
+    use crate::network_message::PushRead;
+    use crate::network_message::WalkedRecord;
 
     /// A Push the walk lends reaches the sink as the very view the walk read, at its frame's place.
     /// Turned red by a `lent_in_place` whose `WalkedRecord::Lent` arm drops the view or makes the
     /// record of anything but the view the walk read.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn a_lent_record_is_the_view_the_walk_read_at_its_frames_place() {
         let push = PushRead::default();
@@ -3189,6 +3194,7 @@ mod record_view_tests {
 
     /// A lent Push made into its owned message is the Push the frame carried. Turned red by a
     /// `to_message` that answers another kind, or an owned form of anything but the view.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn a_lent_push_made_whole_is_the_push_its_frame_carried() {
         let sent =
@@ -3245,7 +3251,7 @@ mod record_view_tests {
     /// A host that reads owned messages is handed a lent record as the owned batch of its one
     /// message, at the record's frame and with the QoS its ingress gave it. Turned red by an
     /// `OwnedFrames` that hands the record lent, drops it, or loses its frame or its QoS.
-    #[cfg(not(feature = "rx-lent-only"))]
+    #[cfg(all(feature = "rx-push", not(feature = "rx-lent-only")))]
     #[test]
     fn a_host_of_owned_messages_is_handed_a_lent_push_as_its_frames_owned_batch() {
         let sent =
@@ -3331,6 +3337,7 @@ mod record_view_tests {
 
     /// A record's kind is the kind of the view it lends. Turned red by a `kind` arm that names
     /// another kind than its view's.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn a_pushs_kind_is_push() {
         let push = PushRead::default();
