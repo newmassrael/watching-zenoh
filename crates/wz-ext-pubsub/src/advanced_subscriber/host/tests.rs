@@ -1160,6 +1160,58 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
+/// The one reader of the `@adv` key refuses a key whose id part is missing or is not a number, and
+/// neither the heartbeat arm nor the late-publisher arm asks anything for one; a numbered key asks
+/// in each. Turned red by an arm that reads the key apart from the reader and accepts what it
+/// refuses.
+#[test]
+fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    // The startup get ends with nothing.
+    script.end_leg(0, 0);
+    let asked = script.get_count();
+    let refused = [
+        format!("demo/data/@adv/pub/{}", publisher_hex()),
+        format!("demo/data/@adv/pub/{}/seven/_", publisher_hex()),
+    ];
+    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
+    let mut heartbeat = script.callback(1);
+    for keyexpr in &refused {
+        tokens.call(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: keyexpr.as_str(),
+            token_id: 1,
+        });
+        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        beacon.source_info = None;
+        heartbeat(&beacon);
+        assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
+    }
+    // CONTROL: a key with a numbered id asks in each arm, each for a publisher of its own.
+    let mut beacon = Sample::new_put(
+        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        z_serialize::<u32>(&4),
+    );
+    beacon.source_info = None;
+    heartbeat(&beacon);
+    assert_eq!(
+        script.get_count(),
+        asked + 1,
+        "the beacon asks for its range"
+    );
+    let numbered = format!("demo/data/@adv/pub/{}/8/_", publisher_hex());
+    tokens.call(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &numbered,
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
+}
+
 /// A subscriber of every entity holds one count of its engine, which it retracts all of them on,
 /// and gives it back when it goes: its entities and its jobs are rows of the engine's tables, which
 /// hold no count of their own.

@@ -1175,13 +1175,15 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             );
         }
 
+        // The key every publisher of the subscriber is detected on, written once for the two
+        // subscriptions on it.
+        let key = detection_key(base);
+        let detection = key.finish().ok();
+
         // The late-publisher subscription, declared to replay the tokens already alive: the
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
         if history.is_some_and(|h| h.detect_late_publishers) {
-            let key = detection_key(base);
-            let keyexpr = key
-                .finish()
-                .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
+            let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
             // SAFETY: the context is a count of the subscriber, let go of once by `let_go` after
             // the last call; a call reads the subscriber through a shared borrow, which it admits
             // from any thread.
@@ -1206,10 +1208,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
         // failing when its derived key is one the outbound gate refuses.
         if recovery.is_some_and(|c| c.heartbeat()) {
-            let key = detection_key(base);
-            let keyexpr = key
-                .finish()
-                .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
+            let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
             if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
                 rows.heartbeat = Some(declarer.entity(
                     engine,
@@ -1584,7 +1583,10 @@ fn issue_recovery_query<E: EngineHolder>(
 }
 
 /// The late-publisher liveliness callback: on a `Put`, open a slot for the detected publisher and
-/// issue its history get (outside the lock); on a `Delete`, only mark it gone.
+/// issue its history get (outside the lock); on a `Delete`, only mark it gone. The token's key is
+/// read once, by the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it
+/// refuses asks nothing; the get goes by one call, to the source's cache for a numbered publisher
+/// and to the token's own key otherwise.
 fn on_late_publisher_detected<E: EngineHolder>(
     shared: &Strong<Shared<E>, ByFns>,
     kind: LivelinessSampleKind,
@@ -1592,68 +1594,52 @@ fn on_late_publisher_detected<E: EngineHolder>(
     depth: Option<usize>,
     age: Option<core::time::Duration>,
 ) {
+    let Some(source) = parse_heartbeat_source(token_keyexpr) else {
+        return;
+    };
+    let (zid, eid) = match &source {
+        AdvPublisherSource::Sequenced { zid, eid } => (Some(zid), Some(*eid)),
+        AdvPublisherSource::Timestamped { zid } => (Some(zid), None),
+        AdvPublisherSource::Unidentified => (None, None),
+    };
     if kind != LivelinessSampleKind::Put {
         // A departed publisher has nothing to recover, but its retention flag is how the sweep
         // learns it is not alive any more.
         #[cfg(feature = "advanced-retention")]
-        if let Some(source) = parse_heartbeat_source(token_keyexpr) {
-            if let Some((zid, eid)) = match source {
-                AdvPublisherSource::Sequenced { zid, eid } => Some((zid, Some(eid))),
-                AdvPublisherSource::Timestamped { zid } => Some((zid, None)),
-                AdvPublisherSource::Unidentified => None,
-            } {
-                shared.lock().set_source_alive(&zid, eid, false);
-            }
+        if let Some(zid) = zid {
+            shared.lock().set_source_alive(zid, eid, false);
         }
         return;
     }
     let now = shared.now_ms();
-    let parameters = GetParameters::history(depth, age);
-    match parse_heartbeat_source(token_keyexpr) {
-        Some(AdvPublisherSource::Sequenced { zid, eid }) => {
-            let asked = {
-                let mut state = shared.lock();
-                let asked = state.handle_late_publisher(&zid, eid, now);
-                mark_alive(&mut state, &zid, Some(eid));
-                asked
-            };
-            if let Some(tag) = asked {
-                ask(
-                    shared,
-                    GetOn::Source(&zid, eid),
-                    &parameters,
-                    Finish::Sequenced(tag),
-                );
+    let finish = {
+        let mut state = shared.lock();
+        let finish = match &source {
+            AdvPublisherSource::Sequenced { zid, eid } => state
+                .handle_late_publisher(zid, *eid, now)
+                .map(Finish::Sequenced),
+            AdvPublisherSource::Timestamped { zid } => state
+                .handle_late_timestamped_publisher(zid, now)
+                .map(Finish::Timestamped),
+            AdvPublisherSource::Unidentified => {
+                // Counted globally, since there is no source to count it against.
+                state.open_global_history_slot();
+                Some(Finish::History)
             }
+        };
+        if let Some(zid) = zid {
+            mark_alive(&mut state, zid, eid);
         }
-        Some(AdvPublisherSource::Timestamped { zid }) => {
-            let asked = {
-                let mut state = shared.lock();
-                let asked = state.handle_late_timestamped_publisher(&zid, now);
-                mark_alive(&mut state, &zid, None);
-                asked
-            };
-            if let Some(tag) = asked {
-                ask(
-                    shared,
-                    GetOn::Token(token_keyexpr),
-                    &parameters,
-                    Finish::Timestamped(tag),
-                );
-            }
-        }
-        Some(AdvPublisherSource::Unidentified) => {
-            shared.lock().open_global_history_slot();
-            // Counted globally, since there is no source to count it against.
-            ask(
-                shared,
-                GetOn::Token(token_keyexpr),
-                &parameters,
-                Finish::History,
-            );
-        }
-        None => {}
-    }
+        finish
+    };
+    let Some(finish) = finish else {
+        return;
+    };
+    let on = match &source {
+        AdvPublisherSource::Sequenced { zid, eid } => GetOn::Source(zid, *eid),
+        _ => GetOn::Token(token_keyexpr),
+    };
+    ask(shared, on, &GetParameters::history(depth, age), finish);
 }
 
 /// Mark the publisher `(zid, eid)` alive, as its liveliness token says, for the sweep that spares
