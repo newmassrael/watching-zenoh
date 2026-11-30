@@ -1495,7 +1495,7 @@ fn lend_session(
     let sets = registry::Sets::none();
     // The legs of the session's gets, each relation taking its memory at its first leg.
     #[cfg(all(feature = "query", wz_on_use))]
-    let gets = registry::Legs::counted(plan.gets().legs());
+    let gets = registry::counted_legs(plan.gets().legs());
     #[cfg(not(feature = "query"))]
     let gets = NoGets;
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
@@ -11301,7 +11301,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
             // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                gets.forget(handle, &mut transport.links);
+                let faces: &mut dyn FaceSets = &mut transport.links;
+                gets.forget(handle, faces);
             }
             drop(core);
             current = None;

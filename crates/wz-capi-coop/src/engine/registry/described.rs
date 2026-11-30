@@ -75,33 +75,31 @@ pub(super) const LEG_LINES: usize = GET_LEGS_LINES;
 #[cfg(all(feature = "query", feature = "liveliness-get"))]
 pub(super) const LEG_LINES: usize = 2 * GET_LEGS_LINES;
 
+/// The description of the session's legs at `at` and, in a region, their [`LegRows`] at
+/// `rows`: each relation of legs, lent by a plan the count of its kind of leg on every face
+/// (`RowCount::Queries` and `RowCount::LivelinessGets`, `crate::arena::GetTables::legs`). A leg
+/// keeps no key and the relations state no quota (the session's table of gets bounds them), so
+/// nothing holds them to the limits after.
 #[cfg(feature = "query")]
-impl Legs {
-    /// The description of the session's legs at `at` and, in a region, their [`LegRows`] at
-    /// `rows`: each relation of legs, lent by a plan the count of its kind of leg on every face
-    /// (`RowCount::Queries` and `RowCount::LivelinessGets`, `crate::arena::GetTables::legs`). A
-    /// leg keeps no key and the relations state no quota (the session's table of gets bounds
-    /// them), so nothing holds them to the limits after.
-    pub(super) const fn places(at: usize, rows: usize) -> RegionLines<LEG_LINES> {
-        let lines = RegionLines::EMPTY.with(
-            &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::QUERY_LEGS }>::places(
-                at.wrapping_add(offset_of!(Legs, queries)),
-                rows.wrapping_add(offset_of!(LegRows, queries)),
-                RowCount::Queries,
-            ),
-            0,
-        );
-        #[cfg(feature = "liveliness-get")]
-        let lines = lines.with(
-            &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::SNAPSHOT_LEGS }>::places(
-                at.wrapping_add(offset_of!(Legs, snapshots)),
-                rows.wrapping_add(offset_of!(LegRows, snapshots)),
-                RowCount::LivelinessGets,
-            ),
-            0,
-        );
-        lines
-    }
+pub(super) const fn legs_places(at: usize, rows: usize) -> RegionLines<LEG_LINES> {
+    let lines = RegionLines::EMPTY.with(
+        &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::QUERY_LEGS }>::places(
+            at.wrapping_add(offset_of!(Legs, queries)),
+            rows.wrapping_add(offset_of!(LegRows, queries)),
+            RowCount::Queries,
+        ),
+        0,
+    );
+    #[cfg(feature = "liveliness-get")]
+    let lines = lines.with(
+        &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::SNAPSHOT_LEGS }>::places(
+            at.wrapping_add(offset_of!(Legs, snapshots)),
+            rows.wrapping_add(offset_of!(LegRows, snapshots)),
+            RowCount::LivelinessGets,
+        ),
+        0,
+    );
+    lines
 }
 
 /// The rows a region keeps for one face's row: its peer's stagings and the Finals owed to its
@@ -135,7 +133,7 @@ pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
 /// (`crate::arena::ArenaPart::PendingGets`). `None` past the address space.
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
-    seq_bytes(Legs::LINES.seq_lines(), &legs.counts())
+    seq_bytes(LEGS_LINES.seq_lines(), &legs.counts())
 }
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
@@ -161,7 +159,7 @@ pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 /// The lines of the description of what the faces that went owe (`Departed::places`), at most:
 /// the owed tokens', a line in a build whose faces go. The registry describes no table: each face's set is the face's record's,
 /// described by the set's own lines where it lies (`row_places`), and the legs of the session's
-/// gets are the state's gets' part's (`Legs::places`).
+/// gets are the state's gets' part's (`legs_places`).
 #[cfg(wz_lent)]
 const DEPARTED_LINES: usize = cfg!(all(
     feature = "liveliness",
@@ -231,12 +229,10 @@ impl Departed {
     pub(super) const LINES: RegionLines<DEPARTED_LINES> = Self::places(0);
 }
 
+/// The legs' own description from their start: the lines `PartsAt::init` lends the state's gets'
+/// part, after the departed part's, from the same lender.
 #[cfg(all(feature = "query", wz_lent))]
-impl Legs {
-    /// The legs' own description from their start: the lines `PartsAt::init` lends the state's
-    /// gets' part, after the departed part's, from the same lender.
-    pub(super) const LINES: RegionLines<LEG_LINES> = Self::places(0, 0);
-}
+pub(super) const LEGS_LINES: RegionLines<LEG_LINES> = legs_places(0, 0);
 
 /// The bytes of an arena the lines of the application's half's description and of what the faces
 /// that went owe take under `counts`, each line of a count `counts` leaves at none lent no row: a part of
