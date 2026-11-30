@@ -1455,7 +1455,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// matches `keyexpr`, delivering the `LivelinessSample` view to each
     /// matching sink. Borrow-driven (the caller supplies the resolved
     /// keyexpr), so it is the MCU no-heap fan-out; the `alloc` wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) resolves the keyexpr
+    /// (`dispatch_declare`) resolves the keyexpr
     /// through the peer table + `peer_token_table` and funnels through
     /// the same fan. Returns the count of slots fired.
     pub fn dispatch_sample_borrowed(
@@ -1622,7 +1622,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer.next_known_token(self, interest_id, after)
     }
 
-    /// Drain a `&[NetworkMessage]` through [`Self::dispatch_declare`]
+    /// Drain a `&[NetworkMessage]` through `Self::dispatch_declare`
     /// (the `Decl*Token` sample fan) and flip
     /// [`Self::mark_history_complete`] on the responder's
     /// `Declare(DeclFinal)` terminator — the message that ENDS a CURRENT

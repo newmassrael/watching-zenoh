@@ -255,7 +255,7 @@ pub const MAX_DECL_OBSERVERS: usize = generated::MAX_DECL_OBSERVERS;
 pub const MAX_LIVELINESS_SUBSCRIPTIONS: usize = generated::MAX_LIVELINESS_SUBSCRIPTIONS;
 
 /// Maximum number of liveliness tokens wz itself can declare and hold
-/// concurrently in a [`crate::declare::local_token::LocalTokenRegistry`]
+/// concurrently in a `crate::declare::local_token::LocalTokenRegistry`
 /// (the declarer-side mirror of [`MAX_LIVELINESS_SUBSCRIPTIONS`]). Bounds
 /// the registry's token table on the no-alloc backing; a `register` past
 /// this is rejected (`RegisterError::TableFull`) rather than growing the
@@ -418,7 +418,7 @@ const _: () = assert!(
 
 /// Maximum number of concurrently-outstanding pending liveliness GET
 /// (snapshot) queries in a
-/// [`crate::declare::liveliness_get::LivelinessGetRegistry`]. Bounds the
+/// `crate::declare::liveliness_get::LivelinessGetRegistry`. Bounds the
 /// registry's pending table on the no-alloc backing; a `register` past
 /// this is rejected (`RegisterError::TableFull`) rather than growing the
 /// table; the table of finalized gets beside it shares the same rows. A liveliness
@@ -427,7 +427,7 @@ const _: () = assert!(
 /// the default mirrors [`MAX_LIVELINESS_SUBSCRIPTIONS`].
 pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS_GETS;
 
-/// Maximum number of [`crate::declare::local_token::DeclResponseItem`]
+/// Maximum number of `crate::declare::local_token::DeclResponseItem`
 /// records one peer's staging holds for one drain cycle
 /// (the declarer-side liveliness interest-response buffer,
 /// `TokenAnswers`). One inbound
@@ -460,7 +460,7 @@ pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS
 /// bound meet. So the stagers no longer push best-effort. Each reply chain
 /// is sized first and staged WHOLE -- its items and its terminating `Final`
 /// -- or refused and counted
-/// ([`crate::pubsub::SubInterestRefusals`], the observer's
+/// (`crate::pubsub::SubInterestRefusals`, the observer's
 /// `token_interest_chains_refused`); a chain is never truncated and never
 /// loses its `Final`. What this number still decides is how many chains
 /// one frame can be answered with before the next drain.
@@ -652,7 +652,7 @@ pub const MAX_ADMIN_KEY_BYTES: usize = 2 * MAX_KEYEXPR_BYTES;
 /// Maximum byte length of one static-scouting peer locator string
 /// (`deploy.connect[]` entry, e.g. `"udp/192.168.1.10:7447"`). Bounds the
 /// [`crate::bounded::BoundedString`] each
-/// [`crate::scout_static::synth_static_locators`] entry is built into on
+/// `crate::scout_static::synth_static_locators` entry is built into on
 /// the no-alloc backing; a configured locator longer than this is rejected
 /// (skipped) rather than truncated. Matches the conservative per-locator
 /// length the scouting Hello sizing uses (docs/scouting-fsm.md §2.6,
@@ -689,7 +689,7 @@ pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
 pub const MAX_SCOUT_INTERFACES: usize = generated::MAX_SCOUT_INTERFACES;
 
 /// Maximum number of static-scouting peer locators
-/// ([`crate::scout_static::synth_static_locators`] output capacity =
+/// (`crate::scout_static::synth_static_locators` output capacity =
 /// `deploy.connect[]` length). Bounds the no-alloc synthesis on the MCU
 /// backing; a `connect[]` longer than this stops at the cap (a future
 /// `deploy.yaml` -> caps codegen step enforces the bound at build time, the
@@ -909,7 +909,7 @@ pub const CLOCK_MAX_FORWARD_STEP_MS: usize = generated::CLOCK_MAX_FORWARD_STEP_M
 pub const DECLARATION_SYNC_BURST_MESSAGES: usize = generated::DECLARATION_SYNC_BURST_MESSAGES;
 
 /// How long, in milliseconds, a node waits for the peer's answer to an interest it sent before it
-/// counts the interest as unanswered and goes on ([`crate::declaration_sync::DeclarationSync`]).
+/// counts the interest as unanswered and goes on (`crate::declaration_sync::DeclarationSync`).
 /// It bounds `declarations_synced` and `wait_declarations_stable`, and is read whether or not the
 /// `declaration-sync-pacing` policy is on. Must be at least `1`. A time and not a table size: it
 /// sizes no memory.

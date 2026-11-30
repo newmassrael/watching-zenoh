@@ -24,7 +24,7 @@
 //!
 //! ## The contract
 //!
-//! As the session table's ([`crate::session_slot`]): the table is `Sync` by the profile's rule,
+//! As the session table's (`crate::session_slot`): the table is `Sync` by the profile's rule,
 //! stated on the impl, that one cooperative task on one core drives everything that claims from
 //! it; a claim and a release are plain loads and stores, not critical sections. A buffer's bytes
 //! are NOT cleared when it is lent or returned: a user writes what it reads back, and a link

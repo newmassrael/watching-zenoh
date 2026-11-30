@@ -1221,7 +1221,7 @@ pub trait BoxedLinkDriver {
     /// [`STREAM_BATCH_LENGTH_BYTES`] length, as a streamed link does: the
     /// session then spends that many bytes of the negotiated batch on the length
     /// and sizes its frames to the rest
-    /// ([`crate::session_actions::SessionLinkActions::batch_envelope_bytes`]).
+    /// (`crate::session_actions::SessionLinkActions::batch_envelope_bytes`).
     ///
     /// A driver that frames batches this way MUST answer `true`; answering
     /// `false` lets a frame fill the whole batch, and a zenoh or zenoh-pico
@@ -1269,7 +1269,7 @@ pub trait BoxedLinkDriver {
     /// inside a secure channel (decisions D1 and D9 of
     /// `docs/session-lifecycle-intent.md`).
     ///
-    /// The one read [`crate::session_actions::SessionLinkActions::peer_identity_verified`]
+    /// The one read `crate::session_actions::SessionLinkActions::peer_identity_verified`
     /// makes, on every profile: a value, not a reference, so a driver that
     /// holds its link behind a lock (the reconnect seams) can hand it on, and
     /// the slot profile, which has no [`LinkSubject`], can answer it too. The
@@ -1778,7 +1778,7 @@ pub struct LinkSubject {
     /// A credential, not a label: the TLS handshake made the peer sign with
     /// that certificate's private key (TLS 1.3's `CertificateVerify`), so the
     /// zid it names is one the peer proved. That is what lets
-    /// [`crate::session_actions::SessionLinkActions::peer_identity_verified`]
+    /// `crate::session_actions::SessionLinkActions::peer_identity_verified`
     /// read it beside the key the auth extension proves (decision D1 of
     /// `docs/session-lifecycle-intent.md`). Whether the chain also reaches a
     /// trusted root is a separate question, the link's, and this field does not
@@ -1895,14 +1895,12 @@ impl LinkSubject {
 
 /// A [`SessionRuntime`] that holds a value behind its [`Shared`](SessionRuntime::Shared)
 /// pointer (tokio `Arc::new`, the cooperative heap profile's `Rc::new`). Generic-`R` code
-/// (the [`SessionLinkActions`] constructor) shares a `SessionCore` / `LinkState` through
+/// (the `SessionLinkActions` constructor) shares a `SessionCore` / `LinkState` through
 /// this without naming the concrete pointer type.
 ///
 /// A trait of its own because the fixed-memory profile has no pointer to share behind: its
 /// bundle holds its kernel and its link as its own fields, so it does not implement this, and a
 /// constructor that would ask it to share does not compile for it.
-///
-/// [`SessionLinkActions`]: crate::session_actions::SessionLinkActions
 pub trait ShareValues: SessionRuntime {
     /// Wrap `value` in the profile's [`Shared`](SessionRuntime::Shared) pointer, or
     /// [`HeapRefused`] with `value` let go of when the heap has no room for the pointer's cell.
@@ -1956,11 +1954,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// single-task lwIP MCU profile (plain loads / stores, ARMv6-M-safe). The
     /// multilink aggregation core holds its shared session kernel behind this
     /// (`SessionLinkActions::core: R::Shared<SessionCore>`) so N physical links
-    /// can share ONE [`SessionCore`] (the SN / rx-SN / identity kernel) while
-    /// each keeps its own [`LinkState`] — the wz mirror of zenoh's
+    /// can share ONE `SessionCore` (the SN / rx-SN / identity kernel) while
+    /// each keeps its own `LinkState` — the wz mirror of zenoh's
     /// `TransportUnicastUniversal` (one shared `priority_tx`/`rx` Arc + a
     /// per-link `links` collection). The same per-profile pointer split as
-    /// [`ActionsHandle`](Self::ActionsHandle) and [`LinkSink`](Self::LinkSink):
+    /// `ActionsHandle` and [`LinkSink`](Self::LinkSink):
     /// each profile carries exactly the auto-traits + refcount discipline its
     /// concurrency model needs — no atomics the MCU never uses. At N=1 (every
     /// build today) it is a refcount-1 pointer, behavior-identical to embedding
@@ -1968,12 +1966,8 @@ pub trait SessionRuntime: Runtime + Sized {
     ///
     /// The `Deref` bound lets generic-`R` code reach `&U` through the opaque
     /// pointer without naming `Arc` / `Rc`; `Clone` is the share-by-refcount
-    /// contract the aggregation join ([`add_link`]) uses to place one link's
-    /// [`LinkState`] both in its own binding and in the shared core's link set.
-    ///
-    /// [`SessionCore`]: crate::session_actions::SessionCore
-    /// [`LinkState`]: crate::session_actions::LinkState
-    /// [`add_link`]: crate::session_actions::SessionCore
+    /// contract the aggregation join (`add_link`) uses to place one link's
+    /// `LinkState` both in its own binding and in the shared core's link set.
     type Shared<U>: Clone + core::ops::Deref<Target = U>;
 
     /// R2708 (open-debt item 785) — WORK THIS SESSION OWES ITS DRIVE LOOP EVERY
@@ -1992,11 +1986,9 @@ pub trait SessionRuntime: Runtime + Sized {
     ///
     /// The repair had to put the knowledge where the DECISION is. The loop
     /// decides whether to read; the only thing it holds that means "this
-    /// session" is [`SessionLinkActions`], whose `core` is this kernel. So the
+    /// session" is `SessionLinkActions`, whose `core` is this kernel. So the
     /// session's per-iteration work hangs here, and the loop reaches it without
     /// the host's help.
-    ///
-    /// [`SessionLinkActions`]: crate::session_actions::SessionLinkActions
     ///
     /// # Why an ASSOCIATED TYPE and not a field this crate can name
     ///

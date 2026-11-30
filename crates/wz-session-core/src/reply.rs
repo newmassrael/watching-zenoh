@@ -181,7 +181,7 @@ use crate::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyKind};
 use crate::reply_sink::{ReplySink, ReplyView};
 
 /// Body arm of an inbound reply record. Mirrors the producer-side
-/// [`QueryReply`] enum but inverted for
+/// `QueryReply` enum but inverted for
 /// the consumer perspective: the application registered an
 /// `on_reply` callback and now reads the decoded body, instead of
 /// pushing one into an outbound buffer.
@@ -1980,10 +1980,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// R239 — loopback delivery of an in-process reply: an owned [`InboundReply`], or a
     /// reply read where its responder described it (`LocalReplyView`).
     /// Used by `crate::session::Session::query`'s loopback branch to
-    /// fan a [`QueryReply`] (produced by a local queryable through
+    /// fan a `QueryReply` (produced by a local queryable through
     /// [`crate::query::QueryableRegistry::local_query`]) into every
     /// pending registration whose `rid` matches, mirroring exactly
-    /// the wire-arrival fan in [`Self::dispatch_response`] without the
+    /// the wire-arrival fan in `Self::dispatch_response` without the
     /// wire-decode + keyexpr-resolution prefix (the loopback caller
     /// already knows the literal). Single dispatch path — wire and
     /// loopback origins fire through the same
@@ -2000,7 +2000,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// matches, firing each sink's `on_reply` once. Borrow-driven (no
     /// owned `InboundReply` materialization), so it is the MCU no-heap
     /// reply path; the `alloc` loopback ([`deliver_local_reply`](Self::deliver_local_reply))
-    /// and the wire path ([`dispatch_response`](Self::dispatch_response))
+    /// and the wire path (`dispatch_response`)
     /// funnel their replies, each a `ReplyView`, through
     /// the same `fire_replies_for` matcher (one
     /// SSOT). The terminal `on_final` no-heap entry is
@@ -2016,7 +2016,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// their replies through [`Self::deliver_local_reply`]; this call
     /// fires the matching `on_final` callbacks and removes the pending
     /// entries from the table, matching the wire-arrival behaviour in
-    /// [`Self::dispatch_response_final`] exactly (single dispatch path
+    /// `Self::dispatch_response_final` exactly (single dispatch path
     /// via `Self::fire_final_for`).
     pub fn deliver_local_final(&mut self, rid: crate::wire_id::RequestId) {
         self.fire_final_for(rid);
@@ -2282,8 +2282,8 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// `FramePayload.messages` field surfaced by
     /// `crate::session_glue::drive_session_until_terminal`) through
     /// the pending table. Each `NetworkMessage::Response` routes via
-    /// [`Self::dispatch_response`]; each `NetworkMessage::ResponseFinal`
-    /// routes via [`Self::dispatch_response_final`]. Other variants
+    /// `Self::dispatch_response`; each `NetworkMessage::ResponseFinal`
+    /// routes via `Self::dispatch_response_final`. Other variants
     /// (Push / Request / Declare / Interest / Oam / Unknown) are
     /// no-ops here.
     #[cfg(feature = "alloc")]

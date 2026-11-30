@@ -131,7 +131,7 @@ impl PushMetadata<'_> {
 /// `build_request_query_with_meta` threads onto
 /// `RequestQueryBuilder::query_value` behind the `query-value` gate. The
 /// codec extension itself landed R311y248 (the value ext `0x03`, via
-/// [`crate::query_value_ext`]), correcting the R241+ carry that presumed an
+/// `crate::query_value_ext`), correcting the R241+ carry that presumed an
 /// inline slot was needed — the value rides the generic Query ext chain.
 #[derive(Debug, Clone, Default)]
 pub struct QueryMetadata {
@@ -159,7 +159,7 @@ pub struct QueryMetadata {
     /// body chain, emitted FIRST — before source_info 0x01 and
     /// attachment 0x05 — per zenoh-pico's `_z_query_encode` order).
     /// `None` elides the ext. Threaded onto
-    /// [`crate::request_build::RequestQueryBuilder::query_value`] by
+    /// `crate::request_build::RequestQueryBuilder::query_value` by
     /// `build_request_query_with_meta` behind the `query-value` gate
     /// (R311y250); the codec landed R311y248. The tuple mirrors the
     /// builder's internal storage: `(encoding, payload)`.
@@ -184,7 +184,7 @@ pub struct QueryMetadata {
     /// The Request-side twin of [`PushMetadata::qos`]. Before this slot
     /// existed the packer ([`crate::sample::QosLevel::from_parts`]) and
     /// the emitter
-    /// ([`crate::request_build::RequestQueryBuilder::request_qos_typed`])
+    /// (`crate::request_build::RequestQueryBuilder::request_qos_typed`)
     /// were both built and both reachable only by hand-assembling a
     /// builder — no `QueryOptions` field fed them, so a `z_get` that set
     /// congestion control, priority or express was correct about the API

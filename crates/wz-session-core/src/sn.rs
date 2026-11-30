@@ -777,14 +777,14 @@ impl<W: WordCell> RxConduitWords<W> {
 
 /// R311y227 (transport-qos) — the multicast TX per-priority SN conduits: ONE
 /// [`TxSn`] per `Priority` conduit when `transport-qos` compiles (the multicast
-/// mirror of the unicast [`crate::transport_tx::FrameTxConduits`] and the RX
+/// mirror of the unicast `crate::transport_tx::FrameTxConduits` and the RX
 /// [`RxConduits`]), else the single 2-channel [`TxSn`] — the pico-faithful
 /// multicast default (zenoh-pico multicast is ALWAYS non-qos, its JOIN sends
 /// `_is_qos = false`, `src/transport/multicast/transport.c:125`). The array SHAPE
 /// is compile-time behind the feature (no runtime `is_qos` heap sizing on an MCU
 /// no-alloc build, which never compiles `transport-qos`); a multicast session
 /// that has not negotiated is_qos mints only `conduit[Priority::DEFAULT]` — the
-/// group's transmit state ([`crate::transport_tx::GroupTx`]) forces `priority =
+/// group's transmit state (`crate::transport_tx::GroupTx`) forces `priority =
 /// Data` unless the group is_qos, so no non-DEFAULT frame ever rides (else a
 /// non-qos / pico receiver would `bail!("Unknown priority")`,
 /// zenoh `io/zenoh-transport/src/multicast/rx.rs`).

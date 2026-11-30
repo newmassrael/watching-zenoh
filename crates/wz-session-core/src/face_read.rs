@@ -15,7 +15,7 @@
 //!   found it quiet. A table of one face, the dial role's, has nothing to pass over and keeps none.
 //!
 //! The session half of the row (its number, its life, its peer's tables) is
-//! [`crate::face_row`]'s, under the session's lock.
+//! `crate::face_row`'s, under the session's lock.
 //!
 //! The walk of the face's read (`FaceRead::walk`) is the one body every read of a face steps its
 //! receive through, each record it reads handed to the session by one hand (`RecordHand`).

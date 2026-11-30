@@ -4,7 +4,7 @@
 //! Inbound transport-frame decode SSOT.
 //!
 //! [`parse_inbound`] decodes one raw transport datagram into a typed
-//! [`InboundFrame`]; [`inbound_to_fsm_event`] projects a parsed frame to the
+//! [`InboundFrame`]; `inbound_to_fsm_event` projects a parsed frame to the
 //! matching `session_fsm_unicast` external event. Every message, its
 //! extension chain included, is read by its message's document.
 //!
