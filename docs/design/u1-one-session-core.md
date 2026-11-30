@@ -692,14 +692,32 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   it was removed. `FaceRead` borrows its receive here; S1e makes it own the row's `transport`
   column, the receive written in place at placement.
 
+- **S1f-1, one carrier of a face's life.** `FaceLook { core, at, io }` (`wz-capi-coop/src/engine.rs`)
+  is the one `LinkIo` of both forms of the engine: the life, the clock, a dial given up, the
+  refusal a handshake's end or a loss leaves, and the departure are its own; `FaceIo` is the
+  form's I/O (`keep_refusal`, `end_link`, `lose`, `bring_up`, `take_out`, `begin_handshake`,
+  `dial`), `DirectIo` the read's (the engine, the face, its slot) and `RoundIo` the round's (the
+  face's id, the dial the step read, the refusal the pass ends with). `drive_link` and the round's
+  `give_face` look through `link_life::look`; the round's `carry_out`, handed effects its step
+  already read, carries them through `carry`. Removed: `DirectLinkIo`, `RoundLinkIo`, the round's
+  own tell of the life in `give_face`. No behaviour changes: each effect makes the calls it made, in
+  the order it made them, the refusal kept before the link goes. `SessionState::look` waits for the
+  face records to leave `LinkSupervisor` (S1h): the life is still the record's.
+- **The open's order, for S1g.** `open_turn`, `open_wait` and `life_turn` stay until S1g, whose
+  pump turn gives the open its order: the look first (`look(dial, Open)`), then the pump loop on the
+  dial row, each turn a walk and a look only where the walk moved the link or the life's time came,
+  until the dial face is up. That is the order `tests/open_turn.rs` pins (no face turned as a read
+  turns it, one look, after the step that established the link); deleting `open_turn` before the
+  read's turn takes the same order would only inline it.
+
 The commits still to write, in this order:
 
 | step | change | deletes | gives its place to |
 |---|---|---|---|
 | S1d | `face_read::{ReadInput, Walked, RecordHand}` and `FaceRead::walk<H: RecordHand>` over L2's receive, the batch a `LentDatagram`; the cooperative read hands records through it | `DirectSink` as an `EventSink`, `take_held_input`, `step_pump`, the coop override of `walk_lent` | L3P H1's `entry_of` (moved, not rewritten: S1d is written on H1 once the main session has merged `l3-parity-1130`); MP4's direct hand |
 | S1e | the row's `transport` column: the link session (pump and records) and its Router in `FaceRead`, written in place at placement | `DirectSlot::pump`, `records`, `router`, `lend`, `RouterCell`, `place_link_session`'s slot half | TL1d (1): a row word says whether the link's actions are placed; a placement that finds them still placed (`threads`: `site_owed` parts holding the old actions until `pay_site`) keeps the link opened with its handshake owed, and the next look begins it after its pay; `take_link` pays before it takes the session's lock, and `let_go` owes the emptying rather than forgetting it. TL1d (2): the pump's actions handle is a placed reference into the row, counting nothing, not a `CellRc` |
-| S1f | `SessionState::look` over `FaceIo` (`LinkIo` and the write through the face's place), `carry` unchanged | `drive_link`, `DirectLinkIo`, `life_turn`, `open_turn`, `open_wait` | TL1d (3): at `take_out` the record is set `Link::Idle` before the slot is cleared |
-| S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it | `read_faces`, `read_pass`, `face_turn`, `pump_turn`, `quiet_step`, `open_links`' loop, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
+| S1f | `FaceLook` over `FaceIo`, the one `LinkIo` of both forms (S1f-1, built); `SessionState::look` once the face records are the core's (S1h), `carry` unchanged | `DirectLinkIo`, `RoundLinkIo` | TL1d (3): at `take_out` the record is set `Link::Idle` before the slot is cleared |
+| S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it; the open: `look(dial, Open)`, then the same loop on the dial row until it is up | `open_turn`, `open_wait`, `life_turn`, `read_faces`, `read_pass`, `face_turn`, `pump_turn`, `quiet_step`, `open_links`' loop, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
 | S1h | tokio's face pump on `walk` | `EventSink` and `walk_lent` where no group reads through them (the group's arms go with S2) | |
 
 What changes for the lanes that wait on S1: L3P D1 writes its owed list against S1g's pump, and its

@@ -79,7 +79,7 @@ use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_life::{look, LinkInput, LinkIo, Refused, SessionEnded};
+use wz_session_core::link_life::{look, LinkInput, Refused, SessionEnded};
 
 use super::registry::Planes;
 #[cfg(any(
@@ -3333,110 +3333,68 @@ struct LinkTurn {
     accepts: bool,
 }
 
-/// What the read holds of a face's link while it carries out its life's effects
-/// (`link_life::carry`): the engine, the face and its slot, and the session under its lock.
-struct DirectLinkIo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
+/// The I/O of the read's look at a face's life ([`FaceIo`], carried by `FaceLook`): the engine,
+/// the face and its read slot.
+struct DirectIo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
     face: &'a DirectFace<L, C>,
-    core: &'a mut Core<L, C>,
     slot: &'a mut DirectSlot<L, C>,
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for DirectLinkIo<'_, L, C> {
-    const TAKES_FACES: bool = cfg!(feature = "listen");
-
-    fn life(&mut self) -> Option<&mut UnicastLink> {
-        self.core
-            .transport
-            .links
-            .face_mut(self.slot.at())
-            .map(|record| &mut record.row.life)
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for DirectIo<'_, L, C> {
+    fn keep_refusal(&mut self, endpoint: EndpointAt, why: Refusal) {
+        self.slot.keep_refusal(endpoint, why);
     }
 
-    fn now_us(&mut self) -> u64 {
-        self.core.now_us()
-    }
-
-    /// A dial the life gave up on before the network answered it is its endpoint's refusal for
-    /// want of an answer in time, as a build whose links are tasks names it.
-    fn give_up_dial(&mut self, row: usize) {
-        if let Some(endpoint) = self.core.transport.links.end_dial(self.slot.at(), row) {
-            self.slot
-                .keep_refusal(EndpointAt::from(&endpoint), Refusal::NoAnswerInTime);
-        }
-    }
-
-    fn end_handshake(&mut self, row: usize) {
-        let at = self.slot.at();
-        let why = self.core.transport.end_handshake(at);
-        self.slot.keep_refusal(EndpointAt::Dial(row), why);
-        // The record lets go of the link while the place still holds its parts, so what the
-        // link's session counted is read through the place as it goes.
-        self.core.transport.links.put_link(at, Link::Idle);
+    /// The record lets go of the link while the place still holds its parts, so what the link's
+    /// session counted is read through the place as it goes.
+    fn end_link(&mut self, core: &mut Core<L, C>, at: usize) {
+        core.transport.links.put_link(at, Link::Idle);
         self.slot.drop_link(&self.face.site);
     }
 
-    fn lose(&mut self, ends_session: bool) {
-        let at = self.slot.at();
+    fn lose(&mut self, core: &mut Core<L, C>, at: usize) {
         // The lost link's chains end with it: the next link's fragments would be spliced onto
         // them. The face's Router keys its link's chains by no peer (`ChainPeers::LINK_KEYED`),
         // so the empty key names them all, and no zid is read for it.
         let _ended = self.slot.router_mut().abort_peer(&[]);
-        if let Some(id) = self.slot.face_id(self.core) {
-            self.core.lose_face_link(at, id);
+        if let Some(id) = self.slot.face_id(core) {
+            core.lose_face_link(at, id);
             // A get whose last leg the face held ended with it: the delivery after the read hands
             // it out.
             #[cfg(feature = "query")]
-            self.engine.note_ended_gets(self.core);
+            self.engine.note_ended_gets(core);
         }
         self.slot.drop_link(&self.face.site);
-        if ends_session {
-            self.slot
-                .keep_refusal(EndpointAt::Unnamed, Refusal::LinkLost);
-        }
     }
 
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
-    fn bring_up(&mut self, now_us: u64) {
+    fn bring_up(&mut self, core: &mut Core<L, C>, at: usize, now_us: u64) {
         if let Some(facts) = self.slot.records().map(FaceRecords::up_facts) {
-            self.core.bring_up_with(self.slot.at(), now_us, facts);
+            core.bring_up_with(at, now_us, facts);
         }
         self.slot.brought_up = true;
     }
 
     /// A face taken beside the dial role's goes with its link: what its place held first, then
     /// its record and its tables.
-    fn take_out(&mut self) {
-        #[cfg(feature = "listen")]
-        {
-            let at = self.slot.at();
-            self.engine.direct.hold_face(at, false);
-            // The record lets go of the link first, so what its session counted is retired through
-            // the actions before the place's parts drop them.
-            self.core.transport.links.put_link(at, Link::Idle);
-            self.slot.clear(&self.face.site);
-            self.core.remove_face(at);
-        }
+    #[cfg(feature = "listen")]
+    fn take_out(&mut self, core: &mut Core<L, C>, at: usize) {
+        self.engine.direct.hold_face(at, false);
+        // The record lets go of the link first, so what its session counted is retired through
+        // the actions before the place's parts drop them.
+        core.transport.links.put_link(at, Link::Idle);
+        self.slot.clear(&self.face.site);
+        core.remove_face(at);
     }
 
-    fn begin_handshake(&mut self) -> LinkInput {
-        self.engine.begin_handshake(self.face, self.core, self.slot)
+    fn begin_handshake(&mut self, core: &mut Core<L, C>, _at: usize) -> LinkInput {
+        self.engine.begin_handshake(self.face, core, self.slot)
     }
 
-    fn dial(&mut self, row: usize) -> LinkInput {
-        self.slot.dial_row(self.core, row)
-    }
-
-    /// The departure the loss held is told by the hand-out after the read, which the life's next
-    /// look reads (`DirectSlot::next_input`).
-    #[cfg(feature = "connectivity")]
-    fn departure(&mut self) -> LinkInput {
-        self.core
-            .transport
-            .links
-            .face(self.slot.at())
-            .map_or(LinkInput::DepartureTold, |face| face.read_departure())
+    fn dial(&mut self, core: &mut Core<L, C>, _at: usize, row: usize) -> LinkInput {
+        self.slot.dial_row(core, row)
     }
 }
 
@@ -5064,11 +5022,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// The look at the face's life (`link_life::look`): `input` told at `now_us`, its effects carried
-    /// out with what the read holds of the face's link (`DirectLinkIo`), then when the life is
-    /// next to be looked at noted in the face's row. `Err` with why the last endpoint came to no link when the life ends
-    /// the session. Out of line: the open's first input and each look at the life carry the
-    /// effects out through one body.
+    /// The look at the face's life (`link_life::look`): `input` told at `now_us`, its effects
+    /// carried out with what the read holds of the face's link (`FaceLook` over `DirectIo`), then
+    /// when the life is next to be looked at noted in the face's row. `Err` with why the last
+    /// endpoint came to no link when the life ends the session. Out of line: the open's first
+    /// input and each look at the life carry the effects out through one body.
     #[inline(never)]
     fn drive_link(
         &self,
@@ -5080,22 +5038,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<(), OpenError> {
         // A close is told to the life by the slot alone, which lets go of what it holds itself
         // (`DirectSlot::let_go`): no input told here asks for that.
-        let mut io = DirectLinkIo {
-            engine: self,
-            face,
+        let mut face_look = FaceLook {
             core,
-            slot,
+            at: slot.at(),
+            io: DirectIo {
+                engine: self,
+                face,
+                slot,
+            },
         };
         // The life's next look is the wake its last answer named, none for a face with no
         // record: the wait-set entry is written from the answer, with no second ask of the life.
-        match look(&mut io, input, now_us) {
+        match look(&mut face_look, input, now_us) {
             Ok(wake_us) => {
                 face.read.due.set_life_us(wake_us.unwrap_or(u64::MAX));
                 Ok(())
             }
             Err(SessionEnded) => {
                 face.read.due.set_life_us(u64::MAX);
-                Err(walk_ended(io.slot.refusal.take()))
+                Err(walk_ended(face_look.io.slot.refusal.take()))
             }
         }
     }
