@@ -615,6 +615,40 @@ first, the next owner of the same cell placed, the stale read refused),
 `a_row_cell_that_owns_its_link_lets_it_go_once_in_the_faces_order` (`session_runtime`),
 `owned_links_are_given_back_by_their_sink_alone` (`ip_stack`).
 
+**TL3 as built** (`16bce9179e` to `adef7b721d`). TL3a, TL3b and TL3c as the table above lays
+them; the direct form composes its closed set over `OwnedHandles` (`LinkHandles`, `FormLinks` in
+wz-capi-coop), the task form stays counted, and every other stack of the direct form (the test
+stacks, `AppLinks`, `EitherLinks`) keeps counted handles through `WireOf` and `LinkTxOf`. Test of
+the whole: `a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss` (wz-capi-coop
+`tests::sim`; the same walk over counted links first, as its CONTROL). Bytes: read off the twin
+at the merge.
+
+**TL4, read on `adef7b721d`: no step left here.** What TL4 moves into the face's row is there
+already: U1's actions-in-the-row (`ActionsRoom`, `PlacedActions`) holds the actions with the link's
+state and the session's kernel beside them in the row, reached by references that count nothing
+(`PlacedHalves`). What twin-areas 9.3 still names under TL4 is the locks of those halves' values
+(`R::Local`, the words), and those are not a cost a row's hold can take over: with `threads` a face
+is reached under two holds, the read's slot (the pump's step: acknowledgements, keepalives, the
+lease) and the send place (every send: sequence numbers, lent slots), and both write the link's
+transmit half and the kernel. Taking the locks out needs either one hold for both, or the halves
+split by the hold that writes each field; either is the session core's form, U1's lane (S1's rows
+by lock). Without `threads` the locks are already the confined form's cells. TL4 is handed to U1.
+
+**The closed-set step, read on `adef7b721d`.** `CoopPlace::Cell` and `CoopActions::Cell` are
+reached by every cooperative session that is not a direct face's: the task form's links
+(`TransportState::make_wire`), and every session the drive loop spawns over an open set
+(`session_drive::spawn_session`, `LinkSession`): wz-session-mcu's nodes (`admin_node`,
+`client_node`, `dial`, `app_layer`, `slot_host`, `group_drive`), wz-session-lwip,
+wz-mcu-session-acceptor and wz-capi-core's faces. Their stacks are open sets
+(`OpenSetLinks`, `D = dyn BoxedLinkDriver`), so the step is not one of this engine's types: each of
+those runtimes holds its link by a counted handle because its session's actions and its task share
+it with no row between them. Closing them is, for each: its stack a closed set of its own type (the
+`D` of its runtime), its link held by one owner (the task's pump, the node's slot) with the gate the
+actions resolve through kept beside the actions, in their cell, which outlives every handle on
+them. That is a change of every node of wz-session-mcu and wz-session-lwip and of the drive loop's
+spawn, measured on the MCU builds rather than the twin (the twin holds no such session), and the
+order between it and the MCU lanes is the main session's to set.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
