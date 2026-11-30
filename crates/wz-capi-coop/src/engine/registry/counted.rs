@@ -12,16 +12,8 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
 
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use super::DeclWatches;
-#[cfg(feature = "query")]
-use super::Legs;
 use super::{App, AppHold, Registry};
-use crate::arena::{ArenaRefused, FacePeers, GetTables};
-use crate::engine::RoundDelivery;
+use crate::arena::{ArenaRefused, FacePeers};
 
 impl AppHold {
     /// The application's half of a session that holds nothing and has been told nothing, made by
@@ -39,64 +31,23 @@ impl AppHold {
     }
 }
 
-impl Registry {
-    /// A session's registry that holds nothing and has been told nothing, made by value: what
-    /// builds each face's set of `peers`' rows of its peer's tables as the face is made, and the
-    /// legs of the session's gets, `gets` counting them where it asks them, every table holding no
-    /// row until its first and held to `limits`, every key counted against `keys`, the session's
-    /// key budget. What the application's subscribers match goes to `delivery`. Refused when
-    /// `limits` admit more declaration watches than the build.
+impl super::Sets {
+    /// What builds each face's set of `peers`' rows of its peer's tables as the face is made, made
+    /// by value: every table holding no row until its first and held to `limits`, every key
+    /// counted against `keys`, the session's key budget.
     pub(in crate::engine) fn counted(
-        limits: &SessionLimits,
         keys: BudgetKeys,
-        gets: GetTables,
-        peers: FacePeers,
-        delivery: RoundDelivery,
-    ) -> Result<Self, ArenaRefused> {
-        let sets = super::sets::SetSource::counted(keys, &peers, *limits);
-        #[cfg(not(feature = "query"))]
-        let _ = gets;
-        // The watches' events wait in the session's round where the build keeps one; a read that
-        // hands each record out as it reads it hands them out itself.
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            wz_round
-        ))]
-        let decl_watches =
-            DeclWatches::under(limits, &delivery.round).map_err(ArenaRefused::Lend)?;
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            not(wz_round)
-        ))]
-        let decl_watches = DeclWatches::under(limits).map_err(ArenaRefused::Lend)?;
-        Ok(Self {
-            delivery,
-            sets,
-            #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-            owed: super::owed::Owed::counted(&peers, limits),
-            #[cfg(feature = "query")]
-            legs: Legs::counted(gets.legs()),
-            #[cfg(feature = "local-queryable")]
-            local_replies: wz_session_core::reply::ReplyReceive::default(),
-            #[cfg(any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ))]
-            decl_watches,
-            faces_written: 0,
-            #[cfg(all(
-                feature = "liveliness",
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
-            retractions_moved: 0,
+        peers: &FacePeers,
+        limits: &SessionLimits,
+    ) -> Self {
+        Self::of(super::sets::SetSource::counted(keys, peers, *limits))
+    }
+}
+
+impl Registry {
+    /// A session's registry that holds nothing and has been told nothing, made by value.
+    pub(in crate::engine) fn counted() -> Self {
+        Self {
             #[cfg(all(test, feature = "std"))]
             face_lookups: 0,
             #[cfg(test)]
@@ -109,7 +60,7 @@ impl Registry {
             drains_within_frames: 0,
             #[cfg(all(test, feature = "std", feature = "query"))]
             settles: 0,
-        })
+        }
     }
 }
 
@@ -126,20 +77,12 @@ mod tests {
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::reply_stage::FinalStaging;
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "liveliness",
+        any(feature = "listen", feature = "group")
+    ))]
     use wz_session_core::slot_observer::RequesterRows;
-
-    /// Where a registry no session holds hands what its tables match.
-    fn delivery() -> RoundDelivery {
-        RoundDelivery {
-            #[cfg(wz_round)]
-            round: crate::round::leaked(4),
-            #[cfg(feature = "queryable")]
-            plane: wz_session_core::placed::PlacedRef::of_static(alloc::boxed::Box::leak(
-                crate::engine::query::leaked_plane(1),
-            )),
-        }
-    }
 
     /// A registry of the on-use form, counted at the open, holds the application's tables at the
     /// rows the plan of the build's client counts and its dial face's one set, counted from the
@@ -160,8 +103,7 @@ mod tests {
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
-        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers(), delivery())
-            .expect("the build's limits admit the build's watches");
+        let mut sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
@@ -184,8 +126,8 @@ mod tests {
             !tables.keyexprs().holds_rows() && !tables.subscribers().holds_rows(),
             "no table of the application's took a row"
         );
-        assert_eq!(registry.face_places(), 1, "the dial face's place alone");
-        let mut faces = TestFaces::with_dial(&mut registry);
+        assert_eq!(sets.face_places(), 1, "the dial face's place alone");
+        let mut faces = TestFaces::with_dial(&mut sets);
         let set = faces.of(DIAL_FACE);
         assert_eq!(set.peer.finals.owed(), 0);
         assert_eq!(
@@ -196,27 +138,24 @@ mod tests {
         assert_eq!(budget.counts().used, 0, "no key is counted yet");
         drop(faces);
         drop(app);
-        drop(registry);
     }
 
-    /// The application's half and the registry of a session that adds faces beside its dial
-    /// role's, its faces' sets counted for `faces` faces, the first the dial face's when `dial`,
-    /// every table of one row, and a row for a liveliness subscriber, which the tests of
-    /// retractions declare.
+    /// The application's half, the registry, what the faces that went owe and what builds each
+    /// face's set of a session that adds faces beside its dial role's, its faces' sets counted for
+    /// `faces` faces, the first the dial face's when `dial`, every table of one row, and a row for
+    /// a liveliness subscriber, which the tests of retractions declare.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn many(
         limits: &SessionLimits,
         keys: BudgetKeys,
         faces: usize,
         dial: bool,
-    ) -> (AppHold, Registry) {
-        let gets = GetTables {
-            rows: RequesterRows {
-                queries: 1,
-                liveliness_gets: 0,
-            },
-            tables: faces + usize::from(cfg!(feature = "local-queryable")),
-        };
+    ) -> (
+        AppHold,
+        Registry,
+        super::super::Departed,
+        super::super::Sets,
+    ) {
         let peers = FacePeers {
             rows: PeerRows {
                 pending_declares: 1,
@@ -237,9 +176,9 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let registry = Registry::counted(limits, keys, gets, peers, delivery())
-            .expect("the limits admit the build's watches");
-        (app, registry)
+        let departed = super::super::Departed::counted(&peers, limits);
+        let sets = super::super::Sets::counted(keys, &peers, limits);
+        (app, Registry::counted(), departed, sets)
     }
 
     /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
@@ -272,10 +211,10 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry) = many(&limits, keys, 3, true);
-        assert_eq!(registry.face_places(), 3);
-        let mut faces = TestFaces::with_dial(&mut registry);
-        let face = faces.add(&mut registry, 5).expect("a place is free");
+        let (mut app, mut registry, mut departed, mut sets) = many(&limits, keys, 3, true);
+        assert_eq!(sets.face_places(), 3);
+        let mut faces = TestFaces::with_dial(&mut sets);
+        let face = faces.add(&mut sets, 5).expect("a place is free");
         assert_eq!(face.at(), 1);
         let key = "demo/declared/k";
         assert!(
@@ -287,22 +226,19 @@ mod tests {
             block_bytes(key.len()).expect("a short key"),
             "its peer's key counted against the session's budget"
         );
-        faces.remove(&mut registry, face);
+        faces.remove(&mut registry, &mut departed, face);
         assert_eq!(budget.counts().used, 0, "its key went with its record");
-        let next = faces
-            .add(&mut registry, 6)
-            .expect("the place is free again");
+        let next = faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(next.at(), 1);
         assert!(
             !faces.of(6).peer.remote_subscribers.has_matching(key),
             "the next face's set holds nothing of the last's"
         );
         assert!(declares_on(&mut app, faces.of(6), key));
-        faces.add(&mut registry, 7).expect("the last place");
-        assert!(faces.add(&mut registry, 8).is_none(), "past every place");
+        faces.add(&mut sets, 7).expect("the last place");
+        assert!(faces.add(&mut sets, 8).is_none(), "past every place");
         drop(faces);
         drop(app);
-        drop(registry);
     }
 
     /// A group's face on an on-use session holds every member's aliases: its alias table, which
@@ -321,9 +257,9 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (app, mut registry) = many(&limits, keys, 2, true);
-        let mut faces = TestFaces::with_dial(&mut registry);
-        let face = faces.add(&mut registry, 5).expect("a place is free");
+        let (app, mut registry, mut departed, mut sets) = many(&limits, keys, 2, true);
+        let mut faces = TestFaces::with_dial(&mut sets);
+        let face = faces.add(&mut sets, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers.alias_rows();
         faces.of(5).hold_aliases_for(GROUP_FACE_ALIASES);
         let held = faces.of(5).peer.subscribers.alias_rows();
@@ -336,10 +272,8 @@ mod tests {
             held >= GROUP_FACE_ALIASES,
             "the group's face has a row for every member's aliases"
         );
-        faces.remove(&mut registry, face);
-        faces
-            .add(&mut registry, 6)
-            .expect("the place is free again");
+        faces.remove(&mut registry, &mut departed, face);
+        faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(
             faces.of(6).peer.subscribers.alias_rows(),
             peer_rows,
@@ -347,7 +281,6 @@ mod tests {
         );
         drop(faces);
         drop(app);
-        drop(registry);
     }
 
     /// An on-use session that dials nothing builds its dial face a set of no rows, and the first
@@ -361,19 +294,19 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry) = many(&limits, keys, 1, false);
+        let (mut app, _registry, _departed, mut sets) = many(&limits, keys, 1, false);
         assert_eq!(
-            registry.face_places(),
+            sets.face_places(),
             2,
             "the dial face's place and the face to come"
         );
-        let mut faces = TestFaces::with_dial(&mut registry);
+        let mut faces = TestFaces::with_dial(&mut sets);
         assert!(
             !faces.of(DIAL_FACE).peer.finals.has_room(),
             "the dial face's set has no rows"
         );
         let face = faces
-            .add(&mut registry, 5)
+            .add(&mut sets, 5)
             .expect("the place kept for the face that comes");
         assert_eq!(face.at(), 1);
         assert!(
@@ -382,7 +315,6 @@ mod tests {
         );
         drop(faces);
         drop(app);
-        drop(registry);
     }
 
     /// The tokens of the faces that went are owed as rows of one relation, their keys still
@@ -410,11 +342,23 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry) = many(&limits, keys, 3, true);
-        let mut faces = TestFaces::with_dial(&mut registry);
+        let (app, registry, departed, sets) = many(&limits, keys, 3, true);
+        // The legs of the session's gets, counted apart from the registry, as the open counts them.
+        #[cfg(feature = "query")]
+        let gets = super::super::Legs::counted(RequesterRows {
+            queries: 3,
+            liveliness_gets: 0,
+        });
+        #[cfg(not(feature = "query"))]
+        let gets = crate::engine::NoGets;
+        let mut state =
+            super::super::test_faces::state_of(app, registry, departed, sets, keys, gets);
+        let mut faces = TestFaces::with_dial(&mut state.sets);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
-        app.tables
+        state
+            .app
+            .tables
             .declare_liveliness_subscriber(
                 "demo/**",
                 false,
@@ -435,21 +379,20 @@ mod tests {
         let subscribed = budget.counts().used;
         for id in [5, 6] {
             assert!(
-                registry.admits_face(&faces),
+                state.departed.admits_face(&faces),
                 "CONTROL: nothing is owed, so the face is admitted"
             );
-            faces.add(&mut registry, id).expect("a free place");
+            faces.add(&mut state.sets, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let delivery = &mut registry.delivery;
             let peer = &mut faces.of(id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
-                let (_, subscribers) = app.tables.liveliness_mut();
+                let (_, subscribers) = state.app.tables.liveliness_mut();
                 peer.tokens.dispatch_declare_historical(
                     subscribers,
-                    delivery,
+                    &mut state.delivery,
                     &declare.body,
                     peer.subscribers.mapping_spaces(),
                     false,
@@ -461,17 +404,17 @@ mod tests {
         #[cfg(wz_round)]
         {
             // SAFETY: this thread is the round's one writer.
-            unsafe { registry.delivery.round.seal() };
-            assert!(registry.delivery.round.deliver(), "the appearances");
+            unsafe { state.delivery.round.seal() };
+            assert!(state.delivery.round.deliver(), "the appearances");
         }
         let held_keys = budget.counts().used;
         for id in [5, 6] {
-            registry.lose_tokens(&mut faces, id);
+            state.departed.lose_tokens(&mut faces, id);
             let face = faces.held(id);
-            faces.remove(&mut registry, face);
+            faces.remove(&mut state.registry, &mut state.departed, face);
         }
         assert_eq!(
-            registry.owed.len(),
+            state.departed.owed.len(),
             4,
             "each token owed as a row of its own"
         );
@@ -481,26 +424,28 @@ mod tests {
             "the keys of the tokens owed stay counted"
         );
         assert!(
-            !registry.admits_face(&faces),
+            !state.departed.admits_face(&faces),
             "the tokens owed hold the rows a new face would need"
         );
         #[cfg(wz_round)]
         {
             assert!(
-                super::super::Dispatch::of(&mut app, &mut registry, &mut faces)
-                    .retract_owed(&mut || true),
+                super::super::Dispatch::over(&mut state, &mut faces).retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
-            unsafe { registry.delivery.round.seal() };
-            assert!(registry.delivery.round.deliver(), "the retractions");
+            unsafe { state.delivery.round.seal() };
+            assert!(state.delivery.round.deliver(), "the retractions");
         }
         // The read hands each token it takes to the subscribers itself; here the test is that
         // read, and the subscriber's sink is told nothing.
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while registry.take_lost_token(&mut faces, &mut news) {
+            while state
+                .departed
+                .take_lost_token(&state.matching, &mut faces, &mut news)
+            {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,
@@ -511,7 +456,7 @@ mod tests {
                     .unwrap()
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
-            assert!(!registry.retracting(&faces), "every token retracted");
+            assert!(!state.departed.retracting(&faces), "every token retracted");
         }
         assert_eq!(
             *heard.lock().unwrap(),
@@ -523,18 +468,17 @@ mod tests {
             ],
             "in the order the faces went, each face's in ascending id"
         );
-        assert!(registry.owed.is_empty(), "nothing is owed any more");
+        assert!(state.departed.owed.is_empty(), "nothing is owed any more");
         assert_eq!(
             budget.counts().used,
             subscribed,
             "every owed key's bytes back with its row"
         );
         assert!(
-            registry.admits_face(&faces),
+            state.departed.admits_face(&faces),
             "with nothing owed, a face is admitted again"
         );
         drop(faces);
-        drop(app);
-        drop(registry);
+        drop(state);
     }
 }

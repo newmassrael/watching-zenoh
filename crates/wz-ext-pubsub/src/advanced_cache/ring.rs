@@ -203,13 +203,41 @@ fn word(n: usize) -> u32 {
 
 /// What a record keeps of its sample beside the body: the stamps a cache answers with, and what
 /// a subscriber hands on with a sample it held.
-struct Stamps<'a> {
-    source_info: Option<SourceInfo>,
+pub(super) struct Stamps<'a> {
+    source_info: Option<&'a SourceInfo>,
     timestamp: Option<&'a TimestampHint>,
     #[cfg(feature = "advanced-recovery")]
     qos: Option<QosLevel>,
     #[cfg(feature = "advanced-recovery")]
     reliability: Reliability,
+}
+
+impl<'a> Stamps<'a> {
+    /// The stamps a put sent its sample with: its source identity and its time, and no QoS or
+    /// reliability of the record's own.
+    pub(super) fn sent(source_info: Option<&'a SourceInfo>, timestamp: &'a TimestampHint) -> Self {
+        Self {
+            source_info,
+            timestamp: Some(timestamp),
+            #[cfg(feature = "advanced-recovery")]
+            qos: None,
+            #[cfg(feature = "advanced-recovery")]
+            reliability: Reliability::default(),
+        }
+    }
+}
+
+/// The room a keep may take ([`RecordRing::keep`]).
+#[derive(Clone, Copy)]
+pub(super) enum Room {
+    /// A cache's: at most this many records of the owner (one at least), its own oldest let go past
+    /// them, and the ring's oldest of any owner while the ring has no room, so a sample no longer
+    /// than the ring is always kept.
+    Bounded(usize),
+    /// A subscriber's hold-back: the dead records at the ring's tail and nothing live, since a
+    /// held-back sample let go would be lost with its order.
+    #[cfg(feature = "advanced-recovery")]
+    Spare,
 }
 
 /// A session's ring, read and written over the bytes of its span.
@@ -402,20 +430,46 @@ impl<'a> RecordRing<'a> {
         Some(at)
     }
 
-    /// Keep `body` and its stamps as a record of `owner`, which keeps at most `max_samples` of
-    /// them (one at least): past them its own oldest is let go, and while the ring has no room the
-    /// ring's oldest are. Nothing is kept for a record longer than the ring.
+    /// Keep `body`, sent or received with `stamps`, as a record of `owner`, taking the room
+    /// `room` allows: a cache's bound lets the owner's own oldest go past it and then the ring's
+    /// oldest of any owner while the ring has no room; the spare room takes back the dead records at
+    /// the ring's tail and lets nothing live go. `false` when the sample is not kept: longer than
+    /// the ring, or with no room `room` may take.
+    // Out of line: the cache's put and the subscriber's hold-back keep through this one body.
+    #[inline(never)]
     pub(super) fn keep(
         &mut self,
         owner: u32,
-        max_samples: usize,
+        room: Room,
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
-        timestamp: &TimestampHint,
-    ) {
+        stamps: &Stamps<'_>,
+    ) -> bool {
         let Some(need) = record_bytes(&body).filter(|need| *need <= self.capacity()) else {
-            return;
+            return false;
         };
+        let lets_live_go = match room {
+            Room::Bounded(max_samples) => {
+                self.bound(owner, max_samples);
+                true
+            }
+            #[cfg(feature = "advanced-recovery")]
+            Room::Spare => false,
+        };
+        loop {
+            if let Some(at) = self.take_room(need) {
+                self.write(at, need, owner, body, stamps);
+                return true;
+            }
+            let tail_dead = record_u32(self.data, self.state(TAIL), R_OWNER) == DEAD;
+            if self.state(COUNT) == 0 || !(lets_live_go || tail_dead) {
+                return false;
+            }
+            self.pop_tail();
+        }
+    }
+
+    /// Let `owner`'s oldest records go until it holds fewer than `max_samples` (one at least).
+    fn bound(&mut self, owner: u32, max_samples: usize) {
         let mut live = self.live(owner);
         while live >= max_samples.max(1) {
             match self.oldest_of(owner) {
@@ -424,24 +478,6 @@ impl<'a> RecordRing<'a> {
             }
             live -= 1;
         }
-        let at = loop {
-            if let Some(at) = self.take_room(need) {
-                break at;
-            }
-            if self.state(COUNT) == 0 {
-                return;
-            }
-            self.pop_tail();
-        };
-        let stamps = Stamps {
-            source_info,
-            timestamp: Some(timestamp),
-            #[cfg(feature = "advanced-recovery")]
-            qos: None,
-            #[cfg(feature = "advanced-recovery")]
-            reliability: Reliability::default(),
-        };
-        self.write(at, need, owner, body, &stamps);
     }
 
     /// Write the record at `at`, of `total` bytes.
@@ -453,7 +489,7 @@ impl<'a> RecordRing<'a> {
         body: SampleBody<'_>,
         stamps: &Stamps<'_>,
     ) {
-        let source_info = stamps.source_info.as_ref();
+        let source_info = stamps.source_info;
         let schema = body.encoding.and_then(|encoding| encoding.schema);
         let mut flags = 0;
         if matches!(body.kind, SampleKind::Del) {
@@ -592,9 +628,8 @@ impl<'a> RecordRing<'a> {
     }
 
     /// Keep the sample `view` reads as a record of `owner`, with every stamp a subscriber hands
-    /// on with it. Unlike [`Self::keep`], no live record is let go for room: the dead ones at the
-    /// ring's tail are taken back, and a sample that finds no room after them is not kept, which
-    /// the answer says.
+    /// on with it, in the spare room alone ([`Room::Spare`]): a sample that finds no room after the
+    /// dead records at the ring's tail is not kept, which the answer says.
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn place(&mut self, owner: u32, view: &dyn SampleView) -> bool {
         let body = SampleBody {
@@ -616,24 +651,12 @@ impl<'a> RecordRing<'a> {
                 .and_then(|(time, zid)| TimestampHint::new(time, zid))
         });
         let stamps = Stamps {
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info(),
             timestamp: timestamp.as_ref(),
             qos: view.qos(),
             reliability: view.reliability(),
         };
-        let Some(need) = record_bytes(&body).filter(|need| *need <= self.capacity()) else {
-            return false;
-        };
-        loop {
-            if let Some(at) = self.take_room(need) {
-                self.write(at, need, owner, body, &stamps);
-                return true;
-            }
-            if self.state(COUNT) == 0 || self.owner_at(self.state(TAIL)) != DEAD {
-                return false;
-            }
-            self.pop_tail();
-        }
+        self.keep(owner, Room::Spare, body, &stamps)
     }
 
     /// The sample of the record at `at`, read where it lies, as a subscriber hands it on.
@@ -912,7 +935,9 @@ mod tests {
             #[cfg(feature = "transport-shm")]
             shared: None,
         };
-        ring.keep(owner, 4, body, Some(SourceInfo::new(&zid, 9, 41)), &stamp);
+        let source = SourceInfo::new(&zid, 9, 41);
+        let stamps = Stamps::sent(Some(&source), &stamp);
+        assert!(ring.keep(owner, Room::Bounded(4), body, &stamps));
         assert_eq!(ring.live(owner), 1);
         let mut seen = 0;
         ring.each_of(owner, &mut |held| {
@@ -929,5 +954,117 @@ mod tests {
             assert!(held.encoding.is_none());
         });
         assert_eq!(seen, 1);
+    }
+
+    /// A body of `payload` on one short key, which with the header takes 96 bytes.
+    fn small(payload: &'static [u8]) -> SampleBody<'static> {
+        SampleBody {
+            keyexpr: "k/a",
+            payload,
+            kind: SampleKind::Put,
+            encoding: None,
+            attachment: None,
+            #[cfg(feature = "transport-shm")]
+            shared: None,
+        }
+    }
+
+    /// The payloads `owner` holds, oldest first.
+    fn payloads(ring: &RecordRing<'_>, owner: u32) -> Vec<Vec<u8>> {
+        let mut seen = Vec::new();
+        ring.each_of(owner, &mut |held| seen.push(held.bytes.to_vec()));
+        seen
+    }
+
+    /// A cache's keep lets its own oldest go past its bound, and then the ring's oldest of any
+    /// owner while the ring has no room, so its new sample is kept. Turned red by a bound that
+    /// keeps the owner's oldest (`RecordRing::bound`), or a cache's keep that takes only the spare
+    /// room and refuses the sample once a live record of another owner is at the tail.
+    #[test]
+    fn a_bounded_keep_lets_its_own_oldest_go_then_the_rings_oldest_of_any_owner() {
+        let mut span = words(RING_HEAD_BYTES + 3 * 96);
+        let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
+        assert_eq!(record_bytes(&small(b"12345")), Some(96));
+        let zid = [0x11u8; 16];
+        let stamp = TimestampHint::new(1, &zid).expect("a stamp of a zid");
+        let (a, b) = (ring.register(), ring.register());
+        assert!(ring.keep(
+            a,
+            Room::Bounded(1),
+            small(b"a-one"),
+            &Stamps::sent(None, &stamp)
+        ));
+        assert!(ring.keep(
+            a,
+            Room::Bounded(1),
+            small(b"a-two"),
+            &Stamps::sent(None, &stamp)
+        ));
+        assert_eq!(
+            payloads(&ring, a),
+            vec![b"a-two".to_vec()],
+            "its own oldest went"
+        );
+        for payload in [b"b-one", b"b-two", b"b-thr"] {
+            assert!(ring.keep(
+                b,
+                Room::Bounded(4),
+                small(payload),
+                &Stamps::sent(None, &stamp)
+            ));
+        }
+        assert_eq!(
+            ring.live(a),
+            0,
+            "the ring's oldest of the other owner went for room"
+        );
+        assert_eq!(
+            payloads(&ring, b),
+            vec![b"b-one".to_vec(), b"b-two".to_vec(), b"b-thr".to_vec()]
+        );
+    }
+
+    /// The hold-back's keep takes the dead records at the ring's tail and lets nothing live go:
+    /// with every record live it refuses, and once its oldest is let go it keeps. Turned red by a
+    /// spare keep that pops a live tail (`Room::Spare` read as `Room::Bounded`).
+    #[cfg(feature = "advanced-recovery")]
+    #[test]
+    fn a_spare_keep_lets_no_live_record_go() {
+        use wz_session_core::sink::BorrowedSample;
+        let mut span = words(RING_HEAD_BYTES + 3 * 96);
+        let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
+        let held = ring.register();
+        fn sample(payload: &'static [u8]) -> BorrowedSample<'static> {
+            BorrowedSample {
+                keyexpr: "k/a",
+                payload,
+                kind: SampleKind::Put,
+                reliability: Reliability::BestEffort,
+            }
+        }
+        for payload in [b"h-one", b"h-two", b"h-thr"] {
+            assert!(ring.place(held, &sample(payload)));
+        }
+        assert!(
+            !ring.place(held, &sample(b"h-fou")),
+            "no live record goes for room"
+        );
+        assert_eq!(ring.live(held), 3);
+        let (_, oldest) = ring.first(held, Order::Sn).expect("a held record");
+        ring.let_go(oldest);
+        assert!(
+            ring.place(held, &sample(b"h-fou")),
+            "the dead tail's room is taken"
+        );
+        assert_eq!(
+            payloads(&ring, held),
+            vec![b"h-two".to_vec(), b"h-thr".to_vec(), b"h-fou".to_vec()]
+        );
+        let (_, at) = ring.first(held, Order::Sn).expect("a held record");
+        let view = ring.view_at(at).expect("a record read where it lies");
+        assert!(
+            matches!(view.reliability(), Reliability::BestEffort),
+            "the view's reliability is kept with it"
+        );
     }
 }

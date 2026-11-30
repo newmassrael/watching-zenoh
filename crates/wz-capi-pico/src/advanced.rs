@@ -49,15 +49,14 @@ use core::ptr::NonNull;
 use core::time::Duration;
 
 use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
-use wz_capi_port::{EntityRow, LivelinessSink, SubscriberSink, WireKey};
+use wz_capi_port::{EntityOrder, EntityRow};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
-    AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, HistoryConfig,
-    HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig, SubscriberCore,
-    SubscriberDetection,
+    AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
+    HistoryConfig, HostError, LentCore, Miss, MissHandlers, OnSample, RecoveryConfig,
+    SubscriberCore, SubscriberDetection,
 };
-use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
 
@@ -987,8 +986,8 @@ impl SampleKept {
 
 /// What an advanced subscriber's place keeps past its state for the host: the C sample closure
 /// the host calls, with the hold on a background subscriber's session, taken out when the host
-/// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here, with the
-/// hold of the place it keeps open until the host gives it back ([`let_go_core`]).
+/// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here and counted by
+/// the place's own count, whose holds are its counts (`crate::ffi::PART_COUNTS`).
 ///
 /// The session the place lies in holds the miss listeners' rows, which the host's listener and each
 /// owned listener's handle reach after the owner let go, each holding the place while it does (the
@@ -999,7 +998,9 @@ impl SampleKept {
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
     core: SubscriberCore<EngineHold>,
-    core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
+    /// The place's count, which the part lodged in `core` is counted by (`crate::ffi::PART_COUNTS`):
+    /// its one count, written before the part is lodged.
+    core_count: core::mem::MaybeUninit<crate::ffi::CountIn>,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
 }
@@ -1021,7 +1022,7 @@ impl AdvSubKept {
         unsafe {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
-            core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*at).core_count).write(core::mem::MaybeUninit::uninit());
             #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
@@ -1030,7 +1031,7 @@ impl AdvSubKept {
             let Self {
                 sample: _,
                 core: _,
-                core_hold: _,
+                core_count: _,
                 #[cfg(feature = "engine-tokio")]
                     engine: _,
             } = kept;
@@ -1147,101 +1148,61 @@ impl PlainEntities {
         // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
         unsafe { declared_of(self.caller) }
     }
-
-    /// A subscription on `keyexpr` announced in `announced`, its own key's non-wild prefix
-    /// declared first and named by its retraction, as `crate::pubsub`'s subscriber door declares
-    /// one: one request to the engine, whose record holds both declarations from then on.
-    fn prefixed_subscription(
-        &self,
-        engine: &EngineHold,
-        keyexpr: &str,
-        announced: WireKey,
-        origin: Locality,
-        sink: SubscriberSink,
-    ) -> Result<EntityRow, HostError> {
-        let request = wz_capi_port::DeclareRequest {
-            keyexpr,
-            own: wz_capi_port::OwnPrefix::NonWild,
-            held: self
-                .existing()
-                .and_then(|existing| existing.held_on(engine)),
-            announced_on: Some(announced),
-            retracts_naming_key: retraction_names_key(self.mode),
-            order: wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: origin,
-                sink,
-            },
-        };
-        engine
-            .declare_entity(request)
-            .map(|declared| declared.id)
-            .map_err(|refused| declare_refused(refused, "the engine has no subscribers"))
-    }
 }
 
 impl Declarer<EngineHold> for PlainEntities {
-    fn subscriber(
+    fn entity(
         &self,
         engine: &EngineHold,
         keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
+        role: EntityRole,
+        order: EntityOrder,
     ) -> Result<EntityRow, HostError> {
-        // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
-        let announced = unsafe { wire_key_of(self.caller, EngineHold::as_ref(engine)) };
-        self.prefixed_subscription(engine, keyexpr, announced, origin, sink)
-    }
-
-    fn heartbeat(
-        &self,
-        engine: &EngineHold,
-        keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
-    ) -> Result<EntityRow, HostError> {
-        // SAFETY: as `subscriber`'s.
-        let announced =
-            unsafe { joined_wire_key_of(self.caller, keyexpr, EngineHold::as_ref(engine)) };
-        self.prefixed_subscription(engine, keyexpr, announced, origin, sink)
-    }
-
-    fn late_publishers(
-        &self,
-        engine: &EngineHold,
-        keyexpr: &str,
-        sink: LivelinessSink,
-    ) -> Result<EntityRow, HostError> {
-        // As `crate::liveliness`'s subscriber door: the whole key declared and announced on, its
-        // Interest ended by its id alone.
+        let session = EngineHold::as_ref(engine);
+        // Each as this crate's own door declares it: a subscription with its key's non-wild prefix
+        // declared first, announced on the caller's key (the heartbeat's joined to it) and named by
+        // its retraction; the late publishers' liveliness subscription on its whole key, its
+        // Interest ended by its id alone; the token by the token door.
+        let (own, announced_on, retracts_naming_key) = match role {
+            EntityRole::Token => {
+                return crate::liveliness::declare_token(
+                    PicoSession {
+                        engine,
+                        mode: self.mode,
+                    },
+                    keyexpr,
+                    self.existing(),
+                )
+                .map_err(entity_refused);
+            }
+            EntityRole::LatePublishers => (wz_capi_port::OwnPrefix::Whole, None, false),
+            EntityRole::Subscriber => (
+                wz_capi_port::OwnPrefix::NonWild,
+                // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
+                Some(unsafe { wire_key_of(self.caller, session) }),
+                retraction_names_key(self.mode),
+            ),
+            EntityRole::Heartbeat => (
+                wz_capi_port::OwnPrefix::NonWild,
+                // SAFETY: as the subscriber's.
+                Some(unsafe { joined_wire_key_of(self.caller, keyexpr, session) }),
+                retraction_names_key(self.mode),
+            ),
+        };
         let request = wz_capi_port::DeclareRequest {
             keyexpr,
-            own: wz_capi_port::OwnPrefix::Whole,
+            own,
             held: self
                 .existing()
                 .and_then(|existing| existing.held_on(engine)),
-            announced_on: None,
-            retracts_naming_key: false,
-            order: wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: true,
-                sink,
-            },
+            announced_on,
+            retracts_naming_key,
+            order,
         };
         engine
             .declare_entity(request)
             .map(|declared| declared.id)
-            .map_err(|refused| declare_refused(refused, "the engine has no liveliness plane"))
-    }
-
-    fn token(&self, engine: &EngineHold, keyexpr: &str) -> Result<EntityRow, HostError> {
-        crate::liveliness::declare_token(
-            PicoSession {
-                engine,
-                mode: self.mode,
-            },
-            keyexpr,
-            self.existing(),
-        )
-        .map_err(entity_refused)
+            .map_err(|refused| declare_refused(refused, role.plane()))
     }
 }
 
@@ -1273,19 +1234,6 @@ fn declare_refused(refused: wz_capi_port::DeclareRefusal, what: &'static str) ->
 unsafe fn retire_state(state: *mut AdvSubState) {
     // SAFETY: the caller's.
     unsafe { crate::object_slot::retire_entity::<AdvSubState, AdvSubKept>(state) };
-}
-
-/// The host gave back the place of its part: the hold of the subscriber's place it kept open is
-/// let go of, which gives the place back if its owner and every closure went first.
-///
-/// # Safety
-/// `context` is the kept part of an advanced subscriber's place whose hold for the host's part
-/// was written ([`declare_subscriber_state`]) and is let go of once, here.
-unsafe fn let_go_core(context: *mut c_void) {
-    let kept = context.cast::<AdvSubKept>();
-    // SAFETY: the caller's: the hold is read out of the place once and dropped out of it, as its
-    // drop may give the place back.
-    drop(unsafe { core::ptr::addr_of!((*kept).core_hold).read().assume_init() });
 }
 
 /// The sample callback the host keeps for an advanced subscriber, lent over the subscriber's
@@ -1325,7 +1273,7 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 ///
 /// # Safety
 /// `context` is an advanced subscriber's state in its place, which the host's part holds while
-/// the part keeps this listener (`let_go_core` lets the hold go after the part).
+/// the part keeps this listener (the part's last count lets its hold go after the part is dropped).
 unsafe fn fire_adv_miss(context: *mut c_void, miss: Miss) {
     let state = context.cast::<AdvSubState>();
     // SAFETY: the caller's: the host's part holds the place.
@@ -1513,20 +1461,20 @@ unsafe fn declare_subscriber_state(
             Some(let_go_adv_sample),
         )
     };
-    // The host's part is lodged in the place, which a hold keeps open until the host gives the
-    // part back, after the last of its callbacks, gets and jobs.
-    // SAFETY: as above; the hold is written before the part is lent, and the part lies in the
-    // place, which stands until `let_go_core` lets go of the hold, once, and takes no lock.
+    // The host's part is lodged in the place and counted by the place's own count: each count of
+    // the part is a hold of the place, each keep a keep of it, so the place goes back after the
+    // last of its callbacks, gets and jobs, and nothing counts the part a second time.
+    // SAFETY: as above; the count is written before the part is lent, beside it in the place, which
+    // stands while a count or a keep of the part is held, and its functions take no lock the
+    // engine holds.
     let core = unsafe {
-        (*kept)
-            .core_hold
-            .write(crate::object_slot::hold_entity::<AdvSubState, AdvSubKept>(
-                state,
-            ));
-        LentCore::new(
+        let count = (*kept)
+            .core_count
+            .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state));
+        LentCore::counted_by(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
-            let_go_core,
-            kept.cast::<c_void>(),
+            &crate::ffi::PART_COUNTS,
+            core::ptr::from_mut(count).cast::<c_void>(),
         )
         // Its gets keep their records in rows of the session's pending gets.
         .with_get_rows(crate::get_row::recovery_rows())
@@ -2367,6 +2315,11 @@ mod tests {
     #[cfg(feature = "engine-tokio")]
     use alloc::sync::Arc;
 
+    #[cfg(feature = "engine-tokio")]
+    use wz_capi_port::{LivelinessSink, SubscriberSink};
+    #[cfg(feature = "engine-tokio")]
+    use wz_session_core::locality::Locality;
+
     use super::*;
 
     /// The publisher-detection keyexpr is derived where every advanced subscriber derives it, and
@@ -2606,16 +2559,40 @@ mod tests {
             )
         };
         let subscription = entities
-            .subscriber(&engine, BASE, Locality::Any, samples)
+            .entity(
+                &engine,
+                BASE,
+                EntityRole::Subscriber,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: samples,
+                },
+            )
             .expect("the subscription declares");
         let late = entities
-            .late_publishers(&engine, &publishers, changes)
+            .entity(
+                &engine,
+                &publishers,
+                EntityRole::LatePublishers,
+                EntityOrder::LivelinessSubscriber {
+                    history: true,
+                    sink: changes,
+                },
+            )
             .expect("the late-publisher subscription declares");
         let heartbeat = entities
-            .heartbeat(&engine, &publishers, Locality::Any, more_samples)
+            .entity(
+                &engine,
+                &publishers,
+                EntityRole::Heartbeat,
+                EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: more_samples,
+                },
+            )
             .expect("the heartbeat subscription declares");
         let token = entities
-            .token(&engine, DETECTION)
+            .entity(&engine, DETECTION, EntityRole::Token, EntityOrder::Token)
             .expect("the token declares");
         assert_eq!(
             declared(),

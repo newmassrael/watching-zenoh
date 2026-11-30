@@ -748,7 +748,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -757,7 +757,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -779,7 +779,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -788,7 +788,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -825,7 +825,7 @@ pub(crate) struct ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ),
         all(
@@ -834,7 +834,7 @@ pub(crate) struct ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ),
         all(
@@ -856,7 +856,7 @@ pub(crate) struct ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ),
         all(
@@ -865,7 +865,7 @@ pub(crate) struct ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         )
     ))]
@@ -923,10 +923,7 @@ pub(crate) struct ChainAdmission<'a> {
             test,
             all(
                 feature = "rx-push",
-                any(
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
+                any(feature = "session-unicast", feature = "session-multicast")
             )
         )
     ))]
@@ -938,11 +935,7 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "codec-response",
         feature = "rx-response",
         feature = "storage-profile",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(test, feature = "session-unicast", feature = "session-multicast")
     ))]
     response: Option<crate::network_message::ResponseExts<'a>>,
     /// The entries a Request's dispatch reads, kept as the read decodes them; `None` for a read
@@ -954,7 +947,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     request: Option<crate::network_message::RequestExts<'a>>,
@@ -968,7 +961,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     own_chain: bool,
@@ -981,7 +974,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     body_screened: bool,
@@ -1000,7 +993,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1009,7 +1002,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1031,7 +1024,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1040,7 +1033,7 @@ pub(crate) struct ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     )
 ))]
@@ -1096,7 +1089,7 @@ mod body_chain {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1105,7 +1098,7 @@ mod body_chain {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1127,7 +1120,7 @@ mod body_chain {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1136,7 +1129,7 @@ mod body_chain {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -1165,7 +1158,7 @@ impl<'a> ChainAdmission<'a> {
                     any(
                         all(test, feature = "alloc"),
                         feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
+                        feature = "session-multicast"
                     )
                 ),
                 all(
@@ -1174,7 +1167,7 @@ impl<'a> ChainAdmission<'a> {
                     any(
                         all(test, feature = "alloc"),
                         feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
+                        feature = "session-multicast"
                     )
                 ),
                 all(
@@ -1196,7 +1189,7 @@ impl<'a> ChainAdmission<'a> {
                     any(
                         all(test, feature = "alloc"),
                         feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
+                        feature = "session-multicast"
                     )
                 ),
                 all(
@@ -1205,7 +1198,7 @@ impl<'a> ChainAdmission<'a> {
                     any(
                         all(test, feature = "alloc"),
                         feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
+                        feature = "session-multicast"
                     )
                 )
             ))]
@@ -1258,10 +1251,7 @@ impl<'a> ChainAdmission<'a> {
                     test,
                     all(
                         feature = "rx-push",
-                        any(
-                            feature = "session-unicast",
-                            all(feature = "session-multicast", not(feature = "alloc"))
-                        )
+                        any(feature = "session-unicast", feature = "session-multicast")
                     )
                 )
             ))]
@@ -1271,11 +1261,7 @@ impl<'a> ChainAdmission<'a> {
                 feature = "codec-response",
                 feature = "rx-response",
                 feature = "storage-profile",
-                any(
-                    test,
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
+                any(test, feature = "session-unicast", feature = "session-multicast")
             ))]
             response: None,
             #[cfg(all(
@@ -1285,7 +1271,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ))]
             request: None,
@@ -1296,7 +1282,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ))]
             own_chain: true,
@@ -1307,7 +1293,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ))]
             body_screened: false,
@@ -1325,7 +1311,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     pub(crate) fn declare(header: u8) -> Self {
@@ -1346,7 +1332,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     pub(crate) fn declaration_verdict<I>(
@@ -1384,10 +1370,7 @@ impl<'a> ChainAdmission<'a> {
             test,
             all(
                 feature = "rx-push",
-                any(
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
+                any(feature = "session-unicast", feature = "session-multicast")
             )
         )
     ))]
@@ -1414,10 +1397,7 @@ impl<'a> ChainAdmission<'a> {
             test,
             all(
                 feature = "rx-push",
-                any(
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                )
+                any(feature = "session-unicast", feature = "session-multicast")
             )
         )
     ))]
@@ -1432,11 +1412,7 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-response",
         feature = "rx-response",
         feature = "storage-profile",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(test, feature = "session-unicast", feature = "session-multicast")
     ))]
     pub(crate) fn response() -> Self {
         Self {
@@ -1452,11 +1428,7 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-response",
         feature = "rx-response",
         feature = "storage-profile",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(test, feature = "session-unicast", feature = "session-multicast")
     ))]
     pub(crate) fn take_response_exts(&mut self) -> crate::network_message::ResponseExts<'a> {
         self.response.take().unwrap_or_default()
@@ -1471,7 +1443,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     pub(crate) fn request() -> Self {
@@ -1490,7 +1462,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     pub(crate) fn take_request_exts(&mut self) -> crate::network_message::RequestExts<'a> {
@@ -1529,7 +1501,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1538,7 +1510,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1560,7 +1532,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1569,7 +1541,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             )
         ))]
@@ -1623,7 +1595,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1632,7 +1604,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1654,7 +1626,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1663,7 +1635,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             )
         ))]
@@ -1715,7 +1687,7 @@ impl<'a> ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ))]
         if !self.own_chain {
@@ -1734,7 +1706,7 @@ impl<'a> ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ))]
         if self.carrier == ExtCarrier::Network(NetworkEnvelope::Declare) && header & 0x80 == 0 {
@@ -1794,10 +1766,7 @@ impl<'a> ChainAdmission<'a> {
                 test,
                 all(
                     feature = "rx-push",
-                    any(
-                        feature = "session-unicast",
-                        all(feature = "session-multicast", not(feature = "alloc"))
-                    )
+                    any(feature = "session-unicast", feature = "session-multicast")
                 )
             )
         ))]
@@ -1818,11 +1787,7 @@ impl<'a> ChainAdmission<'a> {
             feature = "codec-response",
             feature = "rx-response",
             feature = "storage-profile",
-            any(
-                test,
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+            any(test, feature = "session-unicast", feature = "session-multicast")
         ))]
         if let Some(kept) = self.response.as_mut() {
             match self.current {
@@ -1843,7 +1808,7 @@ impl<'a> ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ))]
         if let Some(kept) = self.request.as_mut() {
@@ -1864,7 +1829,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     #[inline(never)]
@@ -1882,7 +1847,7 @@ impl<'a> ChainAdmission<'a> {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         ))]
         if let Some(kept) = self.request.as_mut() {
@@ -1907,7 +1872,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1916,7 +1881,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1938,7 +1903,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1947,7 +1912,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             )
         ))]
@@ -1980,7 +1945,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -1989,7 +1954,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -2011,7 +1976,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             ),
             all(
@@ -2020,7 +1985,7 @@ impl<'a> ChainAdmission<'a> {
                 any(
                     all(test, feature = "alloc"),
                     feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
+                    feature = "session-multicast"
                 )
             )
         ))]
@@ -2116,7 +2081,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -2125,7 +2090,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -2147,7 +2112,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -2156,7 +2121,7 @@ impl<'a> ChainAdmission<'a> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ),
     all(
@@ -2190,7 +2155,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::QueryExtEntryView<'a>>
@@ -2651,7 +2616,7 @@ mod tests {
         any(
             feature = "alloc",
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     #[test]
@@ -2710,7 +2675,7 @@ mod tests {
         any(
             feature = "alloc",
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     #[test]
@@ -2767,7 +2732,7 @@ mod tests {
         any(
             feature = "alloc",
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         )
     ))]
     #[test]

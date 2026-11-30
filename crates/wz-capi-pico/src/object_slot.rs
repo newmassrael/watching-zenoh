@@ -758,6 +758,17 @@ pub(crate) unsafe fn adopt_keep<T, K: KeptPast>(object: *const T) -> crate::ffi:
     unsafe { crate::ffi::KeptIn::adopt(count_of::<T, K>(object)) }
 }
 
+/// The count of the entity whose object is at `object`, for a value lodged in the place's kept part
+/// that the place counts (`crate::ffi::PART_COUNTS`): kept in the place, beside the value.
+///
+/// # Safety
+/// As [`count_in_entity`].
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn count_in_place<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
+    // SAFETY: the caller's.
+    unsafe { count_of::<T, K>(object) }
+}
+
 /// The count of the entity whose object is at `object`, and how its place is given back.
 ///
 /// # Safety
