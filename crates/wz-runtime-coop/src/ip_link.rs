@@ -1088,6 +1088,26 @@ impl<N: CountKind> LinkSet<N> for OpenSet {
     }
 }
 
+/// The links of a stack read and sent through behind the tables of their variant, as an
+/// [`OpenSet`]'s are, each held by one owner, its session's sink, and read by its pump through a
+/// reference that counts nothing ([`OwnedHandles`]): what a session made with
+/// `crate::owned_session::owned_actions` opens over a stack whose set is open.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OwnedOpenSet;
+
+impl<N: CountKind> LinkSet<N> for OwnedOpenSet {
+    type Added = NoLink;
+    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> =
+        OwnedLink<dyn SessionDatagramLink, N>;
+
+    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
+        whole: CellRc<E, N>,
+        _variant: impl FnOnce(CellRc<E, N>) -> OpenedLink<CellRc<dyn SessionDatagramLink, N>, N>,
+    ) -> OpenedLink<Self::Pump<E>, N> {
+        owned_open_opened(whole)
+    }
+}
+
 /// The links of a stack nothing adds to but the one kind `X` its composer makes: read and sent
 /// through as the stack's own type, so each read of a link is the tag test and its variant's body
 /// where it is made, each send a direct call of the link's entry, whose tag test calls its
@@ -1196,7 +1216,27 @@ where
     E: SessionDatagramLink + BoxedLinkDriver + 'static,
     N: CountKind,
 {
-    let owner = CellOwner::of_only(whole)?;
+    CellOwner::of_only(whole).map(owner_behind_tables)
+}
+
+/// [`owned_behind_tables`] of `whole`, the one handle on a link the stack made just now
+/// ([`LinkSet::opened`], [`PlacesLink::opened`]), with the count not asked.
+pub(crate) fn owned_open_opened<E, N>(whole: CellRc<E, N>) -> OwnedOpenLink<N>
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: CountKind,
+{
+    // SAFETY: `whole` is the one handle on the link the stack made just now (the caller's).
+    owner_behind_tables(unsafe { CellOwner::of_only_unchecked(whole) })
+}
+
+/// The handles a session holds the link `owner` owns by, behind the tables of an open set: the
+/// owner as the sink behind the driver's, and a reference on it as the pump behind the link's.
+fn owner_behind_tables<E, N>(owner: CellOwner<E, N>) -> OwnedOpenLink<N>
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: CountKind,
+{
     // SAFETY: each closure is the unsizing coercion of the pointer it is handed.
     let pump = unsafe {
         owner
@@ -1205,10 +1245,10 @@ where
     };
     // SAFETY: as above; the owner of the trait object drops the value that was placed.
     let sink = unsafe { owner.unsize(|value| -> NonNull<dyn BoxedLinkDriver> { value }) };
-    Ok(OpenedLink {
+    OpenedLink {
         pump: OwnedLink(pump),
         sink,
-    })
+    }
 }
 
 /// The two handles a session holds a link of a closed set by whose links are owned, `whole` the one

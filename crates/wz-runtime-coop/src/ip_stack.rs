@@ -55,7 +55,9 @@ use crate::ip_link::SerialKind;
 #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::WsKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OpenSet, PlacesLink};
+use crate::ip_link::{
+    AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OpenSet, OwnedOpenSet, PlacesLink,
+};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::TxStore;
@@ -866,6 +868,26 @@ where
         }
     }
 
+    /// The same links, each held by one owner, its session's sink, and read behind the tables of
+    /// its variant as an open set's are ([`OwnedOpenSet`]): what a session made with
+    /// `crate::owned_session::owned_actions` opens over.
+    #[must_use]
+    pub fn owned_open(self) -> IpLinks<U, D, L, G, N, W, OwnedOpenSet> {
+        IpLinks {
+            local: self.local,
+            dial: self.dial,
+            tls: self.tls,
+            groups: self.groups,
+            shape: self.shape,
+            #[cfg(feature = "udp-listen")]
+            ports: self.ports,
+            group_rx: self.group_rx,
+            datagrams: self.datagrams,
+            waiter: self.waiter,
+            set: core::marker::PhantomData,
+        }
+    }
+
     /// [`Self::closed`] with the handles each link is held by named (`H`): counted
     /// (`crate::session_drive::CountedHandles`, what `closed` makes), or one owner, the sink, and
     /// references that count nothing (`crate::session_drive::OwnedHandles`), for a session that
@@ -1203,6 +1225,39 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         OpenedLink::behind_tables(placed)
+    }
+}
+
+/// A stack whose set is open and owned places a wrapping stack's link as an open set does, held by
+/// its sink, the one owner, and read by its pump through a reference ([`OwnedOpenSet`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, W: InputWaiter, K: AddedKind> PlacesLink<K, N>
+    for IpLinks<U, D, L, G, N, W, OwnedOpenSet>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    G: GroupJoiner,
+{
+    type Placed = CellRc<K::Driver, N>;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        crate::ip_link::placed_behind_tables::<K::Driver, N>(cells, fits, make)
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
+        Some(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        // Placed just now, the cell has the one handle.
+        crate::ip_link::owned_open_opened(placed)
     }
 }
 
@@ -2667,6 +2722,48 @@ mod tests {
         link: &crate::link_cells::CellRc<dyn BoxedLinkDriver>,
     ) -> Option<wz_session_core::link::LinkKind> {
         link.link_subject().and_then(|subject| subject.kind)
+    }
+
+    /// A stack made owned opens each link as an open set does, behind the tables of its variant,
+    /// held by its sink, the one owner, and read by its pump through a reference: the sink names
+    /// the link's protocol and ends as the counted stack's does, and the pump reads the link while
+    /// the sink holds it. Turned red by an owned stack that hands a counted handle on, or opens a
+    /// link of another protocol than the one dialled.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn an_owned_open_stack_opens_each_link_held_by_its_sink() {
+        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
+            .with_tx_buffers(2, 34)
+            .owned_open();
+        let udp: crate::ip_link::OwnedOpenLink<OneTask> = links
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link");
+        assert_eq!(
+            udp.sink.link_subject().and_then(|subject| subject.kind),
+            Some(wz_session_core::link::LinkKind::Udp)
+        );
+        assert_eq!(
+            udp.sink
+                .link_endpoints()
+                .as_ref()
+                .map(|ends| ends.dst.as_str()),
+            Some("udp/10.0.0.1:7447")
+        );
+        assert!(
+            udp.pump.try_recv().is_none(),
+            "the pump reads the link its sink owns"
+        );
+        let tcp = links
+            .open_initiator(Locator::tcp(ROUTER))
+            .expect("a stream link");
+        assert_eq!(
+            tcp.sink.link_subject().and_then(|subject| subject.kind),
+            Some(wz_session_core::link::LinkKind::Tcp)
+        );
+        assert!(
+            tcp.sink.batch_length_prefixed(),
+            "a stream frames its batches"
+        );
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
