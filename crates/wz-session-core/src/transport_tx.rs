@@ -458,15 +458,10 @@ impl<R: SessionRuntime> TransportTx<R> {
         // produced by SEVEN production drivers — five tokio pipelines
         // (stream, udp, ws, serial, quic-datagram), the accept-side glue, and
         // the lwIP driver; the eighth, `wz-capi-core`'s `InertLinkDriver`, feeds
-        // no channel and so has no writer to lose. The two remaining impls are
-        // the reconnect seam's FORWARDING wrappers (`SwappableLink` and
-        // `LocalSwappableLink` in `crate::reconnect`), and their forwarding is
-        // what makes this disposition reach the case that needs it most: a
-        // RECONNECTING session is the likeliest one to be holding a dead
-        // writer, and if either wrapper had swallowed the inner outcome the
-        // gate could never learn about it there. R2371 made them forward for
-        // the sibling reason — a swallowed drop would have made `n_dropped`
-        // read zero for exactly those sessions.
+        // no channel and so has no writer to lose. A send whose link was retired
+        // under its half answers `WriterGone` too (`LinkTx::hold`), which is the
+        // case that needs this disposition most: a RECONNECTING session is the
+        // likeliest one to be holding a dead writer.
         //
         // Every one of those refusals was consumed ONLY by the counter above,
         // which is
@@ -702,6 +697,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// A [`crate::send_gate::SendGate`] and not a lock: every data send reads it, and nothing
     /// reads and writes it in one step.
     pub transport_available: crate::send_gate::SendGate,
+    /// Whether the session asked its link to leave every data frame to the link's own writer
+    /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
+    /// of, and is made again of each link placed after it.
+    writer_only: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: set by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear. A bit and not a
@@ -774,6 +773,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             place,
             facts,
             transport_available: crate::send_gate::SendGate::new(false),
+            writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             spoke: core::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "transport-compression")]
@@ -817,6 +817,33 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// link, its send gate closed.
     pub fn place_facts(&self, facts: crate::link_facts::LinkFacts) {
         self.facts.place(facts);
+    }
+
+    /// Ask the link this half sends by to leave every data frame to its own writer, and remember
+    /// the ask for each link placed after it ([`Self::ask_placed`]).
+    pub fn ask_writer_only(&self) {
+        crate::runtime_cell::FlagCell::store(
+            &self.writer_only,
+            true,
+            core::sync::atomic::Ordering::Release,
+        );
+        if let Some(link) = self.hold() {
+            crate::link::BoxedLinkDriver::tx_writer_only(&*link);
+        }
+    }
+
+    /// Ask the link just placed in this half's place what the session asked of the links before
+    /// it: to leave its data frames to its writer, once asked.
+    pub fn ask_placed(&self) {
+        if !crate::runtime_cell::FlagCell::load(
+            &self.writer_only,
+            core::sync::atomic::Ordering::Acquire,
+        ) {
+            return;
+        }
+        if let Some(link) = self.hold() {
+            crate::link::BoxedLinkDriver::tx_writer_only(&*link);
+        }
     }
 
     /// Whether this link's batches are compressed (its `compresses`).

@@ -2702,9 +2702,9 @@ pub mod linkstate_pending;
 pub mod interest_broker;
 
 // A4b (session-reconnect) — the re-dial + re-handshake supervisor over
-// `session_open`: `open_session_with_reconnect` wires the actions
-// bundle over a `SwappableLink`, and `ReconnectingSession::drive` re-runs
-// the open loop + declaration replay whenever the steady-state loop
+// `session_open`: `open_session_with_reconnect` opens the actions bundle
+// over the first link, and `ReconnectingSession::drive` places each
+// re-dialed link in the bundle's row and re-runs the open loop + declaration replay whenever the steady-state loop
 // terminates without the caller's stop signal. zenoh-pico
 // `Z_FEATURE_AUTO_RECONNECT` (`_z_client_reopen_task_fn`) parity. Gated
 // like `session_open` (it re-runs that module's open loop) plus the

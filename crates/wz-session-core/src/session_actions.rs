@@ -4165,14 +4165,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Write the facts of the link a reconnect placed under this session ([`LinkFacts::of`] of
-    /// its driver) over those of the link before it: the MTUs, the framing, the key, the ends and
-    /// the subject the session reads from here on. A reconnect is a placement; the first link's facts were
-    /// copied where the bundle was made.
+    /// Make ready this session's link to be retired under it, for the placement of the next (a
+    /// reconnect's): the send gate is closed, so no data frame opens in a slot the link lends from
+    /// here on, and a frame open in one moves off it, as it moves off a link that leaves an
+    /// aggregate. Nothing the next link is handed names a slot of this one. The gate opens again
+    /// where the session is established over the next link.
+    pub fn vacate_link(&self) {
+        self.link.tx.transport_available.close();
+        #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+        self.move_lent_batches_off(&self.link.tx);
+    }
+
+    /// The link a reconnect placed under this session, once placed: `facts` ([`LinkFacts::of`]
+    /// of its driver) are written over those of the link before it (the MTUs, the framing, the key,
+    /// the ends and the subject the session reads from here on), and the link is asked what the
+    /// session asked of the links before it ([`Self::link_writer_only`]). The first link's facts
+    /// were copied where the bundle was made.
     ///
     /// [`LinkFacts::of`]: crate::link_facts::LinkFacts::of
-    pub fn place_link_facts(&self, facts: crate::link_facts::LinkFacts) {
+    pub fn link_placed(&self, facts: crate::link_facts::LinkFacts) {
         self.link.tx.place_facts(facts);
+        self.link.tx.ask_placed();
     }
 
     /// Carry out what this link's machine asked of the link in the step just ended, its open and
@@ -4194,11 +4207,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Leave every data frame this session hands its link to the link's own writer
     /// ([`BoxedLinkDriver::tx_writer_only`]): what a router asks of the session of each face it
-    /// routes to, so that the thread that routes does none of the face's writes.
+    /// routes to, so that the thread that routes does none of the face's writes. Asked again of
+    /// every link placed after this one ([`Self::link_placed`]).
     pub fn link_writer_only(&self) {
-        if let Some(link) = self.link.tx.hold() {
-            link.tx_writer_only();
-        }
+        self.link.tx.ask_writer_only();
     }
 
     /// R2259 (open-debt item 593) — this session's per-physical-link `(src, dst)`
@@ -4579,15 +4591,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// ARCHITECTURE section 9.1 -- a link leaving an aggregated session takes
-    /// its batch slots with it, so a frame open in one moves to the heap stage
-    /// first, as it would have been staged had the link never lent it, and the
-    /// surviving links carry it. Counted `moved_to_heap`.
-    #[cfg(all(
-        feature = "transport-multilink",
-        feature = "transport-batching",
-        feature = "transport-tx-lend"
-    ))]
+    /// ARCHITECTURE section 9.1 -- a link leaving an aggregated session, or retired for the next
+    /// link of a reconnect, takes its batch slots with it, so a frame open in one moves to the heap
+    /// stage first, as it would have been staged had the link never lent it, and the surviving or
+    /// the next link carries it. Counted `moved_to_heap`.
+    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
     fn move_lent_batches_off(&self, link: &crate::transport_tx::LinkTx<R>) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);

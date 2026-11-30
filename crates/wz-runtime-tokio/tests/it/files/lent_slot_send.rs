@@ -486,136 +486,104 @@ fn a_lowlatency_link_that_lends_nothing_gets_the_heap_message() {
     assert_eq!(link.aborts(), 0);
 }
 
-// The reconnect swap seam. A session that reconnects sends through a
-// `SwappableLink`; if the seam did not forward the lend, every reconnecting
-// session would silently take the heap while its link offered a slot.
+// A reconnect's placement. A session that reconnects sends by the link its
+// reconnect placed in the session's row: the lend is that link's, a lease taken of
+// the link before it holds that link until it is settled, and a frame open in a
+// slot the link before it lent leaves the slot before the link goes.
 
 use wz_runtime_tokio::runtime_impl::TokioRuntime;
-use wz_session_core::reconnect::{LocalSwappableLink, SwappableLink};
+use wz_runtime_tokio::session_glue::place_next_link;
 use wz_session_core::tx_lease::TxLease;
 
 type Sink = Arc<dyn BoxedLinkDriver + Send + Sync>;
 
-/// The batch a session behind the swap seam frames its messages in, and the slot its link lends
-/// for one. The seam pulls what the session stages whichever link is live, so with
-/// `transport-batching` the session batches whatever link it starts on, and a batch's frame is
-/// written only into a slot that holds a whole batch; without it the session sends each message
-/// in a frame of its own.
-#[cfg(feature = "transport-batching")]
-const SEAM_BATCH: Option<u16> = Some(BUDGET);
-#[cfg(feature = "transport-batching")]
-const SEAM_SLOT: usize = BATCH_SLOT;
-#[cfg(not(feature = "transport-batching"))]
-const SEAM_BATCH: Option<u16> = None;
-#[cfg(not(feature = "transport-batching"))]
-const SEAM_SLOT: usize = SLOT_LEN;
+/// A session's actions as this file's placements take them.
+type Placed = Arc<wz_session_core::session_actions::SessionLinkActions<TokioRuntime, TokioTime>>;
+
+/// Place `next` under `actions` as a reconnect places it, and establish the session over it.
+fn place_and_establish(actions: &Placed, next: Sink) {
+    assert!(
+        place_next_link(actions, next).is_ok(),
+        "no send holds the link placed before"
+    );
+    actions.enter_established();
+}
 
 #[test]
-fn a_lender_behind_the_swap_seam_still_lends() {
-    let link = LendingLink::new(true, 1, SEAM_SLOT, HEADROOM);
-    let seam: Sink = Arc::new(SwappableLink::<TokioRuntime>::new(link.clone()));
-    let actions = new_session_actions(seam, params_with_sn_7(SEAM_BATCH), TokioTime::new())
+fn a_lender_placed_by_a_reconnect_lends() {
+    let plain = LendingLink::new(false, 0, 0, 0);
+    let link = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
+    let actions = new_session_actions(plain.clone(), params_with_sn_7(None), TokioTime::new())
         .expect("the heap has room");
-    actions.enter_established();
+    place_and_establish(&actions, link.clone());
     actions
         .send_push_literal("home/lent", b"payload", true)
         .expect("push");
     assert_eq!(link.lent(), vec![heap_frame(b"payload")]);
-    assert!(link.heap().is_empty(), "no byte copy behind the seam");
+    assert!(link.heap().is_empty(), "no byte copy over the placed link");
+    assert!(
+        plain.heap().is_empty(),
+        "the link placed before is handed nothing"
+    );
     assert_eq!(link.free(), 1);
 }
 
+/// A placement asked while a lease of the link is in flight waits for it: the ask is refused
+/// with the next link handed back, the frame is sent on the link that lent its slot, and the
+/// placement asked once the lease and its hold went places the next link, which is handed no
+/// number it never gave. Turned red by a placement that drops or replaces a link a send holds.
 #[test]
-fn a_lender_behind_the_single_task_seam_still_lends() {
-    // `!Sync` by design, so it cannot be a session's sink on this profile; the
-    // lease is driven on it directly, which is exactly what the MCU session does.
-    let link = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let seam = LocalSwappableLink::<TokioRuntime>::new(link.clone());
-    let mut lease = TxLease::acquire(&seam, 64, Priority::DEFAULT).expect("lent through the seam");
-    assert_eq!(
-        lease.capacity(),
-        SLOT_LEN - HEADROOM,
-        "the grant's headroom survives"
-    );
-    lease.frame_mut().append(b"frame").expect("fits");
-    assert_eq!(
-        lease.send(Reliability::Reliable, Priority::DEFAULT),
-        LinkSendOutcome::Sent
-    );
-    assert_eq!(link.lent(), vec![b"frame".to_vec()]);
-    assert!(link.heap().is_empty());
-}
-
-/// A swap while a frame is being encoded: the slot belongs to the link that
-/// lent it, so the frame is sent THERE (and refused by its closed queue in real
-/// life), and the new link is neither handed a number it never gave nor asked to
-/// send a frame it has no buffer for.
-#[test]
-fn a_swap_mid_encode_sends_the_frame_to_the_link_that_lent_the_slot() {
+fn a_placement_waits_for_a_lease_in_flight_and_its_frame_leaves_on_its_lender() {
     let old = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
     let new = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let seam = SwappableLink::<TokioRuntime>::new(old.clone());
-    let mut lease = TxLease::acquire(&seam, 64, Priority::DEFAULT).expect("old link lends");
+    let actions = new_session_actions(old.clone(), params_with_sn_7(None), TokioTime::new())
+        .expect("the heap has room");
+    let held = actions.link.tx.hold().expect("the placed link resolves");
+    let mut lease = TxLease::acquire(&*held, 64, Priority::DEFAULT).expect("old link lends");
     lease.frame_mut().append(b"in flight").expect("fits");
-    seam.swap(new.clone());
+
+    let next: Sink = new.clone();
+    let back = place_next_link(&actions, next).expect_err("the lease holds the link placed before");
     assert_eq!(
         lease.send(Reliability::Reliable, Priority::DEFAULT),
         LinkSendOutcome::Sent
     );
+    drop(held);
+    place_and_establish(&actions, back);
     assert_eq!(old.lent(), vec![b"in flight".to_vec()]);
     assert!(new.lent().is_empty() && new.heap().is_empty());
     assert_eq!((old.free(), new.free()), (1, 1), "nothing is left lent");
 }
 
+/// The same when the lease is given back unsent: it is aborted on the link that lent it.
 #[test]
-fn a_swap_mid_encode_aborts_on_the_link_that_lent_the_slot() {
+fn a_lease_given_back_across_a_placement_is_aborted_on_its_lender() {
     let old = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
     let new = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let seam = SwappableLink::<TokioRuntime>::new(old.clone());
-    let lease = TxLease::acquire(&seam, 64, Priority::DEFAULT).expect("old link lends");
-    seam.swap(new.clone());
+    let actions = new_session_actions(old.clone(), params_with_sn_7(None), TokioTime::new())
+        .expect("the heap has room");
+    let held = actions.link.tx.hold().expect("the placed link resolves");
+    let lease = TxLease::acquire(&*held, 64, Priority::DEFAULT).expect("old link lends");
+    let next: Sink = new.clone();
+    let back = place_next_link(&actions, next).expect_err("the lease holds the link placed before");
     drop(lease);
+    drop(held);
+    place_and_establish(&actions, back);
     assert_eq!((old.aborts(), new.aborts()), (1, 0));
     assert_eq!((old.free(), new.free()), (1, 1));
 }
 
-/// The same for the single-task seam, and with the old link's number reused by
-/// the new link for another frame in the meantime: the two frames stay apart.
 #[test]
-fn the_single_task_seam_keeps_two_links_slot_numbers_apart() {
+fn a_placement_of_a_link_that_lends_nothing_takes_the_heap_afterwards() {
     let old = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let new = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let seam = LocalSwappableLink::<TokioRuntime>::new(old.clone());
-    let mut first = TxLease::acquire(&seam, 64, Priority::DEFAULT).expect("old lends");
-    first.frame_mut().append(b"from old").expect("fits");
-    let _ = seam.swap(new.clone());
-    let mut second = TxLease::acquire(&seam, 64, Priority::DEFAULT).expect("new lends");
-    second.frame_mut().append(b"from new").expect("fits");
-    // Both links number their only slot 0; the seam must not confuse them.
-    assert_eq!(
-        second.send(Reliability::Reliable, Priority::DEFAULT),
-        LinkSendOutcome::Sent
-    );
-    assert_eq!(
-        first.send(Reliability::Reliable, Priority::DEFAULT),
-        LinkSendOutcome::Sent
-    );
-    assert_eq!(old.lent(), vec![b"from old".to_vec()]);
-    assert_eq!(new.lent(), vec![b"from new".to_vec()]);
-}
-
-#[test]
-fn a_swap_to_a_link_that_lends_nothing_takes_the_heap_afterwards() {
-    let old = LendingLink::new(true, 1, SEAM_SLOT, HEADROOM);
     let plain = LendingLink::new(false, 0, 0, 0);
-    let seam = Arc::new(SwappableLink::<TokioRuntime>::new(old.clone()));
-    let actions = new_session_actions(seam.clone(), params_with_sn_7(SEAM_BATCH), TokioTime::new())
+    let actions = new_session_actions(old.clone(), params_with_sn_7(None), TokioTime::new())
         .expect("the heap has room");
     actions.enter_established();
     actions
         .send_push_literal("home/lent", b"one", true)
         .expect("first");
-    seam.swap(plain.clone());
+    place_and_establish(&actions, plain.clone());
     actions
         .send_push_literal("home/lent", b"two", true)
         .expect("second");
@@ -1209,29 +1177,33 @@ fn a_slot_short_of_the_budget_is_given_back_and_the_window_staged_on_the_heap() 
     link.assert_every_slot_home();
 }
 
-/// A swap of the session's link in the middle of a window: the open frame is in
-/// the OLD link's slot, so it leaves there, and the new link is asked for
-/// nothing it did not lend.
-#[cfg(feature = "transport-batching")]
+/// A placement in the middle of a window: the open frame is in the slot the link placed before
+/// lent, so the placement moves it off that slot to the heap stage, the slot goes back to its
+/// lender, and the frame leaves on the link placed when the window closes, the heap stage's frame
+/// byte for byte. Turned red by a placement that leaves the record of the old link's slot for the
+/// next link to send by.
+#[cfg(all(feature = "transport-batching", not(feature = "tx-lend-only")))]
 #[test]
-fn a_swap_mid_window_sends_the_open_frame_on_the_link_that_lent_its_slot() {
+fn a_placement_mid_window_moves_the_open_frame_off_the_slot_its_link_lent() {
     let payloads: [&[u8]; 2] = [b"in", b"flight"];
     let control = heap_window(&payloads);
 
     let old = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
     let new = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
-    let seam = Arc::new(SwappableLink::<TokioRuntime>::new(old.clone()));
-    let actions = batching_session(seam.clone());
+    let actions = batching_session(old.clone());
     actions.batch_start().expect("batch_start");
     for payload in payloads {
         actions
             .send_push_literal("home/batch", payload, true)
             .expect("push");
     }
-    seam.swap(new.clone());
+    assert_eq!(old.free(), 0, "CONTROL: the open frame holds the slot");
+    place_and_establish(&actions, new.clone());
+    assert_eq!(old.aborts(), 1, "the slot went back to its lender");
     actions.batch_stop().expect("batch_stop");
-    assert_eq!(old.lent(), control);
-    assert!(new.lent().is_empty() && new.heap().is_empty());
+    assert!(old.lent().is_empty() && old.heap().is_empty());
+    assert_eq!(new.heap(), control, "the frame left on the link placed");
+    assert_eq!(actions.batch_lend_counts().moved_to_heap, 1);
     old.assert_every_slot_home();
     new.assert_every_slot_home();
 }
@@ -1244,16 +1216,15 @@ fn a_swap_mid_window_sends_the_open_frame_on_the_link_that_lent_its_slot() {
 fn a_reopen_mid_window_gives_the_open_frames_slot_back() {
     let old = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
     let new = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
-    let seam = Arc::new(SwappableLink::<TokioRuntime>::new(old.clone()));
-    let actions = batching_session(seam.clone());
+    let actions = batching_session(old.clone());
     actions.batch_start().expect("batch_start");
     actions
         .send_push_literal("home/batch", b"discarded", true)
         .expect("push");
     assert_eq!(old.free(), 0, "CONTROL: the open frame holds the slot");
-    // The supervisor's order: reset first, then swap in the re-dialled link.
+    // The supervisor's order: reset first, then place the re-dialled link.
     actions.reset_for_reopen();
-    seam.swap(new.clone());
+    place_and_establish(&actions, new.clone());
     actions.batch_stop().expect("batch_stop");
     assert_eq!(old.aborts(), 1, "the slot went back to its lender");
     assert!(

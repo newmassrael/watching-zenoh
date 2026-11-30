@@ -1285,6 +1285,11 @@ pub mod runtime_cell;
 /// no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
+/// A link's row its session owns by value, the generation its sends resolve moved by a
+/// replacement, for a runtime whose senders share no lock of the session's. Unconditional, no_std
+/// and no_alloc.
+pub mod owned_row;
+
 /// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
 /// it. Unconditional, no_std and no_alloc.
 pub mod due_word;
@@ -2335,11 +2340,9 @@ pub mod session_slot;
 // A4 (session-reconnect) — re-dial + re-handshake support types: the
 // `reconnect::CachedDeclaration` declaration-cache entry (zenoh-pico
 // `_z_session_t._declaration_cache` parity), the
-// `reconnect::ReplayDeclarationsError` typed reject, and the
-// `reconnect::SwappableLink` transport-replacement seam. Gated like
-// `session_actions` (the cache types name `SendDeclareError` /
-// `SendWireError` and the swap seam names `SessionRuntime`'s link sink);
-// the cache STORAGE on the actions bundle additionally gates on the
+// `reconnect::ReplayDeclarationsError` typed reject, and the reconnectable
+// locator. Gated like `session_actions` (the cache types name
+// `SendDeclareError` / `SendWireError`); the cache STORAGE on the actions bundle additionally gates on the
 // `session-reconnect` feature — these types stay compiled so the
 // signature-stable `replay_declarations` / `declaration_cache_snapshot`
 // surface keeps its types across feature states (R311g1).

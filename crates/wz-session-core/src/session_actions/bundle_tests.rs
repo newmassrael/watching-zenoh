@@ -24,8 +24,9 @@ use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 
 use super::SessionLinkActions;
 use crate::link::{BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues};
+use crate::owned_row::OwnedRow;
 use crate::reliability::Reliability;
-use crate::row_link::{HeldRow, LinkRef, RowHold};
+use crate::row_link::RowHold;
 use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
@@ -201,35 +202,25 @@ impl SessionRuntime for PlainRuntime {
         &**sink
     }
 
-    type LinkPlace = PlainPlace;
+    // A row the half owns by value, which the bundle's senders on any thread resolve under the
+    // row's counted hold, so a test retires or replaces its link as a reconnect does.
+    type LinkPlace = OwnedRow<PlainSink, AtomicU64>;
 
     type LinkHold<'a> = PlainHold<'a>;
 
-    fn place_link(sink: Self::LinkSink) -> PlainPlace {
-        let row = Arc::new(HeldRow::empty());
-        let Ok(handle) = row.row().place(sink) else {
-            unreachable!("a row just made holds no link")
-        };
-        PlainPlace { row, handle }
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        OwnedRow::of(sink)
     }
 
-    fn hold_link(place: &PlainPlace) -> Option<PlainHold<'_>> {
-        place.row.hold(&place.handle).map(PlainHold)
+    fn hold_link(place: &Self::LinkPlace) -> Option<PlainHold<'_>> {
+        place.hold().map(PlainHold)
     }
 }
 
 /// The link the test runtime's sessions are made over.
 type PlainSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
 
-/// A link's place as the test runtime keeps it: a row of its own, which the bundle's senders on
-/// any thread resolve under the row's counted hold, and the generation the link was placed at, so
-/// a test that retires the row's link sends through a stale handle.
-pub(super) struct PlainPlace {
-    row: Arc<HeldRow<PlainSink, AtomicU64>>,
-    handle: LinkRef<PlainSink, AtomicU64>,
-}
-
-/// A resolve's hold of a [`PlainPlace`], lending the driver.
+/// A resolve's hold of the test runtime's link row, lending the driver.
 pub(super) struct PlainHold<'a>(RowHold<'a, PlainSink, AtomicU64>);
 
 impl core::ops::Deref for PlainHold<'_> {
@@ -286,6 +277,8 @@ struct CountingLink {
     closed: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
+    /// How many times the session asked the link to leave its frames to its writer.
+    writer_only: AtomicUsize,
 }
 
 impl BoxedLinkDriver for CountingLink {
@@ -301,6 +294,27 @@ impl BoxedLinkDriver for CountingLink {
     fn close_blocking(&self) {
         self.closed.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn tx_writer_only(&self) {
+        self.writer_only.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// `link` as the sink a session is made over or a reconnect places.
+fn sink_of(link: &Arc<CountingLink>) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
+    link.clone()
+}
+
+/// Place `next` under `actions` as a reconnect does: the current link vacated, retired and
+/// replaced, and the placement reported with the next link's facts.
+fn place_next(actions: &SessionLinkActions<PlainRuntime, StillClock>, next: &Arc<CountingLink>) {
+    let facts = crate::link_facts::LinkFacts::of(&**next);
+    actions.vacate_link();
+    assert!(
+        actions.link.tx.place().try_replace(sink_of(next)).is_ok(),
+        "no send holds the link"
+    );
+    actions.link_placed(facts);
 }
 
 fn params() -> SessionInitParams {
@@ -428,7 +442,7 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
     assert!(written > 0, "the live link is written");
 
     assert!(
-        actions.link.tx.place().row.row().retire(),
+        actions.link.tx.place().retire(),
         "the row's live link retired"
     );
     let _ = actions.send_push_literal("a/b", b"x", true);
@@ -445,6 +459,77 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
         actions.send_push_literal("a/b", b"x", true),
         Err(SendWireError::TransportUnavailable),
         "the next send is refused before it is written"
+    );
+}
+
+/// A reconnect's placement moves every send to the next link: the link before it is handed
+/// nothing more, and is let go of by the session. Turned red by a send that resolves anything but
+/// the generation the placement moved its place to.
+#[cfg(all(
+    feature = "codec-push",
+    not(feature = "tx-lend-only"),
+    not(feature = "transport-batching")
+))]
+#[test]
+fn a_placement_moves_every_send_to_the_next_link() {
+    let (actions, first) = bundle();
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    let written = first.written.load(Ordering::SeqCst);
+    assert!(written > 0, "the first link is written");
+
+    let next = Arc::new(CountingLink::default());
+    place_next(&actions, &next);
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "the vacated link closed the send gate"
+    );
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"y", true), Ok(()));
+    assert_eq!(
+        first.written.load(Ordering::SeqCst),
+        written,
+        "the link placed before is handed nothing more"
+    );
+    assert!(next.written.load(Ordering::SeqCst) > 0, "the next link is");
+    assert_eq!(
+        Arc::strong_count(&first),
+        1,
+        "the session let the first link go"
+    );
+}
+
+/// The session's ask that its link leave every data frame to its writer outlives the link: it is
+/// made of the link live when asked and again of each link placed after, never of a link placed
+/// before the ask. Turned red by `link_placed` that does not ask the next link again.
+#[test]
+fn the_writer_only_ask_is_made_again_of_each_link_placed() {
+    let (actions, first) = bundle();
+    let live = Arc::new(CountingLink::default());
+    place_next(&actions, &live);
+    assert_eq!(
+        live.writer_only.load(Ordering::SeqCst),
+        0,
+        "nothing asked yet"
+    );
+
+    actions.link_writer_only();
+    let later = Arc::new(CountingLink::default());
+    place_next(&actions, &later);
+    assert_eq!(
+        first.writer_only.load(Ordering::SeqCst),
+        0,
+        "a link placed before the ask"
+    );
+    assert_eq!(
+        live.writer_only.load(Ordering::SeqCst),
+        1,
+        "the live link is asked"
+    );
+    assert_eq!(
+        later.writer_only.load(Ordering::SeqCst),
+        1,
+        "a link placed after is asked too"
     );
 }
 
@@ -511,7 +596,7 @@ fn held_src(
 /// placement writes them: a driver whose answer moves later is not asked again, and the facts of
 /// the next link a reconnect places, its ends and its subject among them, are read from there on.
 /// Turned red by a fact read through the driver (`own_batch_advertisement` asking
-/// `link_rx_capacity` again), or by `place_link_facts` leaving any of the first link's facts in
+/// `link_rx_capacity` again), or by `link_placed` leaving any of the first link's facts in
 /// place.
 #[test]
 fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
@@ -546,7 +631,7 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     );
 
     let next = BoundLink::new(256, ("next-local", "next-peer"), LinkKind::Udp);
-    actions.place_link_facts(crate::link_facts::LinkFacts::of(&next));
+    actions.link_placed(crate::link_facts::LinkFacts::of(&next));
     drop(next);
     assert_eq!(
         actions.own_batch_advertisement(),

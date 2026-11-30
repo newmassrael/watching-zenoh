@@ -13,7 +13,7 @@
 //! The LIVE declare path is namespaced at the unicast `Tp::send_network_message`
 //! arm, and the reconnect declaration cache stores the BARE (application)
 //! keyexpr. On reconnect the supervisor REUSES the same `SessionLinkActions`
-//! (only the link is swapped, via `SwappableLink`), so the installed namespace
+//! (only the link is placed anew in its row), so the installed namespace
 //! survives — but `replay_one` re-emits the cached declares via a DIRECT
 //! `dispatch_declare` that bypasses the egress arm. Without the replay-side
 //! decorator (`replay_namespace_declare`) the replayed declare would ship
