@@ -266,17 +266,11 @@ impl Sets {
     }
 
     /// How many places the session's faces take: the places of every table of the session's faces,
-    /// as the table made by these sets has them (`FaceTable::places`).
-    #[cfg(test)]
+    /// as the table made by these sets has them (`FaceTable::places`). Read by the tests that build
+    /// a face table of their own (`test_faces`).
+    #[cfg(all(test, any(wz_lent, wz_on_use)))]
     pub(super) fn face_places(&self) -> usize {
-        #[cfg(any(wz_lent, wz_on_use))]
-        {
-            self.source.places()
-        }
-        #[cfg(not(any(wz_lent, wz_on_use)))]
-        {
-            FACE_SETS
-        }
+        self.source.places()
     }
 }
 
@@ -3252,26 +3246,16 @@ pub(super) mod test_faces {
         }
     }
 
-    /// The table of the faces of `sets`'s places, made by `sets`, over memory the test leaks or
-    /// taken on use.
+    /// The table of the faces of `sets`'s places, made by `sets`, taken on use: what the test of
+    /// an on-use registry's owed tokens builds its state over (`counted`).
+    #[cfg(all(
+        wz_on_use,
+        feature = "std",
+        feature = "liveliness",
+        any(feature = "listen", feature = "group")
+    ))]
     pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable {
-        let places = sets.face_places();
-        #[cfg(wz_lent)]
-        let store = {
-            let leaked: &'static mut [MaybeUninit<FacePlace>] =
-                Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
-            // SAFETY: the places are a leaked array of places, aligned for one each and a place's
-            // size apart, reached by the table alone and never given back.
-            unsafe {
-                wz_session_core::face_table::Strided::over(
-                    core::ptr::NonNull::from(leaked).cast::<u8>(),
-                    core::mem::size_of::<FacePlace>(),
-                    places,
-                )
-            }
-        };
-        #[cfg(wz_on_use)]
-        let store = wz_session_core::face_table::Allocated::counted(places)
+        let store = wz_session_core::face_table::Allocated::counted(sets.face_places())
             .expect("the host has the memory");
         FaceTable::made_by(store, sets)
     }
