@@ -127,7 +127,9 @@ fn link_receive_buffers(plan: &ArenaPlan) -> usize {
     }
 }
 
-/// The row of `plan` named `part`.
+/// The row of `plan` named `part`: a plan whose tables take their memory on use lays out no row
+/// a test reads.
+#[cfg(not(wz_on_use))]
 fn row(plan: &ArenaPlan, part: &str) -> crate::arena::ArenaRow {
     *plan
         .rows()
