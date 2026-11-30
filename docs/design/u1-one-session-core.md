@@ -619,6 +619,38 @@ and its three impls, `LinkSeed::open` reads the placed facts' ends, the group's 
 (`wz-session-mcu` `lent_tx`) reads its driver through its place, and the `LinkSink: Send + Sync`
 bounds of the tokio crate go (each is paired with the bundle's own `Send + Sync` bound).
 
+**K4d as built**, in three commits. `row_link` gains a resolve by the generation's word
+(`RowLink::place_word`, `HeldRow::hold_word`, which refuses a word that names no live link), for
+a holder that reaches the row through its owner and keeps no address. On it,
+`wz_session_core::owned_row::OwnedRow` is a link's row owned by value: the row, the word every
+send resolves, and a placing word that makes one retire or placement run at a time. The tokio
+profile binds it as its place (`LinkRow`), as the core's test runtime does. A reconnect places
+the next link with `session_glue::place_next_link`: the link is vacated
+(`SessionLinkActions::vacate_link`: the send gate closed, a frame open in a slot it lent moved to
+the heap stage, as off a link that leaves an aggregate), the next link is offered the idle flush
+(`offer_idle_flush`, which sets the session's batching from the link's answer), the row retires,
+reclaims once no send holds the link and places, and the placement is reported
+(`link_placed`: the facts written, the writer-only ask made again from `LinkTx`'s flag). A send
+that holds the link keeps it through the ask, which is refused and asked again.
+
+- Removed: `SwappableLink`, `LocalSwappableLink`, `LentSlots`, `IdleFlushHold`, `StagedPull`
+  and their tests; `SessionLinkActions::place_link_facts`; the supervisor's seam handle.
+- Added: `owned_row`, `RowLink::place_word`, `HeldRow::hold_word`, `LinkTx::ask_writer_only`,
+  `ask_placed`, `SessionLinkActions::vacate_link`, `link_placed`, tokio's `LinkRow`,
+  `LinkRowHold`, `offer_idle_flush`, `place_next_link`.
+- Changed: a frame open in a lent slot at a placement leaves on the next link from the heap stage
+  (the seam sent it on the old one); a link that refuses the idle flush runs the session unbatched
+  (the seam flushed on the sender's thread).
+- Bytes per link: the tokio place 16 B to 48 B; the writer-only flag on every profile.
+
+**K4e as built.** `SessionRuntime::link_driver` and its three implementations are gone. A
+bundle's link is placed first and its facts read through the place's hold
+(`LinkFacts::placed_in`), and `LinkSeed::open` writes the stats labels from those facts' ends;
+`LinkTx::placed` makes the half over them. The group's lent transmit resolves its driver through
+its place (`hold_link`). The tokio crate's 57 `LinkSink: Send + Sync` bounds are dropped (each
+was paired with the bundle's own). `LinkSink` stays: it is the type a link is handed to a session
+in, which `place_link` places.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
