@@ -802,7 +802,7 @@ const SWITCHBOARDS: &[Switchboard] = &[
 
 /// Regenerate the switchboard 2-stage codegen for all 3 consumers into
 /// out/<krate>/. Intermediates (the `.ast.json`, schema emits, sourcemap) go
-/// to a temp dir; only the consumed `<machine>_sm.rs` + `<codec>.rs` +
+/// to a directory of this run's own; only the consumed `<machine>_sm.rs` + `<codec>.rs` +
 /// `dispatch_switchboard.rs` land under out/. Byte-faithful to the build.rs:
 /// same sce-codegen `--emit-ast` invocation (+ the same `#![...]` strip) and
 /// the same `wz_switchboard_codegen::generate` call. SOURCE_DATE_EPOCH=0 (set
@@ -822,25 +822,26 @@ fn regen_switchboards(root: &Path) {
         // verbatim into the `// From:` header. See [`repo_relative`].
         let src = repo_relative(root, &manifest.join("sources"));
         let sidecar = manifest.join("wz-switchboard.yaml");
-        // Intermediates land in a temp dir so only the consumed files reach out/.
-        let tmp = std::env::temp_dir().join(format!("wz-xtask-sb-{}", sb.krate));
-        let _ = std::fs::remove_dir_all(&tmp);
-        mkdir(&tmp);
+        // Intermediates land in a directory of this run's own so only the
+        // consumed files reach out/, and a regeneration in another checkout
+        // (or a second one in this) cannot remove or overwrite them mid-run.
+        let scratch = wz_codegen_build::ScratchDir::new(&format!("wz-xtask-sb-{}", sb.krate));
+        let tmp = scratch.path();
 
         // Stage 1 — --emit-ast each doc. Machine + codecs also emit a consumed
         // .rs (stripped for mid-module include!); schemas contribute only AST.
-        let machine_ast = emit_ast(sb.machine, &src, &tmp, &sce_codegen, sb.no_std);
+        let machine_ast = emit_ast(sb.machine, &src, tmp, &sce_codegen, sb.no_std);
         wz_codegen_build::strip_inner_attrs_file(&tmp.join(format!("{}_sm.rs", sb.machine)));
         let schema_asts: Vec<PathBuf> = sb
             .schemas
             .iter()
-            .map(|s| emit_ast(s, &src, &tmp, &sce_codegen, sb.no_std))
+            .map(|s| emit_ast(s, &src, tmp, &sce_codegen, sb.no_std))
             .collect();
         let codec_asts: Vec<PathBuf> = sb
             .codecs
             .iter()
             .map(|c| {
-                let ast = emit_ast(c, &src, &tmp, &sce_codegen, sb.no_std);
+                let ast = emit_ast(c, &src, tmp, &sce_codegen, sb.no_std);
                 wz_codegen_build::strip_inner_attrs_file(&tmp.join(format!("{c}.rs")));
                 ast
             })
@@ -877,7 +878,7 @@ fn regen_switchboards(root: &Path) {
             None
         } else {
             let session_src = repo_relative(root, &root.join("sources/session"));
-            let ast = emit_ast(SESSION_MACHINE, &session_src, &tmp, &sce_codegen, sb.no_std);
+            let ast = emit_ast(SESSION_MACHINE, &session_src, tmp, &sce_codegen, sb.no_std);
             Some(parse_machine_facts(&read(&ast)).expect("parse session machine facts"))
         };
 
@@ -909,7 +910,6 @@ fn regen_switchboards(root: &Path) {
             std::fs::write(out.join("switchboard_spec.rs"), generate_spec_value(&spec))
                 .unwrap_or_else(|e| panic!("write switchboard_spec.rs: {e}"));
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
     println!("xtask: regenerated 3 switchboards into out/{{wz-ap-demo-app,wz-switchboard-example,mcu-noheap-probe}}");
 }
