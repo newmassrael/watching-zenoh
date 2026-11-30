@@ -90,7 +90,10 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
-    engine.process_event(crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost);
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+    );
     DriverLoopOutcome::LinkLost(cause)
 }
 
@@ -98,7 +101,10 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 pub fn dispatch_link_ready<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
 ) -> DriverLoopOutcome {
-    engine.process_event(crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkOpened);
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkOpened,
+    );
     DriverLoopOutcome::AdvancedFsm
 }
 
@@ -208,7 +214,7 @@ fn dispatch_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions:
     // sent) is the deepest path the receive reaches, and the decoded message was a slot under it
     // that nothing read.
     if let Some(event) = decided {
-        engine.process_event(event);
+        step_session(engine, event);
     }
     outcome
 }
@@ -1229,7 +1235,7 @@ fn admit_head_in_place<
         return HeadAdmission::Admitted;
     };
     if let Some(event) = to_engine {
-        engine.process_event(event);
+        step_session(engine, event);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&refused));
     if matches!(refused, DriverLoopOutcome::RxSnRejected { .. }) {
@@ -1540,7 +1546,7 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
     match crate::compression::decompress_batch(datagram, actions.negotiated_batch_mtu()) {
         Some(batch) => Ok(Some(batch)),
         None => {
-            engine.process_event(E::FramingError);
+            step_session(engine, E::FramingError);
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::ParseError(
                     crate::parse_error::InboundParseError::CompressionFailed,
@@ -1955,7 +1961,7 @@ fn refused_data_unit<R: SessionRuntime, T: TimeSource>(
     };
     #[cfg(not(any(feature = "transport-stats", feature = "resource-snapshot")))]
     let _ = actions;
-    engine.process_event(E::FramingError);
+    step_session(engine, E::FramingError);
     Some(outcome)
 }
 
@@ -1981,7 +1987,7 @@ fn dispatch_control_in_place<R: SessionRuntime, T: TimeSource>(
 ) -> (DriverLoopOutcome, usize) {
     let (outcome, decided, used) = read_control_in_place(unit, actions, engine);
     if let Some(event) = decided {
-        engine.process_event(event);
+        step_session(engine, event);
     }
     (outcome, used)
 }
@@ -2126,7 +2132,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             note_rx_transport_message(actions);
         }
         Err(parse_err) => {
-            engine.process_event(E::FramingError);
+            step_session(engine, E::FramingError);
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::ParseError(parse_err),
             ));
@@ -2226,7 +2232,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (admitted, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
-            engine.process_event(E::FramingError);
+            step_session(engine, E::FramingError);
             on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
                 parse_err,
             )));
@@ -2652,14 +2658,14 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         .is_some_and(|deadline_ms| now_ms >= deadline_ms)
         && actions.expire_declaration_watch() == crate::declaration_sync::WatchExpiry::LosesLink
     {
-        engine.process_event(E::LinkLost);
+        step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     // Only the watch asks the actions anything here.
     #[cfg(not(feature = "declaration-sync-watch"))]
     let _ = actions;
     if now_ms >= deadlines.expiry {
-        engine.process_event(E::LeaseExpired);
+        step_session(engine, E::LeaseExpired);
         LeaseCheckOutcome::Expired
     } else {
         LeaseCheckOutcome::WithinLease
@@ -2696,7 +2702,7 @@ pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
 ) -> bool {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if actions.take_requested_close() {
-        engine.process_event(E::SessionClose);
+        step_session(engine, E::SessionClose);
         true
     } else {
         false
@@ -2730,7 +2736,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     // before and which, as zenoh 1.10.2 deletes the transport, sends no Close frame.
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-        engine.process_event(E::TxCongestionExhaust);
+        step_session(engine, E::TxCongestionExhaust);
         return true;
     }
     // The peer deleted the transport on another link of this session: this link
@@ -2738,7 +2744,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-multilink")]
     if actions.take_transport_deleted() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-        engine.process_event(E::PeerClose);
+        step_session(engine, E::PeerClose);
         return true;
     }
     false
@@ -3387,6 +3393,18 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
 /// ([`SessionFsmUnicastActions`], which [`SessionActionsBinding`] implements) replaces this
 /// definition and the two constructors below, and nothing else.
 pub type SessionEngine<R, T> = Engine<SessionFsmUnicastPolicy<SessionActionsBinding<R, T>>>;
+
+/// Raise `event` on a session's machine, then carry out what the step asked of the link
+/// ([`SessionLinkActions::carry_link_intents`]): the one step a holder of a session takes, so the
+/// machine's action bodies record the link's open and close and do none of its I/O.
+#[inline]
+pub fn step_session<R: SessionRuntime, T: TimeSource>(
+    engine: &mut SessionEngine<R, T>,
+    event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+) {
+    engine.process_event(event);
+    engine.policy().actions().carry_link_intents();
+}
 
 /// Build a session [`Engine`] over the generated engine-free
 /// [`SessionFsmUnicastPolicy`], parameterised over a [`SessionActionsBinding`]

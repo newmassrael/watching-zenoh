@@ -1777,7 +1777,7 @@ impl SessionDrive {
         self.armed_ms = None;
         match kind {
             Some(event) => {
-                engine.process_event(event);
+                wz_session_core::drive::step_session(engine, event);
                 false
             }
             None => ![liveness_deadline(actions), (hooks.next_extra_deadline)()]

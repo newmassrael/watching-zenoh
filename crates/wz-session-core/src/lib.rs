@@ -2298,6 +2298,11 @@ pub mod transport_tx;
 ))]
 pub mod link_facts;
 
+/// What a session's machine asks of its link, recorded by its action bodies and carried out by
+/// the link's holder after the step (`drive::step_session`). Gated as the action bundle is.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod link_intent;
+
 /// An owned network message a transport sends, and the one framing of each owned kind, which a
 /// link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
 /// (`transport_tx`) whose message it frames into.

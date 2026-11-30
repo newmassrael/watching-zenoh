@@ -2232,7 +2232,7 @@ impl<
             // `pending_role`); every other profile activates here, as it always did.
             #[cfg(not(feature = "session-slot"))]
             for event in role.activation() {
-                engine.process_event(*event);
+                wz_session_core::drive::step_session(engine, *event);
             }
 
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
@@ -2399,7 +2399,7 @@ impl<
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
             for event in role.activation() {
-                self.engine.process_event(*event);
+                wz_session_core::drive::step_session(&mut self.engine, *event);
             }
         }
         if self.engine.is_in_final_state() {

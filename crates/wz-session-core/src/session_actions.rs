@@ -1887,6 +1887,10 @@ pub struct LinkState<R: SessionRuntime> {
     /// is. Only a build that admits its links (`link-admission`) has one.
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub(crate) link_lease: R::Mutex<Option<crate::link_admission::LinkLease>>,
+    /// What this link's machine asked of the link in the step under way: its open and its close,
+    /// recorded by the action bodies and carried out by the holder after the step
+    /// ([`SessionLinkActions::carry_link_intents`]).
+    pub(crate) intents: crate::link_intent::LinkIntents<R::Word>,
 }
 
 /// R311y217 (transport-multilink + transport-qos) — the inclusive QoS-priority
@@ -3770,6 +3774,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 shm_rx: R::new_mutex(crate::extshm::ShmRxSlot::default()),
                 #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
                 link_lease: R::new_mutex(None),
+                intents: crate::link_intent::LinkIntents::default(),
             } in_place {}
         );
     }
@@ -4177,6 +4182,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`LinkFacts::of`]: crate::link_facts::LinkFacts::of
     pub fn place_link_facts(&self, facts: crate::link_facts::LinkFacts) {
         self.link.tx.place_facts(facts);
+    }
+
+    /// Carry out what this link's machine asked of the link in the step just ended, its open and
+    /// its close ([`crate::link_intent::LinkIntent`]), in the order a link lives them: what the
+    /// holder that drives the machine does after each step ([`crate::drive::step_session`]). The step's
+    /// action bodies only record them, so the step itself does none of the link's I/O.
+    pub fn carry_link_intents(&self) {
+        for intent in self.link.intents.take().in_order() {
+            match intent {
+                crate::link_intent::LinkIntent::Open => self.link_driver().open_blocking(),
+                crate::link_intent::LinkIntent::Close => self.link_driver().close_blocking(),
+            }
+        }
     }
 
     /// Leave every data frame this session hands its link to the link's own writer
@@ -16499,6 +16517,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         &self.inner.link
     }
 
+    /// Carry out the link intents the machine's last step recorded on the bundle this binding
+    /// acts on ([`SessionLinkActions::carry_link_intents`]).
+    pub fn carry_link_intents(&self) {
+        self.inner.carry_link_intents();
+    }
+
     /// The four `set_close_reason_*` actions: stage the reason the link's
     /// Close frame will carry, where `send_close_frame_with_reason` reads it.
     // Out of line: each of the actions inlined it whole.
@@ -16573,7 +16597,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     fn link_driver_open(&mut self) {
         let a = &self.inner;
         a.note_action(|t| t.link_driver_open = t.link_driver_open.saturating_add(1));
-        a.link_driver().open_blocking();
+        // An intent of the step: the holder opens the link after it (`carry_link_intents`).
+        a.link.intents.record(crate::link_intent::LinkIntent::Open);
     }
 
     #[inline(never)]
@@ -17134,7 +17159,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         // aggregation set to leave (a slot holds exactly one link).
         #[cfg(all(feature = "transport-multilink", not(feature = "session-slot")))]
         a.del_link(&a.link);
-        a.link_driver().close_blocking();
+        // An intent of the step: the holder closes the link after it (`carry_link_intents`).
+        self.link()
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
     }
 
     #[inline]

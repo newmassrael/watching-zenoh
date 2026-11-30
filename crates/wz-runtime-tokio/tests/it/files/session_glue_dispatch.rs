@@ -186,6 +186,13 @@ fn r57_session_script_actions_produce_real_wire_bytes() {
     assert_eq!(trace.set_close_reason_count, 3);
     assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
 
+    // The open and the close are intents the actions recorded; the holder carries them out.
+    assert_eq!(
+        driver.snapshot().opens,
+        0,
+        "an action does no I/O of the link"
+    );
+    binding.carry_link_intents();
     let snap = driver.snapshot();
     assert_eq!(snap.opens, 1);
     assert_eq!(snap.closes, 1);

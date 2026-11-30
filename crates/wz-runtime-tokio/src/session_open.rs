@@ -5226,7 +5226,7 @@ pub(crate) async fn drive_open_loop_within(
             _ = clock.sleep(tick_interval_ms) => {
                 if let Some((deadline_ms, event)) = armed_deadline {
                     if clock.now_monotonic_ms() >= deadline_ms {
-                        engine.process_event(event);
+                        wz_session_core::drive::step_session(&mut engine, event);
                     }
                 }
             }
@@ -6255,8 +6255,8 @@ async fn initiator_open_on(
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     // Initiator activation -> SentInitSyn (send_init_syn enqueues InitSyn).
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
+    wz_session_core::drive::step_session(&mut engine, E::OutboundStart);
+    wz_session_core::drive::step_session(&mut engine, E::LinkOpened);
     drive_open_loop_within(
         inbound,
         actions,
@@ -6313,7 +6313,7 @@ pub async fn accept_and_open_session(
 
     // Accepting activation -> AwaitingInitSyn, whose onentry arms
     // `accepting.inactivity_timeout` (the open-deadline this path enforces).
-    engine.process_event(E::InboundStart);
+    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
 
     drive_open_loop(
         inbound,
@@ -6358,7 +6358,7 @@ pub async fn accept_and_open_session_with_auth(
     let (actions, mut engine) = wire_session_engine(outbound, params, clock)?;
     actions.install_auth_dispatch(auth);
 
-    engine.process_event(E::InboundStart);
+    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
     drive_open_loop(
         inbound,
         actions,
@@ -6622,7 +6622,7 @@ where
     install_shm_authenticator(&actions, &offer)?;
     stage(&actions)?;
 
-    engine.process_event(E::InboundStart);
+    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
     let opened = drive_open_loop_within(
         inbound,
         actions,
@@ -6714,7 +6714,7 @@ pub async fn accept_and_open_session_with_namespace(
     let (actions, mut engine) = wire_session_engine(outbound, params, clock)?;
     actions.set_namespace(namespace);
 
-    engine.process_event(E::InboundStart);
+    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
     drive_open_loop(
         inbound,
         actions,

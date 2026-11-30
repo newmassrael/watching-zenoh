@@ -50,8 +50,15 @@ fn r55b_engine_drives_link_opening_onentry_script() {
     // Drive Init -> LinkOpening with the outbound.start external event.
     // process_event is raise_external + step(); the step()'s
     // macrostep runs the LinkOpening.onentry actions including the
-    // <script>link_driver_open()</script> call site.
+    // <script>link_driver_open()</script> call site, which records the
+    // open as an intent of the step and does no I/O itself.
     engine.process_event(SessionFsmUnicastEvent::OutboundStart);
+    assert_eq!(
+        driver.snapshot().opens,
+        0,
+        "the step records the open; the holder carries it out after it"
+    );
+    engine.policy().actions().carry_link_intents();
 
     assert_eq!(
         engine.get_current_state(),

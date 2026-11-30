@@ -243,6 +243,8 @@ impl TimeSource for StillClock {
 struct CountingLink {
     /// How many times the session opened the link.
     opened: AtomicUsize,
+    /// How many times the session closed the link.
+    closed: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
 }
@@ -257,7 +259,9 @@ impl BoxedLinkDriver for CountingLink {
         self.opened.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn close_blocking(&self) {}
+    fn close_blocking(&self) {
+        self.closed.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 fn params() -> SessionInitParams {
@@ -485,6 +489,50 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         actions.link_endpoints_all().len(),
         1,
         "one link, the one placed last"
+    );
+}
+
+/// The machine's open and close of the link are intents of the step: the action bodies record
+/// them and do no I/O, and the holder carries them out after the step, once, the open before the
+/// close. Turned red by an action body that opens or closes the link itself, or by a carry that
+/// leaves an intent for the next.
+#[test]
+fn the_link_s_open_and_close_are_intents_carried_out_after_the_step() {
+    use crate::session_actions::SessionActionsBinding;
+    use crate::session_fsm_unicast::SessionFsmUnicastActions;
+
+    let (actions, link) = bundle();
+    let mut binding =
+        SessionActionsBinding::<PlainRuntime, StillClock>::new(Arc::clone(&actions), NoEntropy);
+    binding.link_driver_open();
+    binding.release_link();
+    assert_eq!(
+        (
+            link.opened.load(Ordering::SeqCst),
+            link.closed.load(Ordering::SeqCst)
+        ),
+        (0, 0),
+        "the actions recorded the open and the close and did neither"
+    );
+
+    binding.carry_link_intents();
+    assert_eq!(
+        (
+            link.opened.load(Ordering::SeqCst),
+            link.closed.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "the holder carried out each once"
+    );
+
+    actions.carry_link_intents();
+    assert_eq!(
+        (
+            link.opened.load(Ordering::SeqCst),
+            link.closed.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "a carry takes what it carried out: nothing is left for the next"
     );
 }
 
@@ -751,10 +799,11 @@ mod action_trace {
 
         let after = actions.trace_snapshot();
         assert_eq!(after.link_driver_open, 1, "one open, one count");
+        binding.carry_link_intents();
         assert_eq!(
             link.opened.load(Ordering::SeqCst),
             1,
-            "CONTROL: the open the count records reached the link"
+            "CONTROL: the open the count records reached the link once carried out"
         );
         assert_eq!(after.free_pool_slots, 2, "two runs, two counts");
         assert_eq!(after.set_close_reason_count, 1);
