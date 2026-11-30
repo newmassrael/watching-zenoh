@@ -7763,3 +7763,138 @@ fn every_declared_kind_is_told_as_its_row_states_it() {
     assert!(tables.undeclare_token(token.handle).is_some());
     assert!(told(&tables, DeclaredRow::of(token.handle)).is_none());
 }
+
+/// The one declaration of every kind reads each kind's facts as data: a queryable declared through
+/// it keeps its origin and completeness, a liveliness subscriber its history, each named by the
+/// table of its kind; a subscriber the table has no room for is refused with its callback handed
+/// back and no id spent, the next entity taking the id the refusal left.
+///
+/// # Control
+///
+/// The first subscriber, which the table takes. A put that dropped a fact reds `origin`,
+/// `complete` or `history`; a refusal that kept the callback or wrapped it as another kind reds
+/// `handed back`; one that spent an id reds `no id spent`.
+#[test]
+fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let first = tables
+        .declare_entity(
+            "f/s",
+            KeyForm::default(),
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 1,
+            },
+        )
+        .expect("CONTROL: the table takes the first subscriber");
+    assert_eq!(first.row.table, DeclaredTable::Subscribers);
+    let refused = tables
+        .declare_entity(
+            "f/s2",
+            KeyForm::default(),
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 2,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(
+        matches!(refused.callback, TakenRow::Subscriber(2)),
+        "handed back"
+    );
+    let qbl = tables
+        .declare_entity(
+            "f/q",
+            KeyForm::default(),
+            EntityAsk::Queryable {
+                origin: Locality::Remote,
+                complete: true,
+                callback: 3,
+            },
+        )
+        .unwrap();
+    assert_eq!(qbl.id, first.id + 1, "no id spent");
+    let handle = qbl
+        .row
+        .handle::<kind::Queryable>()
+        .expect("a queryable's row");
+    let row = tables
+        .queryables()
+        .get(handle)
+        .expect("the queryable stands");
+    assert_eq!(row.origin(), Locality::Remote, "origin");
+    assert!(row.complete(), "complete");
+    let live = tables
+        .declare_entity(
+            "f/l",
+            KeyForm::default(),
+            EntityAsk::LivelinessSubscriber {
+                history: true,
+                callback: 4,
+            },
+        )
+        .unwrap();
+    let handle = live
+        .row
+        .handle::<kind::LivelinessSubscriber>()
+        .expect("a liveliness subscriber's row");
+    assert!(
+        tables
+            .liveliness_subscribers()
+            .get(handle)
+            .expect("the liveliness subscriber stands")
+            .history(),
+        "history"
+    );
+}
+
+/// Each table of the one table of entities names its kind and is named back by it, and the tables
+/// that hold no entity name none: the one declaration and the one undeclaration read the kind as
+/// this data. Turned red by an arm of `DeclaredTable::listener` or `DeclaredTable::of_listener`
+/// that names another kind, or by a key expression's or a filter's table that names one.
+#[test]
+fn each_entity_table_names_its_kind_and_is_named_back() {
+    let pairs = [
+        (ListenerKind::Samples, DeclaredTable::Subscribers),
+        (ListenerKind::Tokens, DeclaredTable::LivelinessSubscribers),
+        (ListenerKind::Token, DeclaredTable::Tokens),
+        (ListenerKind::Queries, DeclaredTable::Queryables),
+    ];
+    for (kind, table) in pairs {
+        assert_eq!(DeclaredTable::of_listener(kind), table);
+        assert_eq!(table.listener(), Some(kind));
+    }
+    assert_eq!(DeclaredTable::Keyexprs.listener(), None);
+    assert_eq!(DeclaredTable::Interests.listener(), None);
+}
+
+/// Tables that keep no token refuse one asked of the one declaration, handing back a token's
+/// nothing and spending no id. The CONTROL is a subscriber on the same tables, numbered first.
+/// Turned red by a token admitted where no token is kept, or a refusal that spent an id.
+#[test]
+fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
+    let rows = small_rows();
+    let mut lent = arena(SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
+    let refused = tables
+        .declare_entity("t", KeyForm::default(), EntityAsk::Token)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(matches!(refused.callback, TakenRow::Token));
+    let subscriber = tables
+        .declare_entity(
+            "s",
+            KeyForm::default(),
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 1,
+            },
+        )
+        .expect("CONTROL: a subscriber");
+    assert_eq!(subscriber.id, 1, "no id spent");
+}
