@@ -178,10 +178,6 @@ use crate::wireexpr_resolve::{
 use crate::transport_profile::owned::ResponseFinalOwned;
 
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-use crate::driver_loop::IterationEvent;
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
 use crate::network_message::NetworkMessage;
 // R311gb (Track 2) — the seam traits (`QuerySink` bounds the table,
 // `QueryView` / `ReplyOut` are the no-heap `dispatch_borrowed` fire
@@ -3904,67 +3900,11 @@ impl QueryPeer {
         }
     }
 
-    /// R121j-5c — convenience adapter that pulls the
-    /// `FramePayload.messages` out of an
-    /// `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
-    /// surface and forwards to `Self::dispatch_messages`. Mirror
-    /// of [`crate::pubsub::SubscriberRegistry::dispatch_iteration_event`]
-    /// for the queryable side. A Request the in-place receive path lends is
-    /// taken by its kind ([`Self::dispatch_record`]), not here. Other
-    /// `IterationEvent` variants (`Lease`, non-FramePayload Poll
-    /// outcomes) are no-ops.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    pub fn dispatch_iteration_event<
-        'a,
-        L: LocalQueryables,
-        X,
-        S: Storage,
-        PS: Storage,
-        OS: Storage,
-    >(
-        &mut self,
-        queryables: &mut L,
-        cx: &mut X,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
-    ) where
-        L::Sink: QueryDelivered<X, L::RowId>,
-    {
-        // A Request lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::dispatch_record`).
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-                self.dispatch_messages_with(
-                    queryables,
-                    cx,
-                    messages,
-                    spaces,
-                    pending_replies,
-                    pending_final_rids,
-                );
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = (
-            queryables,
-            cx,
-            event,
-            peer_keyexpr_table,
-            pending_replies,
-            pending_final_rids,
-        );
-    }
-
     /// One record of the peer lent where its frame lies: a Request dispatched as a view over the
     /// frame, owing its Final on the owned form's rule; a record of any other kind is another
     /// plane's. What a dispatch that tells the record's kind hands a Request to.
-    // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
+    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     pub fn dispatch_record<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
         &mut self,

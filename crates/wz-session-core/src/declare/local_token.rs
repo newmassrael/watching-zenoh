@@ -101,10 +101,6 @@ use alloc::string::String;
 use crate::transport_profile::owned::InterestOwned;
 
 #[cfg(feature = "alloc")]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(feature = "storage-profile")]
-use crate::driver_loop::IterationEvent;
-#[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::resolve_wireexpr_in;
@@ -167,7 +163,7 @@ struct LocalToken<P: Storage = Profile> {
 /// of them ([`LocalTokenRegistry`]) the tables of the storage policies keep, or the session's one
 /// table set, whose tokens are rows of it (`crate::session_tables::SessionTables`). The
 /// application's tables answer which (`crate::slot_observer::ObserverTables::held_tokens`); the
-/// peer's staging stages the answer from it (`TokenAnswers::answer_iteration_event`), holding
+/// peer's staging stages the answer from it (`TokenAnswers::answer_record`), holding
 /// no token itself.
 pub trait HeldTokens {
     /// Call `each` with the id and the key of every token held that the face of `to` may be told
@@ -642,7 +638,7 @@ impl<P: Storage> TokenAnswers<P> {
     }
 
     /// [`Self::answer`] for an `Interest` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same reading (a CURRENT bit, a tokens body, an optional
+    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same reading (a CURRENT bit, a tokens body, an optional
     /// keyexpr, an unresolvable one dropping silently) over the interest as it is decoded where its
     /// frame lies, then the one staging both forms funnel into. The keyexpr is resolved by
     /// `resolve_wireexpr_viewed` into a bounded buffer; one past it can match no held token (a held
@@ -716,38 +712,11 @@ impl<P: Storage> TokenAnswers<P> {
         }
     }
 
-    /// `IterationEvent` adapter, mirror of the sibling registries: each Interest answered with the
-    /// tokens of `held`, the session's registry of them or its one table set's ([`HeldTokens`]).
-    /// Non-`FramePayload` events (Lease branch, non-poll outcomes) are no-ops. Each chain refused
-    /// is counted ([`Self::refusals`]).
+    /// One record lent where its frame lies: an Interest answered with the tokens of `held`, a
+    /// refused chain counted by the staging; a record of any other kind is another plane's. What a
+    /// dispatch that tells the record's kind hands an Interest to.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn answer_iteration_event<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        held: &dyn HeldTokens,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        // An Interest lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::answer_record`).
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-                self.answer_messages_in(held, messages, spaces);
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = (held, event, peer_keyexpr_table);
-    }
-
-    /// One record lent where its frame lies: an Interest answered with the tokens of `held`, as
-    /// [`Self::answer_iteration_event`] answers an owned one, a refused chain counted by the
-    /// staging; a record of any other kind is another plane's. What a dispatch that tells the
-    /// record's kind hands an Interest to.
-    // Out of line, for the stack, as `Self::answer_iteration_event` is.
     #[inline(never)]
     #[cfg(feature = "storage-profile")]
     pub fn answer_record<'a, PS: Storage, OS: Storage>(

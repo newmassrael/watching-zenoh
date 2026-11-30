@@ -1631,27 +1631,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 }
 
 impl IterationEvent<'_, '_> {
-    /// Whether the event hands the application a `Push`: a record lent where its
-    /// frame lies ([`IterationEvent::InPlace`]), or, on the heap profile, an owned
-    /// batch with a Push in it ([`IterationEvent::Poll`] of a `FramePayload`).
-    ///
-    /// The one question a consumer that only wants to know a Push arrived asks, whichever
-    /// profile delivered it: the two forms are different events, and a reader that
-    /// matched only one of them would miss every Push the other delivers.
+    /// Whether the event hands the application a `Push`: a record lent where its frame lies
+    /// ([`IterationEvent::InPlace`]) that is one. The one question a consumer that only wants to
+    /// know a Push arrived asks.
     #[cfg(feature = "codec-push")]
     pub fn delivers_push(&self) -> bool {
-        match self {
-            IterationEvent::InPlace(record) => record.push().is_some(),
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                owned_records(messages).is_some_and(|messages| {
-                    messages
-                        .iter()
-                        .any(|m| matches!(m, crate::network_message::NetworkMessage::Push(_)))
-                })
-            }
-            _ => false,
-        }
+        matches!(self, IterationEvent::InPlace(record) if record.push().is_some())
     }
 }
 

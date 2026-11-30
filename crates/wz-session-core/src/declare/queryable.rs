@@ -27,8 +27,6 @@ use crate::decl_sink::{DeclSink, DeclView, UndeclSink};
 #[cfg(all(feature = "session-matching", feature = "alloc"))]
 use crate::declare::matching::BoxedMatchingSink;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::driver_loop::IterationEvent;
 #[cfg(feature = "storage-profile")]
 use crate::locality::Locality;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
@@ -671,37 +669,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         );
     }
 
-    /// `IterationEvent` adapter; mirror of the sibling registries.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        self.table
-            .dispatch_iteration_event(&mut self.peer, event, peer_keyexpr_table);
-    }
-
-    /// R311y797 — [`Self::dispatch_iteration_event`] threading the session-local
-    /// half.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_with_local<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&QuerierCriterion) -> bool,
-    ) {
-        self.table.dispatch_iteration_event_with_local(
-            &mut self.peer,
-            event,
-            peer_keyexpr_table,
-            local_matching,
-        );
-    }
-
     /// One record lent where its frame lies, by its kind: a Declare through
     /// [`RemoteQueryableTable::dispatch_record_of_kind`] for this registry's peer, with no
-    /// session-local half of the matching verdict, as [`Self::dispatch_iteration_event`] has none.
+    /// session-local half of the matching verdict.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -940,7 +910,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     }
 
     /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
+    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
@@ -990,40 +960,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         );
     }
 
-    /// Pulls the records out of an iteration event and forwards them to
-    /// [`Self::dispatch_messages`]; other events are no-ops.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: &mut RemoteQueryablePeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        self.dispatch_iteration_event_with_local(peer, event, peer_keyexpr_table, &|_| false)
-    }
-
-    /// [`Self::dispatch_iteration_event`] carrying the session-local half of the matching
-    /// verdict; see [`Self::dispatch_declare_with_local`]. The entry point the production
-    /// observer fan uses.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: &mut RemoteQueryablePeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local_matching: &dyn Fn(&QuerierCriterion) -> bool,
-    ) {
-        self.0.dispatch_iteration_event_with_local(
-            KIND,
-            &mut peer.0,
-            event,
-            peer_keyexpr_table,
-            &querier_half(local_matching),
-        );
-    }
-
     /// [`Self::dispatch_messages_with_local`] with the session's own half of every kind's verdict,
-    /// as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    /// as [`Self::dispatch_record_of_kind`] takes it.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1037,7 +975,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     }
 
     /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
-    /// verdict, as [`Self::dispatch_iteration_event_of_kind`] takes it.
+    /// verdict, as [`Self::dispatch_record_of_kind`] takes it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
@@ -1048,28 +986,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
     }
 
-    /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
-    /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
-    /// own kind's criteria alone, so the caller writes no half of this kind's.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
-        &mut self,
-        peer: &mut RemoteQueryablePeer<Q>,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        local: &dyn Fn(&Criterion) -> bool,
-    ) {
-        self.0.dispatch_iteration_event_with_local(
-            KIND,
-            &mut peer.0,
-            event,
-            peer_keyexpr_table,
-            local,
-        );
-    }
-
-    /// [`Self::dispatch_iteration_event_of_kind`] for one record lent where its frame lies, what
-    /// a dispatch that tells the record's kind hands a Declare to.
+    /// One record lent where its frame lies, through this kind's table with the session's own half
+    /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,

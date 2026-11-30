@@ -417,18 +417,6 @@ impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks<'_> {
             .is_some()
     }
 
-    fn dispatch_iteration_event<
-        T: wz_session_core::bounded::Storage,
-        O: wz_session_core::bounded::Storage,
-    >(
-        &mut self,
-        _event: IterationEvent<'_, '_>,
-        _peer_table: wz_session_core::wireexpr_resolve::MappingSpaces<'_, T, O>,
-    ) {
-    }
-
-    fn dispatch_finals_of(&mut self, _event: IterationEvent<'_, '_>) {}
-
     // A snapshot's end stages no prune: the engine declares again from its own entries, and keeps
     // no cache of the Interests it asked.
     fn has_finalized(&self) -> bool {
