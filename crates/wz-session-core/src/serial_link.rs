@@ -200,7 +200,7 @@ pub fn encode_frame_into(
 /// build with an allocator it is a list that grows as it is written and keeps
 /// what it grew to when it is cleared; one a link keeps for every frame it
 /// writes grows once.
-pub type StuffBuffer = SceBytes<SERIAL_MAX_COBS_BUF>;
+pub type StuffBuffer = SceBytes<SERIAL_MAX_COBS_BUF, sce_portable_bytes::Heap>;
 
 /// [`encode_frame_into`] with the stuffer's destination `stuffed` held by the
 /// caller. It is emptied first and holds the stuffed body, without the EOP, when
@@ -269,7 +269,7 @@ pub fn decode_frame(wire: &[u8]) -> Result<DecodedFrame, SerialFrameError> {
 /// (`wz_codecs::cobs_decode`), held by the caller as [`StuffBuffer`] is for the
 /// encoder: a link that reads many frames keeps one, which on a build with an
 /// allocator grows to the largest frame once and is reused after that.
-pub type DestuffBuffer = SceBytes<SERIAL_MFS>;
+pub type DestuffBuffer = SceBytes<SERIAL_MFS, sce_portable_bytes::Heap>;
 
 /// [`decode_frame`] into `destuffed`, a buffer the caller keeps: the frame's
 /// header and its payload, borrowed from `destuffed`. The verdict on every byte
@@ -791,7 +791,7 @@ mod tests {
         };
         let mut pre_cobs = env.encode_to_vec();
         pre_cobs.push(0x99); // trailing garbage after crc32
-        let mut cobs = SceBytes::<SERIAL_MAX_COBS_BUF>::new();
+        let mut cobs = StuffBuffer::new();
         cobs_encode(&pre_cobs, &mut cobs).expect("cobs");
         let mut wire = cobs.as_slice().to_vec();
         wire.push(SERIAL_EOP);
