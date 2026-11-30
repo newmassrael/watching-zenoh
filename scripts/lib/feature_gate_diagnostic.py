@@ -351,6 +351,17 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "`compile_error!` that refuses `session-close-ingress` without it, "
             "which lifecycle-channel-guard-gate.sh builds"
         ),
+        # A host preset's selector of the C library's `inet_pton` and `inet_ntop` in place of the
+        # core's own address reader and writer. The public readers and writer it reaches
+        # (`address_text::read_socket_addr`, `TextOut::push_ip`) exist in every build; what it
+        # swaps is the private `use` that names the linked reader, a `let` inside the writer and
+        # the crate-private `address_text::host`, beside the `compile_error!` that refuses it
+        # on a target with no C library.
+        "host-address-text": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "swaps the private reader and writer of an address's text behind public paths that "
+            "exist in every build, which the census re-derives every run"
+        ),
     },
     "wz-runtime-tokio": {
         f: (
