@@ -541,7 +541,7 @@ warm-up, window, round trips and timeout, the validity rule and its second pass,
 (`wz-pico-perf/1`) and the gate's rule. The plan carries the figures, the reasons a cell is not applicable and
 the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own, the search of a
 reference that loses on a stream among them (`no_drop`: the arms, the offered and overrun shares, the
-resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/5` and the runner
+resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/6` and the runner
 reads no other, so a plan and the runner it is handed are of one tree. A paced publisher sleeps on a
 high-resolution waitable timer; a host without one refuses `-r`.
 
@@ -624,6 +624,22 @@ logs and `reference.json` are in `C:\wzperf\work`. Fetch the run and judge it:
 ssh pc3-win "dir /b C:\wzperf\work\runs"
 scp -r pc3-win:C:/wzperf/work/runs/<run> pc3-win:C:/wzperf/run.log "$out/"
 python3 scripts/host-bench/perf_matrix.py --gate "$out/<run>/perf.json" --without-external
+```
+
+**The host's timer and the counts.** Every run records the host's timer resolution as it starts
+(`record.timer_resolution_us`, with the finest and the coarsest, read with `NtQueryTimerResolution`) and its
+power plan (`record.power_plan`), and each measured cell the resolution read while its two programs ran
+(`timer_resolution_us` of the cell). The gate refuses a reading on Windows that states neither, and one whose
+cells of a row read two resolutions (docs/win-budget/win-io-structure.md section 6.1). `-Mode count` traces one
+cell an arm of the selection with xperf from an elevated shell (the kernel's system-call and thread events and the
+Winsock AFD provider) and writes each program's system calls by service, its AFD operations and the messages of
+its side to `counts.jsonl`; `perf_matrix.py windows-counts` divides them a message (that document's W0a and
+M1). The trace slows the cell, so a count times nothing.
+
+```sh
+ssh pc3-win "powershell -NoProfile -ExecutionPolicy Bypass -File C:\wzperf\perf_matrix.ps1 -Mode count -Plan C:\wzperf\plan.json -Work C:\wzperf\work -ClientCpus <...> -ServerCpus <...> -Transports multicast -Workloads thr -Batching off -Sizes 8 -WindowS 2"
+scp pc3-win:C:/wzperf/work/runs/<run>/counts.jsonl "$out/"
+python3 scripts/host-bench/perf_matrix.py windows-counts "$out/counts.jsonl"
 ```
 
 A full run is 3 repetitions of tcp, udp and multicast, both batchings, both workloads and three sizes: 216 cells,

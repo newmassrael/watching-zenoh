@@ -10,11 +10,14 @@ against deploy/pico_perf_ceiling_windows.json.
   perf_matrix.ps1 -Mode all -Plan plan.json -PicoSource DIR|ZIP -Package ZIP -UdpPackage ZIP -Probe perf_probe.c -Work DIR
                   [-ClientCpus 4-7] [-ServerCpus 8-11] [-Reps 3] [-Sizes 8,64,1024] [-Transports tcp,udp,multicast]
                   [-Batching off,on] [-Workloads rtt,thr] [-Pings 20000] [-GroupInterface {GUID}]
+  perf_matrix.ps1 -Mode count -Plan plan.json -Work DIR [-Xperf PATH] [-Sizes 8] [-Transports multicast] [-Batching off]
+                  [-Workloads thr] [-ClientCpus 4-7] [-ServerCpus 8-11] [-Pings 2000] [-WindowS 2]
   perf_matrix.ps1 -Mode idle-cpus [-IdleSeconds 10] [-PerSide 4]
 
 Modes: build (arm P and the probe against each arm, into -Work), run (the matrix over what build left
-in -Work), all (both), idle-cpus (each CPU's busy share and a pinning of two sides of whole cores, the
-least busy first, printed as the words -ClientCpus and -ServerCpus take).
+in -Work), all (both), count (one cell an arm of the selection over what build left, each traced by xperf
+from an elevated shell, see below), idle-cpus (each CPU's busy share and a pinning of two sides of whole
+cores, the least busy first, printed as the words -ClientCpus and -ServerCpus take).
 
 The plan ('perf_matrix.py windows-plan PACKAGE OUT', made on Linux from the package) names arm W's
 package by its digest, arm P's switches, the figures and the rules of a cell (the foreign-use limit,
@@ -49,12 +52,24 @@ for a short round trip on it; when neither arm forms a group, the host does not 
 members (the adapter, or a firewall that drops the datagrams), the transport is left out, and the
 record says why. No firewall rule is read or changed.
 
+Every run records the host's timer resolution (NtQueryTimerResolution: the current one, the finest and the
+coarsest) and its power plan as it starts, and each measured cell the resolution read while its two programs
+ran, so the gate refuses a run whose arms of a row waited on different ticks.
+
+A counted cell (-Mode count, docs/win-budget/win-io-structure.md W0a) runs once, untimed: the kernel's
+system-call and thread events and the Winsock AFD provider's events are traced from before its programs start
+to after they end (xperf -on PROC_THREAD+LOADER+SYSCALL and Microsoft-Windows-Winsock-AFD, -Xperf naming
+xperf.exe where the Windows Performance Toolkit's is not found), and each program's system calls by service, its
+AFD operations and the messages of its side (the subscriber's every delivery, the publisher's puts, the pong's
+answers, the ping's every round trip) are one line of counts.jsonl, which 'perf_matrix.py windows-counts'
+divides a message. The trace slows the cell: a count times nothing, and no figure of it is judged.
+
 Exit status: 0 when the mode ran, 2 when an input is refused or a build failed (the log is named),
 64 for a usage error.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'build', 'run', 'idle-cpus')][string]$Mode = 'all',
+    [ValidateSet('all', 'build', 'run', 'count', 'idle-cpus')][string]$Mode = 'all',
     [string]$Plan = '',
     [string]$PicoSource = '',
     [string]$Package = '',
@@ -75,6 +90,7 @@ param(
     [string]$GroupInterface = '',
     [string]$CMake = '',
     [string]$Generator = '',
+    [string]$Xperf = '',
     [double]$IdleSeconds = 10,
     [int]$PerSide = 4
 )
@@ -91,13 +107,24 @@ $Utf8 = New-Object System.Text.UTF8Encoding $false
 if (-not ('WzPerfNative' -as [type])) {
     Add-Type -Language CSharp -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 public class WzPerfChild {
     public IntPtr Process;
     public int Pid;
+}
+
+// What a traced program did: its system calls, by the service each entered, and the Winsock AFD provider's
+// events of it, by name.
+public class WzPerfCount {
+    public long Syscalls;
+    public Dictionary<string, long> Services = new Dictionary<string, long>();
+    public Dictionary<string, long> Afd = new Dictionary<string, long>();
 }
 
 public static class WzPerfNative {
@@ -150,6 +177,8 @@ public static class WzPerfNative {
     private static extern bool GetLogicalProcessorInformation(IntPtr buffer, ref uint length);
     [DllImport("ntdll.dll")]
     private static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int returned);
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryTimerResolution(out uint coarsest, out uint finest, out uint current);
 
     private static readonly IntPtr Invalid = new IntPtr(-1);
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, ShareReadWrite = 3;
@@ -286,6 +315,89 @@ public static class WzPerfNative {
         } finally {
             Marshal.FreeHGlobal(buffer);
         }
+    }
+
+    // The host's timer resolution in microseconds: the current one, the finest a program may ask for and the
+    // coarsest; null when the system does not say. The current one is the finest any process asked for, and holds
+    // every wait of the host that a timeout ends.
+    public static double[] TimerResolution() {
+        uint coarsest, finest, current;
+        if (NtQueryTimerResolution(out coarsest, out finest, out current) != 0) return null;
+        return new double[] { current / 10.0, finest / 10.0, coarsest / 10.0 };
+    }
+
+    private static readonly Regex PidAtEnd = new Regex(@"\(\s*(\d+)\s*\)\s*$");
+
+    private static int Column(string[] named, string prefix) {
+        for (int i = 0; i < named.Length; i++) {
+            if (named[i].StartsWith(prefix, StringComparison.Ordinal)) return i;
+        }
+        return -1;
+    }
+
+    private static string At(string[] fields, int index) {
+        return index >= 0 && index < fields.Length ? fields[index].Trim() : "";
+    }
+
+    // The events of the programs pids in an xperf listing (xperf -i ETL -a dumper), by program: each system
+    // call (SysClEnter) by the service it entered, named by its function where the listing resolved one and by
+    // its address otherwise, and each event of the Winsock AFD provider by its name. The listing's header names
+    // each event's columns; an event names its program by its 'Process Name ( PID)' column or, where it has none,
+    // by its thread, which the thread events of the listing (PROC_THREAD) tie to a program.
+    public static Dictionary<int, WzPerfCount> CountListing(string path, int[] pids) {
+        Dictionary<int, WzPerfCount> counts = new Dictionary<int, WzPerfCount>();
+        foreach (int pid in pids) counts[pid] = new WzPerfCount();
+        Dictionary<string, string[]> columns = new Dictionary<string, string[]>();
+        Dictionary<int, int> threads = new Dictionary<int, int>();
+        bool inHeader = false;
+        using (StreamReader reader = new StreamReader(path)) {
+            string line;
+            while ((line = reader.ReadLine()) != null) {
+                string trimmed = line.Trim();
+                if (trimmed == "BeginHeader") { inHeader = true; continue; }
+                if (trimmed == "EndHeader") { inHeader = false; continue; }
+                string[] fields = line.Split(',');
+                if (fields.Length < 2) continue;
+                string name = fields[0].Trim();
+                if (inHeader) {
+                    string[] named = new string[fields.Length];
+                    for (int i = 0; i < fields.Length; i++) named[i] = fields[i].Trim();
+                    columns[name] = named;
+                    continue;
+                }
+                string[] said;
+                if (!columns.TryGetValue(name, out said)) continue;
+                int pid = -1;
+                Match found = PidAtEnd.Match(At(fields, Column(said, "Process Name")));
+                if (found.Success) pid = int.Parse(found.Groups[1].Value);
+                int tid;
+                bool hasThread = int.TryParse(At(fields, Column(said, "ThreadID")), out tid);
+                if (name.StartsWith("T-Start", StringComparison.Ordinal) || name.StartsWith("T-DCStart", StringComparison.Ordinal)) {
+                    if (pid >= 0 && hasThread) threads[tid] = pid;
+                    continue;
+                }
+                if (pid < 0 && hasThread) {
+                    int owner;
+                    if (threads.TryGetValue(tid, out owner)) pid = owner;
+                }
+                WzPerfCount count;
+                if (pid < 0 || !counts.TryGetValue(pid, out count)) continue;
+                if (name == "SysClEnter") {
+                    count.Syscalls++;
+                    string service = At(fields, Column(said, "Image!Function"));
+                    if (service == "") service = At(fields, Column(said, "ServiceAddr"));
+                    if (service == "") service = "unnamed";
+                    long seen;
+                    count.Services.TryGetValue(service, out seen);
+                    count.Services[service] = seen + 1;
+                } else if (name.StartsWith("Microsoft-Windows-Winsock-AFD", StringComparison.Ordinal)) {
+                    long seen;
+                    count.Afd.TryGetValue(name, out seen);
+                    count.Afd[name] = seen + 1;
+                }
+            }
+        }
+        return counts;
     }
 
     // Each logical CPU's physical core, by the order of the core's record; -1 for a CPU no record names.
@@ -640,6 +752,31 @@ function Get-CpuBusy {
     return @{ Busy = $busy; Irq = $irq }
 }
 
+# The host's timer resolution in microseconds (NtQueryTimerResolution): @{ Current; Finest; Coarsest }, or $null
+# when the system does not say.
+function Get-TimerResolution {
+    $said = [WzPerfNative]::TimerResolution()
+    if ($null -eq $said) { return $null }
+    return @{ Current = $said[0]; Finest = $said[1]; Coarsest = $said[2] }
+}
+
+# The timer resolution while a cell's two programs run, read half its warm-up after the client side started,
+# when both have opened their sessions: the finest resolution a living process asked for holds the whole host.
+function Get-CellResolution {
+    Start-Sleep -Milliseconds ([int]($WarmupMs / 2))
+    $said = Get-TimerResolution
+    if ($null -eq $said) { return $null }
+    return $said.Current
+}
+
+# The active power plan as powercfg states it ('Power Scheme GUID: <guid>  (<name>)'), or why it was not read.
+function Get-PowerPlan {
+    $ErrorActionPreference = 'Continue'
+    $said = @(& powercfg.exe /getactivescheme 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -ne '' })
+    if ($LASTEXITCODE -ne 0 -or $said.Count -eq 0) { return "unknown: powercfg /getactivescheme answered $LASTEXITCODE" }
+    return $said[0]
+}
+
 $LF = [string][char]10
 $CRLF = [string][char]13 + [string][char]10
 $Q = '"'
@@ -656,6 +793,7 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
     $settleMs = [int]([double]$script:PlanDoc.settle_s * 1000)
     $client = $null
     $server = $null
+    $resolution = $null
     if ($workload -eq 'rtt') {
         $deadline = $WarmupMs / 1e3 + [double]$script:PlanDoc.ready_s + $Pings * 1e-3 +
                     ([math]::Floor($Pings / 10) + 1) * $TimeoutMs / 1e3 + 30
@@ -664,6 +802,7 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
             Start-Sleep -Milliseconds $settleMs
             $client = Start-ProbeProcess $binary 'ping' (@('-m', 'peer') + $endpoints.Client +
                 @('-s', "$size", '-n', "$Pings", '-w', "$WarmupMs", '-o', "$TimeoutMs") + $flags) 'client' $tag
+            $resolution = Get-CellResolution
             $done = Wait-Probe $client $deadline
             Stop-Probe $client
             [void](Wait-Probe $server 5.0)
@@ -696,6 +835,7 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
             if ($rate -gt 0) { $paced = @('-r', $rate.ToString('F1', [Globalization.CultureInfo]::InvariantCulture)) }
             $client = Start-ProbeProcess $binary 'pub' (@('-m', 'peer') + $endpoints.Client +
                 @('-s', "$size", '-t', "$pubSeconds") + $paced + $flags) 'client' $tag
+            $resolution = Get-CellResolution
             # The publisher keeps its session after its result, so what it sent is not cut off by its close while
             # the subscriber still reads it; both are stopped once the subscriber said what reached it.
             $said = Wait-Line $client 'pub' $script:PlanDoc.line_keys.pub ($pubSeconds + [double]$script:PlanDoc.ready_s + 30)
@@ -750,14 +890,18 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
         }
     }
     $own = 0.0
+    $probes = New-Object System.Collections.ArrayList
     foreach ($probe in @($client, $server)) {
         if ($null -ne $probe) {
             $times = [WzPerfNative]::Times($probe.Child)
             $own += $times[0] + $times[1]
+            [void]$probes.Add(@{ Role = $probe.Role; Pid = $probe.Child.Pid; Out = $probe.Out })
             Close-Probe $probe
         }
     }
     $result['Own'] = $own
+    $result['Resolution'] = $resolution
+    $result['Probes'] = $probes
     return $result
 }
 
@@ -787,7 +931,8 @@ function Invoke-Timed([string]$binary, [string]$transport, [bool]$batching, [str
         $irq = [math]::Max(0.0, $after.Irq - $before.Irq) / $span
         if ($foreign -le [double]$script:PlanDoc.foreign_limit) {
             if ($null -ne $lost) { return $lost }
-            return @{ Status = 'measured'; Figures = $result.Figures; Foreign = $foreign; Irq = $irq }
+            return @{ Status = 'measured'; Figures = $result.Figures; Foreign = $foreign; Irq = $irq;
+                      Resolution = $result.Resolution }
         }
         $shares.Add(("{0:F0}%" -f ($foreign * 100)))
         Start-Sleep -Seconds 5
@@ -870,6 +1015,7 @@ function Invoke-MatrixCell([string]$arm, [string]$transport, [bool]$batching, [s
     if ($result.Status -eq 'measured') {
         $cell['status'] = 'measured'; $cell['figures'] = $result.Figures; $cell['foreign_share'] = $result.Foreign
         $cell['irq_share'] = $result.Irq
+        if ($null -ne $result.Resolution) { $cell['timer_resolution_us'] = $result.Resolution }
         if ($result.ContainsKey('NoDrop')) { $cell['no_drop'] = $result.NoDrop }
     } else {
         $cell['status'] = 'lost'; $cell['why'] = $result.Why; $cell['figures'] = [ordered]@{}
@@ -1309,6 +1455,115 @@ function Invoke-PlannedCell($spec, [bool]$again, [string]$log) {
     return $cell
 }
 
+# -- the counts -----------------------------------------------------------------------------------------
+
+# The session the AFD provider is traced in; the kernel's events go to the kernel logger beside it.
+$script:CountSession = 'WzPerfCount'
+
+function Find-Xperf {
+    if ($Xperf) {
+        if (Test-Path -LiteralPath $Xperf) { return $Xperf }
+        Fail "-Xperf names nothing ('$Xperf')"
+    }
+    $onPath = Get-Command xperf.exe -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Path }
+    $kit = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\Windows Performance Toolkit\xperf.exe'
+    if (Test-Path -LiteralPath $kit) { return $kit }
+    Fail "no xperf.exe on PATH or at $kit (the Windows Performance Toolkit); name one with -Xperf"
+}
+
+# xperf with $words, its output in one string; Fail with it when xperf refused.
+function Invoke-Xperf([string]$xperfExe, [string[]]$words, [string]$doing) {
+    # xperf says what it refused on stderr, which a stopping preference would turn into an exception first.
+    $ErrorActionPreference = 'Continue'
+    $said = (& $xperfExe @words 2>&1 | ForEach-Object { "$_" }) -join ' '
+    if ($LASTEXITCODE -ne 0) { Fail "xperf could not $doing (exit $LASTEXITCODE; a trace needs an elevated shell): $said" }
+    return $said
+}
+
+# Stop both sessions, whatever they hold: one a run that failed left running refuses every later start.
+function Stop-CountTrace([string]$xperfExe) {
+    $ErrorActionPreference = 'Continue'
+    [void](& $xperfExe -stop $script:CountSession -stop 2>&1)
+}
+
+# A program's messages of its side over its life, read off its own lines, as COUNT_DIVISORS of perf_matrix.py
+# names them by its role: @{ Key; Value }, the value $null when the program printed no line that carries it.
+function Get-CountedMessages([string]$role, [string]$text) {
+    $keys = $script:PlanDoc.line_keys
+    switch ($role) {
+        'sub' { $line = Get-Fields $text 'sub' $keys.sub_end; return @{ Key = 'received'; Value = $(if ($null -ne $line) { [long]$line['total'] }) } }
+        'pub' { $line = Get-Fields $text 'pub' $keys.pub; return @{ Key = 'sent'; Value = $(if ($null -ne $line) { [long]$line['sent'] }) } }
+        'pong' { $line = Get-Fields $text 'pong' $keys.pong; return @{ Key = 'answered'; Value = $(if ($null -ne $line) { [long]$line['answered'] }) } }
+        default { $line = Get-Fields $text 'ping' $keys.ping; return @{ Key = 'round_trips'; Value = $(if ($null -ne $line) { [long]$line['all_round_trips'] }) } }
+    }
+}
+
+# A table of counts by name as an ordered one, the most first.
+function Get-SortedCounts($table) {
+    $out = [ordered]@{}
+    $sorted = @($table.GetEnumerator() | Sort-Object -Property @{ Expression = { $_.Value }; Descending = $true },
+                                                         @{ Expression = { $_.Key } })
+    foreach ($entry in $sorted) { $out[$entry.Key] = $entry.Value }
+    return $out
+}
+
+# One cell traced and counted (-Mode count): the kernel's system-call and thread events and the Winsock AFD
+# provider's, from before its programs start to after they end, merged and listed by xperf; each program's
+# counts and the messages of its side are a line of $path, a cell lost is one line saying why. The cell runs
+# once, with no check of the pinned CPUs: the trace's own writing is on them, and a count times nothing.
+function Invoke-CountedCell([string]$xperfExe, $spec, [string]$path) {
+    $cell = [ordered]@{ schema = $script:PlanDoc.counts_schema; arm = $spec.Arm; transport = $spec.Transport;
+                        batching = $spec.Batching; workload = $spec.Workload; size = $spec.Size }
+    if ($null -ne (Get-NotApplicable $spec.Arm $spec.Transport)) { return }
+    $mark = if ($spec.Batching) { 'b' } else { 'n' }
+    $tag = "count-$($spec.Arm)-$($spec.Transport)-$mark-$($spec.Workload)-$($spec.Size)"
+    $base = Join-Path $script:RunDir $tag
+    Stop-CountTrace $xperfExe
+    [void](Invoke-Xperf $xperfExe @('-on', 'PROC_THREAD+LOADER+SYSCALL', '-BufferSize', '1024', '-MinBuffers', '256',
+        '-MaxBuffers', '1024', '-f', "$base.kernel.etl", '-start', $script:CountSession, '-on', 'Microsoft-Windows-Winsock-AFD',
+        '-BufferSize', '1024', '-MinBuffers', '64', '-MaxBuffers', '512', '-f', "$base.afd.etl") 'start the trace')
+    try {
+        $result = Invoke-CellOnce (Get-ProbeBinary $spec.Arm $spec.Transport) $spec.Transport $spec.Batching $spec.Workload $spec.Size $tag
+    } finally {
+        Stop-CountTrace $xperfExe
+    }
+    [void](Invoke-Xperf $xperfExe @('-merge', "$base.kernel.etl", "$base.afd.etl", "$base.etl") 'merge the trace')
+    [void](Invoke-Xperf $xperfExe @('-i', "$base.etl", '-o', "$base.csv", '-a', 'dumper') 'list the trace')
+    Remove-Item -LiteralPath "$base.kernel.etl", "$base.afd.etl" -ErrorAction SilentlyContinue
+    $lines = New-Object System.Collections.Generic.List[string]
+    if ($result.ContainsKey('Lost')) {
+        $lost = [ordered]@{}
+        foreach ($entry in $cell.GetEnumerator()) { $lost[$entry.Key] = $entry.Value }
+        $lost['status'] = 'lost'
+        $lost['why'] = $result.Lost
+        $lines.Add(($lost | ConvertTo-Json -Depth 6 -Compress))
+    } else {
+        $pids = [int[]]@($result.Probes | ForEach-Object { $_.Pid })
+        $counts = [WzPerfNative]::CountListing("$base.csv", $pids)
+        foreach ($probe in $result.Probes) {
+            $count = $counts[[int]$probe.Pid]
+            $messages = Get-CountedMessages $probe.Role (Read-Text $probe.Out)
+            $line = [ordered]@{}
+            foreach ($entry in $cell.GetEnumerator()) { $line[$entry.Key] = $entry.Value }
+            $line['status'] = 'counted'
+            $line['role'] = $probe.Role
+            $line['pid'] = $probe.Pid
+            $line[$messages.Key] = $messages.Value
+            $line['syscalls'] = $count.Syscalls
+            $line['services'] = Get-SortedCounts $count.Services
+            $line['afd'] = Get-SortedCounts $count.Afd
+            $lines.Add(($line | ConvertTo-Json -Depth 6 -Compress))
+        }
+    }
+    # The listing is many times the trace's size; the merged trace stays, for a reading in WPA.
+    Remove-Item -LiteralPath "$base.csv" -ErrorAction SilentlyContinue
+    foreach ($text in $lines) { [System.IO.File]::AppendAllText($path, $text + $LF, $Utf8) }
+    $state = if ($result.ContainsKey('Lost')) { "lost: $($result.Lost)" } else { "$($lines.Count) program(s) counted" }
+    $batched = if ($spec.Batching) { 'on' } else { 'off' }
+    [Console]::Out.WriteLine("  count $($spec.Arm) $($spec.Transport) batching=$batched $($spec.Workload) $($spec.Size) B: $state")
+}
+
 function Invoke-Run {
     $reference = Join-Path $script:WorkDir 'reference.json'
     if (-not (Test-Path -LiteralPath $reference)) { Fail "$reference is not there: run -Mode build first" }
@@ -1387,11 +1642,13 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
         if ($transportList.Count -eq 0) { Fail 'no transport is left to measure' }
 
         $hostRecord = Get-HostRecord
+        $resolution = Get-TimerResolution
+        $repsRun = if ($Mode -eq 'count') { 1 } else { $Reps }
         $record = [ordered]@{
             tree = $script:PlanDoc.tree; tree_dirty = $script:PlanDoc.tree_dirty
             host = $env:COMPUTERNAME; kernel = $hostRecord.Kernel; cpu = $hostRecord.Cpu; threads = $count
             cc = ($builds.reference_toolchain -split '; ')[0]; rustc = $script:PlanDoc.package.rustc
-            client_cpus = $ClientCpus; server_cpus = $ServerCpus; reps = $Reps; sizes = $Sizes; pings = $Pings
+            client_cpus = $ClientCpus; server_cpus = $ServerCpus; reps = $repsRun; sizes = $Sizes; pings = $Pings
             warmup_ms = $WarmupMs; window_s = $WindowS; timeout_ms = $TimeoutMs
             foreign_limit = $script:PlanDoc.foreign_limit
             platform = $script:PlanDoc.platform
@@ -1403,11 +1660,15 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
             not_measured = $notMeasured
             group_interface = $groupRecord
             cores = $cores
+            timer_resolution_us = $(if ($null -ne $resolution) { $resolution.Current })
+            timer_resolution_finest_us = $(if ($null -ne $resolution) { $resolution.Finest })
+            timer_resolution_coarsest_us = $(if ($null -ne $resolution) { $resolution.Coarsest })
+            power_plan = Get-PowerPlan
             started = $started
         }
         $arms = @('P', 'W')
         $schedule = New-Object System.Collections.ArrayList
-        for ($rep = 1; $rep -le $Reps; $rep++) {
+        for ($rep = 1; $rep -le $repsRun; $rep++) {
             foreach ($transport in $transportList) { foreach ($batching in $batchings) { foreach ($size in $sizeList) {
                 foreach ($workload in $workloadList) {
                     $order = if ($rep % 2 -eq 1) { $arms } else { @($arms[1], $arms[0]) }
@@ -1418,8 +1679,21 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
                 }
             } } }
         }
+        Say ('timer resolution {0} us (finest {1}, coarsest {2}); {3}' -f (Format-Figure $record.timer_resolution_us 'F1'),
+             (Format-Figure $record.timer_resolution_finest_us 'F1'), (Format-Figure $record.timer_resolution_coarsest_us 'F1'),
+             $record.power_plan)
+        if ($Mode -eq 'count') {
+            $xperfExe = Find-Xperf
+            $countsPath = Join-Path $script:RunDir 'counts.jsonl'
+            Write-Text $countsPath ''
+            foreach ($spec in $schedule) { Invoke-CountedCell $xperfExe $spec $countsPath }
+            $record['finished'] = Get-UtcText "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            Write-Text (Join-Path $script:RunDir 'record.json') (($record | ConvertTo-Json -Depth 12) + $LF)
+            Say "$countsPath; divide it a message with perf_matrix.py windows-counts"
+            return
+        }
         Say ('{0} repetition(s) of {1} x batching {2} x {3} x {4} B, arms P, W; client side on {5}, server side on {6}; arm W on the {7} engine, {8}' -f
-             $Reps, ($transportList -join ', '), ($batchings -join ', '), ($workloadList -join ', '), ($sizeList -join ', '),
+             $repsRun, ($transportList -join ', '), ($batchings -join ', '), ($workloadList -join ', '), ($sizeList -join ', '),
              $ClientCpus, $ServerCpus, $record.engine, $record.stdlib)
         $log = Join-Path $script:RunDir 'cells.jsonl'
         Write-Text $log ''
@@ -1497,11 +1771,11 @@ if ($Mode -eq 'idle-cpus') {
 if (-not $Plan -or -not (Test-Path -LiteralPath $Plan)) { Fail "-Plan names no plan ('$Plan'); make one with perf_matrix.py windows-plan" }
 if (-not $Work) { Fail '-Work names no directory' }
 $script:PlanDoc = Get-Content -Raw -LiteralPath $Plan | ConvertFrom-Json
-if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/5') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/5; make it again with perf_matrix.py windows-plan" }
+if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/6') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/6; make it again with perf_matrix.py windows-plan" }
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
 $script:BinDir = Join-Path $script:WorkDir 'bin'
 $script:UdpBinDir = Join-Path $script:BinDir 'udp'
 if ($Mode -eq 'all' -or $Mode -eq 'build') { Invoke-Build }
-if ($Mode -eq 'all' -or $Mode -eq 'run') { Invoke-Run }
+if ($Mode -eq 'all' -or $Mode -eq 'run' -or $Mode -eq 'count') { Invoke-Run }
 exit 0

@@ -101,6 +101,12 @@ committed rows.
         listener and nothing else (`pico_windows_package.py --build OUT --preset zenoh-pico --with udp-listen`),
         from the same commit, which arm W's udp cells run on, as Wudp runs them on Linux; PACKAGE itself when
         its build has the listener
+    perf_matrix.py windows-counts COUNTS
+        the kernel entries a message of each process of a counted run on Windows (COUNTS, the counts.jsonl
+        `perf_matrix.ps1 -Mode count` writes: one cell an arm traced with the kernel's system-call events and
+        the Winsock AFD provider): each process's system calls, its services and its AFD operations divided by
+        the messages of its own side (COUNT_DIVISORS), printed a process a line
+        (docs/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
     perf_matrix.py idle-cpus [SECONDS] [PER_SIDE]
         each CPU's busy share over SECONDS (default 5) and its physical core, and a pinning of two sides of
         at least PER_SIDE (default 4) CPUs of whole cores, the least busy first, printed as the words
@@ -2476,6 +2482,37 @@ def limit_said(record: object, platform: str, what: str) -> None:
                       f"at a share of at most {limit}: run it again with a plan of this tree")
 
 
+def resolution_said(record: object, cells: object, platform: str, what: str) -> None:
+    """Refuse a run on Windows that does not state the timer resolution and the power plan its host ran at
+    (`timer_resolution_us`, `power_plan`, read by the runner as the run starts), or in which the cells of one row
+    read more than one resolution (each cell's `timer_resolution_us`, read while its two programs ran): a wait a
+    timeout ends lasts to a tick of the host's timer, so a row whose arms ran at two resolutions compares two
+    hosts (docs/win-budget/win-io-structure.md section 6.1). A run on Linux states neither."""
+    if platform == DEFAULT_PLATFORM:
+        return
+    said = record.get("timer_resolution_us") if isinstance(record, dict) else None
+    if isinstance(said, bool) or not isinstance(said, (int, float)) or said <= 0:
+        raise Refused(f"{what} does not state the timer resolution its host ran at (`timer_resolution_us`): run it "
+                      "again with the runner of this tree")
+    power_plan = record.get("power_plan") if isinstance(record, dict) else None
+    if not isinstance(power_plan, str) or not power_plan.strip():
+        raise Refused(f"{what} does not state the power plan its host ran under (`power_plan`): run it again with "
+                      "the runner of this tree")
+    seen: dict[tuple, set] = {}
+    for cell in cells if isinstance(cells, list) else []:
+        if not isinstance(cell, dict) or cell.get("status") != "measured":
+            continue
+        value = cell.get("timer_resolution_us")
+        if value is None:
+            continue
+        row = (str(cell.get("transport")), bool(cell.get("batching")), str(cell.get("workload")), cell.get("size"))
+        seen.setdefault(row, set()).add(value)
+    split = [f"{t}/{'on' if b else 'off'}/{w}/{s}" for (t, b, w, s), values in seen.items() if len(values) > 1]
+    if split:
+        raise Refused(f"{what}: the cells of {', '.join(sorted(split))} read more than one timer resolution, so "
+                      "their arms waited on two hosts' timers: run the run again")
+
+
 def table_platform(text: str) -> str:
     """The platform a table's rows were filled on."""
     try:
@@ -2610,6 +2647,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
             raise Refused(f"{args.result} does not say which engine arm W was built on")
         platform = platform_named(doc.get("record"), f"the record of {args.result}")
         limit_said(doc.get("record"), platform, args.result)
+        resolution_said(doc.get("record"), cells, platform, args.result)
         stdlib = stdlib_named(doc.get("record"), f"the record of {args.result}")
         preset = preset_named(doc.get("record"), f"the record of {args.result}")
         external = doc.get("record", {}).get("external") or {
@@ -2681,7 +2719,7 @@ def check_table(path: pathlib.Path) -> int:
 # -- a run on Windows ----------------------------------------------------------------------------------------
 
 #: What `windows-plan` writes and scripts/host-bench/windows/perf_matrix.ps1 reads.
-WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/5"
+WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/6"
 WINDOWS_PLATFORM = "windows-x64"
 #: The width of Windows a plan is made for, by the package's name for it (pico_windows_package.ARCHES).
 WINDOWS_ARCH = "x64"
@@ -2889,13 +2927,91 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "stream_transports": list(STREAM_TRANSPORTS), "drain_s": DRAIN_S, "mark_wait_s": MARK_WAIT_S,
         "foreign_limit": FOREIGN_LIMITS[WINDOWS_PLATFORM], "max_runs": MAX_RUNS, "settle_s": WINDOWS_SETTLE_S,
         "pub_tail_s": PUB_TAIL_S, "ready_s": READY_S, "group": GROUP, "schema_of_result": SCHEMA,
-        "no_drop": no_drop_rules(),
+        "no_drop": no_drop_rules(), "counts_schema": WINDOWS_COUNTS_SCHEMA,
     }
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"perf-matrix: the plan of a run on Windows: arm W {name} on the {plan['wz_engine']} engine, "
           f"{plan['wz_stdlib']}, its udp cells on {udp_name}, arm P "
           f"zenoh-pico {doc['reference_pin'][:12]} with {len(plan['reference_switches'])} switches set; {out}",
           flush=True)
+    return 0
+
+
+# -- counting a run on Windows ---------------------------------------------------------------------------------
+
+#: What `perf_matrix.ps1 -Mode count` writes, one line a traced process, and `windows-counts` reads.
+WINDOWS_COUNTS_SCHEMA = "wz-pico-perf-windows-counts/1"
+#: What a counted process's kernel entries are divided by, by its role: the messages of its own side over the life
+#: the trace spans, as the runner reads them off the process's own lines (the subscriber's every delivered message,
+#: `total` of its end line; the publisher's puts; the pong's answers; the ping's every round trip, the warm-up's
+#: too, `all_round_trips`). Divided by the other side's, a count would charge a put's entries to deliveries.
+COUNT_DIVISORS = {"sub": "received", "pub": "sent", "pong": "answered", "ping": "round_trips"}
+#: The services each counted process's line names, the most entered first.
+COUNT_SERVICES_SHOWN = 6
+
+
+def count_number(line: dict, key: str, what: str) -> int:
+    """The count `key` of `line`; one that is no count is refused."""
+    value = line.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise Refused(f"{what} states no count {key} ({value!r})")
+    return value
+
+
+def count_rows(lines: list) -> list[dict]:
+    """Each process of a counted run (`perf_matrix.ps1 -Mode count`, docs/win-budget/win-io-structure.md W0a): its
+    kernel entries (the trace's system calls), its AFD operations and each service it entered, divided by the
+    messages of its own side (COUNT_DIVISORS); a cell the runner lost is kept with why. A line of another schema, a
+    role no divisor names, a figure that is no count, and a side that handled no message are refused."""
+    rows = []
+    for at, line in enumerate(lines, 1):
+        what = f"line {at}"
+        if not isinstance(line, dict) or line.get("schema") != WINDOWS_COUNTS_SCHEMA:
+            raise Refused(f"{what} is not a count of schema {WINDOWS_COUNTS_SCHEMA}")
+        cell = {key: line.get(key) for key in ("arm", "transport", "batching", "workload", "size")}
+        if line.get("status") == "lost":
+            rows.append({**cell, "status": "lost", "why": str(line.get("why", ""))})
+            continue
+        role = line.get("role")
+        divisor = COUNT_DIVISORS.get(role) if isinstance(role, str) else None
+        if divisor is None:
+            raise Refused(f"{what} counts a process of the role {role!r}, and a count is divided for one of "
+                          f"{', '.join(COUNT_DIVISORS)}")
+        messages = count_number(line, divisor, what)
+        if messages == 0:
+            raise Refused(f"{what}: the {role} handled no message ({divisor}=0), so its entries are of no message")
+        entries = count_number(line, "syscalls", what)
+        tables = {}
+        for name in ("services", "afd"):
+            table = line.get(name, {})
+            if not isinstance(table, dict):
+                raise Refused(f"{what} states no table of {name}")
+            tables[name] = {key: count_number(table, key, f"{what}'s {name}") / messages for key in table}
+        rows.append({**cell, "status": "counted", "role": role, "messages": messages, "divided_by": divisor,
+                     "entries": entries / messages, "afd": sum(tables["afd"].values()),
+                     "afd_operations": tables["afd"], "services": tables["services"]})
+    return rows
+
+
+def cmd_windows_counts(path: pathlib.Path) -> int:
+    """The kernel entries a message of each process of the counted run at `path`, printed a process a line."""
+    try:
+        lines = [json.loads(text) for text in path.read_text(encoding="utf-8").splitlines() if text.strip()]
+        rows = count_rows(lines)
+    except (OSError, ValueError, Refused) as why:
+        print(f"perf-matrix: windows-counts refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    for row in rows:
+        cell = (f"{row['arm']} {row['transport']}/{'on' if row['batching'] else 'off'}/{row['workload']}/"
+                f"{row['size']}")
+        if row["status"] == "lost":
+            print(f"  {cell}: lost, {row['why']}")
+            continue
+        top = sorted(row["services"].items(), key=lambda item: (-item[1], item[0]))[:COUNT_SERVICES_SHOWN]
+        print(f"  {cell} {row['role']}: {row['entries']:.2f} kernel entries and {row['afd']:.2f} AFD operations a "
+              f"message over {row['messages']} {row['divided_by']}; "
+              + ", ".join(f"{name} {share:.2f}" for name, share in top))
+    print(f"perf-matrix: {len(rows)} process(es) counted; {path}", flush=True)
     return 0
 
 
@@ -3800,7 +3916,8 @@ def cmd_selftest() -> int:
            and run_engine({"wz_engine": "fast"}) is None)
     # The platform: a run states the one it was made on and a table the one its rows were filled on, and a run
     # is judged only against rows of its own platform; one that names none is Linux's.
-    on_windows = dict(no_x, engine="coop", platform=WINDOWS_PLATFORM)
+    on_windows = dict(no_x, engine="coop", platform=WINDOWS_PLATFORM, timer_resolution_us=1000.0,
+                      power_plan="Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)")
     expect("a run on Windows is judged against a table of Windows",
            gate(run_cells, on_windows, locked, without=True, table_engine_="coop",
                 table_platform_=WINDOWS_PLATFORM) == 0)
@@ -3821,6 +3938,22 @@ def cmd_selftest() -> int:
            and gate(run_cells, dict(on_windows, foreign_limit=WINDOWS_FOREIGN_LIMIT), locked, without=True,
                     table_engine_="coop", table_platform_=WINDOWS_PLATFORM) == 0
            and gate(run_cells, dict(no_x, foreign_limit=FOREIGN_LIMIT), locked, without=True) == 0)
+    # The timer resolution: a run on Windows states the one its host ran at and its power plan, and the cells of a
+    # row read one resolution; a run on Linux states neither.
+    windows_table = {"table_engine_": "coop", "table_platform_": WINDOWS_PLATFORM}
+    unresolved = {k: v for k, v in on_windows.items() if k != "timer_resolution_us"}
+    expect("a run records its timer resolution: a run on Windows that states none or no power plan is refused",
+           gate(run_cells, on_windows, locked, without=True, **windows_table) == 0
+           and gate(run_cells, unresolved, locked, without=True, **windows_table) == 2
+           and gate(run_cells, dict(on_windows, timer_resolution_us=0), locked, without=True, **windows_table) == 2
+           and gate(run_cells, {k: v for k, v in on_windows.items() if k != "power_plan"}, locked, without=True,
+                    **windows_table) == 2
+           and gate(run_cells, no_x, locked, without=True) == 0)
+    at_one = [dict(c, timer_resolution_us=1000.0) for c in run_cells]
+    at_two = [dict(c, timer_resolution_us=500.0 if c["arm"] == "W" else 1000.0) for c in run_cells]
+    expect("a run on Windows whose arms of a row read two timer resolutions is refused",
+           gate(at_one, on_windows, locked, without=True, **windows_table) == 0
+           and gate(at_two, on_windows, locked, without=True, **windows_table) == 2)
     expect("each platform's runs are judged by default against its own committed table",
            PLATFORMS[DEFAULT_PLATFORM] == CEILING and PLATFORMS[WINDOWS_PLATFORM] == CEILING_WINDOWS
            and set(PLATFORMS) == {DEFAULT_PLATFORM, WINDOWS_PLATFORM})
@@ -3973,6 +4106,42 @@ def cmd_selftest() -> int:
            plan_refused({k: v for k, v in package_manifest.items() if k != "stdlib"}, {"engine": "coop"})
            and plan_refused(dict(package_manifest, stdlib="std"), {"engine": "coop"})
            and plan_refused(dict(package_manifest, stdlib="alloc"), {"engine": "coop"}))
+    # The counts of a traced cell: each process's kernel entries are divided by the messages of its own side.
+    counted = {"schema": WINDOWS_COUNTS_SCHEMA, "arm": "W", "transport": "multicast", "batching": False,
+               "workload": "thr", "size": 8, "status": "counted"}
+    sub_count = dict(counted, role="sub", pid=11, syscalls=5000, received=1000, sent=4000,
+                     services={"NtWaitForMultipleObjects": 1000, "NtDeviceIoControlFile": 3000},
+                     afd={"Microsoft-Windows-Winsock-AFD/AfdReceiveFrom/Info": 2000})
+    pub_count = dict(counted, role="pub", pid=12, syscalls=3000, sent=1000, received=4000, services={}, afd={})
+    pong_count = dict(counted, workload="rtt", role="pong", pid=13, syscalls=4000, answered=1000, round_trips=500,
+                      services={}, afd={})
+    ping_count = dict(counted, workload="rtt", role="ping", pid=14, syscalls=4000, round_trips=2000, answered=1000,
+                      services={}, afd={})
+    rows = count_rows([sub_count, pub_count, pong_count, ping_count])
+    expect("a count record is divided by the messages of its side",
+           [row["entries"] for row in rows] == [5.0, 3.0, 4.0, 2.0]
+           and [row["divided_by"] for row in rows] == ["received", "sent", "answered", "round_trips"]
+           and rows[0]["afd"] == 2.0 and rows[0]["services"]["NtDeviceIoControlFile"] == 3.0)
+    lost_count = dict(counted, status="lost", why="ping did not finish in 60 s")
+    expect("a counted cell the runner lost is kept with why, and divides nothing",
+           count_rows([lost_count]) == [{"arm": "W", "transport": "multicast", "batching": False, "workload": "thr",
+                                         "size": 8, "status": "lost", "why": "ping did not finish in 60 s"}])
+
+    def count_refused(line):
+        try:
+            count_rows([line])
+        except Refused:
+            return True
+        return False
+
+    expect("a count of another schema, of no role, of a side that handled nothing or with no count is refused",
+           count_refused(dict(sub_count, schema="wz-other/1"))
+           and count_refused(dict(sub_count, role="relay"))
+           and count_refused(dict(sub_count, received=0))
+           and count_refused({k: v for k, v in sub_count.items() if k != "received"})
+           and count_refused(dict(sub_count, syscalls=-1))
+           and count_refused(dict(sub_count, afd={"AfdReceive": True}))
+           and count_refused(dict(sub_count, services=[])))
     expect("a run on Windows leaves out only the transport perf_probe.c does not build there",
            set(WINDOWS_NOT_RUN) == {"program"})
     # The plan reads the package by the packager's own names, called from `cmd_windows_plan` alone, so a
@@ -4012,6 +4181,8 @@ def main(argv: list[str]) -> int:
         return cmd_external_record(pathlib.Path(argv[2]), argv[3] if len(argv) == 4 else "")
     if len(argv) == 5 and argv[1] == "windows-plan":
         return cmd_windows_plan(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
+    if len(argv) == 3 and argv[1] == "windows-counts":
+        return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":
         try:
             print(pico_sys_include(pathlib.Path(argv[2]).read_text(encoding="utf-8").splitlines()))
