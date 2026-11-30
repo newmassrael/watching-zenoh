@@ -431,3 +431,33 @@ and the client unchanged at 178,498 B. The advanced bodies of the twin's dump su
 | `2bc33fc1ae` | the subscriber's detection token and its publishers' detection key written in fixed memory (`write_entity_adv_ke`, `write_publisher_detection_ke`); a key past a session's row refused as the engine refuses it | yes: `entity_adv_ke` 1,071 B and part of `adv_ke` 440 B leave the twin |
 | `ed437137fc` | a pico `_time` range resolved once per query (`PicoRange::resolve_at`, `ResolvedRange`), the per-sample `contains_at` gone | yes: `PicoTimeReader::contains` (1,013 B) becomes a comparison |
 | `57b21f0d91` | both publisher-detection doors write their key through one helper (`publishers_key`) in fixed memory | yes: the rest of `adv_ke` leaves the twin |
+
+### 9.8 B7: the subscriber's shared part with one holder (S5)
+
+What AS7 did and why it grew: its three commits (`92a9512a9f`, `34c7b8c6fe`, `b3290420df`, taken back
+by `2fff97539a`) wrote the subscriber and the publisher into their places, each `Drop` the one
+retraction body, and kept `Strong<Shared<E>>` beside them. The place became a holder and the
+count stayed one, so every reach paid both, and the twin read +2,523 B. S2 to S4 since did the
+entities' and the jobs' half as rows held with one count of the engine. What is left is the shared
+part itself.
+
+What holds `Shared<E>` now (`advanced_subscriber/host.rs`): the subscriber (`EngineSubscriber::shared`),
+each entity's callback (`own_sink`, a strong count each), each job (a weak count, `job_subscriber`),
+and each get in flight (`GetCancel`, `end_get`, `let_go`). The lodge's frames for them are 1,136 B
+on the twin (u1 5.8), beside the host's lock (`Shared::state`, `CalledGuard`, the holder word).
+
+The rule for both steps: the subscriber's place is the one holder, and a step that makes it a holder
+deletes the count in the same commit. A reach borrows the place within the life its own row
+guarantees, and no reach takes a count of its own.
+
+| step | change | deletes | adds (est.) | twin | client | receive Ir |
+|---|---|---|---:|---:|---:|---|
+| **S5a** | the shared part lies in the subscriber's place, an answering place as a plain subscriber's is (`object_slot::Answering`). Each entity's callback, job and get names the place. Its premise, read to the line before it is written: a retraction returns with the row's callback let go of (the port's undeclare, a ticker's stop and a token's cancel each wait for a running call outside a callback), on both engines. A retraction from inside the subscriber's own call leaves the place to that call's end, through the place's one hold. | `Strong<Shared<E>>` and `WeakRef` in the host, `own_sink`'s and `GetCancel`'s counts, `job_subscriber`'s upgrade, `held`, `let_go_weak`, the lodge's 1,136 B of frames | the place's hold and let-go on the existing answering form, about 300 to 500 | -600 to -900 | 0 | 0 (the sample's hand-off reads the same machine) |
+| **S5b** | the per-source machine a column of the subscriber's row, walked by the engine inside its own delivery with the session's lock held: a kind of the subscriber row whose sink is the walk | the host's lock around `State`, `CalledGuard` on this path, the holder word and its re-entry test | the row kind's column and its walk call | -500 to -1,000 | 0 | must not rise: read on the receive bench before it is kept |
+
+S5a waits on nothing in the entity tables: it changes who holds the shared part, not where the
+engine keeps rows. Its proof is a test in the host's suite that a subscriber's place goes back with
+its last reach whatever the order (undeclare, a get's end, a job's last run), red if any reach still
+counts the shared part. S5b is the entity table's row kind (u1 K1 and K3, the session state's tables)
+and is written on them once they have merged, in those files' owner's order. The client links
+neither step.

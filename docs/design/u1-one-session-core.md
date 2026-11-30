@@ -898,6 +898,39 @@ The estimate of section 5 (-4,000 to -7,000 twin, -300 to -800 client) was read 
 per-kind doors into one declaration, and counted the lodge (twin 2,278, client none), which goes with
 P2 and section 3.5. The sum of section 5 drops P1's share.
 
+#### The lodge after P1: L1 and what stays
+
+Read on main's explain at the integration tip of 2026-11-30 (`pico-api-coop-nostd`): the lodge's
+frames (`wz_capi_port::lodge`) are 2,278 B, in three holders of values shared by counts.
+
+| holder | frames (B) | what it shares, and why by counts | goes with |
+|---|---:|---|---|
+| the advanced subscriber's host | 1,136 (`declare_subscriber_state` 283, `periodic_job` 269, `GetCancel`'s drop 123, `end_get` 121, `let_go` 112, `drop_advanced_subscriber` 103, `ze_declare_background_advanced_subscriber` 103, `let_go_weak` 22) | `Shared<E>`: the per-source machine behind the host's own lock, reached by the subscriber's callbacks, jobs and gets | advanced-as-kind 9.8 (B7, its S5) |
+| the connectivity hub | 704 (`z_open` 449, `release_raw::<HubWatch>` 116, `PicoSessionExt`'s drop 76, `ListenerState`'s drop 63) | the listeners' table, reached by the session, by each listener's handle (which may outlive the session's) and by the engine's watch of its faces (whose sink is copied out of the engine's lock before it is told) | L1 below |
+| the cancellation token | 306 (`get_door` 162, `register` 63, `z_cancellation_token_new` 35, `release_token` 26, `end_get` 20) | zenoh-pico's token is counted (`_Z_OWNED_TYPE_RC`): a clone and its original are one cancel | stays: the count is the token's meaning |
+
+**L1, the hub with one holder.** Today the hub and its watch are lodged in places of the session's
+memory, each place holding a count of that memory (`wz_capi_coop::lodging`), so a listener that
+outlives the session's handle, and a tell already copied out of the engine's lock, still find the
+hub. A hub with no count of its own needs a holder whose life covers every one of those reaches,
+and the session's memory is that holder already: a listener's place holds its session's engine
+(`object_slot::Lender`), and the engine's watchers do not outlive the engine. So:
+
+- the cooperative engine keeps one value of the ABI's for the life of its memory: laid out by the
+  open's plan, written at the open, dropped by the memory's teardown after the engine's watchers;
+- the hub is that value. Its watch is a row sink over it whose retain and release do nothing,
+  sound because no copy of the sink outlives the engine, and a listener reaches the hub through its
+  place's engine. The session's handle shuts the listeners at the close as it does now;
+- deleted: the lodging table (`wz_capi_coop::lodging` 362, `lend_lodging` 111 in frames,
+  `HeldPlaces::with_lodgings`, `PlaceLender::lend_lodging`, the open's `LodgingPlaces`),
+  `Strong<Connectivity>` and the counted `HubWatch`.
+
+One holder, no second: the hub is never counted and never copied; every reach borrows it within
+the life of the memory it lies in, which the reach's own count of the engine already holds.
+Twin: -1,177 gross (704 + 362 + 111), about +200 to +400 for the kept value's write and the
+listener's reach, so -500 to -800 net; client 0 (no connectivity). It is written once K1 has
+merged, since the open's lodgings and the memory's teardown are in `engine.rs`.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
