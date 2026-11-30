@@ -785,9 +785,25 @@ impl<E: EngineHolder> SubscriberCore<E> {
 /// ([`Self::with_get_rows`]).
 pub struct LentCore<E: EngineHolder> {
     core: NonNull<SubscriberCore<E>>,
-    give_back: unsafe fn(*mut c_void),
-    context: *mut c_void,
+    counted: CoreCounted,
     rows: GetRows<E>,
+}
+
+/// Who counts a [`SubscriberCore`]'s part.
+#[derive(Clone, Copy)]
+enum CoreCounted {
+    /// The lodging itself, and `give_back(context)` gives its place back after its last count.
+    Own {
+        give_back: unsafe fn(*mut c_void),
+        context: *mut c_void,
+    },
+    /// The host that lent the place, by `counts` over `counted`
+    /// (`wz_capi_port::lodge::Strong::lodge_counted_in`): its count of the place is the part's
+    /// one count.
+    Lender {
+        counts: &'static wz_capi_port::lodge::CountFns,
+        counted: *mut c_void,
+    },
 }
 
 impl<E: EngineHolder> LentCore<E> {
@@ -805,8 +821,29 @@ impl<E: EngineHolder> LentCore<E> {
     ) -> Self {
         Self {
             core,
-            give_back,
-            context,
+            counted: CoreCounted::Own { give_back, context },
+            rows: GetRows::boxed(),
+        }
+    }
+
+    /// `core`, whose part the host that lent it counts by `counts` over `counted`: each count of
+    /// the part is the host's count of the place, each keep its keep, so the part is counted once
+    /// (`wz_capi_port::lodge::Strong::lodge_counted_in`). Nothing is counted until the part is
+    /// lodged, so a declaration refused before that gives nothing back.
+    ///
+    /// # Safety
+    /// `core` is valid for writes, holds no subscriber's part, and stands, with `counted`, until
+    /// the host has seen the part gone and the last keep let go of; `counts` may be called with
+    /// `counted` from any thread, the engine's among them as it lets a callback go with no lock of
+    /// its own held, so none takes a lock the engine holds then.
+    pub unsafe fn counted_by(
+        core: NonNull<SubscriberCore<E>>,
+        counts: &'static wz_capi_port::lodge::CountFns,
+        counted: *mut c_void,
+    ) -> Self {
+        Self {
+            core,
+            counted: CoreCounted::Lender { counts, counted },
             rows: GetRows::boxed(),
         }
     }
@@ -1004,8 +1041,12 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             Ok(base_keyexpr) => base_keyexpr,
             Err(refused) => {
                 drop(callbacks);
-                // SAFETY: `LentCore::new`'s: nothing was lodged, so the place goes back now, once.
-                unsafe { (core.give_back)(core.context) };
+                // Nothing was lodged: a place its lodging would have counted goes back now, once
+                // (`LentCore::new`), and one its host counts was never counted.
+                if let CoreCounted::Own { give_back, context } = core.counted {
+                    // SAFETY: `LentCore::new`'s.
+                    unsafe { give_back(context) };
+                }
                 return Err(refused);
             }
         };
@@ -1015,15 +1056,19 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             // moved while it is counted.
             unsafe { write_shared_part(place, engine, rows, base_keyexpr, options, callbacks) }
         };
-        // SAFETY: `LentCore::new`'s; a `SubscriberCore` is the place of its lodging
-        // (`repr(transparent)`); `make` makes the whole shared part in the place it is handed.
+        let place = core.core.cast::<MaybeUninit<Lodging<Shared<E>>>>();
+        // SAFETY: `LentCore::new`'s or `LentCore::counted_by`'s; a `SubscriberCore` is the place
+        // of its lodging (`repr(transparent)`); `make` makes the whole shared part in the place it
+        // is handed.
         let shared = unsafe {
-            Strong::lodge_in(
-                core.core.cast::<MaybeUninit<Lodging<Shared<E>>>>(),
-                make,
-                core.give_back,
-                core.context,
-            )
+            match core.counted {
+                CoreCounted::Own { give_back, context } => {
+                    Strong::lodge_in(place, make, give_back, context)
+                }
+                CoreCounted::Lender { counts, counted } => {
+                    Strong::lodge_counted_in(place, make, counts, counted)
+                }
+            }
         };
         Self::declare_over(place, engine, shared, options, declarer)
     }

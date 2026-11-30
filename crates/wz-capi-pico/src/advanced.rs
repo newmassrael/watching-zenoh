@@ -986,8 +986,8 @@ impl SampleKept {
 
 /// What an advanced subscriber's place keeps past its state for the host: the C sample closure
 /// the host calls, with the hold on a background subscriber's session, taken out when the host
-/// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here, with the
-/// hold of the place it keeps open until the host gives it back ([`let_go_core`]).
+/// lets go of it; and the part the host's callbacks, gets and jobs share, lodged here and counted by
+/// the place's own count, whose holds are its counts (`crate::ffi::PART_COUNTS`).
 ///
 /// The session the place lies in holds the miss listeners' rows, which the host's listener and each
 /// owned listener's handle reach after the owner let go, each holding the place while it does (the
@@ -998,7 +998,9 @@ impl SampleKept {
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
     core: SubscriberCore<EngineHold>,
-    core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
+    /// The place's count, which the part lodged in `core` is counted by (`crate::ffi::PART_COUNTS`):
+    /// its one count, written before the part is lodged.
+    core_count: core::mem::MaybeUninit<crate::ffi::CountIn>,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
 }
@@ -1020,7 +1022,7 @@ impl AdvSubKept {
         unsafe {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
-            core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*at).core_count).write(core::mem::MaybeUninit::uninit());
             #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
@@ -1029,7 +1031,7 @@ impl AdvSubKept {
             let Self {
                 sample: _,
                 core: _,
-                core_hold: _,
+                core_count: _,
                 #[cfg(feature = "engine-tokio")]
                     engine: _,
             } = kept;
@@ -1234,19 +1236,6 @@ unsafe fn retire_state(state: *mut AdvSubState) {
     unsafe { crate::object_slot::retire_entity::<AdvSubState, AdvSubKept>(state) };
 }
 
-/// The host gave back the place of its part: the hold of the subscriber's place it kept open is
-/// let go of, which gives the place back if its owner and every closure went first.
-///
-/// # Safety
-/// `context` is the kept part of an advanced subscriber's place whose hold for the host's part
-/// was written ([`declare_subscriber_state`]) and is let go of once, here.
-unsafe fn let_go_core(context: *mut c_void) {
-    let kept = context.cast::<AdvSubKept>();
-    // SAFETY: the caller's: the hold is read out of the place once and dropped out of it, as its
-    // drop may give the place back.
-    drop(unsafe { core::ptr::addr_of!((*kept).core_hold).read().assume_init() });
-}
-
 /// The sample callback the host keeps for an advanced subscriber, lent over the subscriber's
 /// place: it reads the C closure where the place keeps it, so nothing is allocated for it.
 ///
@@ -1284,7 +1273,7 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 ///
 /// # Safety
 /// `context` is an advanced subscriber's state in its place, which the host's part holds while
-/// the part keeps this listener (`let_go_core` lets the hold go after the part).
+/// the part keeps this listener (the part's last count lets its hold go after the part is dropped).
 unsafe fn fire_adv_miss(context: *mut c_void, miss: Miss) {
     let state = context.cast::<AdvSubState>();
     // SAFETY: the caller's: the host's part holds the place.
@@ -1472,20 +1461,20 @@ unsafe fn declare_subscriber_state(
             Some(let_go_adv_sample),
         )
     };
-    // The host's part is lodged in the place, which a hold keeps open until the host gives the
-    // part back, after the last of its callbacks, gets and jobs.
-    // SAFETY: as above; the hold is written before the part is lent, and the part lies in the
-    // place, which stands until `let_go_core` lets go of the hold, once, and takes no lock.
+    // The host's part is lodged in the place and counted by the place's own count: each count of
+    // the part is a hold of the place, each keep a keep of it, so the place goes back after the
+    // last of its callbacks, gets and jobs, and nothing counts the part a second time.
+    // SAFETY: as above; the count is written before the part is lent, beside it in the place, which
+    // stands while a count or a keep of the part is held, and its functions take no lock the
+    // engine holds.
     let core = unsafe {
-        (*kept)
-            .core_hold
-            .write(crate::object_slot::hold_entity::<AdvSubState, AdvSubKept>(
-                state,
-            ));
-        LentCore::new(
+        let count = (*kept)
+            .core_count
+            .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state));
+        LentCore::counted_by(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
-            let_go_core,
-            kept.cast::<c_void>(),
+            &crate::ffi::PART_COUNTS,
+            core::ptr::from_mut(count).cast::<c_void>(),
         )
         // Its gets keep their records in rows of the session's pending gets.
         .with_get_rows(crate::get_row::recovery_rows())
