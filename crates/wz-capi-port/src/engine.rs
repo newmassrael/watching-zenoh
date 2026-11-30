@@ -502,6 +502,21 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// already retracted, or one never declared, does nothing.
     fn undeclare_entity(&self, row: EntityRow);
 
+    /// Let go of what `node` names once no delivery of this engine in flight can still reach it:
+    /// the session's own list of deferred let-goes, for what a retraction made inside a callback
+    /// of the session cannot let go of before that callback has returned. Run at once where no
+    /// delivery of the engine is in flight, and otherwise where the last one in flight returns,
+    /// with no lock of the engine held. `false`, running nothing, from an engine that keeps no
+    /// such list, the provided answer: its caller lets go by a count of its own.
+    ///
+    /// # Safety
+    /// `node` stands, unmoved, until its function has run, and is deferred once; its function
+    /// may then be called on any thread.
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<crate::DeferredLetGo>) -> bool {
+        let _ = node;
+        false
+    }
+
     /// The id the wire names the entity `row` names by, read off the engine's record of it: what
     /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
     /// identity. `None` for an entity retracted, and for one of a closed session, which zenoh-pico

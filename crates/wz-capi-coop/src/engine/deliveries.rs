@@ -31,7 +31,7 @@ use portable_atomic::AtomicUsize;
 use wz_capi_port::os;
 #[cfg(feature = "threads")]
 use wz_capi_port::sync::Lock;
-use wz_capi_port::EngineDeliveries;
+use wz_capi_port::{DeferredLetGo, EngineDeliveries};
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -50,6 +50,8 @@ pub(super) type Deliveries = OneThreadDeliveries;
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 pub(super) struct OneThreadDeliveries {
     delivering: core::sync::atomic::AtomicBool,
+    /// The let-goes deferred inside the delivery in flight, run where it returns.
+    deferred: core::sync::atomic::AtomicPtr<DeferredLetGo>,
 }
 
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
@@ -57,7 +59,24 @@ impl OneThreadDeliveries {
     pub(super) fn new() -> Self {
         Self {
             delivering: core::sync::atomic::AtomicBool::new(false),
+            deferred: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
         }
+    }
+
+    /// Let go of what `node` names once the delivery in flight has returned, or now with none in
+    /// flight ([`wz_capi_port::SessionEngine::defer_let_go`]).
+    ///
+    /// # Safety
+    /// As that method's.
+    pub(super) unsafe fn defer(&self, node: core::ptr::NonNull<DeferredLetGo>) {
+        if !self.delivering.load(Ordering::Relaxed) {
+            // SAFETY: the caller's; no delivery is in flight to reach it.
+            unsafe { DeferredLetGo::run(node) };
+            return;
+        }
+        // SAFETY: the caller's: the node stands until it runs.
+        unsafe { node.as_ref() }.link(self.deferred.load(Ordering::Relaxed));
+        self.deferred.store(node.as_ptr(), Ordering::Relaxed);
     }
 
     /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
@@ -94,6 +113,26 @@ struct Delivering<'a>(&'a OneThreadDeliveries);
 impl Drop for Delivering<'_> {
     fn drop(&mut self) {
         self.0.delivering.store(false, Ordering::Relaxed);
+        let head = self
+            .0
+            .deferred
+            .swap(core::ptr::null_mut(), Ordering::Relaxed);
+        // SAFETY: each was deferred inside the delivery that ends here, and stands until it runs.
+        unsafe { run_deferred(head) };
+    }
+}
+
+/// Run every let-go of the list that begins at `head`, each once, its successor read before it
+/// runs, as it may free the memory it lies in.
+///
+/// # Safety
+/// Each node of the list stands until it runs and was deferred once.
+unsafe fn run_deferred(mut head: *mut DeferredLetGo) {
+    while let Some(node) = core::ptr::NonNull::new(head) {
+        // SAFETY: the caller's: the node stands until it runs.
+        head = unsafe { node.as_ref() }.next();
+        // SAFETY: the caller's: once, now that the deliveries it was deferred under have ended.
+        unsafe { DeferredLetGo::run(node) };
     }
 }
 
@@ -107,6 +146,11 @@ pub(super) struct Deliveries {
     beside: AtomicUsize,
     /// The threads delivering beside the owner.
     others: Lock<Others>,
+    /// How many threads deliver now, counted in as a delivery begins and out as it ends: the last
+    /// one out runs the let-goes deferred meanwhile.
+    active: AtomicUsize,
+    /// The let-goes deferred while a delivery was in flight ([`Self::defer`]).
+    deferred: Lock<Deferred>,
     /// How often `others` was taken, which the tests of the cost of one sample count.
     #[cfg(all(test, feature = "std"))]
     others_taken: core::sync::atomic::AtomicUsize,
@@ -125,6 +169,15 @@ struct Beside {
 #[cfg(feature = "threads")]
 struct Others(*const Beside);
 
+/// The first let-go deferred while a delivery was in flight, null for none.
+#[cfg(feature = "threads")]
+struct Deferred(*mut DeferredLetGo);
+
+// SAFETY: the nodes are reached only under the lock that holds this head, and each stands until
+// it runs ([`Deliveries::defer`]).
+#[cfg(feature = "threads")]
+unsafe impl Send for Deferred {}
+
 // SAFETY: the links are reached only under the lock that holds this head, and each stands in its
 // thread's frame for as long as it is linked (`Beside`), so whichever thread holds the lock reads
 // and writes links that stand, one thread at a time.
@@ -138,6 +191,8 @@ impl Deliveries {
             owner: AtomicUsize::new(NO_THREAD),
             beside: AtomicUsize::new(0),
             others: Lock::new(Others(core::ptr::null())),
+            active: AtomicUsize::new(0),
+            deferred: Lock::new(Deferred(core::ptr::null_mut())),
             #[cfg(all(test, feature = "std"))]
             others_taken: core::sync::atomic::AtomicUsize::new(0),
         }
@@ -152,6 +207,9 @@ impl Deliveries {
         if self.delivers(word) {
             return f(false);
         }
+        // Dropped after the owner's place or the link below, so the deferred let-goes run once
+        // this thread delivers no more.
+        let _active = Active::enter(self);
         if self
             .owner
             .compare_exchange(NO_THREAD, word, Ordering::Acquire, Ordering::Relaxed)
@@ -187,6 +245,29 @@ impl Deliveries {
                 }))
     }
 
+    /// Let go of what `node` names once every delivery in flight has returned, or now with none
+    /// in flight ([`wz_capi_port::SessionEngine::defer_let_go`]). Read under the list's lock, a
+    /// count of none in flight means none can still reach the node: a delivery that begins after
+    /// it reaches only what its tables still hold.
+    ///
+    /// # Safety
+    /// As that method's.
+    pub(super) unsafe fn defer(&self, node: core::ptr::NonNull<DeferredLetGo>) {
+        let now = self.deferred.with(|deferred| {
+            if self.active.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            // SAFETY: the caller's: the node stands until it runs.
+            unsafe { node.as_ref() }.link(deferred.0);
+            deferred.0 = node.as_ptr();
+            false
+        });
+        if now {
+            // SAFETY: the caller's; no delivery is in flight to reach it.
+            unsafe { DeferredLetGo::run(node) };
+        }
+    }
+
     /// The threads beside the owner, held for `f`.
     fn with_others<R>(&self, f: impl FnOnce(&mut Others) -> R) -> R {
         #[cfg(all(test, feature = "std"))]
@@ -207,6 +288,38 @@ impl Deliveries {
 impl EngineDeliveries for Deliveries {
     fn delivers_here(&self) -> bool {
         self.delivers(os::current_word())
+    }
+}
+
+/// A delivery of this thread counted in, counted out as it drops; the last one out runs the
+/// let-goes deferred meanwhile, with no lock held.
+#[cfg(feature = "threads")]
+struct Active<'a>(&'a Deliveries);
+
+#[cfg(feature = "threads")]
+impl<'a> Active<'a> {
+    fn enter(set: &'a Deliveries) -> Self {
+        set.active.fetch_add(1, Ordering::SeqCst);
+        Self(set)
+    }
+}
+
+#[cfg(feature = "threads")]
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        if self.0.active.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let head = self.0.deferred.with(|deferred| {
+            if self.0.active.load(Ordering::SeqCst) == 0 {
+                core::mem::replace(&mut deferred.0, core::ptr::null_mut())
+            } else {
+                core::ptr::null_mut()
+            }
+        });
+        // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
+        // reach it, and each stands until it runs.
+        unsafe { run_deferred(head) };
     }
 }
 
@@ -279,6 +392,9 @@ mod both_forms {
     trait Delivers {
         fn enter(&self, f: &mut dyn FnMut(bool));
         fn here(&self) -> bool;
+        /// # Safety
+        /// As [`wz_capi_port::SessionEngine::defer_let_go`]'s.
+        unsafe fn defer_node(&self, node: core::ptr::NonNull<DeferredLetGo>);
     }
 
     impl Delivers for OneThreadDeliveries {
@@ -288,6 +404,11 @@ mod both_forms {
 
         fn here(&self) -> bool {
             self.delivers_here()
+        }
+
+        unsafe fn defer_node(&self, node: core::ptr::NonNull<DeferredLetGo>) {
+            // SAFETY: the caller's.
+            unsafe { self.defer(node) };
         }
     }
 
@@ -300,6 +421,61 @@ mod both_forms {
         fn here(&self) -> bool {
             self.delivers_here()
         }
+
+        unsafe fn defer_node(&self, node: core::ptr::NonNull<DeferredLetGo>) {
+            // SAFETY: the caller's.
+            unsafe { self.defer(node) };
+        }
+    }
+
+    /// The let-go a test defers: one more run counted in the counter at `at`.
+    unsafe fn count_run(at: *mut core::ffi::c_void) {
+        // SAFETY: the test's counter, which outlives the node.
+        unsafe { &*at.cast::<core::sync::atomic::AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A let-go deferred from inside a callback runs where the delivery returns and not before,
+    /// once; one deferred with no delivery in flight runs at once.
+    fn a_let_go_deferred_inside_a_delivery_runs_after_it(set: &dyn Delivers) {
+        let runs = core::sync::atomic::AtomicUsize::new(0);
+        let at = core::ptr::from_ref(&runs)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: `count_run` only counts, from any thread, and `runs` outlives both nodes.
+        let (inside, outside) = unsafe {
+            (
+                DeferredLetGo::new(count_run, at),
+                DeferredLetGo::new(count_run, at),
+            )
+        };
+        set.enter(&mut |_| {
+            // SAFETY: the node stands, unmoved, until the delivery's end runs it.
+            unsafe { set.defer_node(core::ptr::NonNull::from(&inside)) };
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "not inside the callback");
+        });
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "once, where the delivery returned"
+        );
+        // SAFETY: as above, run before this returns.
+        unsafe { set.defer_node(core::ptr::NonNull::from(&outside)) };
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            2,
+            "at once with no delivery in flight"
+        );
+    }
+
+    #[test]
+    fn the_one_thread_form_runs_a_deferred_let_go_where_the_delivery_returns() {
+        a_let_go_deferred_inside_a_delivery_runs_after_it(&OneThreadDeliveries::new());
+    }
+
+    #[cfg(feature = "threads")]
+    #[test]
+    fn the_threads_form_runs_a_deferred_let_go_where_the_delivery_returns() {
+        a_let_go_deferred_inside_a_delivery_runs_after_it(&Deliveries::new());
     }
 
     /// A delivery is entered once on the thread: one made inside it (a callback that steps its
@@ -341,6 +517,50 @@ mod both_forms {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    /// A let-go deferred by one thread's delivery waits for every delivery in flight on another
+    /// thread too, and runs as the last of them returns. Turned red by a list run at the end of
+    /// the deferring thread's own delivery while another thread's still runs.
+    #[test]
+    fn a_deferred_let_go_waits_for_every_delivery_in_flight() {
+        unsafe fn count(at: *mut core::ffi::c_void) {
+            // SAFETY: the test's counter, which outlives the node.
+            unsafe { &*at.cast::<std::sync::atomic::AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
+        let set = Deliveries::new();
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let at = core::ptr::from_ref(&runs)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: `count` only counts, from any thread, and `runs` outlives the node.
+        let node = unsafe { DeferredLetGo::new(count, at) };
+        let (entered, release) = (Barrier::new(2), Barrier::new(2));
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                set.within(|_| {
+                    entered.wait();
+                    release.wait();
+                });
+            });
+            entered.wait();
+            set.within(|_| {
+                // SAFETY: the node stands, unmoved, until the last delivery's end runs it.
+                unsafe { set.defer(core::ptr::NonNull::from(&node)) };
+            });
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                0,
+                "another thread's delivery is still in flight"
+            );
+            release.wait();
+            other.join().expect("the other thread");
+        });
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "run as the last one returned"
+        );
+    }
 
     /// A thread that delivers already enters no second delivery, which is how a callback that
     /// steps its session again leaves what it queued to the delivery it is inside of; the one

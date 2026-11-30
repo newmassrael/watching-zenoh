@@ -146,7 +146,7 @@ pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
-pub use deliveries::EngineDeliveries;
+pub use deliveries::{DeferredLetGo, EngineDeliveries};
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };

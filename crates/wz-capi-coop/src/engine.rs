@@ -15102,6 +15102,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
+    // The session's own list, run where the last delivery in flight returns.
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.deliveries.defer(node) };
+        true
+    }
+
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
         // Read off the row where it stands: a closed session's rows are gone, as zenoh-pico
         // answers its entities' ids with the null id.
