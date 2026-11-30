@@ -1028,7 +1028,10 @@ CASES: tuple[Case, ...] = (
     # C library's heap and `abort` in its place, and no unwinding (`capi-nostd`, whose configuration
     # drops the unwind tables). The dated notes above read the same client built with `std`, a form
     # the crate no longer has; its row went with it, and this case is the client's own ceiling row.
-    Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", "os-host,link-udp",
+    # Its threading arm is stated (`single-thread`), so the host's locks are built in their form
+    # of one thread, as zenoh-pico's single-threaded build has no lock.
+    Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so",
+         "os-host,link-udp,single-thread",
          # 2026-11-28 -- set from its reading at `ce63a0f7bd` (GNU ld 2.42), 237,978 against
          # zenoh-pico's 329,664, by `budget_for`. The 1,049,200 it carried was pico-client-coop's
          # budget of 2026-11-21, taken when the case was added as a ceiling the form sat under
@@ -1065,7 +1068,7 @@ CASES: tuple[Case, ...] = (
     Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
          # 2026-11-28 -- set from its reading at `33bd90da25`, 240,432, by `budget_for`: the
          # first reading's 246,600 ratcheted down by the on-use bodies taken back since.
-         "os-host,link-udp,tables-on-use", 245_300,
+         "os-host,link-udp,single-thread,tables-on-use", 245_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),

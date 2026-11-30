@@ -43,6 +43,13 @@ path = "src/lib.rs"
 # taking one takes no memory, and a lock whose holder panicked reads as poisoned.
 std = []
 
+# A build of one thread: a library every call of which comes from one thread at a time and which
+# starts no thread, as zenoh-pico's single-threaded build is (`wz-capi-pico`'s `single-thread`).
+# A lock is a flag read and written with loads and stores, a condition variable's notification does
+# nothing and its timed wait sleeps out its deadline, and a spawn is refused. The tests that start
+# threads are left out of a build with it.
+one-thread = []
+
 # The POSIX hosts' calls: the futex (`syscall`), the threads and `nanosleep`, and on a host with
 # no wait on an address the pthread mutex and condition variable its words sleep on. No `std` feature: `libc` is the C library's own names.
 [target.'cfg(unix)'.dependencies]

@@ -150,4 +150,32 @@ mod tests {
         assert_eq!(micros_of(Unit::Second, 7), 7_000_000);
         assert_eq!(micros_of(Unit::Second, usize::MAX), u64::MAX);
     }
+
+    /// The single-threaded arm stated (`single-thread`) builds the host's locks in their form of
+    /// one thread: a thread the library would start is refused, its body dropped unrun, and a lock
+    /// is still held and let go. Turned red by a `single-thread` that leaves `wz-host-sync` in its
+    /// form of many threads (the spawn starts a thread).
+    #[cfg(all(feature = "single-thread", feature = "os-host"))]
+    #[test]
+    fn the_single_threaded_arm_starts_no_thread_of_the_host() {
+        let witness = std::sync::Arc::new(());
+        let held = witness.clone();
+        assert!(
+            wz_host_sync::spawn_fn(move || drop(held)).is_none(),
+            "a library of one thread starts no thread"
+        );
+        assert_eq!(
+            std::sync::Arc::strong_count(&witness),
+            1,
+            "the refused body is dropped"
+        );
+        let lock = wz_host_sync::RawLock::new();
+        lock.lock();
+        assert!(!lock.try_lock(), "a held lock refuses a try");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert!(lock.try_lock(), "a released lock is taken");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+    }
 }

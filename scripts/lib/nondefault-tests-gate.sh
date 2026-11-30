@@ -1145,6 +1145,16 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # the default build runs, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|host-sys|tests::face_order::"
     "wz-capi-coop|lane|host-sys|"
+    # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
+    # second take on its holder failing a debug build, a condition variable no notification
+    # reaches and whose timed wait sleeps out its deadline, and a spawn refused. Every such test
+    # says `one_thread`, which is the filter; the tests that start threads are left out of the build.
+    "wz-host-sync|hook|one-thread|one_thread"
+    # The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
+    # the feature reaches the host's locks, so a thread the library would start is refused. One
+    # test, so the build's one-thread locks are never shared by the harness's threads. Scope
+    # `lane`: its seconds are not measured on a build host yet.
+    "wz-capi-pico|lane|-default,os-host,link-udp,single-thread|os::tests::the_single_threaded_arm_starts_no_thread_of_the_host"
     # What a hosted OS tells a node about its network, and the multicast sockets built from it,
     # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and
     # v6 interface selectors and the tests that read them off the loopback) is compiled only with
