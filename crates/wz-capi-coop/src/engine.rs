@@ -4325,6 +4325,15 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
+    /// Why the last endpoint the face's life tried came to no link, the endpoint named by its row:
+    /// what the session ends with when the life ends it. Kept with the life, under the session's
+    /// lock; a build whose links are tasks keeps the refusal its pass ends with apart (`RoundIo`).
+    #[cfg(not(wz_round))]
+    refusal: Option<TransportRefusal>,
+    /// Whether the life brought the link up since the read last told it the replay's first turn
+    /// (`CoopEngine::turn_replay`).
+    #[cfg(not(wz_round))]
+    brought_up: bool,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from its facts as its link comes up, and kept with the face's place, so a departure untold
     /// is told with the names its row names (`told`).
@@ -4357,6 +4366,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
                 link: _,
                 replay: _,
                 facts: _,
+                #[cfg(not(wz_round))]
+                    refusal: _,
+                #[cfg(not(wz_round))]
+                    brought_up: _,
                 #[cfg(feature = "connectivity")]
                     names: _,
                 #[cfg(wz_round)]
@@ -4370,6 +4383,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
             core::ptr::addr_of_mut!((*at).facts).write(None);
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).refusal).write(None);
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).brought_up).write(false);
             #[cfg(wz_round)]
             core::ptr::addr_of_mut!((*at).owed).write(wz_runtime_coop::faces::OwedSlot::new());
             #[cfg(feature = "connectivity")]
@@ -7024,9 +7041,15 @@ impl<P: SharedPump<LinkCount>> ReadDial<P> {
 /// the link it made, what the form holds of a link that goes, and where it keeps why the last
 /// endpoint came to no link. Each is handed the session under its lock and the face's place.
 trait FaceIo<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    /// Keep why `endpoint` came to no link, `why`: what the session ends with when the life
-    /// ends it.
-    fn keep_refusal(&mut self, endpoint: EndpointAt, why: Refusal);
+    /// Keep why `endpoint` came to no link for the face at `at`, `why`: what the session ends
+    /// with when the life ends it.
+    fn keep_refusal(
+        &mut self,
+        core: &mut Core<L, C>,
+        at: usize,
+        endpoint: EndpointAt,
+        why: Refusal,
+    );
 
     /// Let go of the link of the face at `at` whose handshake ended, the face's record of it set
     /// idle.
@@ -7082,22 +7105,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, I: FaceIo<L, C>> 
     /// want of an answer in time, as a build whose links are tasks names it.
     fn give_up_dial(&mut self, row: usize) {
         if let Some(endpoint) = self.core.transport.links.end_dial(self.at, row) {
-            self.io
-                .keep_refusal(EndpointAt::from(&endpoint), Refusal::NoAnswerInTime);
+            self.io.keep_refusal(
+                self.core,
+                self.at,
+                EndpointAt::from(&endpoint),
+                Refusal::NoAnswerInTime,
+            );
         }
     }
 
     /// Why the handshake ended is read off its link before the link goes.
     fn end_handshake(&mut self, row: usize) {
         let why = self.core.transport.end_handshake(self.at);
-        self.io.keep_refusal(EndpointAt::Dial(row), why);
+        self.io
+            .keep_refusal(self.core, self.at, EndpointAt::Dial(row), why);
         self.io.end_link(self.core, self.at);
     }
 
     fn lose(&mut self, ends_session: bool) {
         self.io.lose(self.core, self.at);
         if ends_session {
-            self.io.keep_refusal(EndpointAt::Unnamed, Refusal::LinkLost);
+            self.io
+                .keep_refusal(self.core, self.at, EndpointAt::Unnamed, Refusal::LinkLost);
         }
     }
 
@@ -7143,7 +7172,13 @@ struct RoundIo<'a, L: CoopLinks + 'static> {
 
 #[cfg(wz_round)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for RoundIo<'_, L> {
-    fn keep_refusal(&mut self, endpoint: EndpointAt, why: Refusal) {
+    fn keep_refusal(
+        &mut self,
+        _core: &mut Core<L, C>,
+        _at: usize,
+        endpoint: EndpointAt,
+        why: Refusal,
+    ) {
         *self.last = Some(TransportRefusal::unreachable(endpoint, why));
     }
 

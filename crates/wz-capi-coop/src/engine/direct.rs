@@ -2356,12 +2356,6 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// endpoint it reached beside its life's row: nothing in a build without `listen`, whose
     /// endpoint is the life's row alone.
     opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
-    /// Why the last endpoint tried came to no link, the endpoint named by its row: what the
-    /// session ends with when the life ends it.
-    refusal: Option<TransportRefusal>,
-    /// Whether the life brought the link up since the read last told it the replay's first turn
-    /// (`CoopEngine::turn_replay`).
-    brought_up: bool,
     /// The change of the face's send place a look at the life made under the session's lock and
     /// found held by another thread: the place emptied (`Some(None)`) or given these parts, the
     /// ones it holds let go of. Carried out once the lock is let go of (`Self::pay_site`). The
@@ -2656,9 +2650,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     #[cfg(feature = "listen")]
     fn clear(&mut self, face: &DirectFace<L, C>) {
         self.let_go(face);
-        self.refusal = None;
-        self.brought_up = false;
         face.read.due.set_life_us(u64::MAX);
+    }
+}
+
+/// Keep in the record of the face at `at` why `endpoint` came to no link
+/// ([`EndpointAt::Unnamed`] for a refusal no endpoint names), `why`: what the session ends with
+/// when the face's life ends it. Out of line and cold: each way the life gives up on an endpoint
+/// keeps its refusal here.
+#[cold]
+#[inline(never)]
+fn keep_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    core: &mut Core<L, C>,
+    at: usize,
+    endpoint: EndpointAt,
+    why: Refusal,
+) {
+    if let Some(record) = core.transport.links.face_mut(at) {
+        record.refusal = Some(TransportRefusal::unreachable(endpoint, why));
     }
 }
 
@@ -2778,7 +2787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
         let begun = match transport.begin_dial(transport.endpoints.dial_text(row)) {
             Ok(begun) => begun,
             Err(why) => {
-                self.keep_refusal(EndpointAt::Dial(row), why);
+                keep_refusal(core, at, EndpointAt::Dial(row), why);
                 return LinkInput::DialRefused;
             }
         };
@@ -2800,22 +2809,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
             .transport
             .links
             .answer_face_dial(&core.session.faces, at)?;
-        Some(self.answered(endpoint, answer))
+        Some(self.answered(core, at, endpoint, answer))
     }
 
-    /// Keep why the endpoint `at` names ([`EndpointAt::Unnamed`] for a refusal no endpoint names)
-    /// came to no link, `why`: what the session ends with when its life ends it. Out of line and
-    /// cold: each way the life gives up on an endpoint keeps its refusal here.
-    #[cold]
-    #[inline(never)]
-    fn keep_refusal(&mut self, at: EndpointAt, why: Refusal) {
-        self.refusal = Some(TransportRefusal::unreachable(at, why));
-    }
-
-    /// The answer of a dial of `endpoint`: the link kept until its handshake is begun, or why
-    /// the network refused it.
+    /// The answer of a dial of `endpoint` for the face at `at`: the link kept until its handshake
+    /// is begun, or why the network refused it, kept in the face's record.
     fn answered(
         &mut self,
+        core: &mut Core<L, C>,
+        at: usize,
         endpoint: DialEndpoint,
         answer: Result<OpenedLink<L::Pump, LinkCount>, LinkOpenError>,
     ) -> LinkInput {
@@ -2825,7 +2827,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
                 LinkInput::DialMade
             }
             Err(refused) => {
-                self.keep_refusal(EndpointAt::from(&endpoint), Refusal::Link(refused));
+                keep_refusal(
+                    core,
+                    at,
+                    EndpointAt::from(&endpoint),
+                    Refusal::Link(refused),
+                );
                 LinkInput::DialRefused
             }
         }
@@ -3092,8 +3099,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                     slot.write(Confined(DirectSlot {
                         transport: FaceRead::new(LinkRx::new(router), None),
                         opened: None,
-                        refusal: None,
-                        brought_up: false,
                         #[cfg(feature = "threads")]
                         site_owed: None,
                         #[cfg(feature = "threads")]
@@ -3752,8 +3757,14 @@ struct DirectIo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for DirectIo<'_, L, C> {
-    fn keep_refusal(&mut self, endpoint: EndpointAt, why: Refusal) {
-        self.slot.keep_refusal(endpoint, why);
+    fn keep_refusal(
+        &mut self,
+        core: &mut Core<L, C>,
+        at: usize,
+        endpoint: EndpointAt,
+        why: Refusal,
+    ) {
+        keep_refusal(core, at, endpoint, why);
     }
 
     /// The record lets go of the link while the place still holds its parts, so what the link's
@@ -3784,7 +3795,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         if let Some(facts) = self.slot.records().map(FaceRecords::up_facts) {
             core.bring_up_with(at, now_us, facts);
         }
-        self.slot.brought_up = true;
+        if let Some(record) = core.transport.links.face_mut(at) {
+            record.brought_up = true;
+        }
     }
 
     /// A face taken beside the dial role's goes with its link: what its place held first, then
@@ -5500,13 +5513,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A look that owes neither holds no face's send place: a droppable publish on
                 // another thread would find it held and be dropped.
                 Ok(()) => {
-                    replays = slot.brought_up
-                        || core
-                            .transport
-                            .links
-                            .face(face.at())
-                            .is_some_and(|row| row.replay.turn_due(now_us / 1000));
-                    brought_up = core::mem::take(&mut slot.brought_up);
+                    let record = core.transport.links.face_mut(face.at());
+                    replays = record.as_ref().is_some_and(|record| {
+                        record.brought_up || record.replay.turn_due(now_us / 1000)
+                    });
+                    brought_up =
+                        record.is_some_and(|record| core::mem::take(&mut record.brought_up));
                 }
                 Err(why) => {
                     // A handle reads the session closed from its row from here on, as after a
@@ -5751,7 +5763,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             Err(SessionEnded) => {
                 face.read.due.set_life_us(u64::MAX);
-                Err(walk_ended(face_look.io.slot.refusal.take()))
+                let refusal = face_look
+                    .core
+                    .transport
+                    .links
+                    .face_mut(face_look.at)
+                    .and_then(|record| record.refusal.take());
+                Err(walk_ended(refusal))
             }
         }
     }
@@ -5874,7 +5892,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     TransportRefusal::NoTask(_) => Refused::Task,
                     _ => Refused::Endpoint,
                 };
-                slot.refusal = Some(refused);
+                if let Some(record) = core.transport.links.face_mut(face.at()) {
+                    record.refusal = Some(refused);
+                }
                 LinkInput::HandshakeRefused(why)
             }
         }
