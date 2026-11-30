@@ -246,6 +246,11 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         }
     }
 
+    // Out of line where the place is a row's or a cell's: every send, every read of a link fact
+    // and every carry of an intent resolves its link here, and each such site inlined the match
+    // of the place's two arms and the row's generation check. A slot's place is its driver, read
+    // with no check, and stays inline.
+    #[cfg_attr(not(feature = "session-slot"), inline(never))]
     fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
         #[cfg(not(feature = "session-slot"))]
         {
