@@ -703,12 +703,16 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   own tell of the life in `give_face`. No behaviour changes: each effect makes the calls it made, in
   the order it made them, the refusal kept before the link goes. `SessionState::look` waits for the
   face records to leave `LinkSupervisor` (S1h): the life is still the record's.
-- **The open's order, for S1g.** `open_turn`, `open_wait` and `life_turn` stay until S1g, whose
-  pump turn gives the open its order: the look first (`look(dial, Open)`), then the pump loop on the
-  dial row, each turn a walk and a look only where the walk moved the link or the life's time came,
-  until the dial face is up. That is the order `tests/open_turn.rs` pins (no face turned as a read
-  turns it, one look, after the step that established the link); deleting `open_turn` before the
-  read's turn takes the same order would only inline it.
+- **S1g-1, the read's turn in the open's order.** `face_turn` looks at the life where it is
+  due, steps the pump, and makes the look that step owes in the same turn where it moved the link
+  (its session established, its pump ended) or the life's time came, rather than leaving it to
+  the next read; `carry_look` carries out each look (the place's pay, the tokens, the replay's
+  turn). The open is `look(dial, Open)` and then that turn on the dial row, a wait between, until
+  a turn brings the link up; the reason the last endpoint failed is the turn's own
+  (`LinkTurn::end`). `tests/open_turn.rs` pins it: the open turns its face as a read does, looks
+  after a step once, after the step that established the link, and waits for nothing after it.
+  Removed: `open_turn`, `open_wait`, `Takes::open_looks` (now `walk_looks`). `life_turn`
+  stays as the look itself until the pump's one wait over the rows replaces `read_pass`.
 
 The commits still to write, in this order:
 

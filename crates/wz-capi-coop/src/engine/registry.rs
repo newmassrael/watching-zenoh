@@ -1826,6 +1826,10 @@ impl Dispatch<'_> {
     /// what the observer's fan reads of the session's gets on that face (`FaceAsks`) and the sets
     /// of the faces beside it, looked up as [`Registry::face_set`] looks a set up: whether the face
     /// table holds the face, `with` not run where not.
+    ///
+    /// One body for every plane's dispatch: its work is the face table's lookup and a call through
+    /// `with`, already out of line, so a copy at each caller repeated the lookup and nothing more.
+    #[inline(never)]
     fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_>) -> bool {
         if written {
             self.registry.writing();

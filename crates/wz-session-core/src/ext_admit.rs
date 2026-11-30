@@ -177,6 +177,50 @@ impl ExtAdmission {
     }
 }
 
+/// What a participant does with a Scout or a Hello whose chain carries a mandatory extension:
+/// neither message declares one ([`declared_extensions`]), so the admission rule judges every
+/// such entry unknown, and the two upstream presets act on that verdict apart. One setting with
+/// two values, which a build takes from its preset ([`Self::BUILD`]) and a reader of a scouting
+/// message is handed, so its read has one form whatever the preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoutingExtRule {
+    /// Read past it, as zenoh's reader does: each entry of a Scout's and a Hello's chain is read
+    /// as an unknown extension and its mandatory bit is never asked
+    /// (`commons/zenoh-codec/src/scouting/scout.rs` @
+    /// `let (_, more): (ZExtUnknown, bool) = self.codec.read(&mut *reader)?;`); the refusal of
+    /// a mandatory entry is `extension::read_inner`'s (`commons/zenoh-codec/src/common/extension.rs`
+    /// @ `if u.is_mandatory() {`), which neither message's reader calls.
+    ReadPast,
+    /// Refuse the message, as zenoh-pico's reader does: its scouting decode reads the chain by
+    /// `_z_msg_ext_skip_non_mandatories`, which refuses every mandatory entry
+    /// (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
+    /// `ret = _z_msg_ext_unknown_error(extension, trace_id);`).
+    Refuse,
+}
+
+impl ScoutingExtRule {
+    /// This build's rule: [`Self::ReadPast`] with the session core's `scouting-ext-read-past`,
+    /// the capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves
+    /// off; [`Self::Refuse`] without it.
+    pub const BUILD: Self = if cfg!(feature = "scouting-ext-read-past") {
+        Self::ReadPast
+    } else {
+        Self::Refuse
+    };
+
+    /// Whether a participant under this rule refuses a scouting message whose chain the
+    /// admission rule judged `verdict`. Only an unknown mandatory entry is the rule's to read
+    /// past: zenoh's reader of an unknown extension knows the unit, z64 and ZBuf shapes alone
+    /// (`commons/zenoh-codec/src/common/extension.rs` @ `iext::ENC_ZBUF => {`) and refuses an
+    /// entry of the reserved encoding, so a build that judges the encoding refuses it under both.
+    pub const fn refuses(self, verdict: ExtAdmission) -> bool {
+        match (self, verdict) {
+            (Self::ReadPast, ExtAdmission::UnknownMandatory { .. }) => false,
+            (_, verdict) => verdict.is_refusal(),
+        }
+    }
+}
+
 /// WHICH NAMESPACE a message id was read from.
 ///
 /// R311y630d — the id alone is not enough, and this workspace already wrote
@@ -312,12 +356,18 @@ pub enum ZenohBody {
 ///   reader in `commons/zenoh-codec`, kept because it is declared mandatory;
 ///   the `Put` and `Err` marker is read only in a build with shared memory,
 ///   which `reads_mandatory` below says.
-/// - SCOUT (`zenoh-protocol-1.5.0/src/scouting/scout.rs`) and HELLO
-///   (`scouting/hello.rs`) declare no `mod ext` AT ALL, so the scouting
+/// - SCOUT and HELLO (zenoh 1.10.2 `commons/zenoh-protocol/src/scouting/scout.rs` and
+///   `scouting/hello.rs`) declare no `mod ext` AT ALL, so the scouting
 ///   namespace's space is empty and any mandatory extension on one is unknown.
-///   pico agrees by construction: `_z_scouting_message_decode_na`
-///   (`src/protocol/codec/message.c:756`) ends in
-///   `_z_msg_ext_skip_non_mandatories`, which refuses every mandatory entry.
+///   Whether that refuses the message is not this table's answer but a preset's
+///   ([`ScoutingExtRule`]): zenoh's reader does not judge a scouting chain at
+///   all, reading each entry as an unknown extension without asking its
+///   mandatory bit (`commons/zenoh-codec/src/scouting/hello.rs` @
+///   `let (_, more): (ZExtUnknown, bool) = self.codec.read(&mut *reader)?;`),
+///   while zenoh-pico's `_z_scouting_message_decode_na` ends in
+///   `_z_msg_ext_skip_non_mandatories`, which refuses every mandatory entry
+///   (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+///   `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`).
 pub fn declared_extensions(carrier: ExtCarrier) -> Option<&'static [(u8, bool, u8, &'static str)]> {
     Some(match space(carrier)? {
         Space::ReadsNone => &[],
@@ -739,6 +789,13 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "scouting-active",
+        feature = "alloc",
+        feature = "codec-scout",
+        feature = "codec-hello",
+        target_has_atomic = "ptr"
     )
 ))]
 pub(crate) struct ChainAdmission<'a> {
@@ -1080,6 +1137,13 @@ mod body_chain {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "scouting-active",
+        feature = "alloc",
+        feature = "codec-scout",
+        feature = "codec-hello",
+        target_has_atomic = "ptr"
     )
 ))]
 impl<'a> ChainAdmission<'a> {
@@ -2093,6 +2157,13 @@ impl<'a> ChainAdmission<'a> {
             feature = "session-unicast",
             all(feature = "session-multicast", not(feature = "alloc"))
         )
+    ),
+    all(
+        feature = "scouting-active",
+        feature = "alloc",
+        feature = "codec-scout",
+        feature = "codec-hello",
+        target_has_atomic = "ptr"
     )
 ))]
 impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryView<'a>>
@@ -2785,6 +2856,40 @@ mod tests {
         assert_eq!(
             judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE), [0x04]),
             ExtAdmission::Admissible
+        );
+    }
+
+    /// The two values of the scouting rule apart: an unknown mandatory entry of a scouting chain
+    /// is read past under `ReadPast` and refuses the message under `Refuse`; a chain whose
+    /// entries are not mandatory is taken under both, and a refusal that is not of an unknown
+    /// entry (the reserved encoding) refuses under both. Turned red by a rule that reads past
+    /// every refusal, or one that refuses an admissible chain.
+    #[test]
+    fn the_scouting_rule_reads_past_or_refuses_an_unknown_mandatory_entry() {
+        // id 0x5, UNIT encoding, M set, chain terminator.
+        let unknown = judge_ext_chain(ExtCarrier::Scouting(wire_const::S_MID_HELLO), [0x15]);
+        assert_eq!(unknown, ExtAdmission::UnknownMandatory { eid: 0x15 });
+        assert!(!ScoutingExtRule::ReadPast.refuses(unknown));
+        assert!(ScoutingExtRule::Refuse.refuses(unknown));
+        let plain = judge_ext_chain(ExtCarrier::Scouting(wire_const::S_MID_SCOUT), [0x05]);
+        assert_eq!(plain, ExtAdmission::Admissible);
+        for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+            assert!(!rule.refuses(plain), "{rule:?} refused an admissible chain");
+            assert!(
+                rule.refuses(ExtAdmission::ReservedEncoding { eid: 0x65 }),
+                "{rule:?} read past the reserved encoding"
+            );
+        }
+    }
+
+    /// The build's scouting rule is its preset's: `ReadPast` exactly when the session core is
+    /// built with `scouting-ext-read-past`. Turned red by `ScoutingExtRule::BUILD` read off
+    /// anything else.
+    #[test]
+    fn the_build_takes_its_scouting_rule_from_its_preset() {
+        assert_eq!(
+            ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast,
+            cfg!(feature = "scouting-ext-read-past")
         );
     }
 

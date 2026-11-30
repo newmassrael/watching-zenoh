@@ -170,8 +170,10 @@ impl<W: WordCell> DueWord<W> {
     }
 
     /// Write `value` where the word holds `from` (any value, `None`) and is marked with this
-    /// link's lend: nothing once the lend ended.
-    #[inline(always)]
+    /// link's lend: nothing once the lend ended. One body for every door that re-arms, reads or
+    /// holds the due, which a door reaches off the per-sample path: inlined, each door carried
+    /// the compare loop again.
+    #[inline(never)]
     fn write(&self, from: Option<u64>, value: u64) {
         let (word, mark) = self.parts();
         let mut seen = word.load(Ordering::Acquire);

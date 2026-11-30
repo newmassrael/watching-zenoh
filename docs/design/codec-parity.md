@@ -333,3 +333,21 @@ red.)
   their fields go through the runtime's out-of-line forms (ADR 0173 decision 3, C10), no table
   and no walker. Tables come back per codec only when SCE's table form of a codec is smaller than
   its printed form, which is asked of SCE as SR7. Held as C4 was.
+- **C4, the peer's reading.** At `341ea43f98` regenerated on SCE 29239346e58 the client is back
+  under (32,162, 0.9075) and the api image under its ratchet (64,114), but `pico-peer-coop` went
+  from 34,762 to 36,861 B (1.037 of zenoh-pico's 35,547). Neither the cold codecs nor the hot roots
+  explain it: the growth is the runtime's chain scan whose rule is data (SCE ADR 0173 decision 4),
+  which the pin move brings. `sce_forge_runtime::chain` went from 0 to 2,412 B and `records`
+  from 0 to 411, against `reader` -1,502. The base scanned the peer's chains with four typed
+  `walk_chain` copies of 545 B in all; the tip has `walk_chain_with::<ExtEntryWalk, ()>` at
+  2,289 B (1,645 of them `chain.rs` lines) and `walk_chain_with::<ExtEntryWalk, ChainAdmission>`
+  at 1,394. The client linked the `()` instance at 126 B (its explain at the tables reading; the
+  printed one was not read): its control reads show their chains to
+  `ChainAdmission` (`inbound::read_control`), so it has few hook-less callers. The peer adds the
+  scouting window's Hello reads (`scouting_host::decode_scouted_hello` and
+  `HelloTable::decode_into`, both `ScoutingHelloView::decode` with no hook), and the instance is
+  then built in full at `opt-level = 3`. What the chain's loop does for a hook that does nothing
+  is SCE's to make small (SR7). The wz side could read the Hello through the participant's
+  admission (`ExtCarrier::Scouting(S_MID_HELLO)`, which refuses an unknown mandatory entry as
+  zenoh-pico's `_z_msg_ext_skip_non_mandatories` does), but that changes what the window
+  accepts and is not taken here to buy bytes.

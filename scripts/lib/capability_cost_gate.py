@@ -497,10 +497,13 @@ TOKIO_ENGINE = r"wz_capi_core::|wz_runtime_tokio::"
 COOP_ENGINE = r"wz_capi_coop::"
 # The cooperative engine's listening role (`wz-capi-coop`'s `listen`): the listeners its links open
 # on a port, which the session's driver holds (`wz_runtime_coop::faces::LinkSupervisor::listen`)
-# since d781d9310 moved the ports out of the engine. The driver's table of ports is in every build,
-# so the witness is what only an open port makes: a listener of the links, reached through its
-# table of functions.
-COOP_LISTEN = r"wz_runtime_coop::ip_stack::Ip(Udp|Tls)?Listener<"
+# since d781d9310 moved the ports out of the engine. The witness is what only an open port makes.
+# The IP stack's port is held by value as one enum (`ip_stack::IpListenerOf`, 106c92481c), so its
+# calls inline into the driver and the type is named only by what holds it (the driver's table of
+# ports); the stream listener under a `tcp/` or `tls/` port stays behind its table of functions
+# (`stream_link::StreamListen`), whose `accept` is linked by a build that opens such a port alone.
+COOP_LISTEN = (r"wz_runtime_coop::ip_stack::Ip(Udp|Tls)?Listener(Of)?<"
+               r"|as wz_runtime_coop::stream_link::StreamListen>::accept")
 # The cooperative engine's scouting window (`wz_capi_coop::scout`) and the session's window it
 # pumps: what a cooperative build that scouts has and the tokio engine's `SCOUTING` is not.
 COOP_SCOUT = r"wz_capi_coop::scout|scouting_host"

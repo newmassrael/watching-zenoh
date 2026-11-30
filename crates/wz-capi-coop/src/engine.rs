@@ -1818,14 +1818,14 @@ pub(crate) struct Takes {
     /// so worked out no wait (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
-    /// The turns of a face a read made, each a look at the face's life and a step of its pump
-    /// (`direct`): the open makes none, its handshake being a turn of its own.
+    /// The turns of a face a read or the open made, each a look at the face's life where it is due
+    /// and a step of its pump (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) face_turns: core::sync::atomic::AtomicUsize,
-    /// The looks at the dial role's link's life the open's turns made, each where the turn's step
-    /// moved the link or the life's time came (`direct`).
+    /// The looks at a face's life a turn made after its step, each where the step moved the link
+    /// (its session established, its pump ended) or the life's time came (`direct`).
     #[cfg(not(wz_round))]
-    pub(crate) open_looks: core::sync::atomic::AtomicUsize,
+    pub(crate) walk_looks: core::sync::atomic::AtomicUsize,
     /// The steps of a group's session made at a reading of the clock of their own, no read's
     /// reading handed to them (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
@@ -1962,6 +1962,14 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
+    /// The looks that found a face not quiet, by the first term of the judgment it failed
+    /// (`direct::NotQuiet`, its place in `NotQuiet::ALL`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) not_quiet: [core::sync::atomic::AtomicUsize; direct::NotQuiet::ALL.len()],
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -2108,6 +2116,36 @@ impl Takes {
         };
         ended.fetch_add(1, Ordering::Relaxed);
         self.quiet_waits_ended.fetch_add(1, Ordering::Release);
+    }
+
+    /// Count a look that found a face not quiet by the term it failed, `why`.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn not_quiet(&self, why: direct::NotQuiet) {
+        self.not_quiet[why as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The looks that found a face not quiet, each term that failed with its count, what a
+    /// stalled test of the read task on a host's links prints (`tests::listen_host`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn not_quiet_named(&self) -> alloc::string::String {
+        direct::NotQuiet::ALL
+            .iter()
+            .zip(&self.not_quiet)
+            .filter_map(|(why, count)| {
+                let count = count.load(Ordering::SeqCst);
+                (count != 0).then(|| alloc::format!("{why:?} {count}, "))
+            })
+            .collect()
     }
 
     /// Count the wait a read is about to make.
@@ -14530,10 +14568,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         core.run_tasks();
         drop(guard);
         // Where the read turns each group's row itself, the turn is a read's, made at once with no
-        // wait and the session let go of; one asked from a callback's call finds the rows held and
-        // leaves the JOIN to the next read.
+        // wait and the session let go of; one asked from a callback's call reads nothing, as every
+        // read inside a delivery does, and leaves the JOIN to the next read.
         #[cfg(not(wz_round))]
-        let _ = self.read_faces(false, 0);
+        if !self.deliveries.delivers_here() {
+            let _ = self.read_faces(
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                false,
+                0,
+            );
+        }
         // What the step took from a group is handed out outside the lock, as a read's is.
         self.deliver();
         Ok(asked)
