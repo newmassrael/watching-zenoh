@@ -812,12 +812,12 @@ impl<'f> ExtChainRead for ReadChain<'f> {
         ReadEntries(self.list.map(|list| list.iter()))
     }
 
-    // Every entry was built as the decoder builds it before the message was handed out
-    // (`read_control`), so none is refused here.
+    // The entries the judgement walks (`Self::entries`) made owned, so a reader of a slice is
+    // handed what the keeper of a decoded message holds: on `session-slot` only the extensions
+    // the build reads, the last of each identity. Every entry was built as the decoder builds it
+    // before the message was handed out (`read_control`), so none is refused here.
     fn held(self) -> Self::Held {
-        self.list
-            .into_iter()
-            .flat_map(|list| list.iter())
+        self.entries()
             .filter_map(|entry| crate::ext_chain::received_entry(&entry).ok())
             .collect()
     }
@@ -3994,8 +3994,10 @@ mod control_read_tests {
     /// The readers every build links read the chain of an Init read where it lies, and it reads
     /// as the decoded message's owned chain does: the patch level (a z64 at id 0x7) and the
     /// region name (a ZBuf at id 0x8), with nothing of the chain copied out of the unit. A build
-    /// without `handshake-regions` answers the region as none from either form of the chain.
-    /// Turned red by a reader that reads the region in a build without it, or not in one with it.
+    /// without `handshake-regions` answers the region as none from either form of the chain, and
+    /// on `session-slot` neither form keeps the region's entry, an extension the build does not
+    /// read. Turned red by a reader that reads the region in a build without it, or not in one
+    /// with it, or by a form of the chain that keeps an entry the other drops.
     #[cfg(feature = "codec-init-body")]
     #[test]
     fn the_chain_read_in_place_answers_the_readers_as_the_held_chain_does() {
@@ -4024,15 +4026,30 @@ mod control_read_tests {
         let held: HeldChain<'_> = frame.control_chain();
         fn answers<C: ExtChainRead>(chain: C) {
             let north = crate::extregion::RegionName::new("north").expect("a region name");
-            assert_eq!(chain.entries().count(), 2);
+            // A `session-slot` chain keeps only the extensions the build reads, and a build
+            // without `handshake-regions` does not read the region name: its chain holds the
+            // patch level alone, and the readers of its entries find no region in it.
+            let keeps_region = cfg!(any(
+                not(feature = "session-slot"),
+                feature = "handshake-regions"
+            ));
+            let (kept, in_entries): (
+                usize,
+                Result<Option<crate::extregion::RegionName>, crate::extregion::RegionNameError>,
+            ) = if keeps_region {
+                (2, Ok(Some(north.clone())))
+            } else {
+                (1, Ok(None))
+            };
+            assert_eq!(chain.entries().count(), kept);
             assert_eq!(crate::extpatch::peer_patch_in(chain.entries()), 1);
             assert_eq!(
                 crate::extregion::peer_patch_and_region_in(chain.entries()),
-                (1, Ok(Some(north.clone())))
+                (1, in_entries.clone())
             );
             assert_eq!(
                 crate::extregion::peer_region_in(chain.entries()),
-                Ok(Some(north.clone()))
+                in_entries
             );
             let region = if cfg!(feature = "handshake-regions") {
                 Ok(Some(north))
@@ -4040,7 +4057,7 @@ mod control_read_tests {
                 Ok(None)
             };
             assert_eq!(chain.patch_and_region(), (1, region));
-            assert_eq!(chain.held().len(), 2);
+            assert_eq!(chain.held().len(), kept);
         }
         answers(read);
         answers(held);
@@ -4150,8 +4167,18 @@ mod control_read_tests {
             read.handshake_message(),
             Some(crate::handshake_stray::HandshakeMessage::InitSyn)
         );
-        assert_eq!(message.chain().entries().count(), 2);
-        assert_eq!(frame.control_chain().entries().count(), 2);
+        // A `session-slot` build without `handshake-regions` keeps the patch level alone, an
+        // extension it does not read being dropped by both reads.
+        let kept = if cfg!(all(
+            feature = "session-slot",
+            not(feature = "handshake-regions")
+        )) {
+            1
+        } else {
+            2
+        };
+        assert_eq!(message.chain().entries().count(), kept);
+        assert_eq!(frame.control_chain().entries().count(), kept);
         #[cfg(feature = "codec-keep-alive")]
         {
             let (keep_alive, _) =
