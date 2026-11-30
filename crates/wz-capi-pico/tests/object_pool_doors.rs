@@ -216,8 +216,8 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), 0, "a refused plan reserves nothing");
 
         // ARM 3: one of each entity for one session, a count of two payloads, which no pool reads,
-        // as no pool reads those of subscribers, queryables and liveliness subscribers (their
-        // handles are their rows), four small payload blocks, and the config each open of the arms
+        // as no pool reads those of subscribers, queryables, liveliness tokens and liveliness
+        // subscribers (their handles are their rows), four small payload blocks, and the config each open of the arms
         // below is made from, one at a time.
         let counts = zext_object_pool_counts_t {
             sessions: 1,
@@ -277,13 +277,12 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // An entity lies in a pool only on the tokio engine: on the cooperative engine it lies in
         // its session's own arena, as many as the session's limit admits, and no pool holds it.
         let pooled = usize::from(cfg!(feature = "engine-tokio"));
-        let held_by_plane = pooled
-            * (usize::from(cfg!(feature = "liveliness")) + usize::from(cfg!(feature = "query")));
+        let held_by_plane = pooled * usize::from(cfg!(feature = "query"));
         // The session's handle's slot on the tokio engine (on the cooperative engine the session
         // lies in its arena and takes a row of its engine's table, no slot), the publisher where it
-        // is pooled, the planes' (a token, a querier), the declared key expression, the config and
-        // the four payload blocks: no slot for a payload, a subscriber, a queryable or a liveliness
-        // subscriber.
+        // is pooled, the planes' (a querier), the declared key expression, the config and the four
+        // payload blocks: no slot for a payload, a subscriber, a queryable, a liveliness token or a
+        // liveliness subscriber.
         let reported = pooled + pooled + held_by_plane + 1 + configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();

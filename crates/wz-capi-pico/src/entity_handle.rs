@@ -36,6 +36,12 @@ impl EntityHandle {
                 unsafe { crate::keyexpr::write_row_loan(words, key, engine) };
             }
         }
+        Self::keyless(engine, row)
+    }
+
+    /// The handle of the entity `row` of `engine`'s session, of a kind that lends no key (a
+    /// token, whose key no door asks for): one more count of the engine, for the block.
+    pub(crate) fn keyless(engine: &EngineHold, row: EntityRow) -> Self {
         Self {
             engine: EngineHold::clone(engine),
             row,
@@ -106,6 +112,11 @@ mod tests {
         assert!(
             core::mem::size_of::<EntityHandle>()
                 <= core::mem::size_of::<crate::query::z_owned_queryable_t>()
+        );
+        #[cfg(feature = "liveliness")]
+        assert!(
+            core::mem::size_of::<EntityHandle>()
+                <= core::mem::size_of::<crate::liveliness::z_owned_liveliness_token_t>()
         );
     }
 

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The place of an object a program holds through this ABI and no session holds for it: a session,
-//! a publisher, a subscriber, a queryable, a liveliness token, an owned sample, reply or query, a
-//! payload, an encoding, a config, and a hello the program keeps.
+//! a publisher, a querier, an owned sample, reply or query, a payload, an encoding, a config, and a
+//! hello the program keeps. A subscriber, a queryable, a liveliness token and a liveliness
+//! subscriber have none: their handles are their rows (`crate::entity_handle`).
 //!
 //! Each such object is placed with [`Slot::take`] and [`Slot::fill`] (or [`Slot::fill_in_place`]),
 //! and let go with [`release`], or held by value as a [`Placed`]; a session of the cooperative
@@ -36,10 +37,8 @@ pub(crate) enum Kind {
     #[cfg(feature = "engine-tokio")]
     Session = 0,
     Publisher = 1,
-    // 2, 3 and 5 were a subscriber's, a queryable's and a liveliness subscriber's, whose handles
-    // are their rows (`crate::entity_handle::EntityHandle`).
-    #[cfg(feature = "liveliness")]
-    LivelinessToken = 4,
+    // 2 to 5 were a subscriber's, a queryable's, a liveliness token's and a liveliness
+    // subscriber's, whose handles are their rows (`crate::entity_handle::EntityHandle`).
     Sample = 6,
     #[cfg(feature = "query")]
     Reply = 7,
@@ -394,11 +393,6 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
             EntityKind::Publisher,
             InSession::<crate::pubsub::PublisherState>::LAYOUT,
         )),
-        #[cfg(feature = "liveliness")]
-        Kind::LivelinessToken => Some((
-            EntityKind::Token,
-            InSession::<crate::liveliness::TokenState>::LAYOUT,
-        )),
         #[cfg(feature = "query")]
         Kind::Querier => Some((
             EntityKind::Querier,
@@ -450,10 +444,6 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
     }
 }
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "liveliness"))]
-const TOKEN: Option<Kind> = Some(Kind::LivelinessToken);
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "liveliness")))]
-const TOKEN: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "query"))]
 const QUERIER: Option<Kind> = Some(Kind::Querier);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
@@ -505,8 +495,8 @@ const ADVANCED: [Option<Kind>; 2] = [
 const ADVANCED: [Option<Kind>; 2] = [None, None];
 
 /// Each kind of entity the build keeps a place of, `None` for one it keeps none of: the one list
-/// the open's places ([`held_places`]) are laid out from. A subscriber, a queryable and a
-/// liveliness subscriber keep none: their handles are their rows
+/// the open's places ([`held_places`]) are laid out from. A subscriber, a queryable, a liveliness
+/// token and a liveliness subscriber keep none: their handles are their rows
 /// ([`crate::entity_handle::EntityHandle`]).
 #[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
@@ -516,7 +506,7 @@ const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
         Some(Kind::Publisher),
         None,
         None,
-        TOKEN,
+        None,
         None,
         QUERIER,
         GET,
@@ -1617,10 +1607,11 @@ mod tests {
         );
     }
 
-    /// A subscriber, a queryable and a liveliness subscriber keep no place of the session's arena:
-    /// their handles are their rows ([`crate::entity_handle::EntityHandle`]), so the open lays
-    /// none out for them and no kind of the build names their entity kinds. The CONTROL is the
-    /// publisher, which keeps one. Turned red by a place laid out for any of the three.
+    /// A subscriber, a queryable, a liveliness token and a liveliness subscriber keep no place of
+    /// the session's arena: their handles are their rows ([`crate::entity_handle::EntityHandle`]),
+    /// so the open lays none out for them and no kind of the build names their entity kinds. The
+    /// CONTROL is the publisher, which keeps one. Turned red by a place laid out for any of the
+    /// four.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {
@@ -1637,6 +1628,7 @@ mod tests {
         for kind in [
             EntityKind::Subscriber,
             EntityKind::Queryable,
+            EntityKind::Token,
             EntityKind::LivelinessSubscriber,
         ] {
             assert!(!placed.contains(&kind), "{kind:?} keeps no place");

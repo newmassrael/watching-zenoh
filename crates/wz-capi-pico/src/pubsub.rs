@@ -4289,13 +4289,12 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// A publisher and its matching listener, a querier, a liveliness token and a queryable each
-    /// reach their session's engine through the count their place's lender keeps, and take none of
-    /// their own: each declaration adds its place's one count, and each undeclaration gives it
-    /// back. Turned red by a state or a write filter that holds the engine again
-    /// (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`, `TokenState`), a
-    /// queryable's handle that takes more than its one count, or an undeclaration that leaves its
-    /// place standing.
+    /// A publisher and its matching listener and a querier each reach their session's engine
+    /// through the count their place's lender keeps, and take none of their own; a liveliness token
+    /// and a queryable hold one count in their handles: each declaration adds its one count, and
+    /// each undeclaration gives it back. Turned red by a state or a write filter that holds the
+    /// engine again (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`), a
+    /// handle that takes more than its one count, or an undeclaration that leaves its count.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
@@ -4388,12 +4387,12 @@ mod tests {
                 z_liveliness_declare_token(loaned_session, &mut token, &caller, core::ptr::null()),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the token's place alone holds the engine");
+            assert_eq!(counted(), 1, "the token's handle alone holds the engine");
             assert_eq!(
                 z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
                 Z_OK
             );
-            assert_eq!(counted(), 0, "the token gave its place's count back");
+            assert_eq!(counted(), 0, "the token's handle gave its count back");
 
             let mut answer: z_owned_closure_query_t = core::mem::zeroed();
             assert_eq!(

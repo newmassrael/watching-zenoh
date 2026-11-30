@@ -8,10 +8,9 @@
 //! # What they hold
 //!
 //! Each kind of object has a pool of its own (`crate::object_slot::Kind`): the objects behind the
-//! owned handles (on the tokio engine its sessions, publishers, liveliness tokens and queriers,
-//! and the samples, replies, queries and encodings a program holds), and what a program makes
-//! before any session: its
-//! configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
+//! owned handles (on the tokio engine its sessions, publishers and queriers, and the samples,
+//! replies, queries and encodings a program holds), and what a program makes before any session:
+//! its configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
 //! owned payloads, strings and slices carry, each in a block of the smallest of the three whose
 //! blocks hold it and that has one free ([`PAYLOAD_BLOCKS`]); an owned payload itself takes no
 //! place here, as its value holds it (`crate::bytes::ByteBuf`). Every pool is one of fixed
@@ -42,8 +41,8 @@
 //! a held value is bounded by the build's value of it (`crate::config_limits`), so an open past
 //! the region is one past the counts a program reserved through the doors. The build's counts
 //! are `HELD_SESSIONS` sessions, each holding as many entities as the session limits the library
-//! opens under admit within the build's values (`MAX_PUBLISHERS`, `MAX_LOCAL_TOKENS`, and for
-//! the gets it holds pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
+//! opens under admit within the build's values (`MAX_PUBLISHERS`, and for the gets it holds
+//! pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
 //! `HELD_SAMPLES`,
 //! `HELD_REPLIES`, `HELD_QUERIES` and `HELD_ENCODINGS` of the values it holds, `HELD_CONFIGS`
 //! configs, `HELD_HELLOS` kept hellos, and `HELD_SMALL_PAYLOAD_BLOCKS`,
@@ -53,11 +52,11 @@
 //!
 //! # The counts and the limits of a session
 //!
-//! A session's entities are bounded by the limits it opens under: its liveliness tokens by
-//! `MAX_LOCAL_TOKENS`, its queriers by `MAX_QUERIERS`, and so on for each kind a pool holds. A
-//! subscriber, a queryable and a liveliness subscriber take no slot here in any engine: the
-//! handle of one is its row in its session's table (`crate::entity_handle`), which the limit of
-//! its kind bounds. A count of one of those a pool holds left at zero takes the bound of its
+//! A session's entities are bounded by the limits it opens under: its queriers by
+//! `MAX_QUERIERS`, its declared keys by `MAX_DECLARED_KEYEXPRS`, and so on for each kind a pool
+//! holds. A subscriber, a queryable, a liveliness token and a liveliness subscriber take no slot
+//! here in any engine: the handle of one is its row in its session's table
+//! (`crate::entity_handle`), which the limit of its kind bounds. A count of one of those a pool holds left at zero takes the bound of its
 //! limit, and a count stated above the bound is held to it: the session refuses the one more
 //! anyway, so a slot past it would never be used. A
 //! count left at zero whose limit holds no bound is refused, as a pool of no bound cannot be
@@ -156,7 +155,6 @@ const fn block_of(bytes: usize) -> usize {
 pub(crate) struct Counts {
     pub(crate) sessions: usize,
     pub(crate) publishers: usize,
-    pub(crate) liveliness_tokens: usize,
     pub(crate) samples: usize,
     pub(crate) replies: usize,
     pub(crate) queries: usize,
@@ -195,7 +193,6 @@ impl Counts {
     const NONE: Self = Self {
         sessions: 0,
         publishers: 0,
-        liveliness_tokens: 0,
         samples: 0,
         replies: 0,
         queries: 0,
@@ -457,7 +454,6 @@ pub(crate) enum Unplanned {
 #[cfg(any(test, feature = "object-pool"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
-    liveliness_tokens: Option<usize>,
     queriers: Option<usize>,
     keyexprs: Option<usize>,
     gets: Option<usize>,
@@ -475,7 +471,6 @@ impl Bounds {
     /// The bounds `limits` holds.
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
-            liveliness_tokens: limits.max_local_tokens().most(),
             queriers: limits.max_queriers().most(),
             keyexprs: limits.max_declared_keyexprs().most(),
             gets: limits.max_pending_queries().most(),
@@ -544,12 +539,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
     Ok(Counts {
         sessions,
         publishers: planned!(per_session(stated.publishers, sessions)),
-        liveliness_tokens: planned!(bounded(
-            cfg!(feature = "liveliness"),
-            sessions,
-            stated.liveliness_tokens,
-            bounds.liveliness_tokens,
-        )),
         samples: stated.samples,
         replies: stated.replies,
         queries: stated.queries,
@@ -716,15 +705,8 @@ impl Plan {
         {
             plan = plan.with::<crate::pubsub::PublisherState>(Kind::Publisher, objects.publishers);
         }
-        // A subscriber, a queryable and a liveliness subscriber keep no place: their handles are
-        // their rows (`crate::entity_handle::EntityHandle`).
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness"))]
-        {
-            plan = plan.with::<crate::liveliness::TokenState>(
-                Kind::LivelinessToken,
-                objects.liveliness_tokens,
-            );
-        }
+        // A subscriber, a queryable, a liveliness token and a liveliness subscriber keep no place:
+        // their handles are their rows (`crate::entity_handle::EntityHandle`).
         plan = plan.with::<crate::pubsub::KeptSample>(Kind::Sample, objects.samples);
         #[cfg(feature = "query")]
         {
@@ -1310,7 +1292,6 @@ const fn built_counts() -> Result<Counts, Unplanned> {
 const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplanned> {
     let Held([samples, replies, queries, encodings, hellos, small, middle, largest]) = *held;
     let bounds = Bounds {
-        liveliness_tokens: each::<{ caps::MAX_LOCAL_TOKENS }>(limits.max_local_tokens()),
         queriers: each::<{ caps::MAX_QUERIERS }>(limits.max_queriers()),
         keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
@@ -1341,7 +1322,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
             None => 0,
         },
         // Each of these at the bound of its limit, which a count left at zero takes.
-        liveliness_tokens: 0,
         samples,
         replies,
         queries,
@@ -1421,11 +1401,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
                 Some(publishers) => publishers,
                 None => 0,
             },
-            sessions,
-        )),
-        liveliness_tokens: planned!(entity_count::<{ caps::MAX_LOCAL_TOKENS }>(
-            cfg!(feature = "liveliness"),
-            limits.max_local_tokens(),
             sessions,
         )),
         queriers: planned!(entity_count::<{ caps::MAX_QUERIERS }>(
@@ -1569,7 +1544,6 @@ impl Counts {
         let Self {
             sessions,
             publishers,
-            liveliness_tokens,
             samples,
             replies,
             queries,
@@ -1592,7 +1566,6 @@ impl Counts {
         Self {
             sessions: each(sessions),
             publishers: each(publishers),
-            liveliness_tokens: each(liveliness_tokens),
             samples: each(samples),
             replies: each(replies),
             queries: each(queries),
@@ -1863,7 +1836,6 @@ mod tests {
         let one = Counts {
             sessions: 1,
             publishers: 2,
-            liveliness_tokens: 5,
             samples: 7,
             replies: 8,
             queries: 9,
@@ -1887,7 +1859,6 @@ mod tests {
             Counts {
                 sessions: 3,
                 publishers: 6,
-                liveliness_tokens: 15,
                 samples: 21,
                 replies: 24,
                 queries: 27,
@@ -2004,7 +1975,6 @@ mod tests {
     }
 
     const BOUNDED: Bounds = Bounds {
-        liveliness_tokens: Some(2),
         queriers: Some(6),
         keyexprs: Some(7),
         gets: Some(8),
@@ -2018,7 +1988,6 @@ mod tests {
     };
 
     const UNBOUNDED: Bounds = Bounds {
-        liveliness_tokens: None,
         queriers: None,
         keyexprs: None,
         gets: None,
@@ -2081,9 +2050,9 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            liveliness_tokens: 1,
             queriers: 0,
             keyexprs: 2,
+            matching_listeners: 12,
             ..counts()
         };
         let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
@@ -2094,14 +2063,10 @@ mod tests {
         } else {
             assert_eq!(objects.queriers, 0, "a build that asks nothing holds none");
         }
-        if cfg!(feature = "liveliness") {
-            assert_eq!(
-                objects.liveliness_tokens, 2,
-                "one under the bound, per session"
-            );
-        } else {
-            assert_eq!(objects.liveliness_tokens, 0);
-        }
+        assert_eq!(
+            objects.matching_listeners, 20,
+            "twelve held to the bound, ten, per session"
+        );
     }
 
     /// What no limit bounds is as stated: the publishers per session, the rest for all; the kept
@@ -2111,7 +2076,6 @@ mod tests {
         let stated = Counts {
             sessions: 3,
             publishers: 2,
-            liveliness_tokens: 1,
             samples: 5,
             replies: 6,
             queries: 7,
@@ -2465,14 +2429,6 @@ mod tests {
             Kind::Publisher,
             core::mem::size_of::<crate::pubsub::PublisherState>(),
         );
-        #[cfg(feature = "liveliness")]
-        {
-            row(
-                "liveliness_token",
-                Kind::LivelinessToken,
-                core::mem::size_of::<crate::liveliness::TokenState>(),
-            );
-        }
         row(
             "sample",
             Kind::Sample,
@@ -2703,7 +2659,10 @@ mod tests {
         {
             limits.push(lowered);
         }
-        if lowered.select_max_local_tokens(Quota::at_most(1)).is_ok() {
+        if lowered
+            .select_max_matching_listeners(Quota::at_most(1))
+            .is_ok()
+        {
             limits.push(lowered);
         }
         let mut compared = 0;
@@ -2765,15 +2724,6 @@ mod tests {
             objects.publishers,
             per_session(limits.max_publishers(), caps::MAX_PUBLISHERS)
         );
-        let tokens = per_session(limits.max_local_tokens(), caps::MAX_LOCAL_TOKENS);
-        assert_eq!(
-            objects.liveliness_tokens,
-            if cfg!(feature = "liveliness") {
-                tokens
-            } else {
-                0
-            }
-        );
     }
 
     /// Each pool of the build's plan takes as many objects as its count and refuses, counted, the
@@ -2808,8 +2758,6 @@ mod tests {
         check(Kind::Session);
         #[cfg(feature = "engine-tokio")]
         check(Kind::Publisher);
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness"))]
-        check(Kind::LivelinessToken);
         check(Kind::Sample);
         #[cfg(feature = "query")]
         check(Kind::Reply);
@@ -2852,7 +2800,6 @@ mod tests {
     fn the_bounds_are_the_limits_of_the_session() {
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(bounds.liveliness_tokens, limits.max_local_tokens().most());
         assert_eq!(bounds.queriers, limits.max_queriers().most());
         assert_eq!(bounds.keyexprs, limits.max_declared_keyexprs().most());
         assert_eq!(bounds.gets, limits.max_pending_queries().most());
