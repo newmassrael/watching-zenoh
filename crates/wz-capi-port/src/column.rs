@@ -60,48 +60,72 @@ pub enum Entry<'a> {
     },
     /// A run of one of its jobs.
     Tick(Job),
+    /// What the machine kept of earlier walks, staged again: the engine walks it so when its round
+    /// has room again, before a link is read.
+    Owed,
 }
 
 // What a walk asks and where, shared with the round that holds it for a later hand-out.
-pub use wz_session_core::column_out::{Ask, AskOn};
+pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut};
 
-/// What a walk stages for the engine to make after its lock, in the order staged.
+/// What a walk stages for the engine to hand on after its lock, in the order staged. Each call
+/// answers whether the engine took it now: `false` leaves it to the machine, which keeps it in the
+/// order staged and stages it again when the engine walks it with [`Entry::Owed`] (its bound is the
+/// machine's: what its span and its sources can owe). Only a walk of [`Entry::Sample`] hands its
+/// entry, which is lent for that walk alone: a recovered sample is held, then handed as held.
 pub trait Staged {
     /// Hand the program the sample of the entry walked, as it lies.
-    fn hand_entry(&mut self);
-    /// Hand the program the record the machine holds at `at` of its span: the machine keeps it,
-    /// marked handed, until the engine has made the call, and lets it go at its next walk.
-    fn hand_held(&mut self, at: usize);
+    fn hand_entry(&mut self) -> bool;
+    /// Hand the program the record the machine holds at `at` of its span: the machine keeps it
+    /// until it is handed ([`Column::hand_out`]).
+    fn hand_held(&mut self, at: usize) -> bool;
     /// Tell the miss listeners that `nb` samples of `source` were lost.
-    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32);
+    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32) -> bool;
     /// Ask a get.
-    fn ask(&mut self, ask: Ask);
+    fn ask(&mut self, ask: Ask) -> bool;
 }
 
-/// A subscriber's machine as its row holds it: where it lies and how it is walked, type-erased so
-/// the engine stores one column whatever the machine.
+/// What a column hands on after the engine's lock: the entry a walk handed, or what it staged.
+pub enum Handed<'a> {
+    /// The sample of the entry walked, as the round or the walk's caller holds it.
+    Entry(&'a SampleRef<'a>),
+    /// What the walk staged.
+    Out(&'a ColumnOut),
+    /// Everything the machine kept of the walk just made, in the order staged, the entry handed
+    /// where the walk staged it: what an engine with no round of deliveries hands on as the walk's
+    /// caller lets go of its lock, on the one thread its walks run on.
+    Kept(Option<&'a SampleRef<'a>>),
+}
+
+/// A subscriber's machine as its row holds it: where it lies, how it is walked under the engine's
+/// lock and how what it staged is handed on after it, type-erased so the engine stores one column
+/// whatever the machine.
+#[derive(Clone, Copy)]
 pub struct Column {
     at: NonNull<c_void>,
     walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged),
+    hand: unsafe fn(at: *mut c_void, handed: Handed<'_>),
 }
 
-// SAFETY: made only by `Column::new`, whose caller promises the machine may be walked from any
-// thread, one walk at a time.
+// SAFETY: made only by `Column::new`, whose caller promises the machine may be walked and handed
+// from any thread as its contract says.
 unsafe impl Send for Column {}
 // SAFETY: as `Send`.
 unsafe impl Sync for Column {}
 
 impl Column {
-    /// The machine at `at`, walked by `walk`.
+    /// The machine at `at`, walked by `walk` and handed on by `hand`.
     ///
     /// # Safety
-    /// `at` stands while the column is attached to a row, and `walk(at, ..)` may be called on
-    /// any thread, never by two at once.
+    /// `at` stands while the column is attached to a row. `walk(at, ..)` may be called on any
+    /// thread, never by two at once; `hand(at, ..)` on any thread with no lock of the engine held,
+    /// beside a walk, and reads only what the machine keeps for it until it is handed.
     pub const unsafe fn new(
         at: NonNull<c_void>,
         walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged),
+        hand: unsafe fn(at: *mut c_void, handed: Handed<'_>),
     ) -> Self {
-        Self { at, walk }
+        Self { at, walk, hand }
     }
 
     /// Where the machine lies: what an engine finds a column of an owner by.
@@ -117,6 +141,16 @@ impl Column {
         // SAFETY: the caller's, and `Self::new`'s.
         unsafe { (self.walk)(self.at.as_ptr(), entry, staged) }
     }
+
+    /// Hand on what a walk handed or staged, once, in the order staged.
+    ///
+    /// # Safety
+    /// With no lock of the engine held, the column attached, and `handed` one the engine took
+    /// from a walk of this column and has not handed yet.
+    pub unsafe fn hand_out(&self, handed: Handed<'_>) {
+        // SAFETY: the caller's, and `Self::new`'s.
+        unsafe { (self.hand)(self.at.as_ptr(), handed) }
+    }
 }
 
 #[cfg(test)]
@@ -129,17 +163,21 @@ mod tests {
     struct Recorded(Vec<&'static str>);
 
     impl Staged for Recorded {
-        fn hand_entry(&mut self) {
+        fn hand_entry(&mut self) -> bool {
             self.0.push("entry");
+            true
         }
-        fn hand_held(&mut self, _at: usize) {
+        fn hand_held(&mut self, _at: usize) -> bool {
             self.0.push("held");
+            true
         }
-        fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) {
+        fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
             self.0.push("miss");
+            true
         }
-        fn ask(&mut self, _ask: Ask) {
+        fn ask(&mut self, _ask: Ask) -> bool {
             self.0.push("ask");
+            true
         }
     }
 
@@ -149,16 +187,26 @@ mod tests {
         // SAFETY: the column's place is the test's counter.
         unsafe { *at.cast::<u32>() += 1 };
         match entry {
-            Entry::Tick(_) => staged.ask(Ask {
-                tag: 7,
-                on: AskOn::History,
-                range: None,
-            }),
+            Entry::Tick(_) => {
+                staged.ask(Ask {
+                    tag: 7,
+                    on: AskOn::History,
+                    range: None,
+                });
+            }
             Entry::GetEnd { .. } => {
                 staged.hand_held(3);
                 staged.hand_entry();
             }
             _ => {}
+        }
+    }
+
+    /// The hand of the test's column: what it is handed is counted at its place.
+    unsafe fn hand_counting(at: *mut c_void, handed: Handed<'_>) {
+        if let Handed::Out(ColumnOut::Held(_)) = handed {
+            // SAFETY: the column's place is the test's counter.
+            unsafe { *at.cast::<u32>() += 10 };
         }
     }
 
@@ -169,8 +217,13 @@ mod tests {
     fn a_column_walks_its_machine_and_stages_in_the_walks_order() {
         let mut walks = 0u32;
         // SAFETY: the counter stands for the test, and the walks are made one at a time.
-        let column =
-            unsafe { Column::new(NonNull::from(&mut walks).cast::<c_void>(), walk_counting) };
+        let column = unsafe {
+            Column::new(
+                NonNull::from(&mut walks).cast::<c_void>(),
+                walk_counting,
+                hand_counting,
+            )
+        };
         let mut staged = Recorded::default();
         // SAFETY: one walk at a time, on this thread.
         unsafe {
@@ -179,6 +232,8 @@ mod tests {
         }
         assert_eq!(staged.0, ["ask", "held", "entry"]);
         assert_eq!(column.at(), core::ptr::from_ref(&walks).cast::<c_void>());
-        assert_eq!(walks, 2);
+        // SAFETY: no lock is held, and the record was staged by a walk of this column.
+        unsafe { column.hand_out(Handed::Out(&ColumnOut::Held(3))) };
+        assert_eq!(walks, 12, "two walks and one hand");
     }
 }

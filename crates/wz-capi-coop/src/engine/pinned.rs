@@ -304,6 +304,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
                             if let (true, Handed::Sample(sample)) = (open, handed) {
+                                // A row whose callbacks share a machine is walked through it.
+                                #[cfg(all(feature = "columns", not(wz_round)))]
+                                match call.column() {
+                                    Some(column) => self.walk_kept(
+                                        column,
+                                        wz_capi_port::column::Entry::Sample(sample),
+                                        Some(sample),
+                                    ),
+                                    None => call.hand_pinned(sample),
+                                }
+                                #[cfg(not(all(feature = "columns", not(wz_round))))]
                                 call.hand_pinned(sample);
                                 reached = reached.saturating_add(1);
                             }

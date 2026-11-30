@@ -150,6 +150,11 @@ impl SampleCall for SubscriberCall {
     fn hand(&self, sample: &SampleRef<'_>) {
         SubscriberCall::hand(self, sample);
     }
+
+    #[cfg(all(feature = "columns", wz_round))]
+    fn hand_out(&self, out: &wz_capi_port::column::ColumnOut) {
+        SubscriberCall::hand_out(self, out);
+    }
 }
 
 #[cfg(feature = "query")]

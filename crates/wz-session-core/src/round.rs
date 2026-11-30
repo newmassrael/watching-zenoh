@@ -2261,6 +2261,19 @@ impl<C: RoundCalls> Round<C> {
         unsafe { self.filled(table) };
     }
 
+    /// Begin a fan-out whose first row wrote no record of its sample, as a subscriber whose machine
+    /// holds the sample back: a later row of the fan-out writes the sample's record itself, and
+    /// never joins a record of another sample.
+    ///
+    /// # Safety
+    /// The caller holds the session's lock.
+    pub unsafe fn begin_fan_out(&self) {
+        // SAFETY: the caller's contract.
+        if let Some(table) = unsafe { self.writable() } {
+            table.fan = Fan::None;
+        }
+    }
+
     /// Hold `out`, what a subscriber's machine staged, for `call`, begun on the subscriber's row:
     /// a record of no bytes, handed out in the round's order with the samples beside it
     /// ([`SampleCall::hand_out`]). `false`, the call ended, when the round keeps no such record
