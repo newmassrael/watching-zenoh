@@ -56,6 +56,7 @@ use wz_session_core::driver_loop::IterationEvent;
 // R311pw — re-export the reconnectable-locator type (and its narrowing
 // rejection) so a caller gets `open_session_with_reconnect` and its parameter
 // type from one path; the supervisor module is where the reconnect API lives.
+use wz_session_core::link_facts::LinkFacts;
 pub use wz_session_core::reconnect::{NotReconnectable, ReconnectLocator};
 use wz_session_core::reconnect::{ReplayDeclarationsError, SwappableLink};
 use wz_session_core::session_init_params::SessionInitParams;
@@ -557,8 +558,12 @@ impl ReconnectingSession {
                     &self.actions.params.policy,
                     &self.actions.params.limits,
                 );
+                // A reconnect is a placement: the session reads the new link's facts from here
+                // on, copied once, as the first link's were where the bundle was made.
+                let facts = LinkFacts::of(&*outbound);
                 let old = self.swappable.swap(outbound);
                 drop(old);
+                self.actions.place_link_facts(&facts);
                 // R311ju — engine build + Initiator activation + open loop live
                 // once in `initiator_open` (shared with the first open), so the
                 // protocol-critical activation order cannot drift between the dial

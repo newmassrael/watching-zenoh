@@ -365,6 +365,63 @@ fn a_link_transmit_half_is_made_without_a_session() {
     assert_eq!(Arc::strong_count(&link), 1, "the half lets its driver go");
 }
 
+/// A link whose receive bound the test moves after the link is placed.
+struct BoundLink {
+    rx: AtomicUsize,
+}
+
+impl BoxedLinkDriver for BoundLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
+
+    fn link_rx_capacity(&self) -> usize {
+        self.rx.load(Ordering::SeqCst)
+    }
+}
+
+/// The facts a session reads of its link are copied where the link is placed, and only a
+/// placement writes them: a driver whose answer moves later is not asked again, and the facts of
+/// the next link a reconnect places are read from there on. Turned red by a fact read through
+/// the driver (`own_batch_advertisement` asking `link_rx_capacity` again), or by
+/// `place_link_facts` leaving the first link's facts in place.
+#[test]
+fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
+    let first = Arc::new(BoundLink {
+        rx: AtomicUsize::new(512),
+    });
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = first.clone();
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    assert_eq!(
+        actions.own_batch_advertisement(),
+        512,
+        "the link's bound caps the configured 1024"
+    );
+
+    first.rx.store(128, Ordering::SeqCst);
+    assert_eq!(
+        actions.own_batch_advertisement(),
+        512,
+        "the facts copied at the placement, not the driver's answer now"
+    );
+
+    let next = BoundLink {
+        rx: AtomicUsize::new(256),
+    };
+    actions.place_link_facts(&crate::link_facts::LinkFacts::of(&next));
+    assert_eq!(
+        actions.own_batch_advertisement(),
+        256,
+        "the reconnect's link from here on"
+    );
+}
+
 /// A face's read raises the hold of its replies only in a build with `query-replies-with-final`:
 /// without it, as the zenoh-pico preset builds the session core, the hold answers that it raised
 /// nothing, so each reply leaves as it is made and the Final after them. With it the first hold

@@ -2289,6 +2289,15 @@ pub mod session_actions;
 ))]
 pub mod transport_tx;
 
+/// The facts of a link the session reads, copied from its driver where the link is placed: its
+/// frame bounds, its batch framing, its wire reports and the key its peer proved. Kept by the
+/// transmit half of a link (`transport_tx`), and gated as it is.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+pub mod link_facts;
+
 /// An owned network message a transport sends, and the one framing of each owned kind, which a
 /// link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
 /// (`transport_tx`) whose message it frames into.

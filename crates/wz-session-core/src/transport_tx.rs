@@ -433,10 +433,9 @@ impl<R: SessionRuntime> TransportTx<R> {
         // back while its streams are silent.
         #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
         {
-            let driver = link.link_driver();
-            if !crate::link::BoxedLinkDriver::carries_apart(driver, reliability)
-                && (priority == crate::qos::Priority::Control
-                    || !crate::link::BoxedLinkDriver::reports_wire_writes(driver))
+            let facts = link.facts();
+            if !facts.carries_apart(reliability)
+                && (priority == crate::qos::Priority::Control || !facts.reports_wire_writes())
             {
                 link.spoke
                     .store(true, core::sync::atomic::Ordering::Relaxed);
@@ -670,6 +669,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// `Rc<dyn BoxedLinkDriver>`). The generic action methods reach the
     /// pure `&dyn BoxedLinkDriver` through `LinkTx::link_driver`.
     pub driver: R::LinkSink,
+    /// The facts of the link the session reads ([`crate::link_facts`]), copied from the driver
+    /// where the link was placed and written again by the placement of the next one
+    /// ([`Self::place_facts`]); no read of them asks the driver.
+    facts: crate::link_facts::FactWords<R::Word>,
     /// F2 — is the transport currently accepting data sends? `false` at
     /// construction: data leaves only over an established link, as upstream's
     /// transport exists only once the Open exchange is over
@@ -754,8 +757,12 @@ impl<R: SessionRuntime> LinkTx<R> {
         driver: R::LinkSink,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        let facts = crate::link_facts::FactWords::of(&crate::link_facts::LinkFacts::of(
+            R::link_driver(&driver),
+        ));
         Self {
             driver,
+            facts,
             transport_available: crate::send_gate::SendGate::new(false),
             #[cfg(feature = "transport-keepalive")]
             spoke: core::sync::atomic::AtomicBool::new(false),
@@ -779,6 +786,19 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// the per-profile refcount wrapper through `SessionRuntime::link_driver`.
     pub(crate) fn link_driver(&self) -> &R::Driver {
         R::link_driver(&self.driver)
+    }
+
+    /// The facts of the link, as its placement copied them.
+    #[inline]
+    pub fn facts(&self) -> &crate::link_facts::FactWords<R::Word> {
+        &self.facts
+    }
+
+    /// Write the facts of the link placed in this half's place, the link a reconnect dialled:
+    /// what every read of the facts answers from here on. Called while no frame is sent on the
+    /// link, its send gate closed.
+    pub fn place_facts(&self, facts: &crate::link_facts::LinkFacts) {
+        self.facts.place(facts);
     }
 
     /// Whether this link's batches are compressed (its `compresses`).

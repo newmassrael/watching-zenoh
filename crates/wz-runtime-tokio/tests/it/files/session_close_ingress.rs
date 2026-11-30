@@ -56,6 +56,7 @@ use wz_runtime_tokio::Reliability;
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
 use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::link::LinkSubject;
+use wz_session_core::link_facts::LinkFacts;
 use wz_session_core::reconnect::SwappableLink;
 use wz_session_core::wire::{PushOwned, WireStorage};
 
@@ -973,9 +974,9 @@ async fn a_close_request_reaches_a_running_drive_loop() {
 }
 
 /// A session behind the reconnect seam is verified by the key its LIVE link's
-/// peer proved: the seam hands the link's proven key on (it cannot hand on the
-/// subject, a reference behind its lock), and a swap to a link that proves
-/// nothing takes the verification away with the old link.
+/// peer proved: the key is copied where the link is placed, and the placement
+/// of a link that proves nothing, a reconnect's, takes the verification away
+/// with the old link.
 #[test]
 fn a_session_behind_the_reconnect_seam_is_verified_by_its_live_links_key() {
     let zid = zid_from_spki_der(COMMANDER_SPKI);
@@ -995,7 +996,10 @@ fn a_session_behind_the_reconnect_seam_is_verified_by_its_live_links_key() {
         "the live link's peer proved the key the claimed zid names"
     );
 
-    drop(seam.swap(Arc::new(NoopOutboundDriver::default())));
+    let next: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let facts = LinkFacts::of(&*next);
+    drop(seam.swap(next));
+    actions.place_link_facts(&facts);
     assert!(
         !actions.peer_identity_verified(),
         "the new link proved nothing, and the old link's proof left with it"

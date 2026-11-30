@@ -4167,6 +4167,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link_driver().watch_room(waker);
     }
 
+    /// Write the facts of the link a reconnect placed under this session ([`LinkFacts::of`] of
+    /// its driver) over those of the link before it: the MTUs, the framing and the key the
+    /// session reads from here on. A reconnect is a placement; the first link's facts were
+    /// copied where the bundle was made.
+    ///
+    /// [`LinkFacts::of`]: crate::link_facts::LinkFacts::of
+    pub fn place_link_facts(&self, facts: &crate::link_facts::LinkFacts) {
+        self.link.tx.place_facts(facts);
+    }
+
     /// Leave every data frame this session hands its link to the link's own writer
     /// ([`BoxedLinkDriver::tx_writer_only`]): what a router asks of the session of each face it
     /// routes to, so that the thread that routes does none of the face's writes.
@@ -5764,7 +5774,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.is_lowlatency() && self.is_established() {
             return 0;
         }
-        let length = if self.link_driver().batch_length_prefixed_for(class) {
+        let length = if self.link.tx.facts().length_prefixed_for(class) {
             crate::link::STREAM_BATCH_LENGTH_BYTES
         } else {
             0
@@ -5909,7 +5919,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         class: crate::reliability::Reliability,
     ) -> usize {
         let own = self.own_batch_advertisement() as usize;
-        let link = self.link_driver().link_mtu_for(class);
+        let link = self.link.tx.facts().mtu_for(class);
         // A peer not heard from bounds nothing. One formula with no branch on the caps: a branch
         // here is a condition the caller's loop over the classes is unswitched on, which writes
         // the whole loop out once for each arm.
@@ -5936,7 +5946,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// same constant. wz configures the two separately, so the cap is what
     /// keeps them one number on the wire.
     pub fn own_batch_advertisement(&self) -> u16 {
-        let rx = self.link_driver().link_rx_capacity();
+        let rx = self.link.tx.facts().rx_capacity();
         self.params
             .effective_batch_size()
             .min(u16::try_from(rx).unwrap_or(u16::MAX))
@@ -6732,7 +6742,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The one credential is the key of the link's peer certificate, as the link
     /// reports it on every profile
-    /// ([`crate::link::BoxedLinkDriver::peer_credential_zid`]): the TLS or QUIC
+    /// ([`crate::link::BoxedLinkDriver::peer_credential_zid`]), copied where the link was
+    /// placed ([`crate::link_facts::LinkFacts`]): the TLS or QUIC
     /// handshake (or the fixed-memory profile's channel) made the peer sign its
     /// transcript with it, and the same
     /// handshake derived the keys that protect every later frame, so the peer
@@ -6743,8 +6754,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the session would still report a verified peer. With no secure channel the
     /// answer is `false`: a zid nothing proved is only a claim.
     ///
-    /// The claim is copied out before the link is read, so no two of this
-    /// session's locks are ever held together here.
+    /// The claim is copied out before the link's facts are read, so no two of
+    /// this session's locks are ever held together here.
     pub fn peer_identity_verified(&self) -> bool {
         use crate::credential_identity::{zid_is_bound, CREDENTIAL_ZID_BYTES};
         let claimed = self.fact_remote_peer_zid(|slot| {
@@ -6761,8 +6772,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let Some((bytes, len)) = claimed else {
             return false;
         };
-        // The link is read after the claim's lock is released.
-        self.link_driver()
+        // The key the link's peer proved, as the link's placement copied it.
+        self.link
+            .tx
+            .facts()
             .peer_credential_zid()
             .is_some_and(|zid| zid_is_bound(bytes.get(..len).unwrap_or_default(), &zid))
     }
