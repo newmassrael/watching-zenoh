@@ -156,7 +156,11 @@ enum Command {
         /// Told once the verdict that holds at the start has been given to the handler.
         begun: mpsc::Sender<()>,
     },
-    Unwatch(u64),
+    /// End the watch `id`, its handler let go of, then telling `gone` when one waits for that.
+    Unwatch {
+        id: u64,
+        gone: Option<mpsc::Sender<()>>,
+    },
     Stop,
 }
 
@@ -345,7 +349,12 @@ impl State {
                 });
                 let _ = begun.send(());
             }
-            Command::Unwatch(id) => self.watches.retain(|watch| watch.id != id),
+            Command::Unwatch { id, gone } => {
+                self.watches.retain(|watch| watch.id != id);
+                if let Some(gone) = gone {
+                    let _ = gone.send(());
+                }
+            }
             Command::Told(LocalFaceEvent::Reply(response)) => {
                 self.queries
                     .dispatch_response(&response, &local_face_aliases());
@@ -823,9 +832,25 @@ impl LocalLiveliness {
         id
     }
 
-    /// End the watch `id`.
-    pub(super) fn unwatch(&self, id: u64) {
-        let _ = self.commands.send(Command::Unwatch(id));
+    /// End the watch `id`: with `wait`, return once the face's thread has let its handler go,
+    /// which it does after any call of it running there has returned. A face gone has let every
+    /// handler go, and answers nothing.
+    pub(super) fn unwatch(&self, id: u64, wait: bool) {
+        if !wait {
+            let _ = self.commands.send(Command::Unwatch { id, gone: None });
+            return;
+        }
+        let (gone, let_go) = mpsc::channel();
+        if self
+            .commands
+            .send(Command::Unwatch {
+                id,
+                gone: Some(gone),
+            })
+            .is_ok()
+        {
+            let _ = let_go.recv();
+        }
     }
 
     /// Hold a query under the request id `rid`, to be handed the replies the router tells the

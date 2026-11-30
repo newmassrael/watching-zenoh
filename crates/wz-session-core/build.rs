@@ -102,4 +102,19 @@ fn main() {
     if relay_wire {
         println!("cargo:rustc-cfg=wz_relay_wire");
     }
+
+    // Whether this build reads a group's Frame (`multicast_rx`, `group_step`): the condition of
+    // that arm, which the crate-private record walk it lends a group's records through reads as
+    // this cfg, so that a group build missing one of these codecs compiles neither instead of a
+    // walk nothing calls. The public modules state the same features by name in `lib.rs`, so that
+    // a refused import of their items names the feature it lacks.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_frames)");
+    let group_frames = on("CARGO_FEATURE_SESSION_MULTICAST")
+        && on("CARGO_FEATURE_CODEC_JOIN")
+        && on("CARGO_FEATURE_CODEC_FRAME")
+        && on("CARGO_FEATURE_CODEC_CLOSE")
+        && on("CARGO_FEATURE_STORAGE_PROFILE");
+    if group_frames {
+        println!("cargo:rustc-cfg=wz_group_frames");
+    }
 }

@@ -285,7 +285,7 @@ use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     )
 )]
 mod tx_state;
-pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxPace};
+pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxCounts, GroupTxPace};
 // The stage a host's producers push onto framed and numbered, as the tokio engine's producers push
 // onto its group's pipeline: the heap profile's, the transmit state shared with the group's face.
 #[cfg(all(

@@ -2018,6 +2018,10 @@ pub trait SessionRuntime: Runtime + Sized {
     /// cell.
     type Word: crate::runtime_cell::WordCell + Send;
 
+    /// A count the session's holders write without a lock and others read (a group's drops), in
+    /// the form [`Self::Flag`] is and at the count's own width: `AtomicU32` or `Cell<u32>`.
+    type Count: crate::runtime_cell::CountCell + Send;
+
     /// A value the session's holders reach one at a time, by [`Self::with_local`]: the
     /// profile's [`Runtime::Mutex`] where the holders are threads, a `RefCell` where they are
     /// one task and a lock would keep out no one.

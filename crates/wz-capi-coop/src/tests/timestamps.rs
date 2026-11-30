@@ -120,8 +120,15 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
                 let stamped = reply.timestamp_parts().is_some() || reply.timestamp().is_some();
                 into.lock().unwrap().push(stamped);
             });
-            let issued =
-                engine.get_on_wire("demo/ts/a", &WireKey::literal(), &opts, None, callback);
+            let issued = engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/ts/a",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None,
+                callback,
+            );
             assert_eq!(issued, Ok(1), "one leg, to the router");
             until(&engine, "the stamped reply", || {
                 !seen.lock().unwrap().is_empty()

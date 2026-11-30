@@ -2433,11 +2433,7 @@ pub(crate) struct RecordCarrier {
             feature = "storage-profile",
             any(
                 all(feature = "session-slot", not(feature = "alloc")),
-                all(
-                    feature = "session-unicast",
-                    feature = "alloc",
-                    not(feature = "multicast-declarations"),
-                )
+                all(feature = "session-unicast", feature = "alloc",)
             )
         ),
         all(
@@ -2610,7 +2606,6 @@ where
         feature = "session-multicast",
         feature = "codec-join",
         feature = "codec-close",
-        any(not(feature = "alloc"), not(feature = "multicast-declarations"))
     ))]
     crate::driver_loop::rejoin_fragment(
         reasm,
@@ -2626,7 +2621,6 @@ where
         feature = "session-multicast",
         feature = "codec-join",
         feature = "codec-close",
-        any(not(feature = "alloc"), not(feature = "multicast-declarations"))
     )))]
     crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
     DatagramPath::FragmentInPlace

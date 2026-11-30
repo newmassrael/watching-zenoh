@@ -8,10 +8,9 @@
 //! # What they hold
 //!
 //! Each kind of object has a pool of its own (`crate::object_slot::Kind`): the objects behind the
-//! owned handles (on the tokio engine its sessions, publishers, subscribers, queryables,
-//! liveliness tokens, liveliness subscribers and queriers, and the samples, replies, queries
-//! and encodings a program holds), and what a program makes before any session: its
-//! configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
+//! owned handles (on the tokio engine its sessions, publishers and queriers, and the samples,
+//! replies, queries and encodings a program holds), and what a program makes before any session:
+//! its configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
 //! owned payloads, strings and slices carry, each in a block of the smallest of the three whose
 //! blocks hold it and that has one free ([`PAYLOAD_BLOCKS`]); an owned payload itself takes no
 //! place here, as its value holds it (`crate::bytes::ByteBuf`). Every pool is one of fixed
@@ -42,9 +41,9 @@
 //! a held value is bounded by the build's value of it (`crate::config_limits`), so an open past
 //! the region is one past the counts a program reserved through the doors. The build's counts
 //! are `HELD_SESSIONS` sessions, each holding as many entities as the session limits the library
-//! opens under admit within the build's values (`MAX_PUBLISHERS`, `MAX_SUBSCRIPTIONS`,
-//! `MAX_QUERYABLES`, `MAX_LOCAL_TOKENS`, `MAX_LIVELINESS_SUBSCRIPTIONS`, and for the gets it
-//! holds pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`), `HELD_SAMPLES`,
+//! opens under admit within the build's values (`MAX_PUBLISHERS`, and for the gets it holds
+//! pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
+//! `HELD_SAMPLES`,
 //! `HELD_REPLIES`, `HELD_QUERIES` and `HELD_ENCODINGS` of the values it holds, `HELD_CONFIGS`
 //! configs, `HELD_HELLOS` kept hellos, and `HELD_SMALL_PAYLOAD_BLOCKS`,
 //! `HELD_MEDIUM_PAYLOAD_BLOCKS` and `HELD_LARGE_PAYLOAD_BLOCKS` payload blocks. An open's
@@ -53,11 +52,13 @@
 //!
 //! # The counts and the limits of a session
 //!
-//! A session's entities are bounded by the limits it opens under: its subscribers by
-//! `MAX_SUBSCRIPTIONS`, its queryables by `MAX_QUERYABLES`, its liveliness tokens by
-//! `MAX_LOCAL_TOKENS` and its liveliness subscribers by `MAX_LIVELINESS_SUBSCRIPTIONS`. A count of
-//! one of those left at zero takes the bound of its limit, and a count stated above the bound is
-//! held to it: the session refuses the one more anyway, so a slot past it would never be used. A
+//! A session's entities are bounded by the limits it opens under: its queriers by
+//! `MAX_QUERIERS`, its declared keys by `MAX_DECLARED_KEYEXPRS`, and so on for each kind a pool
+//! holds. A subscriber, a queryable, a liveliness token and a liveliness subscriber take no slot
+//! here in any engine: the handle of one is its row in its session's table
+//! (`crate::entity_handle`), which the limit of its kind bounds. A count of one of those a pool holds left at zero takes the bound of its
+//! limit, and a count stated above the bound is held to it: the session refuses the one more
+//! anyway, so a slot past it would never be used. A
 //! count left at zero whose limit holds no bound is refused, as a pool of no bound cannot be
 //! reserved. The count of an entity is per session, times `sessions`. The objects no limit bounds
 //! are as stated, zero being none. A count of an object the build has none of is not read.
@@ -154,10 +155,6 @@ const fn block_of(bytes: usize) -> usize {
 pub(crate) struct Counts {
     pub(crate) sessions: usize,
     pub(crate) publishers: usize,
-    pub(crate) subscribers: usize,
-    pub(crate) queryables: usize,
-    pub(crate) liveliness_tokens: usize,
-    pub(crate) liveliness_subscribers: usize,
     pub(crate) samples: usize,
     pub(crate) replies: usize,
     pub(crate) queries: usize,
@@ -177,8 +174,6 @@ pub(crate) struct Counts {
     pub(crate) gets: usize,
     /// Liveliness gets each session holds pending.
     pub(crate) liveliness_gets: usize,
-    /// Matching listeners of each session, its publishers' and queriers' together.
-    pub(crate) matching_listeners: usize,
     /// Declaration watches of each session.
     pub(crate) decl_watches: usize,
     /// Transport events listeners of each session.
@@ -196,10 +191,6 @@ impl Counts {
     const NONE: Self = Self {
         sessions: 0,
         publishers: 0,
-        subscribers: 0,
-        queryables: 0,
-        liveliness_tokens: 0,
-        liveliness_subscribers: 0,
         samples: 0,
         replies: 0,
         queries: 0,
@@ -211,7 +202,6 @@ impl Counts {
         encodings: 0,
         gets: 0,
         liveliness_gets: 0,
-        matching_listeners: 0,
         decl_watches: 0,
         transport_events_listeners: 0,
         advanced_publishers: 0,
@@ -461,15 +451,10 @@ pub(crate) enum Unplanned {
 #[cfg(any(test, feature = "object-pool"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
-    subscribers: Option<usize>,
-    queryables: Option<usize>,
-    liveliness_tokens: Option<usize>,
-    liveliness_subscribers: Option<usize>,
     queriers: Option<usize>,
     keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
-    matching_listeners: Option<usize>,
     decl_watches: Option<usize>,
     transport_events_listeners: Option<usize>,
     advanced_publishers: Option<usize>,
@@ -482,15 +467,10 @@ impl Bounds {
     /// The bounds `limits` holds.
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
-            subscribers: limits.max_subscriptions().most(),
-            queryables: limits.max_queryables().most(),
-            liveliness_tokens: limits.max_local_tokens().most(),
-            liveliness_subscribers: limits.max_liveliness_subscriptions().most(),
             queriers: limits.max_queriers().most(),
             keyexprs: limits.max_declared_keyexprs().most(),
             gets: limits.max_pending_queries().most(),
             liveliness_gets: limits.max_pending_liveliness_gets().most(),
-            matching_listeners: limits.max_matching_listeners().most(),
             decl_watches: limits.max_decl_watches().most(),
             transport_events_listeners: limits.max_transport_events_listeners().most(),
             advanced_publishers: limits.max_advanced_publishers().most(),
@@ -554,30 +534,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
     Ok(Counts {
         sessions,
         publishers: planned!(per_session(stated.publishers, sessions)),
-        subscribers: planned!(bounded(
-            true,
-            sessions,
-            stated.subscribers,
-            bounds.subscribers
-        )),
-        queryables: planned!(bounded(
-            cfg!(feature = "queryable"),
-            sessions,
-            stated.queryables,
-            bounds.queryables,
-        )),
-        liveliness_tokens: planned!(bounded(
-            cfg!(feature = "liveliness"),
-            sessions,
-            stated.liveliness_tokens,
-            bounds.liveliness_tokens,
-        )),
-        liveliness_subscribers: planned!(bounded(
-            cfg!(feature = "liveliness"),
-            sessions,
-            stated.liveliness_subscribers,
-            bounds.liveliness_subscribers,
-        )),
         samples: stated.samples,
         replies: stated.replies,
         queries: stated.queries,
@@ -597,7 +553,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
         gets: planned!(bounded(
-            cfg!(any(feature = "query", feature = "advanced")),
+            cfg!(feature = "query"),
             sessions,
             stated.gets,
             bounds.gets,
@@ -607,12 +563,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             sessions,
             stated.liveliness_gets,
             bounds.liveliness_gets,
-        )),
-        matching_listeners: planned!(bounded(
-            true,
-            sessions,
-            stated.matching_listeners,
-            bounds.matching_listeners,
         )),
         decl_watches: planned!(bounded(
             cfg!(any(
@@ -743,24 +693,9 @@ impl Plan {
         #[cfg(feature = "engine-tokio")]
         {
             plan = plan.with::<crate::pubsub::PublisherState>(Kind::Publisher, objects.publishers);
-            plan =
-                plan.with::<crate::pubsub::SubscriberState>(Kind::Subscriber, objects.subscribers);
         }
-        #[cfg(all(feature = "engine-tokio", feature = "queryable"))]
-        {
-            plan = plan.with::<crate::pubsub::SubscriberState>(Kind::Queryable, objects.queryables);
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness"))]
-        {
-            plan = plan.with::<crate::liveliness::TokenState>(
-                Kind::LivelinessToken,
-                objects.liveliness_tokens,
-            );
-            plan = plan.with::<crate::pubsub::SubscriberState>(
-                Kind::LivelinessSubscriber,
-                objects.liveliness_subscribers,
-            );
-        }
+        // A subscriber, a queryable, a liveliness token and a liveliness subscriber keep no place:
+        // their handles are their rows (`crate::entity_handle::EntityHandle`).
         plan = plan.with::<crate::pubsub::KeptSample>(Kind::Sample, objects.samples);
         #[cfg(feature = "query")]
         {
@@ -784,7 +719,7 @@ impl Plan {
         }
         plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
-        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
         {
             plan = plan.with::<crate::get_row::GetRecord>(Kind::Get, objects.gets);
         }
@@ -792,13 +727,6 @@ impl Plan {
         {
             plan = plan
                 .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
-        }
-        #[cfg(feature = "engine-tokio")]
-        {
-            plan = plan.with::<crate::matching::MatchingPlace>(
-                Kind::MatchingListener,
-                objects.matching_listeners,
-            );
         }
         #[cfg(all(
             feature = "engine-tokio",
@@ -1346,20 +1274,11 @@ const fn built_counts() -> Result<Counts, Unplanned> {
 const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplanned> {
     let Held([samples, replies, queries, encodings, hellos, small, middle, largest]) = *held;
     let bounds = Bounds {
-        subscribers: each::<{ caps::MAX_SUBSCRIPTIONS }>(limits.max_subscriptions()),
-        queryables: each::<{ caps::MAX_QUERYABLES }>(limits.max_queryables()),
-        liveliness_tokens: each::<{ caps::MAX_LOCAL_TOKENS }>(limits.max_local_tokens()),
-        liveliness_subscribers: each::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
-            limits.max_liveliness_subscriptions(),
-        ),
         queriers: each::<{ caps::MAX_QUERIERS }>(limits.max_queriers()),
         keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             limits.max_pending_liveliness_gets(),
-        ),
-        matching_listeners: each::<{ caps::MAX_MATCHING_LISTENERS }>(
-            limits.max_matching_listeners(),
         ),
         decl_watches: each::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches()),
         transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
@@ -1382,10 +1301,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
             None => 0,
         },
         // Each of these at the bound of its limit, which a count left at zero takes.
-        subscribers: 0,
-        queryables: 0,
-        liveliness_tokens: 0,
-        liveliness_subscribers: 0,
         samples,
         replies,
         queries,
@@ -1398,7 +1313,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         encodings,
         gets: 0,
         liveliness_gets: 0,
-        matching_listeners: 0,
         decl_watches: 0,
         transport_events_listeners: 0,
         advanced_publishers: 0,
@@ -1467,44 +1381,19 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
             },
             sessions,
         )),
-        subscribers: planned!(entity_count::<{ caps::MAX_SUBSCRIPTIONS }>(
-            true,
-            limits.max_subscriptions(),
-            sessions,
-        )),
-        queryables: planned!(entity_count::<{ caps::MAX_QUERYABLES }>(
-            cfg!(feature = "queryable"),
-            limits.max_queryables(),
-            sessions,
-        )),
-        liveliness_tokens: planned!(entity_count::<{ caps::MAX_LOCAL_TOKENS }>(
-            cfg!(feature = "liveliness"),
-            limits.max_local_tokens(),
-            sessions,
-        )),
-        liveliness_subscribers: planned!(entity_count::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
-            cfg!(feature = "liveliness"),
-            limits.max_liveliness_subscriptions(),
-            sessions,
-        )),
         queriers: planned!(entity_count::<{ caps::MAX_QUERIERS }>(
             cfg!(feature = "query"),
             limits.max_queriers(),
             sessions,
         )),
         gets: planned!(entity_count::<{ caps::MAX_PENDING_QUERIES }>(
-            cfg!(any(feature = "query", feature = "advanced")),
+            cfg!(feature = "query"),
             limits.max_pending_queries(),
             sessions,
         )),
         liveliness_gets: planned!(entity_count::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             cfg!(feature = "liveliness-get"),
             limits.max_pending_liveliness_gets(),
-            sessions,
-        )),
-        matching_listeners: planned!(entity_count::<{ caps::MAX_MATCHING_LISTENERS }>(
-            true,
-            limits.max_matching_listeners(),
             sessions,
         )),
         decl_watches: planned!(entity_count::<{ caps::MAX_DECL_WATCHES }>(
@@ -1628,10 +1517,6 @@ impl Counts {
         let Self {
             sessions,
             publishers,
-            subscribers,
-            queryables,
-            liveliness_tokens,
-            liveliness_subscribers,
             samples,
             replies,
             queries,
@@ -1643,7 +1528,6 @@ impl Counts {
             encodings,
             gets,
             liveliness_gets,
-            matching_listeners,
             decl_watches,
             transport_events_listeners,
             advanced_publishers,
@@ -1654,10 +1538,6 @@ impl Counts {
         Self {
             sessions: each(sessions),
             publishers: each(publishers),
-            subscribers: each(subscribers),
-            queryables: each(queryables),
-            liveliness_tokens: each(liveliness_tokens),
-            liveliness_subscribers: each(liveliness_subscribers),
             samples: each(samples),
             replies: each(replies),
             queries: each(queries),
@@ -1669,7 +1549,6 @@ impl Counts {
             encodings: each(encodings),
             gets: each(gets),
             liveliness_gets: each(liveliness_gets),
-            matching_listeners: each(matching_listeners),
             decl_watches: each(decl_watches),
             transport_events_listeners: each(transport_events_listeners),
             advanced_publishers: each(advanced_publishers),
@@ -1928,10 +1807,6 @@ mod tests {
         let one = Counts {
             sessions: 1,
             publishers: 2,
-            subscribers: 3,
-            queryables: 4,
-            liveliness_tokens: 5,
-            liveliness_subscribers: 6,
             samples: 7,
             replies: 8,
             queries: 9,
@@ -1943,7 +1818,6 @@ mod tests {
             encodings: 17,
             gets: 18,
             liveliness_gets: 19,
-            matching_listeners: 20,
             decl_watches: 21,
             transport_events_listeners: 22,
             advanced_publishers: 23,
@@ -1955,10 +1829,6 @@ mod tests {
             Counts {
                 sessions: 3,
                 publishers: 6,
-                subscribers: 9,
-                queryables: 12,
-                liveliness_tokens: 15,
-                liveliness_subscribers: 18,
                 samples: 21,
                 replies: 24,
                 queries: 27,
@@ -1970,7 +1840,6 @@ mod tests {
                 encodings: 51,
                 gets: 54,
                 liveliness_gets: 57,
-                matching_listeners: 60,
                 decl_watches: 63,
                 transport_events_listeners: 66,
                 advanced_publishers: 69,
@@ -2075,15 +1944,10 @@ mod tests {
     }
 
     const BOUNDED: Bounds = Bounds {
-        subscribers: Some(4),
-        queryables: Some(3),
-        liveliness_tokens: Some(2),
-        liveliness_subscribers: Some(5),
         queriers: Some(6),
         keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
-        matching_listeners: Some(10),
         decl_watches: Some(11),
         transport_events_listeners: Some(12),
         advanced_publishers: Some(10),
@@ -2092,15 +1956,10 @@ mod tests {
     };
 
     const UNBOUNDED: Bounds = Bounds {
-        subscribers: None,
-        queryables: None,
-        liveliness_tokens: None,
         queriers: None,
         keyexprs: None,
-        liveliness_subscribers: None,
         gets: None,
         liveliness_gets: None,
-        matching_listeners: None,
         decl_watches: None,
         transport_events_listeners: None,
         advanced_publishers: None,
@@ -2158,39 +2017,26 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            subscribers: 0,
-            queryables: 9,
-            liveliness_tokens: 1,
             queriers: 0,
-            keyexprs: 2,
+            keyexprs: 9,
+            gets: 2,
             ..counts()
         };
         let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
         assert_eq!(objects.sessions, 2);
-        assert_eq!(objects.subscribers, 8, "the bound, four, per session");
-        assert_eq!(objects.keyexprs, 4, "two under the bound, per session");
+        assert_eq!(
+            objects.keyexprs, 14,
+            "nine held to the bound, seven, per session"
+        );
         if cfg!(feature = "query") {
             assert_eq!(objects.queriers, 12, "the bound, six, per session");
         } else {
             assert_eq!(objects.queriers, 0, "a build that asks nothing holds none");
         }
-        if cfg!(feature = "queryable") {
-            assert_eq!(objects.queryables, 6, "nine held to three, per session");
+        if cfg!(any(feature = "query", feature = "advanced")) {
+            assert_eq!(objects.gets, 4, "two under the bound, per session");
         } else {
-            assert_eq!(
-                objects.queryables, 0,
-                "a build without queryables holds none"
-            );
-        }
-        if cfg!(feature = "liveliness") {
-            assert_eq!(
-                objects.liveliness_tokens, 2,
-                "one under the bound, per session"
-            );
-            assert_eq!(objects.liveliness_subscribers, 10);
-        } else {
-            assert_eq!(objects.liveliness_tokens, 0);
-            assert_eq!(objects.liveliness_subscribers, 0);
+            assert_eq!(objects.gets, 0, "a build that asks nothing holds none");
         }
     }
 
@@ -2201,10 +2047,6 @@ mod tests {
         let stated = Counts {
             sessions: 3,
             publishers: 2,
-            subscribers: 1,
-            queryables: 1,
-            liveliness_tokens: 1,
-            liveliness_subscribers: 1,
             samples: 5,
             replies: 6,
             queries: 7,
@@ -2216,7 +2058,6 @@ mod tests {
             encodings: 12,
             gets: 1,
             liveliness_gets: 1,
-            matching_listeners: 1,
             decl_watches: 1,
             transport_events_listeners: 1,
             advanced_publishers: 1,
@@ -2225,7 +2066,6 @@ mod tests {
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
         assert_eq!(objects.publishers, 6);
-        assert_eq!(objects.subscribers, 3);
         assert_eq!(
             (
                 objects.samples,
@@ -2255,7 +2095,7 @@ mod tests {
             ..counts()
         };
         let objects = resolve(&no_session, &UNBOUNDED).expect("no entity is asked for");
-        assert_eq!(objects.subscribers, 0);
+        assert_eq!(objects.keyexprs, 0);
     }
 
     /// Counts past the address space are refused.
@@ -2333,11 +2173,7 @@ mod tests {
     #[test]
     fn a_place_goes_back_to_the_pool_it_lies_in_past_an_empty_one() {
         let mut memory = Memory([0; 512]);
-        let plan = plan_of(&[
-            (Kind::Publisher, 2, 16),
-            (Kind::Subscriber, 0, 16),
-            (Kind::Sample, 1, 64),
-        ]);
+        let plan = plan_of(&[(Kind::Publisher, 2, 16), (Kind::Sample, 1, 64)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
@@ -2354,7 +2190,7 @@ mod tests {
         );
         assert!(pools.give_back(last_publisher));
         assert_eq!(pools.take(Kind::Publisher, 16), Some(last_publisher));
-        assert_eq!(pools.take(Kind::Subscriber, 16), None, "no slot of its own");
+        assert_eq!(pools.take(Kind::Config, 16), None, "no slot of its own");
     }
 
     /// The slots of a pool lie inside the memory, apart and aligned; a full pool refuses and
@@ -2564,30 +2400,6 @@ mod tests {
             core::mem::size_of::<crate::pubsub::PublisherState>(),
         );
         row(
-            "subscriber",
-            Kind::Subscriber,
-            core::mem::size_of::<crate::pubsub::SubscriberState>(),
-        );
-        #[cfg(feature = "queryable")]
-        row(
-            "queryable",
-            Kind::Queryable,
-            core::mem::size_of::<crate::pubsub::SubscriberState>(),
-        );
-        #[cfg(feature = "liveliness")]
-        {
-            row(
-                "liveliness_token",
-                Kind::LivelinessToken,
-                core::mem::size_of::<crate::liveliness::TokenState>(),
-            );
-            row(
-                "liveliness_subscriber",
-                Kind::LivelinessSubscriber,
-                core::mem::size_of::<crate::pubsub::SubscriberState>(),
-            );
-        }
-        row(
             "sample",
             Kind::Sample,
             core::mem::size_of::<crate::pubsub::KeptSample>(),
@@ -2631,7 +2443,7 @@ mod tests {
             Kind::Encoding,
             core::mem::size_of::<crate::encoding::HeldEncoding>(),
         );
-        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
         row(
             "get",
             Kind::Get,
@@ -2642,12 +2454,6 @@ mod tests {
             "liveliness_get",
             Kind::LivelinessGet,
             core::mem::size_of::<crate::get_row::GetRecord>(),
-        );
-        #[cfg(feature = "engine-tokio")]
-        row(
-            "matching_listener",
-            Kind::MatchingListener,
-            core::mem::size_of::<crate::matching::MatchingPlace>(),
         );
         #[cfg(all(
             feature = "engine-tokio",
@@ -2817,7 +2623,10 @@ mod tests {
         {
             limits.push(lowered);
         }
-        if lowered.select_max_subscriptions(Quota::at_most(1)).is_ok() {
+        if lowered
+            .select_max_pending_queries(Quota::at_most(1))
+            .is_ok()
+        {
             limits.push(lowered);
         }
         let mut compared = 0;
@@ -2879,28 +2688,6 @@ mod tests {
             objects.publishers,
             per_session(limits.max_publishers(), caps::MAX_PUBLISHERS)
         );
-        assert_eq!(
-            objects.subscribers,
-            per_session(limits.max_subscriptions(), caps::MAX_SUBSCRIPTIONS)
-        );
-        let queryables = per_session(limits.max_queryables(), caps::MAX_QUERYABLES);
-        assert_eq!(
-            objects.queryables,
-            if cfg!(feature = "queryable") {
-                queryables
-            } else {
-                0
-            }
-        );
-        let tokens = per_session(limits.max_local_tokens(), caps::MAX_LOCAL_TOKENS);
-        assert_eq!(
-            objects.liveliness_tokens,
-            if cfg!(feature = "liveliness") {
-                tokens
-            } else {
-                0
-            }
-        );
     }
 
     /// Each pool of the build's plan takes as many objects as its count and refuses, counted, the
@@ -2935,14 +2722,6 @@ mod tests {
         check(Kind::Session);
         #[cfg(feature = "engine-tokio")]
         check(Kind::Publisher);
-        #[cfg(feature = "engine-tokio")]
-        check(Kind::Subscriber);
-        #[cfg(all(feature = "engine-tokio", feature = "queryable"))]
-        check(Kind::Queryable);
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness"))]
-        check(Kind::LivelinessToken);
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness"))]
-        check(Kind::LivelinessSubscriber);
         check(Kind::Sample);
         #[cfg(feature = "query")]
         check(Kind::Reply);
@@ -2955,12 +2734,10 @@ mod tests {
         check(Kind::Querier);
         check(Kind::Keyexpr);
         check(Kind::Encoding);
-        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
         check(Kind::Get);
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         check(Kind::LivelinessGet);
-        #[cfg(feature = "engine-tokio")]
-        check(Kind::MatchingListener);
         #[cfg(all(
             feature = "engine-tokio",
             any(
@@ -2985,23 +2762,12 @@ mod tests {
     fn the_bounds_are_the_limits_of_the_session() {
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(bounds.subscribers, limits.max_subscriptions().most());
-        assert_eq!(bounds.queryables, limits.max_queryables().most());
-        assert_eq!(bounds.liveliness_tokens, limits.max_local_tokens().most());
-        assert_eq!(
-            bounds.liveliness_subscribers,
-            limits.max_liveliness_subscriptions().most()
-        );
         assert_eq!(bounds.queriers, limits.max_queriers().most());
         assert_eq!(bounds.keyexprs, limits.max_declared_keyexprs().most());
         assert_eq!(bounds.gets, limits.max_pending_queries().most());
         assert_eq!(
             bounds.liveliness_gets,
             limits.max_pending_liveliness_gets().most()
-        );
-        assert_eq!(
-            bounds.matching_listeners,
-            limits.max_matching_listeners().most()
         );
         assert_eq!(bounds.decl_watches, limits.max_decl_watches().most());
         assert_eq!(

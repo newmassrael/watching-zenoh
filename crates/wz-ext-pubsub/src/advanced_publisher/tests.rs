@@ -283,7 +283,7 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
     let sent = Sent::default();
     let put = |time: Result<u64, PublishError>| {
         publish_sample(
-            OnePut {
+            &OnePut {
                 keyexpr: "demo/ordered",
                 payload: SamplePayload::Bytes(b"x"),
                 options: AdvancedPutOptions::default(),
@@ -297,7 +297,7 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
             None::<&CacheStore>,
             || time,
             PublishOptions::put(),
-            |options| sent.send(b"x", options),
+            |options| sent.send(b"x", options.clone()),
         )
     };
     assert_eq!(put(Ok(42)), Ok(1));
@@ -332,6 +332,75 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
     );
     assert_eq!(refused, Err(PublishError::HeldConduit));
     assert_eq!(block.cache().map(CacheStore::len), Some(0));
+}
+
+/// What a keep was handed, sample by sample: its time word and its number.
+#[derive(Default)]
+struct KeptStamps(Mutex<Vec<(u64, Option<u32>)>>);
+
+impl SampleKeep for KeptStamps {
+    fn check_room(&self, _body: &SampleBody<'_>) -> Result<(), PublishError> {
+        Ok(())
+    }
+
+    fn keep(
+        &self,
+        _body: SampleBody<'_>,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((timestamp.time, source_info.map(|source| source.sn)));
+    }
+}
+
+/// A put's kept record carries the stamps its wire carried: what the options hold once the host
+/// sent them, a time the host's send wrote over the put's included, and no stamps of the keep's
+/// own. Turned red by a keep handed the stamps the put made before its send.
+#[test]
+fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
+    let counter = AtomicU32::new(5);
+    let keep = KeptStamps::default();
+    let sent = Sent::default();
+    let put = |restamp: Option<u64>| {
+        publish_sample(
+            &OnePut {
+                keyexpr: "demo/kept",
+                payload: SamplePayload::Bytes(b"x"),
+                options: AdvancedPutOptions::default(),
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&counter),
+            },
+            Some(&keep),
+            || Ok(42),
+            PublishOptions::put(),
+            |options| {
+                if let (Some(time), Some(timestamp)) = (restamp, &mut options.timestamp) {
+                    timestamp.time = time;
+                }
+                sent.send(b"x", options.clone())
+            },
+        )
+    };
+    assert_eq!(put(None), Ok(1));
+    assert_eq!(put(Some(99)), Ok(1));
+    let wire: Vec<(u64, Option<u32>)> = sent
+        .all()
+        .iter()
+        .map(|sample| (sample.2.expect("every put is stamped"), sample.3))
+        .collect();
+    assert_eq!(wire, [(42, Some(5)), (99, Some(6))]);
+    assert_eq!(
+        *keep.0.lock().unwrap(),
+        wire,
+        "the cache keeps what the wire carried"
+    );
 }
 
 /// A cache in a ring refuses a sample whose record is longer than the whole ring before the sample

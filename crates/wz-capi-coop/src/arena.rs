@@ -196,9 +196,6 @@ use crate::engine::{
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
-use crate::lodging::LodgingRows;
-#[cfg(not(wz_on_use))]
-use crate::lodging::LodgingSpan;
 use crate::open_source::EndpointList;
 #[cfg(all(wz_round, wz_lent))]
 use crate::round::CALLBACK_BYTES;
@@ -287,6 +284,8 @@ pub enum ArenaPart {
     RouterLend,
     DirectFaces,
     GroupRows,
+    GroupReplyHeads,
+    GroupReplyBodies,
     FacePlaces,
     LinkRooms,
     RoomPlaces,
@@ -320,22 +319,12 @@ pub enum ArenaPart {
     SessionHandle,
     PublisherPlaceFlags,
     PublisherPlaces,
-    SubscriberPlaceFlags,
-    SubscriberPlaces,
-    QueryablePlaceFlags,
-    QueryablePlaces,
-    TokenPlaceFlags,
-    TokenPlaces,
-    LivelinessSubscriberPlaceFlags,
-    LivelinessSubscriberPlaces,
     QuerierPlaceFlags,
     QuerierPlaces,
     PendingGetPlaceFlags,
     PendingGetPlaces,
     PendingLivelinessGetPlaceFlags,
     PendingLivelinessGetPlaces,
-    MatchingListenerPlaceFlags,
-    MatchingListenerPlaces,
     DeclWatchPlaceFlags,
     DeclWatchPlaces,
     TransportEventsListenerPlaceFlags,
@@ -346,7 +335,8 @@ pub enum ArenaPart {
     AdvancedSubscriberPlaces,
     LinkEventsListenerPlaceFlags,
     LinkEventsListenerPlaces,
-    LodgingPlaces,
+    AbiValueFlag,
+    AbiValue,
     ArenaKeep,
     RuntimeState,
     EngineState,
@@ -395,6 +385,8 @@ impl ArenaPart {
             Self::RouterLend => ("router lend", ""),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
             Self::GroupRows => ("group rows", "MAX_TASKS"),
+            Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
+            Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
             Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
@@ -428,20 +420,6 @@ impl ArenaPart {
             Self::SessionHandle => ("session handle", ""),
             Self::PublisherPlaceFlags => ("publisher place flags", "MAX_PUBLISHERS"),
             Self::PublisherPlaces => ("publisher places", "MAX_PUBLISHERS"),
-            Self::SubscriberPlaceFlags => ("subscriber place flags", "MAX_SUBSCRIPTIONS"),
-            Self::SubscriberPlaces => ("subscriber places", "MAX_SUBSCRIPTIONS"),
-            Self::QueryablePlaceFlags => ("queryable place flags", "MAX_QUERYABLES"),
-            Self::QueryablePlaces => ("queryable places", "MAX_QUERYABLES"),
-            Self::TokenPlaceFlags => ("token place flags", "MAX_LOCAL_TOKENS"),
-            Self::TokenPlaces => ("token places", "MAX_LOCAL_TOKENS"),
-            Self::LivelinessSubscriberPlaceFlags => (
-                "liveliness subscriber place flags",
-                "MAX_LIVELINESS_SUBSCRIPTIONS",
-            ),
-            Self::LivelinessSubscriberPlaces => (
-                "liveliness subscriber places",
-                "MAX_LIVELINESS_SUBSCRIPTIONS",
-            ),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
             Self::QuerierPlaces => ("querier places", "MAX_QUERIERS"),
             Self::PendingGetPlaceFlags => ("pending get place flags", "MAX_PENDING_QUERIES"),
@@ -454,10 +432,6 @@ impl ArenaPart {
                 "pending liveliness get places",
                 "MAX_PENDING_LIVELINESS_GETS",
             ),
-            Self::MatchingListenerPlaceFlags => {
-                ("matching listener place flags", "MAX_MATCHING_LISTENERS")
-            }
-            Self::MatchingListenerPlaces => ("matching listener places", "MAX_MATCHING_LISTENERS"),
             Self::DeclWatchPlaceFlags => ("declaration watch place flags", "MAX_DECL_WATCHES"),
             Self::DeclWatchPlaces => ("declaration watch places", "MAX_DECL_WATCHES"),
             Self::TransportEventsListenerPlaceFlags => (
@@ -488,7 +462,8 @@ impl ArenaPart {
             Self::LinkEventsListenerPlaces => {
                 ("link events listener places", "MAX_LINK_EVENTS_LISTENERS")
             }
-            Self::LodgingPlaces => ("lodging places", ""),
+            Self::AbiValueFlag => ("ABI value flag", ""),
+            Self::AbiValue => ("ABI value", ""),
             Self::ArenaKeep => ("arena keep", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
             Self::EngineState => ("engine state", ""),
@@ -543,6 +518,12 @@ const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
 const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
+/// The heads and the bodies of the replies each group's session queues while its row's send place
+/// is held by another (`group`, where the read steps each group's session itself), laid out at
+/// the open ([`ArenaPlan::lay_group_replies`]): none where the tables take their memory on use,
+/// whose table of groups takes them of the allocator, nor where each face's session is a task.
+const GROUP_REPLY_ROWS: usize =
+    2 * cfg!(all(feature = "group", not(wz_round), not(wz_on_use))) as usize;
 /// The slots of the datagrams the udp ports of a session that listens hold and their flags, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
@@ -592,8 +573,8 @@ const CELL_ROWS: usize = 6;
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The flags and the places the ABI keeps its objects of the session's entities in, of each kind
-/// the session keeps rows of ([`ArenaPlan::holding`]): publishers, subscribers and queriers, and
-/// queryables (`queryable`), tokens and liveliness subscribers (`liveliness`), pending gets
+/// the session keeps rows of and that keeps a place of its own ([`ArenaPlan::holding`],
+/// [`EntityKind::keeps_place`]): publishers and queriers, pending gets
 /// (`query`), pending liveliness gets (`liveliness-get`), matching listeners, declaration watches
 /// (`remote-declaration-watch` or `declarations-synced-event`), transport and link events
 /// listeners (`connectivity`) and advanced publishers and subscribers (`advanced`), as many as the
@@ -601,9 +582,7 @@ const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// places are each an allocation of their own, taken as the ABI claims it (`EntityPlaces`).
 const ENTITY_PLACE_ROWS: usize = 2
     * !cfg!(wz_on_use) as usize
-    * (4 + cfg!(feature = "queryable") as usize
-        + 2 * cfg!(feature = "liveliness") as usize
-        + cfg!(feature = "query") as usize
+    * (3 + cfg!(feature = "query") as usize
         + cfg!(feature = "liveliness-get") as usize
         + cfg!(any(
             feature = "remote-declaration-watch",
@@ -623,6 +602,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
+    + GROUP_REPLY_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
     + OBSERVER_ROWS
@@ -634,7 +614,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + CELL_ROWS
     + HANDLE_ROWS
     + ENTITY_PLACE_ROWS
-    + LODGING_ROWS
+    + ABI_VALUE_ROWS
     + CACHE_RING_ROWS
     + FINAL_ROWS
     + RUNTIME_ROWS
@@ -642,9 +622,10 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + PLANE_ROWS
     + ADMISSION_ROWS;
 
-/// The places for values lodged by counts, the ABI's and the engine's, one table of cells that
-/// each carry their own mark ([`ArenaPlan::holding`]).
-const LODGING_ROWS: usize = !cfg!(wz_on_use) as usize;
+/// The flag and the place of the ABI's one value the engine keeps for its life
+/// ([`HeldPlaces::with_abi_value`]): none where the tables take their memory on use, whose value
+/// takes a place of its own at the open.
+const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The flag and the span of the ring the advanced publishers' caches keep their samples in
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
@@ -669,27 +650,22 @@ const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use
 
 pub use wz_capi_port::{EntityKind, EntityPlace, ENTITY_KINDS};
 
-/// The two parts of `kind`'s places, the flags and the places.
+/// The two parts of `kind`'s places, the flags and the places; none for a kind that keeps no
+/// place ([`EntityKind::keeps_place`]).
 #[cfg(not(wz_on_use))]
-const fn place_parts(kind: EntityKind) -> [ArenaPart; 2] {
-    match kind {
+const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
+    Some(match kind {
+        EntityKind::Subscriber
+        | EntityKind::Queryable
+        | EntityKind::Token
+        | EntityKind::LivelinessSubscriber
+        | EntityKind::MatchingListener => return None,
         EntityKind::Publisher => [ArenaPart::PublisherPlaceFlags, ArenaPart::PublisherPlaces],
-        EntityKind::Subscriber => [ArenaPart::SubscriberPlaceFlags, ArenaPart::SubscriberPlaces],
-        EntityKind::Queryable => [ArenaPart::QueryablePlaceFlags, ArenaPart::QueryablePlaces],
-        EntityKind::Token => [ArenaPart::TokenPlaceFlags, ArenaPart::TokenPlaces],
-        EntityKind::LivelinessSubscriber => [
-            ArenaPart::LivelinessSubscriberPlaceFlags,
-            ArenaPart::LivelinessSubscriberPlaces,
-        ],
         EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
         EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
         EntityKind::PendingLivelinessGet => [
             ArenaPart::PendingLivelinessGetPlaceFlags,
             ArenaPart::PendingLivelinessGetPlaces,
-        ],
-        EntityKind::MatchingListener => [
-            ArenaPart::MatchingListenerPlaceFlags,
-            ArenaPart::MatchingListenerPlaces,
         ],
         EntityKind::DeclWatch => [ArenaPart::DeclWatchPlaceFlags, ArenaPart::DeclWatchPlaces],
         EntityKind::TransportEventsListener => [
@@ -708,7 +684,7 @@ const fn place_parts(kind: EntityKind) -> [ArenaPart; 2] {
             ArenaPart::LinkEventsListenerPlaceFlags,
             ArenaPart::LinkEventsListenerPlaces,
         ],
-    }
+    })
 }
 
 /// What an ABI keeps of its own in a session's arena, laid out after every table of the session
@@ -720,9 +696,8 @@ const fn place_parts(kind: EntityKind) -> [ArenaPart; 2] {
 pub struct HeldPlaces {
     handle: Option<Layout>,
     entities: [Option<Layout>; ENTITY_KINDS],
-    /// The table of places for values lodged by counts ([`Self::with_lodgings`]), laid out by the
-    /// largest asked; `None` once one asked is past what an arena holds.
-    lodging: Option<LodgingRows>,
+    /// The place of the ABI's one value the engine keeps for its life ([`Self::with_abi_value`]).
+    abi_value: Option<Layout>,
 }
 
 impl Default for HeldPlaces {
@@ -1202,24 +1177,12 @@ impl RegionSet for OpenRegion {
     }
 }
 
-/// The table of lodgings of no place: none, its places laid out for the watchers of the faces'
-/// snapshots the engine lodges itself in a build that has them, so an open counts those places and
-/// lays none out ([`ArenaPlan::holding`]).
-#[cfg(feature = "connectivity")]
-const NO_LODGINGS: Option<LodgingRows> = LodgingRows::NONE.with(
-    wz_capi_port::lodge::Lent::<wz_capi_port::face_rows::Gathering>::LAYOUT,
-    0,
-);
-/// The table of lodgings of no place.
-#[cfg(not(feature = "connectivity"))]
-const NO_LODGINGS: Option<LodgingRows> = Some(LodgingRows::NONE);
-
 impl HeldPlaces {
     /// No place at all.
     pub const NONE: Self = Self {
         handle: None,
         entities: [None; ENTITY_KINDS],
-        lodging: NO_LODGINGS,
+        abi_value: None,
     };
 
     /// A place of `layout` for the ABI's handle of the session, and none for its entities.
@@ -1230,22 +1193,22 @@ impl HeldPlaces {
         }
     }
 
-    /// These places, with `count` more places for values lodged by counts that may outlive the
-    /// session ([`wz_capi_port::lodge::Lent::of_bytes`]), each of at least `layout`
-    /// (`Lent::<T>::LAYOUT` for a `T`): one table of them, every place as large and as aligned
-    /// as the largest asked, lent and given back from any thread
-    /// ([`wz_capi_port::PlaceLender::lend_lodging`]). A `const fn`, as [`Self::with_entity`].
-    pub const fn with_lodgings(mut self, layout: Layout, count: usize) -> Self {
-        if let Some(rows) = self.lodging {
-            self.lodging = rows.with(layout, count);
-        }
+    /// These places, with a place of `layout` for the one value of the ABI's the engine keeps for
+    /// its life ([`wz_capi_port::SessionEngine::keep_abi_value`]). A `const fn`, as
+    /// [`Self::with_entity`].
+    pub const fn with_abi_value(mut self, layout: Layout) -> Self {
+        self.abi_value = Some(layout);
         self
     }
 
-    /// These places, with a place of `layout` for each row the session keeps of `kind`. A
-    /// `const fn`, so an ABI whose places are known when it is built states them as a constant
+    /// These places, with a place of `layout` for each row the session keeps of `kind`; the same
+    /// places for a kind that keeps none ([`EntityKind::keeps_place`]), whose handle is its row.
+    /// A `const fn`, so an ABI whose places are known when it is built states them as a constant
     /// and its open lays none of them out at run time.
     pub const fn with_entity(mut self, kind: EntityKind, layout: Layout) -> Self {
+        if !kind.keeps_place() {
+            return self;
+        }
         // The kind's place is the first past the places of the kinds before it.
         if let Some((_, [place, ..])) = self.entities.split_at_mut_checked(kind as usize) {
             *place = Some(layout);
@@ -1337,6 +1300,7 @@ pub enum ArenaLimit {
     SessionMaxInboundSubInterests,
     MaxReplyPayloadBytes,
     MaxPendingDeclares,
+    MaxMulticastReplies,
     RxPoolBuffers,
     TxPoolSlots,
     ReassemblyChains,
@@ -1395,6 +1359,7 @@ impl ArenaLimit {
             Self::RxPoolBuffers => "RX_POOL_BUFFERS",
             Self::TxPoolSlots => "TX_POOL_SLOTS",
             Self::ReassemblyChains => "REASSEMBLY_CHAINS",
+            Self::MaxMulticastReplies => "MAX_MULTICAST_REPLIES",
             Self::LimitsDifferFromBuild => "LIMITS_DIFFER_FROM_BUILD",
             Self::ShapeDiffersFromBuild => "SHAPE_DIFFERS_FROM_BUILD",
         }
@@ -1634,6 +1599,10 @@ pub struct TransportRows {
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
     group_rx: (usize, usize),
+    /// How many replies each group's session queues at most while its row's send place is held
+    /// (`MAX_MULTICAST_REPLIES`), each of a group's batch (`group_rx`).
+    #[cfg(all(feature = "group", not(wz_round)))]
+    group_replies: usize,
     /// The slots of the datagrams the session's udp ports hold: how many, and the bytes of each.
     #[cfg(feature = "udp-listen")]
     port_rx: (usize, usize),
@@ -1708,6 +1677,8 @@ impl TransportRows {
         handed_legs: 0,
         #[cfg(feature = "group")]
         group_rx: (0, 0),
+        #[cfg(all(feature = "group", not(wz_round)))]
+        group_replies: 0,
         #[cfg(feature = "udp-listen")]
         port_rx: (0, 0),
         #[cfg(feature = "udp-listen")]
@@ -1993,8 +1964,9 @@ pub struct PlaceRows {
     /// The kinds of `entity_bytes` the plan holds places of, by their place in
     /// [`EntityKind::ALL`]: what the lend walks.
     held: HeldBits,
-    /// The table of places for values lodged by counts ([`HeldPlaces::with_lodgings`]).
-    lodging: LodgingRows,
+    /// The bytes of the place of the ABI's one value the engine keeps ([`HeldPlaces::with_abi_value`]),
+    /// `0` for none.
+    abi_value_bytes: usize,
 }
 
 /// The places a session's arena lent the ABI ([`PlaceRows::lent_from`]).
@@ -2004,9 +1976,9 @@ pub(crate) struct PlaceTables {
     pub(crate) handle: Option<LentByteCells>,
     /// The places of the ABI's entities, a table of each kind the plan holds places of.
     pub(crate) entities: EntityPlaces,
-    /// The span of the places for values lodged by counts, made a table once the count that keeps
-    /// the arena's memory is known (`LodgingSpan::kept_by`).
-    pub(crate) lodgings: LodgingSpan,
+    /// The place of the ABI's one value the engine keeps, a table of one buffer, `None` for a plan
+    /// with no place.
+    pub(crate) abi_value: Option<LentByteCells>,
 }
 
 impl PlaceRows {
@@ -2015,14 +1987,8 @@ impl PlaceRows {
         handle_bytes: 0,
         entity_bytes: [0; ENTITY_KINDS],
         held: HeldBits(0),
-        lodging: LodgingRows::NONE,
+        abi_value_bytes: 0,
     };
-
-    /// The places for values lodged by counts.
-    #[cfg(wz_on_use)]
-    pub(crate) const fn lodging(&self) -> LodgingRows {
-        self.lodging
-    }
 
     /// The places, lent by `lend` in the order the plan laid them out: the handle's first, then
     /// each kind's in the order of [`EntityKind::ALL`], a place for each row `rows` counts of
@@ -2039,11 +2005,12 @@ impl PlaceRows {
                 *cells = Some(lend.byte_cells(bytes, count));
             }
         }
-        let lodgings = self.lodging.lent_from(lend);
+        let abi_value =
+            (self.abi_value_bytes != 0).then(|| lend.byte_cells(self.abi_value_bytes, 1));
         PlaceTables {
             handle,
             entities,
-            lodgings,
+            abi_value,
         }
     }
 }
@@ -2314,6 +2281,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             handed_legs: 0,
             #[cfg(feature = "group")]
             group_rx: (0, 0),
+            #[cfg(all(feature = "group", not(wz_round)))]
+            group_replies: 0,
             #[cfg(feature = "udp-listen")]
             port_rx: (0, 0),
             #[cfg(feature = "udp-listen")]
@@ -2440,6 +2409,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let buffers = least(shape.groups, caps::MAX_TASKS);
             let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
             self.transport.group_rx = (buffers, bytes);
+            // The replies a group's session queues while another holder has its row's send
+            // place, each of the groups' batch (`ArenaPlan::lay_group_replies`).
+            #[cfg(not(wz_round))]
+            {
+                self.transport.group_replies = self.lent_to::<{ caps::MAX_MULTICAST_REPLIES }>(
+                    ArenaLimit::MaxMulticastReplies,
+                    limits.max_multicast_replies_held().get(),
+                );
+            }
             // Where the tables take their memory on use none is laid out: each group takes its
             // own buffer of the batch as it is joined (`TransportRows::groups_sized`).
             #[cfg(not(wz_on_use))]
@@ -2789,21 +2767,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// holds one. The claim is never given back: what holds the buffer holds it until the session
     /// is let go, and a buffer dropped then would write its cell's flag into an arena given back
     /// before it. Refused as an arena with no room for a table lent no buffer.
+    /// The place of the ABI's one value the engine keeps ([`PlaceTables::abi_value`]) is claimed
+    /// the same way, beside it.
     #[cfg(not(wz_on_use))]
     pub(crate) fn claim_handle(
         &self,
         handle: Option<LentByteCells>,
+        abi_value: Option<LentByteCells>,
     ) -> Result<ClaimedPlaces, ArenaRefused> {
-        match handle.map(claimed) {
-            None => Ok(ClaimedPlaces { handle: None }),
-            Some(Some((base, bytes))) => Ok(ClaimedPlaces {
-                handle: Some(HandlePlace { base, bytes }),
-            }),
-            Some(None) => Err(ArenaRefused::Lend(LendRefused::Exhausted {
-                asked: Some(self.places.handle_bytes),
-                left: 0,
-            })),
-        }
+        Ok(ClaimedPlaces {
+            handle: claimed_place(handle, self.places.handle_bytes)?,
+            abi_value: claimed_place(abi_value, self.places.abi_value_bytes)?,
+        })
     }
 
     /// The rows of the session's declarations ([`EntityRows`]).
@@ -3015,13 +2990,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// Lay out the places `held` names, lent after every other row: the ABI's handle of the
     /// session first, then each kind of entity in the order of [`EntityKind::ALL`], a place for
-    /// each row the session keeps of the kind; then one table of places for values lodged by
-    /// counts ([`HeldPlaces::with_lodgings`]), the engine's own among them. What the ABI keeps
-    /// there takes no memory of its own, and an open whose arena cannot hold it reserves nothing,
-    /// as for any other row. A place of no bytes, and a kind the session keeps no row of, take
-    /// none, and a place the plan holds already is not laid out again. Refused as past the address space when a place asks for more
-    /// alignment than a span of the arena starts on ([`ARENA_ALIGN`]), or the arena with the
-    /// places is. The plan is laid out where it lies; a refused one is no plan to open by.
+    /// each row the session keeps of the kind; then the place of the ABI's one value the engine
+    /// keeps for its life ([`HeldPlaces::with_abi_value`]). What the ABI keeps there takes no
+    /// memory of its own, and an open whose arena cannot hold it reserves nothing, as for any other
+    /// row. A place of no bytes, and a kind the session keeps no row of, take none, and a place the
+    /// plan holds already is not laid out again. Refused as past the address space when a place
+    /// asks for more alignment than a span of the arena starts on ([`ARENA_ALIGN`]), or the arena
+    /// with the places is. The plan is laid out where it lies; a refused one is no plan to open by.
     pub fn holding(&mut self, held: &HeldPlaces) -> Result<(), ArenaRefused> {
         self.lay_held(held)?;
         self.settled()
@@ -3064,32 +3039,29 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Where the tables take their memory on use each place is taken as it is claimed
             // (`EntityPlaces::claim`), and none is laid out.
             #[cfg(not(wz_on_use))]
-            self.put_table(place_parts(kind), count, place.size());
+            if let Some(parts) = place_parts(kind) {
+                self.put_table(parts, count, place.size());
+            }
             if let Some((_, [bytes, ..])) = self.places.entity_bytes.split_at_mut_checked(at) {
                 *bytes = place.size();
                 self.places.held = self.places.held.with(at);
             }
         }
-        let Some(rows) = held.lodging else {
-            return Err(ArenaRefused::TooLarge);
-        };
-        // The engine lodges a watcher of the faces' snapshots for each transport events listener
-        // the session holds (`SessionEngine::watch_faces`), in the ABI's table of lodgings, whose
-        // places are laid out for it already (`NO_LODGINGS`).
-        #[cfg(feature = "connectivity")]
-        let Some(rows) = rows.more(
-            self.session
-                .entities
-                .of_kind(EntityKind::TransportEventsListener),
-        ) else {
-            return Err(ArenaRefused::TooLarge);
-        };
-        if rows.count() != 0 && self.places.lodging.count() == 0 {
-            self.places.lodging = rows;
-            // Where the tables take their memory on use each place is taken as it is lent
-            // (`LodgingPlaces::lend`), and none is laid out.
-            #[cfg(not(wz_on_use))]
-            self.put(ArenaPart::LodgingPlaces, rows.count(), rows.stride());
+        if let Some(value) = held.abi_value {
+            if value.align() > ARENA_ALIGN {
+                return Err(ArenaRefused::TooLarge);
+            }
+            if value.size() != 0 && self.places.abi_value_bytes == 0 {
+                self.places.abi_value_bytes = value.size();
+                // Where the tables take their memory on use the place is taken at the open apart
+                // from the arena (`OwnHandle`), as the handle's is, and none is laid out.
+                #[cfg(not(wz_on_use))]
+                self.put_table(
+                    [ArenaPart::AbiValueFlag, ArenaPart::AbiValue],
+                    1,
+                    value.size(),
+                );
+            }
         }
         Ok(())
     }
@@ -3228,6 +3200,28 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
+    /// Lay out the replies each group's session queues while another holder has its row's send
+    /// place, where the arena lends them: for each group the plan counts, as many heads of
+    /// `head_bytes` as the session's `MAX_MULTICAST_REPLIES`, then as many bodies of the groups'
+    /// batch (`crate::engine::group::GroupTable`). A plan that counts no group, or no reply, lays
+    /// none out. Laid out once, at the open, right after the rows of the groups.
+    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    pub(crate) const fn lay_group_replies(&mut self, head_bytes: usize) {
+        let (groups, bytes) = self.transport.group_rx;
+        let slots = groups.saturating_mul(self.transport.group_replies);
+        if slots > 0 {
+            self.put(ArenaPart::GroupReplyHeads, slots, head_bytes);
+            self.put(ArenaPart::GroupReplyBodies, slots, bytes);
+        }
+    }
+
+    /// How many replies each group's session queues while another holder has its row's send
+    /// place, and the bytes of each (`Self::lay_group_replies`).
+    #[cfg(all(feature = "group", not(wz_round)))]
+    pub(crate) const fn group_replies(&self) -> (usize, usize) {
+        (self.transport.group_replies, self.transport.group_rx.1)
+    }
+
     /// Lay out the places of the face table where the links are tasks of the session, a row of
     /// `bytes` for each place, the dial role's first: there the session's record of a face is the
     /// only row it has, so the table keeps its places in rows of its own, which the open lends
@@ -3248,6 +3242,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// The bytes of the place the plan holds for the ABI's handle, `0` for none.
     pub fn handle_bytes(&self) -> usize {
         self.places.handle_bytes
+    }
+
+    /// The bytes of the place the plan holds for the ABI's one value the engine keeps, `0` for
+    /// none.
+    pub fn abi_value_bytes(&self) -> usize {
+        self.places.abi_value_bytes
     }
 
     /// The bytes of each place the plan holds for an entity of `kind`, `0` for none.
@@ -4421,6 +4421,26 @@ impl Drop for OwnHandle {
 pub(crate) struct ClaimedPlaces {
     /// The place of the ABI's handle, `None` for a plan with no place.
     pub(crate) handle: Option<HandlePlace>,
+    /// The place of the ABI's one value the engine keeps, `None` for a plan with no place.
+    pub(crate) abi_value: Option<HandlePlace>,
+}
+
+/// The place of `cells`, a table of one buffer of `bytes` the plan laid out, claimed for the
+/// session's life; `None` for no table. Refused as an arena with no room for a table lent no
+/// buffer.
+#[cfg(not(wz_on_use))]
+fn claimed_place(
+    cells: Option<LentByteCells>,
+    bytes: usize,
+) -> Result<Option<HandlePlace>, ArenaRefused> {
+    match cells.map(claimed) {
+        None => Ok(None),
+        Some(Some((base, bytes))) => Ok(Some(HandlePlace { base, bytes })),
+        Some(None) => Err(ArenaRefused::Lend(LendRefused::Exhausted {
+            asked: Some(bytes),
+            left: 0,
+        })),
+    }
 }
 
 /// The one buffer of `cells`, a table of one buffer, claimed and never given back:
@@ -4938,7 +4958,8 @@ mod tests {
     }
 
     /// A kind's place lies at the kind's own index, the first kind's and the last's alike, in a
-    /// constant as at run time. Turned red by a place laid at a neighbour's index, or at none.
+    /// constant as at run time, and a kind that keeps no place is named none. Turned red by a place
+    /// laid at a neighbour's index, at none, or for a kind whose handle is its row.
     #[test]
     fn each_kinds_place_lies_at_its_own_index() {
         const PLACE: Layout = Layout::new::<[u64; 3]>();
@@ -4949,39 +4970,43 @@ mod tests {
             for (index, place) in held.entities.iter().enumerate() {
                 assert_eq!(
                     *place,
-                    (index == at).then_some(PLACE),
+                    (index == at && kind.keeps_place()).then_some(PLACE),
                     "{kind:?} at {index}"
                 );
             }
         }
+        assert!(
+            !EntityKind::Subscriber.keeps_place() && EntityKind::Publisher.keeps_place(),
+            "CONTROL: a subscriber's handle is its row, a publisher keeps a place"
+        );
         assert_eq!(LAST.entities[ENTITY_KINDS - 1], Some(PLACE));
         assert_eq!(LAST.entities[..ENTITY_KINDS - 1], [None; ENTITY_KINDS - 1]);
     }
 
     /// Each kind's places are laid out under the kind's own part, as many as the rows the session
     /// keeps of that kind and as large as the layout given for it, and a kind's rows are read at
-    /// its own index; a kind the build keeps no row of is laid out nothing, though the ABI names
-    /// a place for it. The plan holds the rows of the build's kinds alone (`ENTITY_PLACE_ROWS`),
+    /// its own index; a kind the build keeps no row of, or one whose handle is its row, is laid out
+    /// nothing, though the ABI names a place for it. The plan holds the rows of the build's kinds alone (`ENTITY_PLACE_ROWS`),
     /// so only those are given rows. Turned red by a count read at a neighbour's index, a kind's
     /// places laid out under another kind's part, or places laid out for a kind of no row.
     #[cfg(not(wz_on_use))]
     #[test]
     fn each_kinds_places_take_its_own_rows_and_part() {
-        const NAMES: [&str; ENTITY_KINDS] = [
-            "publisher places",
-            "subscriber places",
-            "queryable places",
-            "token places",
-            "liveliness subscriber places",
-            "querier places",
-            "pending get places",
-            "pending liveliness get places",
-            "matching listener places",
-            "declaration watch places",
-            "transport events listener places",
-            "advanced publisher places",
-            "advanced subscriber places",
-            "link events listener places",
+        const NAMES: [Option<&str>; ENTITY_KINDS] = [
+            Some("publisher places"),
+            None,
+            None,
+            None,
+            None,
+            Some("querier places"),
+            Some("pending get places"),
+            Some("pending liveliness get places"),
+            None,
+            Some("declaration watch places"),
+            Some("transport events listener places"),
+            Some("advanced publisher places"),
+            Some("advanced subscriber places"),
+            Some("link events listener places"),
         ];
         let built = entity_rows(&SessionLimits::defaults()).expect("the build's limits");
         let mut plan = empty_plan();
@@ -4997,10 +5022,10 @@ mod tests {
         for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
             let laid = plan
                 .rows()
-                .find(|row| row.part() == NAMES[at])
+                .find(|row| Some(row.part()) == NAMES[at])
                 .map(|row| (row.count, row.entry_bytes));
-            if built.of_kind(kind) == 0 {
-                assert_eq!(laid, None, "{kind:?}: a kind the build keeps no row of");
+            if built.of_kind(kind) == 0 || !kind.keeps_place() {
+                assert_eq!(laid, None, "{kind:?}: a kind of no row or no place");
                 assert_eq!(plan.entity_bytes(kind), 0, "{kind:?}");
                 continue;
             }
@@ -5020,7 +5045,7 @@ mod tests {
     fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
         const NAMED: [EntityKind; 3] = [
             EntityKind::Publisher,
-            EntityKind::Token,
+            EntityKind::Querier,
             EntityKind::LinkEventsListener,
         ];
         let place = Layout::new::<[u64; 2]>();
@@ -5032,32 +5057,16 @@ mod tests {
             .into_iter()
             .fold(HeldPlaces::NONE, |held, kind| held.with_entity(kind, place));
         plan.holding(&held).expect("the places fit");
-        // With the connectivity plane the engine lodges a watcher of the faces' snapshots for each
-        // transport events listener the session keeps, so its lodging places are laid out though
-        // the ABI named none (`NO_LODGINGS`).
-        #[cfg(feature = "connectivity")]
-        const LODGED: &[&str] = &["lodging places"];
-        #[cfg(not(feature = "connectivity"))]
-        const LODGED: &[&str] = &[];
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
         let named = [
             "publisher place flags",
             "publisher places",
-            "token place flags",
-            "token places",
+            "querier place flags",
+            "querier places",
             "link events listener place flags",
             "link events listener places",
         ];
-        let want: alloc::vec::Vec<&str> = named.iter().chain(LODGED).copied().collect();
-        assert_eq!(parts, want);
-        #[cfg(feature = "connectivity")]
-        assert_eq!(
-            plan.rows()
-                .find(|row| row.part() == "lodging places")
-                .map(|row| row.count),
-            Some(plan.entities().of_kind(EntityKind::TransportEventsListener)),
-            "a lodging place for each transport events listener"
-        );
+        assert_eq!(parts, named);
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
         let mut lend = arena.lender();
         let places = plan.places().lent_from(&mut lend, plan.entities());

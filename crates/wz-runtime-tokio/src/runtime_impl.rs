@@ -249,6 +249,7 @@ impl SessionRuntime for TokioRuntime {
     // atomic, and what they reach one at a time is behind the profile's lock.
     type Flag = core::sync::atomic::AtomicBool;
     type Word = core::sync::atomic::AtomicU64;
+    type Count = core::sync::atomic::AtomicU32;
     type Local<T>
         = crate::sync::PlainMutex<T>
     where

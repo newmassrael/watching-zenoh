@@ -309,7 +309,7 @@ const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
 
 pub(crate) mod ring;
 
-use ring::RecordRing;
+use ring::{RecordRing, Room, Stamps};
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a session's ring
 /// copies it into a record of its own length ([`CacheBytes`]), a cache on the heap into a
@@ -517,8 +517,8 @@ impl Samples {
     fn keep(
         &self,
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
-        timestamp: TimestampHint,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
     ) -> Option<CachedSample> {
         match self {
             #[cfg(any(test, feature = "cache-heap"))]
@@ -529,16 +529,16 @@ impl Samples {
                     max_samples,
                 } = &mut *held;
                 let evicted = evict_for_one(samples, *max_samples);
-                samples.push_back(body.to_cached(source_info, timestamp));
+                samples.push_back(body.to_cached(source_info.cloned(), timestamp.clone()));
                 evicted
             }
             Self::Ring(cache) => {
                 let (owner, max_samples) = (cache.owner, cache.max_samples);
+                let sent = Stamps::sent(source_info, timestamp);
                 let mut body = Some(body);
-                let mut stamps = Some(source_info);
                 cache.with_ring(&mut |ring| {
-                    if let (Some(body), Some(source_info)) = (body.take(), stamps.take()) {
-                        ring.keep(owner, max_samples, body, source_info, &timestamp);
+                    if let Some(body) = body.take() {
+                        ring.keep(owner, Room::Bounded(max_samples), body, &sent);
                     }
                 });
                 None
@@ -725,8 +725,8 @@ impl CacheStore {
     pub fn retain(
         &self,
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
-        timestamp: TimestampHint,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
     ) {
         if self.check_room(&body).is_err() {
             wz_session_core::diag_warn!(
@@ -762,8 +762,8 @@ impl CacheStore {
         }
         self.retain(
             sample.body(),
-            sample.source_info.clone(),
-            sample.timestamp.clone(),
+            sample.source_info.as_ref(),
+            &sample.timestamp,
         );
     }
 
@@ -880,11 +880,12 @@ impl CacheRows {
         &self,
         span: &mut [u8],
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
+        source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
         if let Some(mut ring) = RecordRing::over(span) {
-            ring.keep(self.owner, self.max_samples, body, source_info, timestamp);
+            let sent = Stamps::sent(source_info, timestamp);
+            ring.keep(self.owner, Room::Bounded(self.max_samples), body, &sent);
         }
     }
 
@@ -933,10 +934,11 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     replies_config: RepliesConfig,
     filter: &F,
 ) {
-    let params = view.parameters();
-    let sn_range = param_value(params, "_sn").map(parse_sn_range);
+    let params = cache_params(view.parameters());
+    let sn_range = params.sn.map(parse_sn_range);
     // Read as upstream reads it, a `u32`: a cap past one caps no ring's samples, as no cap does.
-    let max = param_value(params, "_max")
+    let max = params
+        .max
         .and_then(selector_u32)
         .and_then(|cap| usize::try_from(cap).ok());
     // R311y98 — the `_time` age filter (zenoh advanced_cache.rs:264-272). A
@@ -944,7 +946,7 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     // lies in the range are replied. Absent, or a value zenoh's own parser
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
-    let time_range = param_value(params, "_time").and_then(|value| filter.read(value, now_ntp64));
+    let time_range = params.time.and_then(|value| filter.read(value, now_ntp64));
     let matches = |s: &Held<'_>| {
         sample_matches_sn(s.source_info.as_ref().map(|si| si.sn), sn_range)
             && s.timestamp.as_ref().map_or(time_range.is_none(), |ts| {
@@ -1024,27 +1026,41 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     });
 }
 
-/// Extract a `key=value` selector value from the raw query parameter bytes
-/// (`_sn=10..20;_max=5;_anyke`). `None` when absent or non-UTF-8.
+/// The values of `_sn`, `_max` and `_time` a cache answers by, each the first occurrence of
+/// its key in the raw parameter bytes a query carries (`_sn=10..20;_max=5;_anyke`), read in one
+/// walk of the list as zenoh-pico's handler reads its three
+/// (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
+/// `static void _ze_advanced_cache_query_parse_parameters(`). Non-UTF-8 parameters carry none: a
+/// selector this node cannot read is one whose keys it must not claim to have found.
 ///
-/// R311y442 — the split lives in [`wz_session_core::selector_params`] now, and
-/// the separator it uses is `;` rather than the `&` this function hand-wrote. The
-/// old spelling read a real zenoh subscriber's multi-parameter selector as ONE
-/// parameter with a corrupted value, so `_max` failed to parse and `_time` was
-/// invisible: both filters dropped, silently, in the over-return direction.
-///
-/// That consequence is REASONED, not witnessed: the only foreign advanced
-/// subscriber available (`z_advanced_sub`) hardcodes `HistoryConfig::default()`
-/// and therefore sends no `key=value` parameter at all, so no leg in the tree
-/// exercises this side of the dialect. See the module docs of
-/// `wz_advanced_pubsub_zenoh_ext_interop.rs`.
-///
-/// Review follow-up: the dialect moved OUT of this crate, because a copy that
-/// lives next to one consumer is not a single source of truth — the same `&` bug
-/// was still live in `wz-rest/src/bridge.rs` one crate away.
-fn param_value<'a>(params: Option<&'a [u8]>, key: &str) -> Option<&'a str> {
-    let s = core::str::from_utf8(params?).ok()?;
-    wz_session_core::selector_params::param_value(s, key)
+/// The dialect is `wz_session_core::selector_params`'s, the one definition every wz crate reads a
+/// selector by: a list split on `&` read a real zenoh subscriber's selector as one parameter and
+/// dropped both filters, in the over-return direction.
+fn cache_params(params: Option<&[u8]>) -> CacheParams<'_> {
+    let mut found = CacheParams::default();
+    let Some(list) = params.and_then(|bytes| core::str::from_utf8(bytes).ok()) else {
+        return found;
+    };
+    for (key, value) in wz_session_core::selector_params::each_param(list) {
+        let slot = match key {
+            "_sn" => &mut found.sn,
+            "_max" => &mut found.max,
+            "_time" => &mut found.time,
+            _ => continue,
+        };
+        if slot.is_none() {
+            *slot = Some(value);
+        }
+    }
+    found
+}
+
+/// What [`cache_params`] reads of a query's parameters.
+#[derive(Default)]
+struct CacheParams<'a> {
+    sn: Option<&'a str>,
+    max: Option<&'a str>,
+    time: Option<&'a str>,
 }
 
 /// Parse an `_sn` range string into inclusive `(lo, hi)` bounds, mirroring

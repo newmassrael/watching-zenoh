@@ -252,10 +252,12 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
     let ask = |engine: &Arc<dyn SessionEngine>, key: &str| {
         let replies = Arc::clone(&replies);
         engine
-            .get_on_wire(
-                key,
-                &WireKey::literal(),
-                &QueryOptions::default(),
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+                },
                 None,
                 wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
                     if reply.kind() == ReplyKind::Put {
@@ -388,8 +390,10 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
 /// The port's one undeclaration retracts a node's entity of whichever kind its row names: the
 /// node hands every kind its id from one count, so the id is in one map alone. A token's row takes
 /// the token and leaves the subscriber and the queryable standing, a queryable's the queryable,
-/// and a row retracted already takes nothing. Turned red by an undeclaration that reads the
-/// subscriptions alone, or that takes from a map of another kind.
+/// and a row retracted already takes nothing. The words the ABI keeps beside an entity
+/// (`entity_key_loan`) are each lent entity's own and go with it; a token keeps none. Turned red
+/// by an undeclaration that reads the subscriptions alone, or that takes from a map of another
+/// kind, or by a key loan answered for a token or past its entity.
 #[test]
 fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
     let router = open_node();
@@ -438,6 +442,37 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
         .expect("a node has tokens")
         .id;
     assert_eq!(counts(), (1, 1, 1), "CONTROL: one of each kind stands");
+    let sub_words = engine
+        .entity_key_loan(subscriber)
+        .expect("a subscription keeps the words of its key's loan");
+    assert_ne!(
+        Some(sub_words),
+        engine.entity_key_loan(queryable),
+        "each entity its own"
+    );
+    assert!(
+        engine.entity_key_loan(queryable).is_some(),
+        "and a queryable"
+    );
+    assert_eq!(
+        engine.entity_key_loan(token),
+        None,
+        "no door lends a token's key"
+    );
+    assert!(engine.entity_key(token).is_absent(), "nor its key");
+    assert_eq!(
+        // SAFETY: the subscription's box, which stands while it does.
+        unsafe { engine.key_of_loan(sub_words) },
+        engine.entity_key(subscriber),
+        "the words' box names their subscription"
+    );
+    let key = engine.entity_key(subscriber);
+    // SAFETY: the view names the entry's text, which stands while the subscription does.
+    let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+    assert_eq!(
+        text, b"wz/port/one/s",
+        "the subscription's key, read off its entry"
+    );
 
     engine.undeclare_entity(token);
     assert_eq!(counts(), (1, 1, 0), "the token's row takes the token alone");
@@ -450,6 +485,11 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
         counts(),
         (1, 0, 0),
         "the queryable's row takes the queryable alone"
+    );
+    assert_eq!(
+        engine.entity_key_loan(queryable),
+        None,
+        "a queryable retracted keeps none"
     );
     engine.undeclare_entity(token);
     engine.undeclare_entity(queryable);
@@ -634,12 +674,14 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
             }
         });
         engine
-            .liveliness_get_on_wire(
-                wz_capi_port::LivelinessGetAsk {
+            .get(
+                wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &WireKey::literal(),
-                    timeout_ms: 0,
-                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 0,
+                        told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    },
                 },
                 None,
                 callback,
@@ -794,6 +836,131 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
         "an undeclared matching listener was told"
     );
     other.undeclare_entity(again);
+}
+
+/// A write filter's undeclaration through the port retires the matching listeners declared on
+/// it, each handler let go of by the time it returns, as zenoh-pico's filter takes its callbacks
+/// with it, and a listener's own undeclaration returns with its handler let go of too. The
+/// CONTROL is a listener of another filter, which stands until its own undeclaration. Turned red by
+/// a node that refuses a listener on its filter, or whose filter's listeners outlive it.
+#[test]
+fn a_write_filters_undeclaration_through_the_port_retires_its_listeners() {
+    let (router, _peer) = pair();
+    let engine = router.as_engine();
+    let filter = |key: &str| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a node keeps every filter")
+            .id
+    };
+    let (first, other) = (filter("wz/port/ret/1"), filter("wz/port/ret/2"));
+    let (first_token, other_token) = (Arc::new(()), Arc::new(()));
+    let first_alive = Arc::downgrade(&first_token);
+    let other_alive = Arc::downgrade(&other_token);
+    engine
+        .declare_filter_matching_listener(
+            first,
+            wz_capi_port::MatchingSink::shared(move |_matching: bool| {
+                let _ = &first_token;
+            }),
+        )
+        .expect("a node holds a listener on its filter");
+    let on_other = engine
+        .declare_filter_matching_listener(
+            other,
+            wz_capi_port::MatchingSink::shared(move |_matching: bool| {
+                let _ = &other_token;
+            }),
+        )
+        .expect("a node holds a listener on its filter");
+    engine.undeclare_write_filter(first);
+    assert!(
+        first_alive.upgrade().is_none(),
+        "the filter's listener went with it"
+    );
+    assert!(
+        other_alive.upgrade().is_some(),
+        "CONTROL: another filter's listener stands"
+    );
+    engine.undeclare_matching_listener(on_other);
+    assert!(
+        other_alive.upgrade().is_none(),
+        "a listener's own undeclaration returns with its handler let go of"
+    );
+    engine.undeclare_write_filter(other);
+}
+
+/// A matching listener undeclared through the port on another thread while its handler runs on
+/// the node's face: the undeclaration returns only once the call has returned and the handler is
+/// let go of. Turned red by an undeclaration that returns with the call running or the handler
+/// held.
+#[test]
+fn a_listeners_undeclaration_through_the_port_waits_for_its_running_call() {
+    let (router, peer) = pair();
+    let (engine, other) = (router.as_engine(), peer.as_engine());
+    let token = Arc::new(());
+    let alive = Arc::downgrade(&token);
+    let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let (entered_tx, release_rx) = (Mutex::new(entered_tx), Mutex::new(release_rx));
+    let listener = engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "wz/port/wait/a",
+            wz_capi_port::MatchingSink::shared(move |matching: bool| {
+                let _ = &token;
+                if matching {
+                    let _ = entered_tx.lock().unwrap().send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+            }),
+            false,
+        )
+        .expect("a node holds every matching listener it is asked for");
+    let _subscriber = other
+        .declare_entity_on_wire(
+            "wz/port/wait/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(
+                    |_: &dyn wz_session_core::sink::SampleView| {},
+                ),
+            },
+        )
+        .expect("a node with ids left declares")
+        .id;
+    entered
+        .recv_timeout(WAIT)
+        .expect("the listener is told a subscriber matched");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = Arc::clone(&engine);
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            engine.undeclare_matching_listener(listener);
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration waits while the call runs"
+    );
+    assert!(alive.upgrade().is_some(), "CONTROL: the handler is held");
+    release.send(()).expect("the call waits");
+    undeclarer.join().expect("the undeclaration returns");
+    assert!(
+        alive.upgrade().is_none(),
+        "it returned with the handler let go of"
+    );
 }
 
 /// The face watch of the port is told of a link as it comes up and as it goes down, with the
@@ -971,12 +1138,20 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
         ),
     ] {
         assert_eq!(
-            engine.get_on_wire(key, &WireKey::literal(), &stated, None, {
-                let into = Arc::clone(&called);
-                wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
-                    into.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
+            engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&stated)
+                },
+                None,
+                {
+                    let into = Arc::clone(&called);
+                    wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    })
+                }
+            ),
             Err(Refusal::NotHonoured(named)),
             "a get that states {named:?} is refused by that statement and asks no link"
         );
@@ -987,10 +1162,12 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
         "no reply reached a get that states something"
     );
     assert_eq!(
-        engine.get_on_wire(
-            key,
-            &WireKey::literal(),
-            &QueryOptions::default(),
+        engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: key,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&QueryOptions::default())
+            },
             None,
             wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
         ),
@@ -1092,22 +1269,30 @@ fn ask_counting_legs(
     let legs = Arc::new(Legs::default());
     let options = QueryOptions::default().with_consolidation(consolidation);
     let issued = asker
-        .get_on_wire(key, &WireKey::literal(), &options, None, {
-            let end = LegEnd {
-                legs: Arc::clone(&legs),
-                answered: AtomicBool::new(false),
-            };
-            wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                if reply.kind() == ReplyKind::Put {
-                    end.answered.store(true, Ordering::SeqCst);
-                    end.legs
-                        .replies
-                        .lock()
-                        .unwrap()
-                        .push(reply.payload().to_vec());
-                }
-            })
-        })
+        .get(
+            wz_capi_port::GetAsk {
+                keyexpr: key,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&options),
+            },
+            None,
+            {
+                let end = LegEnd {
+                    legs: Arc::clone(&legs),
+                    answered: AtomicBool::new(false),
+                };
+                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                    if reply.kind() == ReplyKind::Put {
+                        end.answered.store(true, Ordering::SeqCst);
+                        end.legs
+                            .replies
+                            .lock()
+                            .unwrap()
+                            .push(reply.payload().to_vec());
+                    }
+                })
+            },
+        )
         .expect("the engine asks queries");
     (issued, legs)
 }
@@ -1663,7 +1848,7 @@ mod shared_memory {
     }
 
     /// A reply a client that negotiated shared memory makes with a chunk, to a get of the node's
-    /// own session through its port (`get_on_wire`), is handed to the get as the chunk: the node
+    /// own session through its port (`get`), is handed to the get as the chunk: the node
     /// reads it while it routes the reply, as it reads a value or a publication, since its own
     /// face negotiates nothing and would refuse the descriptor.
     #[test]
@@ -1706,10 +1891,12 @@ mod shared_memory {
         until_each_is_told(&[&got], || {
             let sink = Arc::clone(&got);
             engine
-                .get_on_wire(
-                    ASKED,
-                    &WireKey::literal(),
-                    &QueryOptions::default(),
+                .get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: ASKED,
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+                    },
                     None,
                     wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
                         if reply.kind() == ReplyKind::Put {
@@ -1740,10 +1927,12 @@ mod shared_memory {
     fn ask_keeping_replies(engine: &Arc<dyn SessionEngine>, got: &Got) {
         let sink = Arc::clone(got);
         engine
-            .get_on_wire(
-                ASKED,
-                &WireKey::literal(),
-                &QueryOptions::default(),
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+                },
                 None,
                 wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
                     if reply.kind() == ReplyKind::Put {

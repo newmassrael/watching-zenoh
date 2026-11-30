@@ -142,7 +142,7 @@ use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, Row
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
-    KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables,
+    KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 
@@ -1877,6 +1877,10 @@ struct SubEntry {
     /// The subscription's row in the plane's half, which the plane's link is told of
     /// (`announce_subscriber_on`); `None` when the plane refused it.
     row: Option<SubscriberRow<TokioRuntime>>,
+    /// The words the ABI keeps beside the entity ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), with its id: in a box of their
+    /// own, so they stay where they are when the entries move and the entry is found by the id
+    /// read back from their address ([`wz_capi_port::IdentifiedLoan`]), and go with the entry.
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 // The witness that a build without `queryable` keeps no table of the session's queryables: there
@@ -1938,6 +1942,8 @@ struct QblEntry {
     sink: QueryableSink,
     /// The queryable's row in the plane's half; see [`SubEntry::row`].
     row: Option<QueryableRow<TokioRuntime>>,
+    /// See [`SubEntry::loan`].
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// The callbacks the session's one table set holds for this engine (`docs/c-abi-l3-tables.md`,
@@ -2118,6 +2124,8 @@ struct LiveSubEntry {
     sink: LivelinessSink,
     /// The subscription's row in the plane's half; see [`SubEntry::row`].
     row: Option<LivelinessSubscriberRow<TokioRuntime>>,
+    /// See [`SubEntry::loan`].
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// R2932 — a C-joined GROUP, the eighth SSOT. The aggregate carries the group
@@ -2148,6 +2156,9 @@ struct MatchEntry {
     count_remote: bool,
     /// The listener's row in the plane's half; `None` where the half refused the watch.
     row: Option<MatchingListenerRow<TokioRuntime>>,
+    /// The write filter it is a callback of, which retires it with itself
+    /// ([`SharedSession::undeclare_write_filter`]); `None` for a listener on a key of its own.
+    filter: Option<FilterId>,
 }
 
 /// A C declaration watch: what kind of the peers' declarations it hears, and the one sink every
@@ -2900,6 +2911,9 @@ pub struct SharedSession {
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
     pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
+    /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
+    /// other field, the record of the faces' watchers among them, which may borrow it.
+    pub(crate) abi_value: crate::engine_port::AbiValue,
 }
 
 /// R3065 -- the shared-memory reader a session is opened over: a client storage of the node's,
@@ -3445,6 +3459,7 @@ impl SharedSession {
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
             ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(true),
+            abi_value: crate::engine_port::AbiValue::new(),
         })
     }
 
@@ -6016,6 +6031,7 @@ impl SharedSession {
             wire,
             sink,
             row,
+            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         });
         drop(guard);
         // What the groups already held is told to the subscription now, on this thread and
@@ -6955,6 +6971,7 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             sink,
             row,
+            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined, by the literal.
         #[cfg(feature = "multicast-transport")]
@@ -7026,7 +7043,35 @@ impl SharedSession {
                 Locality::Remote
             },
             false,
+            None,
         )
+    }
+
+    /// The matching listener of write filter `filter`: what it counts, on its key and with its
+    /// count of the session's own, as the filter was declared, and retired with the filter, as
+    /// zenoh-pico's listener is a callback of its entity's filter
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`).
+    /// [`wz_capi_port::Refusal::Closed`] when no filter is `filter`, `sink` let go of.
+    pub fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: MatchingSink,
+    ) -> Result<MatchId, wz_capi_port::Refusal> {
+        let (plane, keyexpr, count_local) = self
+            .write_filter_facts(filter)
+            .ok_or(wz_capi_port::Refusal::Closed)?;
+        Ok(self.declare_matching_listener_counting(
+            plane,
+            keyexpr,
+            sink,
+            if count_local {
+                Locality::Any
+            } else {
+                Locality::Remote
+            },
+            false,
+            Some(filter),
+        ))
     }
 
     /// The matching listener of an entity whose `locality` says whose declarations count:
@@ -7040,7 +7085,7 @@ impl SharedSession {
         sink: MatchingSink,
         locality: Locality,
     ) -> MatchId {
-        self.declare_matching_listener_counting(plane, keyexpr, sink, locality, true)
+        self.declare_matching_listener_counting(plane, keyexpr, sink, locality, true, None)
     }
 
     /// The listener of [`Self::declare_matching_listener_in`] and of
@@ -7054,6 +7099,7 @@ impl SharedSession {
         sink: MatchingSink,
         locality: Locality,
         upstream_rule: bool,
+        filter: Option<FilterId>,
     ) -> MatchId {
         let deliveries = self.deliveries;
         let callback =
@@ -7085,6 +7131,7 @@ impl SharedSession {
             id,
             count_remote,
             row,
+            filter,
         });
         id
     }
@@ -7322,6 +7369,18 @@ impl SharedSession {
     /// Released OUTSIDE the registry lock, as every teardown here is: a hold's
     /// drop reaches the face's session and its link.
     pub fn undeclare_write_filter(&self, id: FilterId) {
+        // Its listeners go first, each as its own undeclaration lets it go, its closure let go of
+        // or waited for outside the lock, as zenoh-pico's filter takes its callbacks with it.
+        let listeners: Vec<MatchId> = self
+            .lock()
+            .matches
+            .iter()
+            .filter(|entry| entry.filter == Some(id))
+            .map(|entry| entry.id)
+            .collect();
+        for listener in listeners {
+            self.undeclare_matching_listener(listener);
+        }
         let mut dropped = Vec::new();
         let mut held = None;
         {
@@ -7675,6 +7734,61 @@ impl SharedSession {
         released
     }
 
+    /// The key of the entity `id` names as its declaration lent it: the entry's text, which stays
+    /// where it is while the entry does, with the declaration the entry holds that the key begins
+    /// with ([`lent_entry_key`]); absent for a token, whose key no door lends, and an id no list
+    /// holds.
+    pub(crate) fn entity_key(&self, id: EntityId) -> wz_capi_port::KeyView {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        wz_capi_port::KeyView::ABSENT
+    }
+
+    /// The key of the entity whose entry's box holds the words at `words`, as its declaration lent
+    /// it ([`Self::entity_key`]): the entry found by the id its box keeps beside the words.
+    ///
+    /// # Safety
+    /// `words` are an entry's box's, which stands while its entity does.
+    pub(crate) unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's.
+        self.entity_key(unsafe { wz_capi_port::IdentifiedLoan::id_of(words) })
+    }
+
+    /// The words the ABI keeps beside the entity `id` names ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in its
+    /// entry's box: a subscriber's, a liveliness subscriber's or a queryable's, which a door lends
+    /// the key of; `None` for a token, whose key no door lends, and an id no list holds.
+    pub(crate) fn entity_key_loan(
+        &self,
+        id: EntityId,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.loan.words());
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.loan.words());
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return Some(entry.loan.words());
+        }
+        None
+    }
+
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
     /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
@@ -7907,6 +8021,7 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             sink,
             row,
+            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.
@@ -8410,6 +8525,67 @@ mod matching_aggregate_tests {
         assert!(!shared.has_router_peer(), "no face, so no router peer");
     }
 
+    /// A write filter's undeclaration retires the matching listeners declared on it, each closure
+    /// let go of by the time it returns, as zenoh-pico's filter takes its callbacks with it. The
+    /// CONTROL is a listener of another filter, which stands. Turned red by a filter whose listeners
+    /// outlive it, or one that takes another filter's.
+    #[test]
+    fn a_write_filters_undeclaration_retires_its_matching_listeners() {
+        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
+            .expect("test host entropy");
+        let filter = |key: &str| {
+            shared
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key.to_owned(),
+                    &WireKey::literal(),
+                    None,
+                    false,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let (first, other) = (filter("wz/ret/1"), filter("wz/ret/2"));
+        let (first_token, other_token) = (Arc::new(()), Arc::new(()));
+        let first_alive = Arc::downgrade(&first_token);
+        let other_alive = Arc::downgrade(&other_token);
+        let on_first = shared
+            .declare_filter_matching_listener(
+                first,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &first_token;
+                }),
+            )
+            .expect("the filter stands");
+        shared
+            .declare_filter_matching_listener(
+                other,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &other_token;
+                }),
+            )
+            .expect("the filter stands");
+        shared.undeclare_write_filter(first);
+        assert!(
+            first_alive.upgrade().is_none(),
+            "the filter's listener went with it"
+        );
+        assert!(
+            other_alive.upgrade().is_some(),
+            "CONTROL: another filter's listener stands"
+        );
+        assert!(
+            !shared
+                .lock()
+                .matches
+                .iter()
+                .any(|entry| entry.id == on_first),
+            "its entry is gone"
+        );
+        shared.undeclare_write_filter(other);
+        assert!(other_alive.upgrade().is_none());
+    }
+
     /// Through the engine port a write filter is refused by its cause: for want of an entity id,
     /// and on a closed session, which the registry alone would still number a filter on.
     #[test]
@@ -8704,12 +8880,16 @@ mod matching_aggregate_tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
             let gone = Dropped(Arc::clone(&dropped));
-            SessionEngine::get_on_wire(
+            SessionEngine::get(
                 shared,
-                "wz/get/port",
-                &WireKey::literal(),
-                &QueryOptions::get()
-                    .with_allowed_destination(wz_session_core::locality::Locality::Remote),
+                wz_capi_port::GetAsk {
+                    keyexpr: "wz/get/port",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_allowed_destination(wz_session_core::locality::Locality::Remote),
+                    ),
+                },
                 None,
                 wz_capi_port::ReplyCallback::shared(
                     move |_view: &dyn wz_session_core::reply_sink::ReplyView| {
@@ -11810,13 +11990,15 @@ mod face_up_order_tests {
 
         let asked = |links: LinkRestriction| {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
-            SessionEngine::liveliness_get_on_link_set(
+            SessionEngine::get_on_link_set(
                 engine,
-                wz_capi_port::LivelinessGetAsk {
+                wz_capi_port::GetAsk {
                     keyexpr: "wz/link/live",
                     wire: &WireKey::literal(),
-                    timeout_ms: 1000,
-                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 1000,
+                        told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    },
                 },
                 links,
                 None,
@@ -12424,11 +12606,13 @@ mod sink_release_tests {
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal);
-        SessionEngine::get_on_wire(
+        SessionEngine::get(
             &*shared,
-            "wz/inside/qbl",
-            &WireKey::literal(),
-            &opts,
+            wz_capi_port::GetAsk {
+                keyexpr: "wz/inside/qbl",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
             None,
             wz_capi_port::ReplyCallback::shared(|_| {}),
         )

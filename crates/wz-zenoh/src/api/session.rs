@@ -1775,12 +1775,14 @@ impl Engine {
                 tokio_engine::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, fan, reply| {
-                        node.liveliness_get_on_wire(
-                            wz_capi_port::LivelinessGetAsk {
+                        node.get(
+                            wz_capi_port::GetAsk {
                                 keyexpr: key,
                                 wire,
-                                timeout_ms,
-                                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                                of: wz_capi_port::GetOf::Tokens {
+                                    timeout_ms,
+                                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                                },
                             },
                             fan,
                             reply,
@@ -3366,10 +3368,26 @@ mod tokio_engine {
             Some(value) => {
                 engine.get_shm_on_wire(key, &wire, &options, value, fan.as_deref(), reply)
             }
-            None => engine.get_on_wire(key, &wire, &options, fan.as_deref(), reply),
+            None => engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &wire,
+                    of: wz_capi_port::GetOf::Query(&options),
+                },
+                fan.as_deref(),
+                reply,
+            ),
         };
         #[cfg(not(feature = "shared-memory"))]
-        let issued = engine.get_on_wire(key, &wire, &options, fan.as_deref(), reply);
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: key,
+                wire: &wire,
+                of: wz_capi_port::GetOf::Query(&options),
+            },
+            fan.as_deref(),
+            reply,
+        );
         issued
             .map(|_| ())
             .map_err(|refused| zerror!("the engine refused the query: {refused}").into())
@@ -10766,10 +10784,12 @@ mod tests {
                 let _ = &guard;
                 into.lock().unwrap().push(line(view));
             });
-            let issued = state.shared.as_engine().get_on_wire(
-                key,
-                &WireKey::literal(),
-                &options,
+            let issued = state.shared.as_engine().get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&options),
+                },
                 None,
                 callback,
             );

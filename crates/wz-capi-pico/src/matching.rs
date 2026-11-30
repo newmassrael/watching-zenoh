@@ -36,23 +36,18 @@
 //! the id back inside a `z_owned_matching_listener_t`, and
 //! `z_undeclare_matching_listener` retracts it sooner.
 
-use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicPtr, Ordering};
 
-use wz_capi_port::sync::Lock;
 use wz_capi_port::{MatchId, MatchingSink};
 
-use crate::session::Engine;
-
-use crate::ffi::{catch, guarded, CClosure, HeldIn, InCallback};
-use crate::object_slot::{count_in_entity, kept_at, retire_entity, Answering, Kind, Slot};
+use crate::ffi::{catch, guarded, InCallback};
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::pubsub::{publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+use crate::session::EngineHold;
 use crate::write_filter::FilterOn;
 
 /// pico `z_matching_status_t` — `{ bool matching }`, 1 B measured, field at
@@ -104,245 +99,88 @@ impl z_owned_closure_matching_status_t {
     }
 }
 
-/// A C matching closure, kept in its listener's place ([`MatchingPlace`]) and called there by the
-/// raw callback the engine holds ([`matching_sink_at`]).
-///
-/// The engine calls it from more than one thread (the thread that delivers, and the program's own
-/// inside a declare, where an already-matching listener is told at once), never two calls at
-/// once for one listener: the cooperative engine takes the callback out of the listener's row for
-/// each call, and the tokio engine calls it through the cell of the listener's one row in the
-/// node's half, which makes its calls one at a time. Its `drop(context)` runs once, when the engine
-/// lets the callback go after its last call.
-type MatchingCClosure = CClosure<z_closure_matching_status_callback_t>;
-
-/// Behind a `z_owned_matching_listener_t`: the listener's id in its session, which the listener's
-/// undeclare retracts. It lies in the listener's place, a place of the session's own for the kind
-/// (`crate::object_slot::Kind::MatchingListener`), whose lender holds the session's engine.
-pub(crate) struct MatchingListenerState {
-    /// The session's engine on the tokio engine, whose places are its pools' and hold none.
-    #[cfg(feature = "engine-tokio")]
-    shared: crate::session::EngineHold,
+/// What a matching listener's owned block holds: a count of its session's engine, first, so the
+/// block's first word is never null while the listener stands and a block of zero bits is null,
+/// and the listener's id there. The engine's row of the listener holds the C closure
+/// ([`MatchingSink::c`]) and lets it go, and the entity's write filter retires the row with
+/// itself, so the door keeps nothing of the listener beside its block.
+#[repr(C)]
+pub(crate) struct MatchingHandle {
+    engine: EngineHold,
     id: MatchId,
 }
 
-/// A listener reaches its session's engine through its place, whose lender keeps the one count.
-impl crate::object_slot::SessionEntity for MatchingListenerState {
-    #[cfg(not(feature = "engine-tokio"))]
-    type Placed = MatchingPlace;
+const _: () = assert!(
+    core::mem::size_of::<MatchingHandle>() <= core::mem::size_of::<z_owned_matching_listener_t>(),
+    "a listener's block holds its handle"
+);
 
-    #[cfg(feature = "engine-tokio")]
-    fn kept_engine(&self) -> &crate::session::EngineHold {
-        &self.shared
-    }
-}
-
-/// What a listener's place keeps past its handle: the C closure the engine calls, and the link
-/// through which its entity's write filter reaches it ([`FilterListeners`]). Each is let go of
-/// apart: the closure by the engine's release of the callback, the link by whichever of the
-/// handle and the filter takes the listener off the filter's list.
-pub(crate) struct MatchingKept {
-    closure: MatchingCClosure,
-    link: FilterLink,
-}
-
-// The closure and the link are each taken out by what holds them, so the place ends nothing.
-impl crate::object_slot::KeptPast for MatchingKept {}
-
-/// A matching listener's place: its handle's state, which the handle lets go of (none for a
-/// background listener, which has no handle), and what is kept past it; the last of the handle,
-/// the closure and the filter's hold gives the place back (`crate::object_slot::Answering`).
-pub(crate) type MatchingPlace = Answering<MatchingListenerState, MatchingKept>;
-
-/// A listener's link in its entity's write filter's list ([`FilterListeners`]), reached only
-/// under [`LISTS`]: the listener's id, which outlives its handle's state, the list it is on (null
-/// once it is off), the next listener of that list, and the filter's hold of the listener's place,
-/// which keeps the place standing while the filter can reach it.
-struct FilterLink {
-    id: MatchId,
-    on: AtomicPtr<FilterListeners>,
-    next: AtomicPtr<MatchingListenerState>,
-    held: UnsafeCell<Option<HeldIn>>,
-}
-
-impl FilterLink {
-    /// A link on no list, its id not known yet.
-    fn unlinked() -> Self {
-        Self {
-            id: 0,
-            on: AtomicPtr::new(core::ptr::null_mut()),
-            next: AtomicPtr::new(core::ptr::null_mut()),
-            held: UnsafeCell::new(None),
-        }
-    }
-}
-
-/// The one lock every write filter's list of its listeners is changed under. One for the
-/// process rather than one in each filter: a listener's handle may be undeclared after its entity,
-/// and must learn whether the filter still holds it without reaching a filter that may be gone.
-/// Held for a few pointer moves; nothing is dropped or called under it.
-static LISTS: Lock<()> = Lock::new(());
-
-/// The matching listeners declared on one write filter, linked through their places, with no
-/// memory of its own. The filter's drop retracts each one it still holds
-/// ([`Self::retract_all`]); a listener's undeclare takes it off first ([`retract_listener`]).
-/// The list lies in the filter, which lies in its entity's place and does not move while a
-/// listener is on it.
-#[derive(Default)]
-pub(crate) struct FilterListeners {
-    head: AtomicPtr<MatchingListenerState>,
-}
-
-/// The link of the listener whose state is at `object`.
+/// The release of a listener's block, for its undeclaration and its drop alike: the listener
+/// undeclared, which returns once its closure's `drop(context)` has run (unless this is inside a
+/// callback, where it runs as the call returns), and the block's count of the engine given back.
+/// A listener its filter retired already is retired by nothing more.
 ///
 /// # Safety
-/// `object` is the object of a live [`MatchingPlace`].
-unsafe fn link_of(object: *const MatchingListenerState) -> *mut FilterLink {
-    // SAFETY: the caller's: the place keeps a `MatchingKept` past the object.
+/// `block` is a listener's owned block holding a live handle, let go of once, here.
+unsafe fn release_matching_handle(block: *mut u8) {
+    // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
+    let handle = unsafe { block.cast::<MatchingHandle>().read() };
+    handle.engine.undeclare_matching_listener(handle.id);
+}
+
+/// A C matching status callback as the port holds it ([`wz_capi_port::CCall`]).
+fn erase_matching_call(
+    call: unsafe extern "C" fn(*const z_matching_status_t, *mut c_void),
+) -> wz_capi_port::CCall {
+    // SAFETY: the two differ in the pointee of the first argument alone, and pointers to sized
+    // types are passed alike, so the function is called as it was written to be.
     unsafe {
-        core::ptr::addr_of_mut!(
-            (*crate::object_slot::kept_at::<MatchingListenerState, MatchingKept>(object)).link
+        core::mem::transmute::<
+            unsafe extern "C" fn(*const z_matching_status_t, *mut c_void),
+            wz_capi_port::CCall,
+        >(call)
+    }
+}
+
+/// How the engine calls a C matching closure: `matching` handed to it by pointer, marked as one
+/// of the program's callbacks, so an undeclare it makes of its own listener, or a drop of the
+/// entity that holds it, returns at once rather than waiting on itself. An unwind out of the C
+/// callback is caught here rather than crossing into the thread that delivers.
+///
+/// # Safety
+/// `call` is a C matching callback [`erase_matching_call`] erased, and `context` its context,
+/// alive until its drop runs, which comes after the last call.
+unsafe fn marshal_matching(call: wz_capi_port::CCall, context: *mut c_void, matching: bool) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe {
+        core::mem::transmute::<
+            wz_capi_port::CCall,
+            unsafe extern "C" fn(*const z_matching_status_t, *mut c_void),
+        >(call)
+    };
+    let status = z_matching_status_t { matching };
+    let Some(_in_callback) = InCallback::enter() else {
+        return;
+    };
+    // SAFETY: the caller's.
+    let _ = catch(|| unsafe { call(&status, context) });
+}
+
+/// The engine's callback of the C closure `closure`, taken from the program: the row holds it, calls
+/// it through [`marshal_matching`] and runs its `drop(context)` once, after its last call.
+fn matching_sink(closure: z_owned_closure_matching_status_t) -> MatchingSink {
+    // SAFETY: a C matching closure may be called from any thread, and the engine never calls one
+    // listener's from two at once; its drop runs once, after the last call, as the port's row
+    // lets it go.
+    unsafe {
+        MatchingSink::c(
+            marshal_matching,
+            closure.call.map(erase_matching_call),
+            closure.context,
+            closure.drop,
+            None,
         )
     }
-}
-
-impl FilterListeners {
-    /// Put the listener at `object` on this list, holding its place for the list until it is
-    /// taken off.
-    ///
-    /// # Safety
-    /// `object` is the object of a live [`MatchingPlace`] whose owner has not let go of it, on no
-    /// list, its link's id written; this list does not move while the listener is on it.
-    unsafe fn link(&self, object: *mut MatchingListenerState) {
-        // SAFETY: the caller's.
-        let held = unsafe {
-            crate::object_slot::hold_entity::<MatchingListenerState, MatchingKept>(object)
-        };
-        // SAFETY: the caller's: the link stands while the place does, and is reached under
-        // `LISTS` alone from here.
-        let link = unsafe { link_of(object) };
-        LISTS.with(|_| {
-            // SAFETY: as above; nothing else reads the hold while the listener is on no list.
-            unsafe { *(*link).held.get() = Some(held) };
-            // SAFETY: as above.
-            let link = unsafe { &*link };
-            link.on
-                .store(core::ptr::from_ref(self).cast_mut(), Ordering::Relaxed);
-            link.next
-                .store(self.head.load(Ordering::Relaxed), Ordering::Relaxed);
-            self.head.store(object, Ordering::Relaxed);
-        });
-    }
-
-    /// Take the listener at `object` off this list, under `LISTS`.
-    ///
-    /// # Safety
-    /// `LISTS` is held, and `object` is on this list.
-    unsafe fn unlink(&self, object: *mut MatchingListenerState) {
-        // SAFETY: the caller's: every listener on the list stands, held by it.
-        let next = unsafe { &*link_of(object) }.next.load(Ordering::Relaxed);
-        let mut at = &self.head;
-        loop {
-            let here = at.load(Ordering::Relaxed);
-            if here.is_null() {
-                return;
-            }
-            if here == object {
-                at.store(next, Ordering::Relaxed);
-                return;
-            }
-            // SAFETY: as above: `here` is on the list.
-            at = unsafe { &(*link_of(here)).next };
-        }
-    }
-
-    /// Retract every listener still on this list, for its filter's drop: each is taken off at
-    /// once, then retracted from `engine`, waited for until its closure's `drop(context)` has run
-    /// (unless this is inside a callback), and its place let go of by the list, which gives it
-    /// back when its handle went first. A listener undeclared meanwhile waits for this.
-    pub(crate) fn retract_all(&self, engine: &Engine) {
-        let mut at = LISTS.with(|_| {
-            let first = self.head.load(Ordering::Relaxed);
-            self.head.store(core::ptr::null_mut(), Ordering::Relaxed);
-            let mut each = first;
-            while !each.is_null() {
-                // SAFETY: `each` is on the list, so its place stands, held by it.
-                let link = unsafe { &*link_of(each) };
-                link.on.store(core::ptr::null_mut(), Ordering::Relaxed);
-                each = link.next.load(Ordering::Relaxed);
-            }
-            first
-        });
-        while !at.is_null() {
-            let object = at;
-            // SAFETY: the list's hold keeps the place standing until it is dropped below, and no
-            // one else reads the link of a listener taken off its list by its filter.
-            let link = unsafe { link_of(object) };
-            // SAFETY: as above.
-            let (id, next) = unsafe { ((*link).id, (*link).next.load(Ordering::Relaxed)) };
-            at = next;
-            engine.undeclare_matching_listener(id);
-            // SAFETY: as above; the list's own hold is the one left once the closure went.
-            unsafe {
-                crate::object_slot::closures_of::<MatchingListenerState, MatchingKept>(object)
-                    .wait_at_most(1);
-            }
-            // SAFETY: as above; taken out once, here.
-            let held = unsafe { (*(*link).held.get()).take() };
-            // The last use of the place: this may give it back.
-            drop(held);
-        }
-    }
-}
-
-/// Undeclare the listener whose state is at `object` and let go of its handle: taken off its
-/// filter's list when still on it, retracted from its session, waited for until its closure's
-/// `drop(context)` has run (unless this is inside a callback, or its filter is retracting it
-/// too, which this waits for), and its state dropped; the place goes back with the last of the
-/// handle, the closure and the filter's hold.
-///
-/// # Safety
-/// `object` is a live handle of a [`MatchingPlace`], let go of once, here.
-unsafe fn retract_listener(object: *mut MatchingListenerState) {
-    // SAFETY: the caller's: the place stands while its owner holds it.
-    let link = unsafe { link_of(object) };
-    let held = LISTS.with(|_| {
-        // SAFETY: as above; the link is reached under `LISTS`.
-        let on = unsafe { &*link }.on.load(Ordering::Relaxed);
-        if on.is_null() {
-            // Its filter took it off and lets go of its hold itself.
-            return None;
-        }
-        // SAFETY: a list a listener is on stands until its filter takes it off, under `LISTS`,
-        // which this holds; the listener is on it.
-        unsafe {
-            (*on).unlink(object);
-            (*link).on.store(core::ptr::null_mut(), Ordering::Relaxed);
-            (*(*link).held.get()).take()
-        }
-    });
-    // SAFETY: the caller's: the state stands until `retire_listener` below, its place with it.
-    unsafe {
-        crate::object_slot::entity_engine(object).undeclare_matching_listener((*object).id);
-    }
-    // The place stands with its owner, so the filter's hold may go first.
-    drop(held);
-    // SAFETY: the caller's; the owner lets go of the place once, here.
-    unsafe {
-        crate::object_slot::closures_of::<MatchingListenerState, MatchingKept>(object).wait_none();
-        retire_listener(object);
-    }
-}
-
-/// Let go of a listener's state for its owner ([`retire_entity`]): one body for the undeclare,
-/// the declare refused and the background declare, which would each carry their own copy of the
-/// release, its lock and the place given back.
-///
-/// # Safety
-/// As [`retire_entity`]'s, for the state of a [`MatchingPlace`].
-#[inline(never)]
-unsafe fn retire_listener(object: *mut MatchingListenerState) {
-    // SAFETY: the caller's.
-    unsafe { retire_entity::<MatchingListenerState, MatchingKept>(object) };
 }
 
 /// Owned matching listener (pico `z_owned_matching_listener_t`, 24 B measured).
@@ -417,8 +255,10 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
 
 // --- matching-listener ownership family ------------------------------------
 
-// A listener's drop is its undeclaration, a door of its own.
-crate::abi::impl_type_facts!(z_owned_matching_listener_t, None);
+crate::abi::impl_type_facts!(
+    z_owned_matching_listener_t,
+    block release_matching_handle
+);
 
 /// Null an owned matching listener (pico `z_internal_matching_listener_null`).
 #[no_mangle]
@@ -479,13 +319,11 @@ pub unsafe extern "C" fn z_matching_listener_take(
     Z_OK
 }
 
-/// Release a matching listener without retracting the watch (pico
-/// `z_matching_listener_drop` is `z_undeclare_matching_listener`).
-#[no_mangle]
-pub unsafe extern "C" fn z_matching_listener_drop(
-    listener: *mut z_moved_matching_listener_t,
-) -> ZResult {
-    z_undeclare_matching_listener(listener)
+crate::abi::retire_doors! {
+    /// Drop a matching listener (pico `z_matching_listener_drop` is
+    /// `z_undeclare_matching_listener`): the same path as its undeclaration.
+    z_matching_listener_drop(z_moved_matching_listener_t => z_owned_matching_listener_t)
+        -> ZResult;
 }
 
 // --- publisher-side exports ------------------------------------------------
@@ -541,49 +379,32 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
     guarded(|| declare_on_filter(publisher_filter(publisher), None, callback))
 }
 
-/// Retract a matching listener (pico `z_undeclare_matching_listener`): taken off its entity's write
-/// filter, retracted from its session, and waited for until its closure's `drop(context)` has
-/// run, as pico's undeclare does, unless it is made from inside a callback.
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_matching_listener(
-    listener: *mut z_moved_matching_listener_t,
-) -> ZResult {
-    guarded(|| {
-        if listener.is_null() {
-            return Z_OK;
-        }
-        let handle = (*listener)._this.handle;
-        if handle.is_null() {
-            return Z_OK;
-        }
-        (*listener)._this = z_owned_matching_listener_t::null_value();
-        retract_listener(handle.cast::<MatchingListenerState>());
-        Z_OK
-    })
+crate::abi::retire_doors! {
+    /// Retract a matching listener (pico `z_undeclare_matching_listener`): taken off its entity's
+    /// write filter, retracted from its session, and waited for until its closure's
+    /// `drop(context)` has run, as pico's undeclare does, unless it is made from inside a callback.
+    z_undeclare_matching_listener(z_moved_matching_listener_t => z_owned_matching_listener_t)
+        -> ZResult;
 }
 
 /// The one body of every matching listener declare — a publisher's, an advanced
 /// publisher's and a querier's, each with a handle and in the background: consume the
-/// moved closure, keep it in a place of the session's for the listener, declare the listener on
-/// the entity's write filter with a callback that calls the closure there
-/// ([`crate::write_filter::WriteFilter::declare_matching_listener`]), which is where pico
-/// registers it, and put the listener on the filter's list, which retracts it with the entity.
+/// moved closure into the engine's callback ([`matching_sink`]) and declare the listener on the
+/// entity's write filter ([`crate::write_filter::WriteFilter::declare_matching_listener`]), which
+/// is where pico registers it and which retires it with itself.
 ///
 /// `filter` is the entity's, with the engine its owner reaches, `None` when the entity's handle
-/// was not a live one.
-/// `listener` is the handle slot, or `None` for the BACKGROUND form, whose listener has no
-/// handle and lives as long as its entity. A null slot is the background form too, as pico's
-/// background door is its handle door with a null slot (`vendor/zenoh-pico/src/api/api.c` @
+/// was not a live one. `listener` is the handle slot, or `None` for the BACKGROUND form, whose
+/// listener has no handle and lives as long as its entity. A null slot is the background form
+/// too, as pico's background door is its handle door with a null slot
+/// (`vendor/zenoh-pico/src/api/api.c` @
 /// `return z_publisher_declare_matching_listener(publisher, NULL, callback);`).
 ///
-/// One body rather than one per form, so the closure-consumption contract and the place cannot
-/// drift between them.
-///
-/// Refused with nothing declared: a null closure or entity with `Z_ERR_NULL`, a
-/// session with every listener place held with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, and a listener the
-/// engine refuses with the code pico's door answers for the refusal ([`refusal_code`]): a
-/// listener that would never be called must not read as `Z_OK`. The handle slot is left null and
-/// the closure's `drop(context)` has run on each of them.
+/// Refused with nothing declared: a null closure or entity with `Z_ERR_NULL`, and a listener the
+/// engine refuses (a session with no listener row left among them) with the code pico's door
+/// answers for the refusal ([`refusal_code`]): a listener that would never be called must not
+/// read as `Z_OK`. The handle slot is left null and the closure's `drop(context)` has run on each
+/// of them.
 ///
 /// # Safety
 /// `listener`'s slot must be null or valid and writable; `callback` must be null or a
@@ -595,123 +416,41 @@ pub(crate) unsafe fn declare_on_filter(
 ) -> ZResult {
     let slot = listener.filter(|slot| !slot.is_null());
     if let Some(slot) = slot {
-        *slot = z_owned_matching_listener_t::null_value();
+        // SAFETY: the caller's.
+        unsafe { *slot = z_owned_matching_listener_t::null_value() };
     }
     if callback.is_null() {
         return Z_ERR_NULL;
     }
     // Taken first, so every refusal below drops it, running the caller's `drop(context)`.
-    let taken = core::mem::replace(
-        &mut (*callback)._this,
-        z_owned_closure_matching_status_t::null_value(),
-    );
-    let closure = MatchingCClosure::uncounted(taken.context, taken.call, taken.drop);
+    // SAFETY: the caller's: a valid moved closure.
+    let taken = unsafe {
+        core::mem::replace(
+            &mut (*callback)._this,
+            z_owned_closure_matching_status_t::null_value(),
+        )
+    };
+    let sink = matching_sink(taken);
     let Some(FilterOn { filter, engine }) = filter else {
         return Z_ERR_NULL;
     };
-    let Some(place) = Slot::<MatchingPlace>::take_entity(engine, Kind::MatchingListener) else {
-        return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-    };
-    let object = place
-        .fill_answering(
-            MatchingListenerState {
-                #[cfg(feature = "engine-tokio")]
-                shared: crate::session::EngineHold::clone(engine),
-                id: 0,
-            },
-            MatchingKept {
-                closure,
-                link: FilterLink::unlinked(),
-            },
-        )
-        .cast::<MatchingListenerState>();
-    // The closure lies in the place now, counted there before the engine can call it or let it go.
-    let kept = kept_at::<MatchingListenerState, MatchingKept>(object);
-    count_in_entity::<MatchingListenerState, MatchingKept, _>(object, &mut (*kept).closure);
-    let id = match filter.declare_matching_listener(engine, matching_sink_at(object)) {
+    let id = match filter.declare_matching_listener(engine, sink) {
         Ok(id) => id,
-        Err(refused) => {
-            // The refusal let go of the callback, and so of the closure; the place goes back
-            // with the state.
-            retire_listener(object);
-            return refusal_code(refused, Door::MatchingListener);
-        }
+        // The refusal let go of the callback, and so of the closure.
+        Err(refused) => return refusal_code(refused, Door::MatchingListener),
     };
-    // Written before the listener is on the list, which is where the id is read from.
-    (*object).id = id;
-    (*link_of(object)).id = id;
-    filter.listeners().link(object);
-    match slot {
-        Some(slot) => {
-            *slot = z_owned_matching_listener_t {
-                handle: object.cast::<c_void>(),
-                _pad: [core::ptr::null_mut(); 2],
-            };
+    if let Some(slot) = slot {
+        // SAFETY: the caller's: a writable block, which holds a handle (`MatchingHandle`'s size
+        // is held to it above).
+        unsafe {
+            slot.cast::<MatchingHandle>().write(MatchingHandle {
+                engine: EngineHold::clone(engine),
+                id,
+            });
         }
-        // No handle will undeclare it: its owner lets go of it at once, and the place stays with
-        // the filter's hold and the closure until the filter retracts it.
-        None => retire_listener(object),
     }
+    // No handle will undeclare a background listener: its filter retires it with the entity.
     Z_OK
-}
-
-/// Hand `matching` to the C callback of `closure`, marked as one of the program's callbacks: an
-/// undeclare the callback makes of its own listener, or a drop of the entity that holds it, then
-/// leaves the closure to be let go of as the callback returns instead of waiting on itself
-/// (`crate::ffi::OpenClosures::wait_none`). An unwind out of the C callback is caught here
-/// rather than crossing into the thread that delivers.
-fn hand_status(closure: &MatchingCClosure, matching: bool) {
-    let Some(call) = closure.call else {
-        return;
-    };
-    let status = z_matching_status_t { matching };
-    let ctx = closure.context.0;
-    let Some(_in_callback) = InCallback::enter() else {
-        return;
-    };
-    // SAFETY: `context` is the caller's, alive until `drop` runs, which comes after the last
-    // call (`MatchingCClosure`).
-    let _ = catch(|| unsafe {
-        call(&status, ctx);
-    });
-}
-
-/// The callback the engine holds for the listener whose state is at `object`: a raw one whose
-/// context is the place, calling the closure kept there through a shared borrow, and whose release
-/// takes the closure out and drops it once, after the last call: its C `drop(context)` runs, and
-/// the place goes back if the handle and the filter let go of it first. Nothing is allocated.
-///
-/// # Safety
-/// `object` is the object of a live place filled for an `Answering<T, MatchingKept>`
-/// (`crate::object_slot::Answering`) whose closure is counted in it and taken out by nothing but
-/// the callback made here.
-unsafe fn matching_sink_at<T>(object: *mut T) -> MatchingSink {
-    /// # Safety
-    /// `context` is the object of a place whose closure the release has not taken out.
-    unsafe fn call<T>(context: *mut c_void, matching: bool) {
-        // SAFETY: the caller's: the closure stands in the place; only the closure is borrowed, as
-        // the link beside it is written apart.
-        let closure = unsafe {
-            &*core::ptr::addr_of!((*kept_at::<T, MatchingKept>(context.cast::<T>())).closure)
-        };
-        hand_status(closure, matching);
-    }
-    /// # Safety
-    /// As `call`'s, and nothing calls either again.
-    unsafe fn release<T>(context: *mut c_void) {
-        // SAFETY: the caller's: the closure is taken out once, here, and dropped out of the place,
-        // as its drop may give the place back.
-        let closure = unsafe {
-            core::ptr::read(core::ptr::addr_of!(
-                (*kept_at::<T, MatchingKept>(context.cast::<T>())).closure
-            ))
-        };
-        drop(closure);
-    }
-    // SAFETY: `call` borrows the closure in the place, which the engine never does from two
-    // threads at once for one listener (`MatchingCClosure`); `release` takes it out once, after
-    // the last call, and the place stands until then, as the closure is counted in it.
-    unsafe { MatchingSink::raw(call::<T>, object.cast::<c_void>(), Some(release::<T>)) }
 }
 
 #[cfg(test)]
@@ -833,13 +572,14 @@ mod tests {
             );
         }
     }
-    /// The callback a listener's engine holds hands each status to the C callback kept in the
-    /// listener's place, with the program's context, and letting it go takes the closure out and
-    /// runs the C drop once. Turned red by a callback that calls nothing, or one whose release is
-    /// not the closure's drop.
+
+    /// A listener's callback calls the C closure with the status, as often as it is called, and
+    /// runs its `drop(context)` once, when the engine lets it go. Turned red by a marshal that
+    /// calls past the closure's function, or a callback that drops the closure with each call or
+    /// never.
     #[test]
     fn a_listeners_callback_calls_the_c_closure_and_drops_it_once() {
-        use core::sync::atomic::AtomicUsize;
+        use core::sync::atomic::{AtomicUsize, Ordering};
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn cb(status: *const z_matching_status_t, ctx: *mut c_void) {
@@ -853,17 +593,11 @@ mod tests {
             }
         }
 
-        let closure = MatchingCClosure::uncounted(0x5a as *mut c_void, Some(cb), Some(dropper));
-        let mut place = Answering::keeping(
-            0_u8,
-            MatchingKept {
-                closure,
-                link: FilterLink::unlinked(),
-            },
-        );
-        // SAFETY: `place` holds an `Answering<u8, MatchingKept>` that outlives the callback, whose
-        // closure only the callback takes out.
-        let sink = unsafe { matching_sink_at(core::ptr::from_mut(&mut place).cast::<u8>()) };
+        let sink = matching_sink(z_owned_closure_matching_status_t {
+            context: 0x5a as *mut c_void,
+            call: Some(cb),
+            drop: Some(dropper),
+        });
         sink.call(true);
         sink.call(true);
         assert_eq!(SEEN.load(Ordering::SeqCst), 2);
@@ -872,175 +606,120 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// How many listener places `engine` has free: each claimed, then all given back.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
-    fn free_places(engine: &crate::session::EngineHold) -> usize {
-        let claimed: crate::prelude::Vec<Slot<u64>> =
-            core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::MatchingListener))
-                .collect();
-        claimed.len()
+    static LISTENER_DROPS: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    unsafe extern "C" fn count_listener_drop(_context: *mut c_void) {
+        LISTENER_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     }
 
-    /// A listener's place taken from `engine` and filled as a declare fills it, on no list.
+    /// A matching closure that calls nothing and counts its drop.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
-    fn placed(engine: &crate::session::EngineHold) -> *mut MatchingListenerState {
-        Slot::<MatchingPlace>::take_entity(engine, Kind::MatchingListener)
-            .expect("a listener's place")
-            .fill(Answering::keeping(
-                MatchingListenerState { id: 0 },
-                MatchingKept {
-                    closure: MatchingCClosure::uncounted(core::ptr::null_mut(), None, None),
-                    link: FilterLink::unlinked(),
-                },
-            ))
-            .cast::<MatchingListenerState>()
+    fn counted_closure() -> z_owned_closure_matching_status_t {
+        z_owned_closure_matching_status_t {
+            context: core::ptr::null_mut(),
+            call: None,
+            drop: Some(count_listener_drop),
+        }
     }
 
-    /// A listener's place stands while its filter's list holds it: a background listener, whose
-    /// owner goes at once, keeps its place until the filter retracts it; one undeclared by its
-    /// handle is taken off the list and gives its place back then. One listener at a time, as the
-    /// session opens under the pico preset, whose `MAX_MATCHING_LISTENERS` admits one. Turned
-    /// red by a list that holds no place (a place given back while the filter can still reach
-    /// it), or one an undeclared listener stays on (a place never given back).
+    /// A listener's block holds its handle: its session's engine, one count of it, and its id;
+    /// its undeclaration lets the closure go once and the count back, leaving the block null. A
+    /// background listener holds no block, and goes with its publisher. The CONTROL is the
+    /// session's count of its engine before the declarations. Turned red by a handle that keeps
+    /// no count or one too many, an undeclaration that leaves the closure held, or a publisher
+    /// whose undeclaration leaves its background listener standing.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn a_listeners_place_stands_while_its_filter_holds_it() {
+    fn a_listeners_handle_holds_its_engine_and_its_filter_retires_the_rest() {
+        use crate::abi::z_loaned_keyexpr_t;
+        use crate::pubsub::{
+            z_declare_publisher, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
+            z_undeclare_publisher,
+        };
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
+        use core::sync::atomic::Ordering;
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
-        let handle = unsafe { session_handle(z_session_loan(&session)) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        let places = free_places(&engine);
-        assert!(places >= 1, "the session's limit admits a listener");
-        let list = FilterListeners::default();
-
-        let background = placed(&engine);
-        // SAFETY: the place was filled just above and is on no list; `list` stays here while it
-        // is on it, and its owner lets go of it once.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let before = EngineHold::holders(&engine);
+        let key = "demo/matching/handle";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        let drops = LISTENER_DROPS.load(Ordering::SeqCst);
+        // SAFETY: every pointer is to a live value of this frame; null options are pico's
+        // defaults; each entity is let go of once, through its moved owned value.
         unsafe {
-            list.link(background);
-            retire_entity::<MatchingListenerState, MatchingKept>(background);
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(loaned, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            let with_publisher = EngineHold::holders(&engine);
+            let mut closure = counted_closure();
+            let mut listener = z_owned_matching_listener_t::null_value();
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    z_publisher_loan(&publisher),
+                    &mut listener,
+                    z_closure_matching_status_move(&mut closure),
+                ),
+                Z_OK
+            );
+            assert!(
+                !listener.handle.is_null(),
+                "the block leads with its engine"
+            );
+            assert_eq!(
+                EngineHold::holders(&engine),
+                with_publisher + 1,
+                "the block holds one count of the engine"
+            );
+            assert_eq!(
+                z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
+                Z_OK
+            );
+            assert_eq!(
+                LISTENER_DROPS.load(Ordering::SeqCst),
+                drops + 1,
+                "its closure was let go of once by the time it returned"
+            );
+            assert_eq!(EngineHold::holders(&engine), with_publisher);
+            assert!(listener.handle.is_null(), "the block is null");
+
+            let mut closure = counted_closure();
+            assert_eq!(
+                z_publisher_declare_background_matching_listener(
+                    z_publisher_loan(&publisher),
+                    z_closure_matching_status_move(&mut closure),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                EngineHold::holders(&engine),
+                with_publisher,
+                "a background listener holds no count"
+            );
+            assert_eq!(LISTENER_DROPS.load(Ordering::SeqCst), drops + 1);
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert_eq!(
+                LISTENER_DROPS.load(Ordering::SeqCst),
+                drops + 2,
+                "the publisher's filter retired its background listener"
+            );
         }
-        assert_eq!(
-            free_places(&engine),
-            places - 1,
-            "the list holds the background one"
-        );
-        list.retract_all(crate::session::EngineHold::as_ref(&engine));
-        assert_eq!(
-            free_places(&engine),
-            places,
-            "the filter's retraction gave the background listener's place back"
-        );
-        assert!(list.head.load(Ordering::Relaxed).is_null());
-
-        let handled = placed(&engine);
-        // SAFETY: as above, for a place whose owner keeps it.
-        unsafe { list.link(handled) };
-        assert_eq!(
-            free_places(&engine),
-            places - 1,
-            "the listener holds its place"
-        );
-        // SAFETY: `handled` is a live handle, let go of once, here.
-        unsafe { retract_listener(handled) };
-        assert_eq!(
-            free_places(&engine),
-            places,
-            "the undeclared listener's place went back"
-        );
-        assert!(
-            list.head.load(Ordering::Relaxed).is_null(),
-            "the undeclare took the listener off its filter's list"
-        );
-
-        drop(engine);
-        // SAFETY: the session is live and owned here, and given up by this call.
-        unsafe { z_session_drop(z_session_move(&mut session)) };
-    }
-
-    /// Two listeners on one filter, under a session whose config states room for two: one
-    /// undeclared by its handle is taken off the list and gives its place back, leaving the
-    /// background one on it, whose place stands until the filter retracts it. Turned red by an
-    /// undeclare that takes the other listener off with it, or leaves its own on the list.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "config-document"
-    ))]
-    #[test]
-    fn an_undeclared_listener_leaves_the_others_on_its_filter() {
-        use crate::config_policy::zext_config_document;
-        use crate::session::{
-            engine_held, listening_on_loopback_with, session_handle, z_session_drop,
-            z_session_loan, z_session_move,
-        };
-        use wz_session_core::limit_binding::Quota;
-        use wz_session_core::limits::SessionLimits;
-
-        // A build whose domain keeps the limit to its own value refuses the statement this needs;
-        // that refusal is the document door's own test.
-        if SessionLimits::defaults()
-            .select_max_matching_listeners(Quota::at_most(2))
-            .is_err()
-        {
-            return;
-        }
-        let mut session = listening_on_loopback_with(|config| {
-            // SAFETY: the config is live and the document a NUL-terminated string.
-            let stated = unsafe {
-                zext_config_document(
-                    config,
-                    c"{ zext: { limits: { MAX_MATCHING_LISTENERS: 2 } } }".as_ptr(),
-                )
-            };
-            assert_eq!(stated, Z_OK);
-        });
-        // SAFETY: the session is live and owned by this frame.
-        let handle = unsafe { session_handle(z_session_loan(&session)) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        let places = free_places(&engine);
-        assert!(places >= 2, "the stated limit admits two listeners");
-
-        let list = FilterListeners::default();
-        let background = placed(&engine);
-        let handled = placed(&engine);
-        // SAFETY: each place was filled just above and is on no list; `list` stays here while
-        // they are on it, and each owner lets go of its place once.
-        unsafe {
-            list.link(background);
-            retire_entity::<MatchingListenerState, MatchingKept>(background);
-            list.link(handled);
-        }
-        assert_eq!(
-            free_places(&engine),
-            places - 2,
-            "the list holds the background one"
-        );
-        // SAFETY: `handled` is a live handle, let go of once, here.
-        unsafe { retract_listener(handled) };
-        assert_eq!(
-            free_places(&engine),
-            places - 1,
-            "the undeclared listener's place went back; the background one's stands"
-        );
-        assert_eq!(
-            list.head.load(Ordering::Relaxed),
-            background,
-            "the background listener is left on the list"
-        );
-        list.retract_all(crate::session::EngineHold::as_ref(&engine));
-        assert_eq!(
-            free_places(&engine),
-            places,
-            "the filter's retraction gave the background listener's place back"
-        );
-        assert!(list.head.load(Ordering::Relaxed).is_null());
-
+        assert_eq!(EngineHold::holders(&engine), before);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };

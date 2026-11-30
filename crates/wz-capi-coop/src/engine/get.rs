@@ -16,7 +16,6 @@
 //! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
 //! asker undeclares it.
 
-use wz_capi_port::cancellation::FanKey;
 use wz_capi_port::ReplyCallback;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::row_callback::RowCallback;
@@ -29,27 +28,22 @@ use crate::form::Latch;
 
 /// What a get's callback is shown beside what it is handed, and the one end of the get its calls
 /// read: whether a reply keeps its timestamp (`entity-timestamp-opt-in`, read once as the get is
-/// asked), the fan it was asked under, which a cancellation finds it by, and whether it was
-/// cancelled. The tables' row says whether the get stands or how its answer or its deadline ended
+/// asked), and whether it was cancelled. It names no fan: a cancelled fan names its get's row. The tables' row says whether the get stands or how its answer or its deadline ended
 /// it (`GetEnd`); a cancellation retires the row at once, so what a call made after it reads is
 /// kept here, where the call finds it.
 pub(crate) struct GetShown {
     /// Whether a reply is handed with its timestamp.
     expose: bool,
-    /// The fan of the token the get was asked under, when one was.
-    fan: Option<FanKey>,
     /// Set, with the session held, before a cancellation retires the row; read by each call as
     /// it is made, with no lock held.
     cancelled: AtomicBool,
 }
 
 impl GetShown {
-    /// A get not cancelled, its replies handed with their timestamps when `expose`, asked under
-    /// `fan`.
-    pub(crate) fn new(expose: bool, fan: Option<FanKey>) -> Self {
+    /// A get not cancelled, its replies handed with their timestamps when `expose`.
+    pub(crate) fn new(expose: bool) -> Self {
         Self {
             expose,
-            fan,
             cancelled: AtomicBool::new(false),
         }
     }
@@ -71,15 +65,16 @@ impl ReplyRow {
         }
     }
 
-    /// Whether the get was asked under `fan`: what a cancellation of that fan retires.
-    pub(crate) fn in_fan(&self, fan: FanKey) -> bool {
-        self.shown.fan == Some(fan)
-    }
-
     /// Mark the get cancelled, with the session held, before its row is retired: no call of its
     /// callback hands anything from here, whenever it was begun.
     pub(crate) fn cancel(&self) {
         self.shown.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Whether the get was asked for `owner` ([`ReplyCallback::of_owner`]): what a cancellation of
+    /// that owner's gets retires.
+    pub(crate) fn owned_by(&self, owner: *const core::ffi::c_void) -> bool {
+        self.sink.owner() == Some(owner)
     }
 }
 
@@ -145,7 +140,7 @@ mod tests {
             ReplyCallback::shared(move |_reply: &dyn wz_session_core::reply_sink::ReplyView| {
                 seen.fetch_add(1, Ordering::Relaxed);
             });
-        ReplyRow::for_get(callback, GetShown::new(true, None))
+        ReplyRow::for_get(callback, GetShown::new(true))
     }
 
     /// A get ended by its answer still hands the calls the deliveries began before they retired

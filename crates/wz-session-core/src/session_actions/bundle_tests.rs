@@ -166,6 +166,7 @@ impl SessionRuntime for PlainRuntime {
     type EntropyDraw = NoEntropy;
     type Flag = core::sync::atomic::AtomicBool;
     type Word = core::sync::atomic::AtomicU64;
+    type Count = core::sync::atomic::AtomicU32;
     type Local<T>
         = std::sync::Mutex<T>
     where

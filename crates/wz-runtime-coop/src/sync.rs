@@ -165,6 +165,11 @@ pub trait LockKind: 'static {
     #[cfg(feature = "session-unicast")]
     type Word: wz_session_core::runtime_cell::WordCell + Send;
 
+    /// A count the session's holders write without a lock (`SessionRuntime::Count`), in the form
+    /// [`Self::Flag`] is, at 32 bits whatever the kind.
+    #[cfg(feature = "session-unicast")]
+    type Count: wz_session_core::runtime_cell::CountCell + Send;
+
     /// A value the session's holders reach one at a time (`SessionRuntime::Local`): a
     /// `RefCell` where one task holds them, a lock of its own where threads do.
     #[cfg(feature = "session-unicast")]
@@ -198,6 +203,7 @@ macro_rules! one_task_holders {
         type SharedCount = crate::link_cells::OneTask;
         type Flag = core::cell::Cell<bool>;
         type Word = core::cell::Cell<u64>;
+        type Count = core::cell::Cell<u32>;
         type Local<T>
             = core::cell::RefCell<T>
         where
@@ -429,6 +435,8 @@ impl LockKind for ManyThreads {
     #[cfg(feature = "session-unicast")]
     type Word = core::sync::atomic::AtomicU64;
     #[cfg(feature = "session-unicast")]
+    type Count = core::sync::atomic::AtomicU32;
+    #[cfg(feature = "session-unicast")]
     type Local<T>
         = crate::cs::HostMutex<T>
     where
@@ -515,6 +523,7 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
+    type Count = K::Count;
     type Local<T>
         = K::Local<T>
     where
@@ -599,6 +608,7 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
+    type Count = K::Count;
     type Local<T>
         = K::Local<T>
     where

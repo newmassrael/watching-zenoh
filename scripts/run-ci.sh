@@ -22467,9 +22467,11 @@ PY
     # compile an EMPTY target and `cargo test` would exit 0 having run nothing.
     # The second is the `multicast-loopback` policy's `off` witness (unix only):
     # a sender whose loopback is off is not heard by a member on its own host.
-    # 2 = the number this command PRINTED.
+    # The third is the `#join=` witness: a datagram sent to a group the member
+    # joined as its locator's extra group is read off the locator's own socket.
+    # 3 = the number this command PRINTS.
     wz_test_args wz-runtime-tokio multicast_host_roundtrip
-    _runci_guarded_test "M host multicast roundtrip" 2 \
+    _runci_guarded_test "M host multicast roundtrip" 3 \
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1

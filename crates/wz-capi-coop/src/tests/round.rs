@@ -1325,7 +1325,7 @@ fn answering(answers: &Answers) -> &'static ReplyRow {
     });
     alloc::boxed::Box::leak(alloc::boxed::Box::new(ReplyRow::for_get(
         callback,
-        GetShown::new(true, None),
+        GetShown::new(true),
     )))
 }
 
