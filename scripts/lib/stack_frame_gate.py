@@ -761,7 +761,12 @@ IMAGES = (
         # 10,368 bytes over 26 frames on 2026-11-29, read by scripts/kit-lane.sh build at main
         # 93f372edb with D21 and D25: `wz_app_main` 2,016, `fixed_admin::start` 4,336, the dial's
         # claim of a slot (`SessionSlots::claim_with`) 784 above the channel's handshake.
-        peak=10368,
+        # 9,832 bytes over 30 frames on 2026-11-30, read by Layer Qzk on a build host at
+        # 6a816b6cd1 (SCE pin 8938f9d35e0, the stage-1 machines in their compiled form):
+        # `wz_app_main` 2,016 to 1,536, and the worst chain is the receive under the session
+        # pump (`drain_declare_replies` 5,016 above a send through the channel's handshake),
+        # no longer the dial under `fixed_admin::start`. Which frames fell was not attributed.
+        peak=9832,
     ),
     # The pico C ABI on the cooperative engine for Zephyr, arm W of the MCU speed matrix
     # (`deploy/zephyr-mcu-speed`, `scripts/mcu-speed.sh`, which runs this row on each image of the
