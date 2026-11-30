@@ -9272,6 +9272,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     f.handshake.peer_whatami = Some(init.whatami);
                     self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
                 });
+                // An accepting datagram link binds its peer at the InitSyn it hands over, after
+                // the session was made over it, so the ends it named none of at its placement are
+                // read now.
+                if let Some(link) = self.link.tx.hold() {
+                    self.link
+                        .tx
+                        .placed_facts()
+                        .learn_ends(crate::link::BoxedLinkDriver::link_ends(&*link));
+                }
             }
             #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {

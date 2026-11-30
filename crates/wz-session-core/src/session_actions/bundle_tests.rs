@@ -671,6 +671,80 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     );
 }
 
+/// A link that names no ends until its peer is bound, as an accepting datagram link names none
+/// until the first `InitSyn` it hands over.
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+struct AcceptingLink {
+    bound: core::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+impl BoxedLinkDriver for AcceptingLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
+
+    fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
+        self.bound.load(Ordering::SeqCst).then(|| {
+            crate::link::LinkEnds::named(
+                crate::link::LinkKind::UnixsockStream,
+                "accepted-local",
+                "accepted-peer",
+            )
+        })
+    }
+}
+
+/// An accepting link names its ends once the peer's `InitSyn` bound it, after the session was
+/// made over it: the session reads them at that `InitSyn`, so it names the link it accepted.
+/// CONTROL: no ends are held where the link was placed. Turned red by an `InitSyn` arm that
+/// leaves the ends the placement copied.
+#[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+#[test]
+fn an_accepting_link_s_ends_are_read_at_the_init_syn_that_bound_it() {
+    use wz_codecs::wire_const::{FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_INIT};
+
+    let link = Arc::new(AcceptingLink {
+        bound: core::sync::atomic::AtomicBool::new(false),
+    });
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    assert_eq!(
+        held_src(&actions),
+        None,
+        "CONTROL: the link named no ends where it was placed"
+    );
+    // The link binds its peer as it hands the InitSyn over: role peer (wire 1) and a 4-byte zid,
+    // then the size block.
+    link.bound.store(true, Ordering::SeqCst);
+    let init_syn = vec![
+        FLAG_T_INIT_S | T_MID_INIT,
+        PROTOCOL_VERSION,
+        0x31,
+        0xB0,
+        0xB1,
+        0xB2,
+        0xB3,
+        0x00,
+        0x00,
+        0x00,
+    ];
+    actions
+        .handle_inbound(&init_syn)
+        .expect("the InitSyn decodes");
+    assert_eq!(
+        held_src(&actions).as_deref(),
+        Some("accepted-local"),
+        "the ends the link named once bound"
+    );
+}
+
 /// The machine's open and close of the link are intents of the step: the action bodies record
 /// them and do no I/O, and the holder carries them out after the step, once, the open before the
 /// close. Turned red by an action body that opens or closes the link itself, or by a carry that
