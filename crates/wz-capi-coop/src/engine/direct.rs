@@ -2350,12 +2350,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         drop(site.take());
     }
 
-    /// Put `parts` in `site`, the face's send place, letting go of the ones it held, under the
-    /// session's lock.
+    /// Put the parts `make` makes in `site`, the face's send place, under the session's lock:
+    /// made where the place keeps them (`FaceSite::hold_made`), into a place the drop of the last
+    /// link emptied (`Self::drop_link`), so no value of the whole parts is moved in or out.
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
-    fn fill_site(&mut self, site: &DirectSite<L, C>, parts: FaceHeld<DirectParts<L, C>>) {
-        drop(site.hold(parts));
+    fn fill_site(
+        &mut self,
+        site: &DirectSite<L, C>,
+        make: impl FnOnce() -> FaceHeld<DirectParts<L, C>>,
+    ) {
+        site.hold_made(make);
     }
 
     /// What a look at the life owed the face's send place: none where the place is never held
@@ -2377,13 +2382,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         }
     }
 
-    /// Put `parts` in `site`, the face's send place, letting go of the ones it held, under the
-    /// session's lock: by a try, and owed when the try finds the place held, as
-    /// [`Self::empty_site`] does.
+    /// Put the parts `make` makes in `site`, the face's send place, letting go of the ones it
+    /// held, under the session's lock: by a try, and owed when the try finds the place held, as
+    /// [`Self::empty_site`] does. The parts are made first, as a value the owed change keeps.
     #[cfg(feature = "threads")]
-    fn fill_site(&mut self, site: &DirectSite<L, C>, parts: FaceHeld<DirectParts<L, C>>) {
+    fn fill_site(
+        &mut self,
+        site: &DirectSite<L, C>,
+        make: impl FnOnce() -> FaceHeld<DirectParts<L, C>>,
+    ) {
         self.site_owed = None;
-        match site.try_hold(parts) {
+        match site.try_hold(make()) {
             Ok(held) => drop(held),
             Err(parts) => self.site_owed = Some(Some(parts)),
         }
@@ -5497,15 +5506,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "resource-snapshot")]
         let count = KernelCount(wire.actions.clone());
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
-        // parts' making takes it, and what was owed to the last link is let go of
-        // (`FaceSite::hold`).
+        // parts' making takes it, the parts made where the place keeps them, and what was owed to
+        // the last link is let go of (`FaceSite::hold_made`).
         let carried = OnThisThread(PartsMade {
             wire,
             placed: PlacedActions::of(face),
             held: link_cell,
         });
-        let parts = FaceHeld::gather(move || DirectParts::holding(carried.get()));
-        slot.fill_site(&face.site, parts);
+        slot.fill_site(&face.site, move || {
+            FaceHeld::gather(move || DirectParts::holding(carried.get()))
+        });
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         face.read.due.set_pump_us(0);
@@ -6494,6 +6504,27 @@ mod kept_wait {
             kept_wait_ms(5_000, 1_000, 0),
             Some(0),
             "a read that only looks"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod parts_size_tests {
+    /// The bytes the parts of one link may take in the closed form of the host's links, the
+    /// nearest the tests build to the client's: what a placement writes into the face's place.
+    const DIRECT_PARTS_BOUND: usize = 256;
+
+    /// A link's parts stay within their bound, and the test names their size, which the
+    /// placement's writing of them in place is measured against. Turned red by parts that grow
+    /// past the bound (a wire, an actions hold or a link cell that grew).
+    #[test]
+    fn a_links_parts_stay_within_their_bound() {
+        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
+        let bytes = core::mem::size_of::<super::DirectParts<Links, wz_runtime_posix::PosixClock>>();
+        std::println!("a link's parts, closed host links: {bytes} B");
+        assert!(
+            bytes <= DIRECT_PARTS_BOUND,
+            "a link's parts take {bytes} B, over their bound of {DIRECT_PARTS_BOUND} B"
         );
     }
 }

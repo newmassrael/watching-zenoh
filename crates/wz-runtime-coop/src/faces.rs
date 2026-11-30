@@ -540,6 +540,21 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// Put the parts `make` makes in the place, made where the place keeps them, as the face's
+    /// link is made: no value of the whole parts moves in, and the parts the place held go where
+    /// they lie rather than moving out to the caller, so a link's parts are not copied on their
+    /// way into the place. Their drop runs under the place's hold, so this is for a holder that
+    /// let go of the last link's parts first (a placement drops its last link before it places
+    /// the next): what goes here then is nothing. What was owed to the link the place held is not
+    /// the new link's, nor is what it was read to be.
+    pub fn hold_made(&self, make: impl FnOnce() -> FaceHeld<P>) {
+        self.place.with_place(|place| {
+            self.owed.store(0, Ordering::SeqCst);
+            self.facts.clear();
+            *place = Some(make());
+        });
+    }
+
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
     /// the link go with it.
     pub fn take(&self) -> Option<FaceHeld<P>> {
@@ -5395,6 +5410,77 @@ mod tests {
                 ..told
             },
             "no input to read at once"
+        );
+    }
+
+    /// Parts that count their drops in `dropped`, named by `number`.
+    struct NumberedParts {
+        number: u32,
+        dropped: Ended,
+    }
+
+    impl Drop for NumberedParts {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // SAFETY: the parts hold an atomic count and a number, nothing bound to a thread.
+    unsafe impl FaceParts for NumberedParts {}
+
+    impl WireParts for NumberedParts {
+        type Wire = ApartWire;
+
+        #[cfg(feature = "resource-snapshot")]
+        type Count = Ended;
+
+        fn wire(&self) -> Option<&ApartWire> {
+            None
+        }
+
+        fn pay(&mut self, _owed: u32) {}
+    }
+
+    /// The parts numbered `number`, counting their drops in `dropped`, made as a placement makes
+    /// them.
+    fn numbered(number: u32, dropped: &Ended) -> impl FnOnce() -> FaceHeld<NumberedParts> {
+        let dropped = Ended::clone(dropped);
+        move || FaceHeld::gather(move || NumberedParts { number, dropped })
+    }
+
+    /// Parts made in the place are the ones read from it, and the parts it held before go once,
+    /// as the parts placed go once the place is emptied; the facts the read told of the last link
+    /// go with it. Turned red by `FaceSite::hold_made` that leaves the last parts in the place,
+    /// drops them twice or not at all, or keeps the last link's facts.
+    #[test]
+    fn parts_made_in_the_place_retire_the_last_once_and_are_the_ones_read() {
+        let (first, second) = (Ended::default(), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, NumberedParts>::empty();
+        let number =
+            |site: &FaceSite<_, NumberedParts>| site.lend(|held| held.lend(|parts| parts.number));
+        assert_eq!(number(&site), None, "CONTROL: an empty place lends nothing");
+
+        site.hold_made(numbered(1, &first));
+        assert_eq!(number(&site), Some(1), "the parts made in the place");
+        assert_eq!(first.load(Ordering::SeqCst), 0, "placed, not dropped");
+        site.facts().tell_node(&SessionZid::from_array([1; 16]));
+
+        site.hold_made(numbered(2, &second));
+        assert_eq!(number(&site), Some(2), "the next parts are the ones read");
+        assert_eq!(first.load(Ordering::SeqCst), 1, "the last parts went once");
+        assert_eq!(second.load(Ordering::SeqCst), 0);
+        assert!(site.facts().node().is_none(), "the last link's node went");
+
+        drop(site.take());
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            1,
+            "emptied, the parts go once"
+        );
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "and the last ones not again"
         );
     }
 
