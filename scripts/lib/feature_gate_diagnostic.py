@@ -903,18 +903,16 @@ DEFERRED: dict[str, dict[str, str]] = {
             "rustc's note names no feature"
         ),
         # `peer-row-pools` keeps what a peer writes by its own choice in rows lent at the open.
-        # The public items it gates under a simple cfg are METHODS, each with a
-        # `cfg(not(..))` twin of the same signature that keeps or lends nothing
-        # (`PeerTables::keep_rows_in`, `PeerPools::lent`, `PeerPools::counts`), so those
-        # paths resolve in every build. What a build without it loses is behind an `all(..)`
-        # with `declare-subscriber` or `storage-profile`: `pubsub::InterestRows` and the
-        # subscriber side's `keep_alias_rows_in` and `keep_interest_rows_in`, for which
-        # rustc's note names no feature. Neither shape leaves a path an import could probe.
+        # The public items it gates under a simple cfg are the module-level functions
+        # `peer_tables::lend_peer_pools` and `peer_tables::peer_pool_counts`, each with a
+        # `cfg(not(..))` twin of the same signature that lends nothing or answers `None`, so
+        # those paths resolve in every build. What a build without it loses in public,
+        # `id_map::IdAliases`, is behind `all(alloc, peer-row-pools)`, for which rustc's note
+        # names no feature. Neither shape leaves a path an import could probe.
         "peer-row-pools": (
-            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
-            "with a `cfg(not(..))` twin, so the path resolves either way, and the struct and "
-            "methods that do disappear without it are behind an `all(..)`, for which rustc's "
-            "note names no feature"
+            "@defer cfg-not-twin -- every public path it gates under a simple cfg has a "
+            "`cfg(not(...))` twin, so the feature swaps a function body rather than removing a "
+            "path, and the type that does disappear (`IdAliases`) is behind an `all(..)`"
         ),
         # `initial_sn::derive_initial_sn` is declared twice, once under the feature (a compact pure
         # function of the two zids) and once under `not` (zenoh's SHAKE128), so turning the feature
