@@ -49,9 +49,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // session's own timer in the state machine is the same bound and ends the task, so
         // whichever is first removes the face.
         let now_us = self.clock.now_us();
-        if let Some(face) = self.transport.links.face_mut(at) {
+        if let Some(place) = self.session.faces.get_mut(at) {
             // A taken link's handshake asks for nothing of the session.
-            let _ = face.row.life.input(LinkInput::Taken, now_us);
+            let _ = place.row.life.input(LinkInput::Taken, now_us);
         }
     }
 
@@ -85,13 +85,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Whether a link taken off a port may take a face now: fewer handshakes of taken links under
     /// way than `accept_pending`, and room for a face beside the dial role's (`Self::faces_full`).
     fn takes_a_face(&mut self) -> bool {
+        let faces = &self.session.faces;
         let pending = self
             .transport
             .links
-            .faces()
-            .filter(|face| {
-                face.row.id != DIAL_FACE
-                    && matches!(face.row.life.phase(), LinkPhase::Handshaking { .. })
+            .placed()
+            .filter_map(|(at, _)| faces.get(at))
+            .filter(|place| {
+                place.row.id != DIAL_FACE
+                    && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
             })
             .count();
         pending < self.config.accept_pending && !self.faces_full()
@@ -117,7 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session refuses as a face past `max_faces`.
     fn place_for(&mut self, id: FaceId) -> Option<HeldFace> {
         #[cfg(feature = "liveliness")]
-        if !self.session.departed.admits_face(&self.transport.links) {
+        if !self.session.departed.admits_face(&self.session.faces) {
             return None;
         }
         let at = self.transport.links.free_place()?;
@@ -140,30 +142,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Self {
             transport, session, ..
         } = self;
-        let Some(place) = transport.links.vacant_place(held.at()) else {
+        let at = held.at();
+        let Some(place) = transport.links.vacant_place(at) else {
             if let Some(wire) = link.wire() {
                 wire.abort();
             }
             return false;
         };
-        // The face is built in its place, its life and its tables where they lie
-        // (`Face::make_in`), which lends the place it was given, so the table holds it.
-        let placed = place
-            .fill(|place| {
-                // SAFETY: the sets' maker writes the set whole into the place it is handed.
-                unsafe {
-                    Face::make_in(
-                        place,
-                        held.id(),
-                        link,
-                        (times, LinkRole::Taken, endpoints),
-                        |set| session.sets.make_set(held.at(), set),
-                    )
-                }
+        // The face's row first, its life and its tables where they lie in the session's table of
+        // faces, then its record, which lends the place it was given, so the table holds it.
+        let SessionState { faces, sets, .. } = &mut *session;
+        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
+        let row = unsafe {
+            faces.take(at, FaceKind::Taken, |row| {
+                registry::make_place(row, held.id(), (times, LinkRole::Taken, endpoints), |set| {
+                    sets.make_set(at, set)
+                });
             })
+        };
+        if row.is_none() {
+            if let Some(wire) = link.wire() {
+                wire.abort();
+            }
+            return false;
+        }
+        // SAFETY: nothing else reaches the place.
+        let placed = place
+            .fill(|place| unsafe { Face::make_in(place, link) })
             .is_some();
         if placed {
             session.matching.wrote();
+        } else {
+            session.faces.let_go(at);
         }
         placed
     }
@@ -224,9 +234,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(wz_round))]
             self.direct.hold_face(at, true);
             let now_us = core.now_us();
-            if let Some(face) = core.transport.links.face_mut(at) {
-                let _ = face.row.life.input(LinkInput::Open, now_us);
-                let _ = face.row.life.input(LinkInput::DialPending, now_us);
+            if let Some(place) = core.session.faces.get_mut(at) {
+                let _ = place.row.life.input(LinkInput::Open, now_us);
+                let _ = place.row.life.input(LinkInput::DialPending, now_us);
             }
         }
         Ok(id)

@@ -92,7 +92,7 @@ fn a_place_is_held_once_and_its_value_dropped_as_its_face_goes() {
     );
     assert_eq!(table.get(1).map(|place| place.row.tag), Some(11));
     assert_eq!(
-        table.held().collect::<std::vec::Vec<_>>(),
+        table.taken().collect::<std::vec::Vec<_>>(),
         [(0, FaceKind::Dial), (1, FaceKind::Taken)]
     );
     assert!(table.let_go(1));
@@ -191,4 +191,31 @@ fn an_allocated_place_is_made_at_its_first_take_alone() {
         "the place made once serves the next face"
     );
     assert_eq!(table.get(2).map(|place| place.row.tag), Some(6));
+}
+
+/// A split hands out the value of one place to write and those of the other held places to read,
+/// in place order, never the split one or a free one. Turned red by a split that hands its own
+/// place among the others, or a free place's bytes.
+#[test]
+fn a_split_hands_out_one_place_and_reads_the_others_held() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 4>::over(store);
+    for (at, tag) in [(0, 10), (1, 11), (3, 13)] {
+        assert_eq!(
+            put(&mut table, at, FaceKind::Taken, tag, &dropped),
+            (true, true)
+        );
+    }
+    let (place, beside) = table.split_mut(1).expect("a held place");
+    place.row.tag = 21;
+    let others: std::vec::Vec<u32> = beside.map(|other| other.row.tag).collect();
+    assert_eq!(
+        others,
+        [10, 13],
+        "the others held, the free place 2 passed over"
+    );
+    assert_eq!(table.get(1).map(|place| place.row.tag), Some(21));
+    assert!(table.split_mut(2).is_none(), "a free place splits nothing");
 }

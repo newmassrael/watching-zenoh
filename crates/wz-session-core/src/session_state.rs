@@ -32,9 +32,13 @@ use crate::wire_id::{EntityId, RequestId};
 /// itself: it keeps the session's tables ([`Self::tables`]), which the session's own declarations
 /// are numbered and named by and its pending gets are rows of.
 pub trait SessionParts {
+    /// The session's table of its faces: each face's row, what its watchers are still to be told of
+    /// it, and the kind of face each place holds ([`crate::face_table::FaceTable`]), the rows its
+    /// link machine reads by the face's place. Dropped first of the state's parts: its rows read
+    /// the keys the application's half holds.
+    type Faces;
     /// What the application holds: the session's tables, once for the session however many faces
-    /// it holds. Dropped first of the state's parts, after the faces' records the engine drops
-    /// before the state, whose sets read the keys it holds.
+    /// it holds. Dropped after the faces' rows, whose sets read the keys it holds.
     type App;
     /// What the faces that went still owe the program, kept apart from the faces' records: the
     /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
@@ -113,8 +117,11 @@ impl<P: SessionParts> SessionState<P> {
 }
 
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
-/// link. Its fields are dropped in the order they are declared, the application's half first.
+/// link. Its fields are dropped in the order they are declared, the faces' table first, then the
+/// application's half.
 pub struct SessionState<P: SessionParts> {
+    /// The session's table of its faces ([`SessionParts::Faces`]).
+    pub faces: P::Faces,
     /// What the application holds: the session's tables.
     pub app: P::App,
     /// What the faces that went still owe the program ([`SessionParts::Departed`]).
@@ -285,6 +292,7 @@ mod tests {
                 type Watchers = $watchers;
                 type DeclWatches = ();
                 type Departed = ();
+                type Faces = ();
                 type Sets = ();
                 type Delivery = ();
                 type Entities = ();
@@ -380,6 +388,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Departed = (),
+            Faces = (),
             Sets = (),
             DeclWatches = (),
             Delivery = (),
@@ -402,6 +411,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Departed = (),
+            Faces = (),
             Sets = (),
             DeclWatches = (),
             Delivery = (),
@@ -417,6 +427,7 @@ mod tests {
         SessionState {
             app: Tables::default(),
             departed: (),
+            faces: (),
             sets: (),
             watchers: Default::default(),
             decl_watches: (),

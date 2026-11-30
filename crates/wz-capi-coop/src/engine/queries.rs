@@ -119,7 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let pinned = hand.pin_owned_query(records.face(), request, &mut room);
         let Some(query) = pinned else {
             let core = &mut held.0;
-            records.owe_staged_finals(&core.session.matching, &mut core.transport.links);
+            records.owe_staged_finals(&core.session.matching, &mut core.session.faces);
             return;
         };
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this

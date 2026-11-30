@@ -299,13 +299,75 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
         true
     }
 
+    /// The value of the face place `at` holds, to write, with the values of every other place
+    /// held, to read, in place order: what one face's dispatch writes while it counts the faces
+    /// beside it.
+    pub fn split_mut(&mut self, at: usize) -> Option<(&mut Pl, Beside<'_, Pl, S, N>)> {
+        self.kind(at)?;
+        let place = self.store.made(at)?;
+        let beside = Beside {
+            kinds: &self.kinds,
+            store: &self.store,
+            at,
+            next: 0,
+            _values: PhantomData,
+        };
+        // SAFETY: a held place holds a whole value (`Self::take`); no two places overlap (the
+        // store's contract) and `Beside` hands out every held place but this one, so the value is
+        // borrowed alone, for as long as the table is.
+        Some((unsafe { &mut *place.as_ptr() }, beside))
+    }
+
     /// The held places, in place order, each with its kind.
-    pub fn held(&self) -> impl Iterator<Item = (usize, FaceKind)> + '_ {
+    pub fn taken(&self) -> impl Iterator<Item = (usize, FaceKind)> + '_ {
         self.kinds
             .iter()
             .take(self.places())
             .enumerate()
             .filter_map(|(at, kind)| kind.map(|kind| (at, kind)))
+    }
+}
+
+/// The values of the places a table holds beside one of them ([`FaceTable::split_mut`]), in place
+/// order.
+pub struct Beside<'a, Pl, S, const N: usize> {
+    kinds: &'a [Option<FaceKind>; N],
+    store: &'a S,
+    at: usize,
+    next: usize,
+    _values: PhantomData<&'a Pl>,
+}
+
+impl<Pl, S, const N: usize> Clone for Beside<'_, Pl, S, N> {
+    fn clone(&self) -> Self {
+        Self {
+            kinds: self.kinds,
+            store: self.store,
+            at: self.at,
+            next: self.next,
+            _values: PhantomData,
+        }
+    }
+}
+
+impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Beside<'a, Pl, S, N> {
+    type Item = &'a Pl;
+
+    fn next(&mut self) -> Option<&'a Pl> {
+        let places = self.store.places().min(N);
+        while self.next < places {
+            let at = self.next;
+            self.next += 1;
+            if at == self.at || self.kinds[at].is_none() {
+                continue;
+            }
+            if let Some(place) = self.store.made(at) {
+                // SAFETY: a held place holds a whole value; it is not the place the split hands
+                // out to write, and the table is borrowed for `'a`.
+                return Some(unsafe { &*place.as_ptr() });
+            }
+        }
+        None
     }
 }
 

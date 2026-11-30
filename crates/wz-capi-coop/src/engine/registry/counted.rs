@@ -333,7 +333,7 @@ mod tests {
         #[cfg(not(feature = "query"))]
         let gets = crate::engine::NoGets;
         let mut state = super::super::test_faces::state_of(app, departed, sets, keys, gets);
-        let mut faces = TestFaces::with_dial(&mut state.sets);
+        super::super::test_faces::put_in(&mut state, 0, DIAL_FACE);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
         state
@@ -359,13 +359,13 @@ mod tests {
         let subscribed = budget.counts().used;
         for id in [5, 6] {
             assert!(
-                state.departed.admits_face(&faces),
+                state.departed.admits_face(&state.faces),
                 "CONTROL: nothing is owed, so the face is admitted"
             );
-            faces.add(&mut state.sets, id).expect("a free place");
+            super::super::test_faces::add_in(&mut state, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let peer = &mut faces.of(id).peer;
+            let peer = &mut super::super::test_faces::row_in(&mut state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
@@ -389,9 +389,9 @@ mod tests {
         }
         let held_keys = budget.counts().used;
         for id in [5, 6] {
-            state.departed.lose_tokens(&mut faces, id);
-            let face = faces.held(id);
-            faces.remove(&mut state.departed, face);
+            state.departed.lose_tokens(&mut state.faces, id);
+            let face = state.faces.held(id);
+            super::super::test_faces::remove_in(&mut state, face);
         }
         assert_eq!(
             state.departed.owed.len(),
@@ -404,13 +404,13 @@ mod tests {
             "the keys of the tokens owed stay counted"
         );
         assert!(
-            !state.departed.admits_face(&faces),
+            !state.departed.admits_face(&state.faces),
             "the tokens owed hold the rows a new face would need"
         );
         #[cfg(wz_round)]
         {
             assert!(
-                super::super::Dispatch::over(&mut state, &mut faces).retract_owed(&mut || true),
+                super::super::Dispatch::over(&mut state).retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
@@ -424,7 +424,7 @@ mod tests {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
             while state
                 .departed
-                .take_lost_token(&state.matching, &mut faces, &mut news)
+                .take_lost_token(&state.matching, &mut state.faces, &mut news)
             {
                 let sample = news.sample();
                 assert!(
@@ -436,7 +436,10 @@ mod tests {
                     .unwrap()
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
-            assert!(!state.departed.retracting(&faces), "every token retracted");
+            assert!(
+                !state.departed.retracting(&state.faces),
+                "every token retracted"
+            );
         }
         assert_eq!(
             *heard.lock().unwrap(),
@@ -455,10 +458,9 @@ mod tests {
             "every owed key's bytes back with its row"
         );
         assert!(
-            state.departed.admits_face(&faces),
+            state.departed.admits_face(&state.faces),
             "with nothing owed, a face is admitted again"
         );
-        drop(faces);
         drop(state);
     }
 }
