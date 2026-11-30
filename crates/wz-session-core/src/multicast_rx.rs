@@ -2662,11 +2662,9 @@ mod counted_lent_tests {
     use crate::multicast_dispatch::MulticastConfig;
     use crate::multicast_join::encode_join;
     use crate::sn::{self, MulticastTxConduits};
-    use alloc::vec::Vec;
     use core::cell::Cell;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_codecs::whatami::WhatAmI;
-    use wz_codecs_test_support::TestWire as _;
 
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
 
@@ -2739,11 +2737,9 @@ mod counted_lent_tests {
             wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
             0x00,
         ]);
-        unit.extend(
-            crate::push_build::build_push_literal("demo/counted", b"v")
-                .expect("a literal put")
-                .encode_to_vec(),
-        );
+        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+            &crate::push_build::build_push_literal("demo/counted", b"v").expect("a literal put"),
+        ));
         let counted = Counted::default();
         let (mut lent, mut owned) = (0usize, 0usize);
         let next = dispatch_multicast_inbound(
@@ -2788,7 +2784,6 @@ mod gated_lent_tests {
     use alloc::vec::Vec;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_codecs::whatami::WhatAmI;
-    use wz_codecs_test_support::TestWire as _;
 
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
 
@@ -2828,11 +2823,9 @@ mod gated_lent_tests {
             0x00,
         ]);
         for key in ["a/1", "secret/2"] {
-            unit.extend(
-                crate::push_build::build_push_literal(key, b"v")
-                    .expect("a literal put")
-                    .encode_to_vec(),
-            );
+            unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+                &crate::push_build::build_push_literal(key, b"v").expect("a literal put"),
+            ));
         }
         unit
     }
@@ -2897,7 +2890,6 @@ mod namespaced_lent_tests {
     use alloc::vec::Vec;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_codecs::whatami::WhatAmI;
-    use wz_codecs_test_support::TestWire as _;
 
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
 
@@ -2946,11 +2938,9 @@ mod namespaced_lent_tests {
             0x00,
         ]);
         for key in ["myns/a", "other/b"] {
-            unit.extend(
-                crate::push_build::build_push_literal(key, b"v")
-                    .expect("a literal put")
-                    .encode_to_vec(),
-            );
+            unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+                &crate::push_build::build_push_literal(key, b"v").expect("a literal put"),
+            ));
         }
         let (mut keys, mut owned) = (Vec::new(), 0usize);
         dispatch_multicast_inbound(
@@ -3013,7 +3003,6 @@ mod declared_lent_tests {
     use alloc::vec::Vec;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_codecs::whatami::WhatAmI;
-    use wz_codecs_test_support::TestWire as _;
 
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
 
@@ -3062,21 +3051,16 @@ mod declared_lent_tests {
             wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
             0x00,
         ]);
-        unit.extend(
-            crate::declare_build::build_declare_kexpr(5, "myns/k")
-                .expect("an alias")
-                .encode_to_vec(),
-        );
-        unit.extend(
-            crate::declare_build::build_declare_subscriber(9, 0, Some("other/s"))
-                .expect("a subscription")
-                .encode_to_vec(),
-        );
-        unit.extend(
-            crate::push_build::build_push_aliased(5, Some("/a"), b"v")
-                .expect("an aliased put")
-                .encode_to_vec(),
-        );
+        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+            &crate::declare_build::build_declare_kexpr(5, "myns/k").expect("an alias"),
+        ));
+        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+            &crate::declare_build::build_declare_subscriber(9, 0, Some("other/s"))
+                .expect("a subscription"),
+        ));
+        unit.extend(wz_codecs_test_support::TestWire::encode_to_vec(
+            &crate::push_build::build_push_aliased(5, Some("/a"), b"v").expect("an aliased put"),
+        ));
         let (mut literals, mut owned) = (Vec::new(), 0usize);
         dispatch_multicast_inbound(
             &mut d,
