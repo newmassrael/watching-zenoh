@@ -883,10 +883,36 @@ pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEng
 
     /// Whether the two hold the same engine.
     fn ptr_eq(this: &Self, other: &Self) -> bool;
+
+    /// Where the engine `this` holds lies, fixed while the engine stands: what a record that lies
+    /// where no holder does names its session by (the key loan an entity's row keeps, which a
+    /// door hands out a pointer to), read back by [`Self::hold_at`].
+    fn address(this: &Self) -> core::ptr::NonNull<Self::Target>;
+
+    /// A holder of the engine at `engine`, taken while one of its holders is left and its session
+    /// is not closing: `None` once the session closed, so a record that names a session closed
+    /// takes nothing of it.
+    ///
+    /// # Safety
+    /// `engine` is what [`Self::address`] answered of a holder of this type, and a holder of that
+    /// engine stands for the length of the call.
+    unsafe fn hold_at(engine: core::ptr::NonNull<Self::Target>) -> Option<Self>;
 }
 
 impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
     type Handle = Weak<E>;
+
+    fn address(this: &Self) -> core::ptr::NonNull<E> {
+        core::ptr::NonNull::from(&**this)
+    }
+
+    unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
+        // SAFETY: the caller's: the address is the value of an `Arc` a holder of which stands, so
+        // the one read back here is let go of without its count being given back.
+        let borrowed = core::mem::ManuallyDrop::new(unsafe { Arc::from_raw(engine.as_ptr()) });
+        let held = Arc::clone(&borrowed);
+        (!SessionEngine::is_closed(&*held)).then_some(held)
+    }
 
     fn downgrade(this: &Self) -> Weak<E> {
         Arc::downgrade(this)

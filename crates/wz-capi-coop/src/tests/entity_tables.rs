@@ -1489,3 +1489,28 @@ fn a_build_without_key_listeners_refuses_one_as_not_built() {
         );
     });
 }
+
+/// A holder of a session's engine is taken from the engine's own address while the session is
+/// open, as a record that lies where no holder does reads it back (the key loan an entity's row
+/// keeps), and refused once the session closed, the engine's place still standing. The CONTROL is
+/// the holder taken while the session is open, of the same engine. Turned red by a count from the
+/// address that does not look at the close, or that reads the engine at another place.
+#[test]
+fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let at = EngineHold::address(&engine);
+        // SAFETY: `at` is the address of the engine `engine` holds, which this frame keeps.
+        let held = unsafe { EngineHold::hold_at(at) }.expect("CONTROL: an open session's engine");
+        assert!(EngineHold::ptr_eq(&held, &engine), "the same engine");
+        drop(held);
+        SessionDrive::close(&*engine);
+        // SAFETY: as above.
+        assert!(
+            unsafe { EngineHold::hold_at(at) }.is_none(),
+            "refused once the session closed"
+        );
+    });
+}
