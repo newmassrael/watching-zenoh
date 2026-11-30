@@ -7150,7 +7150,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         express: bool,
         priority: Priority,
     ) -> bool {
-        if !self.sends_shared(carrier.relay(), reliable) {
+        if !carrier.sends_shared_on(reliable, || self.sends_shared(carrier.relay(), reliable)) {
             let Some(message) = carrier.message(|| self.client_carrier_copies.bump()) else {
                 return false;
             };
@@ -7192,7 +7192,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         express: bool,
         priority: Priority,
     ) -> bool {
-        if !self.sends_shared(carrier.relay(), reliable) {
+        if !carrier.sends_shared_on(reliable, || self.sends_shared(carrier.relay(), reliable)) {
             let Some(message) = carrier.message(|| {}) else {
                 return false;
             };

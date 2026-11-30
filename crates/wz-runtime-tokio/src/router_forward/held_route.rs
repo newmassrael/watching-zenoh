@@ -145,6 +145,8 @@ pub(super) struct SharedCarrier<'a> {
     relay: RelayPush<'a>,
     copy: OnceCell<Option<LiteralPush<'static>>>,
     encoded: OnceCell<EncodedPush>,
+    /// Whether the faces are sent the shared bytes, per channel (best effort, reliable).
+    shared: [OnceCell<bool>; 2],
 }
 
 impl<'a> SharedCarrier<'a> {
@@ -154,6 +156,7 @@ impl<'a> SharedCarrier<'a> {
             relay,
             copy: OnceCell::new(),
             encoded: OnceCell::new(),
+            shared: [OnceCell::new(), OnceCell::new()],
         }
     }
 
@@ -179,6 +182,15 @@ impl<'a> SharedCarrier<'a> {
             LiteralPush::new(made.ok()?)
         });
         copy.as_ref().map(LiteralPush::borrowed)
+    }
+
+    /// Whether the faces of this fan-out on the `reliable` channel are sent the shared bytes,
+    /// decided by `decide` on the first ask for that channel and kept for every later face: what
+    /// the decision reads (the relay's lane, whether an egress interceptor is installed) is the
+    /// fan-out's and not a face's, and reading it per face takes the egress chain's lock once per
+    /// destination.
+    pub(super) fn sends_shared_on(&self, reliable: bool, decide: impl FnOnce() -> bool) -> bool {
+        *self.shared[usize::from(reliable)].get_or_init(decide)
     }
 
     /// The carrier's bytes, encoded on the first call; `on_encode` runs then and on no other call.
@@ -418,6 +430,38 @@ mod tests {
             );
         }
         assert_eq!(encodes.get(), 1, "one encode for three asks");
+    }
+
+    /// A carrier asks whether its faces share its bytes once per channel however many faces ask,
+    /// and keeps the two channels' answers apart. Turned red by a carrier that asks again for each
+    /// face, or that gives one channel's answer to the other.
+    #[test]
+    fn a_carrier_decides_once_per_channel_whether_its_faces_share_its_bytes() {
+        let push = build_push_literal("demo/a", b"x").expect("build literal push");
+        let carrier = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
+        let asked = std::cell::Cell::new(0usize);
+        for _ in 0..3 {
+            assert!(carrier.sends_shared_on(true, || {
+                asked.set(asked.get() + 1);
+                true
+            }));
+        }
+        assert_eq!(asked.get(), 1, "one decision for three reliable faces");
+        for _ in 0..2 {
+            assert!(!carrier.sends_shared_on(false, || {
+                asked.set(asked.get() + 1);
+                false
+            }));
+        }
+        assert_eq!(
+            asked.get(),
+            2,
+            "the best-effort channel decides once, apart"
+        );
+        assert!(
+            carrier.sends_shared_on(true, || unreachable!("the reliable channel decided")),
+            "the reliable answer is kept"
+        );
     }
 
     /// An aliased Put's carrier is encoded under the key it was given, as a literal, without a copy
