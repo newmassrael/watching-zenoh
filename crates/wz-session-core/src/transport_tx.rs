@@ -832,7 +832,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// (`crate::link_facts`).
     pub fn with_ends<X>(&self, read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X) -> X {
         match self.hold() {
-            Some(link) => read(link.link_ends()),
+            Some(link) => read(crate::link::BoxedLinkDriver::link_ends(&*link)),
             None => read(None),
         }
     }
