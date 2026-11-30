@@ -3227,6 +3227,14 @@ wz-session-core/query-reply-err|"
     # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
     # of the surface): the one test of the reader behind it.
     "zenoh|hook|shared-key-ids|api::config::tests::the_members_key_ids_are_read_as_a_documents"
+    # ── a router's relayed Push, written once from the bytes it came as ──
+    #
+    # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the
+    # crate's default tests compile its tests to nothing: they went red unseen. Its stamp test is
+    # `pubsub-timestamp`'s too, hence the second row; the filter is the module, so a test added
+    # there is run without touching these rows.
+    "wz-session-core|hook|codec-push|encoded_push::"
+    "wz-session-core|hook|codec-push,pubsub-timestamp|encoded_push::"
 )
 
 # package|test-path|reason
