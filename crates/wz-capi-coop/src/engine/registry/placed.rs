@@ -27,7 +27,7 @@ use super::described::{legs_places, LegRows, LEG_LINES};
 use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES};
 #[cfg(feature = "query")]
 use super::Legs;
-use super::{AppHold, CoopSinks, FaceRow, FACE_SETS};
+use super::{AppHold, CoopSinks, FacePlace, FaceRow, FaceTable, FACE_SETS};
 use crate::engine::CoopRows;
 use crate::region::RegionField;
 use wz_session_core::face_row::FACE_ROW_LINES;
@@ -40,9 +40,10 @@ unsafe impl ZeroEmpty for FaceRowRows {}
 struct RegistryRows {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
-    /// The faces' rows, their set columns written where they lie before the region is placed,
-    /// then held by their faces' records (`Self::dial_set`), which write the rest.
-    sets: [MaybeUninit<FaceRow>; FACE_SETS],
+    /// The places of the session's table of faces, each row's set columns written where it lies
+    /// before the region is placed; the table writes the rest as a face takes the place
+    /// (`Self::faces`).
+    sets: [MaybeUninit<FacePlace>; FACE_SETS],
     set_rows: [FaceRowRows; FACE_SETS],
     #[cfg(feature = "query")]
     legs: LegRows,
@@ -106,7 +107,8 @@ impl RegistryRegion {
         while set < FACE_SETS {
             lines = lines.with(
                 &row_places(
-                    sets.wrapping_add(set.wrapping_mul(size_of::<FaceRow>())),
+                    sets.wrapping_add(set.wrapping_mul(size_of::<FacePlace>()))
+                        .wrapping_add(offset_of!(FacePlace, row)),
                     set_rows.wrapping_add(set.wrapping_mul(size_of::<FaceRowRows>())),
                 ),
                 0,
@@ -133,8 +135,8 @@ impl RegistryRegion {
             // bytes and reached by nothing else, whose set columns `write_set_over_zero` writes,
             // its peer's tables left as those bytes.
             unsafe {
-                let row = addr_of_mut!((*at).rows.sets).cast::<FaceRow>().add(set);
-                FaceRow::write_set_over_zero(row, limits);
+                let place = addr_of_mut!((*at).rows.sets).cast::<FacePlace>().add(set);
+                FaceRow::write_set_over_zero(addr_of_mut!((*place).row).cast::<FaceRow>(), limits);
             }
             set = set.wrapping_add(1);
         }
@@ -188,17 +190,43 @@ impl RegistryRegion {
         }
     }
 
-    /// The one face's row of the registry region at `at`: the dial role's face's, which its record
-    /// holds from the open on (`RowHold::placed`). Its set columns are written; its number and
-    /// life are once the record is made.
+    /// The session's table of its faces over the places of the placed registry region at `at`,
+    /// none held: the dial role's face takes the first as its record is made.
+    ///
+    /// # Safety
+    /// `at` points at a `RegistryRegion`, which [`Self::write_parts`] wrote and the region's walk
+    /// then placed, whose places nothing else reaches and which neither moves nor is given back
+    /// before the table is dropped.
+    pub(in crate::engine) unsafe fn faces(at: NonNull<Self>) -> FaceTable {
+        // SAFETY: the caller's contract; the places are an array of `FACE_SETS` places, each
+        // aligned for one and a place's size apart, inside the region.
+        unsafe {
+            let places =
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets)).cast::<u8>();
+            FaceTable::made_by(
+                wz_session_core::face_table::Strided::over(
+                    places,
+                    size_of::<FacePlace>(),
+                    FACE_SETS,
+                ),
+                super::Sets::none(),
+            )
+        }
+    }
+
+    /// The row of the first place of the registry region at `at`: the dial role's face's.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion`, which [`Self::write_parts`] wrote and the region's walk
     /// then placed.
+    #[cfg(test)]
     pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceRow> {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
-        // null either, and the set is the first of the sets' rows.
-        unsafe { NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FaceRow>()) }
+        // null either, and the row is a column of the first of the places.
+        unsafe {
+            let place = addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FacePlace>();
+            NonNull::new_unchecked(addr_of_mut!((*place).row).cast::<FaceRow>())
+        }
     }
 }
 

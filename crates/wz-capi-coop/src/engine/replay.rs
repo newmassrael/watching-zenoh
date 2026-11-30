@@ -51,6 +51,7 @@
 //! a client that only dials, owes no face the Final, whatever its config says.
 
 use super::CoopLinks;
+use super::FaceTable;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
 #[cfg(wz_round)]
@@ -527,6 +528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let app = &self.session.app;
         let taken = announce_on(
             self.transport.links.places_mut(),
+            &self.session.faces,
             place,
             on_refusal,
             &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(app), actions, declared),
@@ -605,10 +607,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
         }
-        for face in self.transport.links.faces_mut() {
+        let rows = &self.session.faces;
+        for (at, face) in self.transport.links.places_mut().placed_mut() {
             // The wire and the replay are fields apart: the replay's cursor moves while the wire
             // is held.
-            if face.row.life.phase() != LinkPhase::Up {
+            if rows
+                .get(at)
+                .is_none_or(|place| place.row.life.phase() != LinkPhase::Up)
+            {
                 continue;
             }
             let Some(wire) = face.link.wire() else {
@@ -975,6 +981,7 @@ fn tell_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 #[inline(never)]
 fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     faces: &mut impl FacePlaces<Face<C, L>>,
+    rows: &FaceTable,
     place: usize,
     on_refusal: OnRefusal,
     send: &dyn SendTo<C, SinkOf<L>>,
@@ -992,7 +999,7 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     };
     let mut refused_at = None;
     for (at, face) in faces.placed() {
-        let Some(wire) = face.up() else {
+        let Some(wire) = face.up(rows, at) else {
             continue;
         };
         if emits_now(face)
@@ -1004,8 +1011,8 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         }
     }
     if let Some(refused) = refused_at {
-        for (_, face) in faces.placed().take_while(|(at, _)| *at < refused) {
-            if let (Some(wire), Some(undo)) = (face.up(), undo) {
+        for (at, face) in faces.placed().take_while(|(at, _)| *at < refused) {
+            if let (Some(wire), Some(undo)) = (face.up(rows, at), undo) {
                 if emits_now(face) {
                     tell_on(wire, tx, undo);
                 }
@@ -1014,8 +1021,8 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         return false;
     }
     if ReplayPacing::REACHABLE {
-        for face in faces.iter_mut() {
-            if face.up().is_some() {
+        for (at, face) in faces.placed_mut() {
+            if face.up(rows, at).is_some() {
                 // The face was told it above, or its replay tells it in its turn.
                 let _ = face.replay.cursor.inserted(place);
             }

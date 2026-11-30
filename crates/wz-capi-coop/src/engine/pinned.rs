@@ -77,7 +77,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(sample) = sample else {
             return;
         };
-        let class = super::registry::peer_class(&held.0.transport.links, face);
+        let class = super::registry::peer_class(&held.0.session.faces, face);
         let mut fan = PinnedFanOut::new(sample.keyexpr, class);
         let reached = self.hand_row_by_row(held, &sample, &mut fan);
         #[cfg(test)]
@@ -179,7 +179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 continue;
             };
             let sample = SampleRef::of(&owned);
-            let class = super::registry::peer_class(&held.0.transport.links, face);
+            let class = super::registry::peer_class(&held.0.session.faces, face);
             let mut fan = PinnedFanOut::new(sample.keyexpr, class);
             let reached = self.hand_row_by_row(held, &sample, &mut fan);
             #[cfg(test)]
@@ -227,7 +227,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = &mut guard.0;
             core.session.departed.take_lost_token(
                 &core.session.matching,
-                &mut core.transport.links,
+                &mut core.session.faces,
                 &mut news,
             )
         } {

@@ -32,17 +32,18 @@ use crate::wire_id::{EntityId, RequestId};
 /// itself: it keeps the session's tables ([`Self::tables`]), which the session's own declarations
 /// are numbered and named by and its pending gets are rows of.
 pub trait SessionParts {
+    /// The session's table of its faces: each face's row, what its watchers are still to be told of
+    /// it, and the kind of face each place holds ([`crate::face_table::FaceTable`]), the rows its
+    /// link machine reads by the face's place. Dropped first of the state's parts: its rows read
+    /// the keys the application's half holds.
+    type Faces;
     /// What the application holds: the session's tables, once for the session however many faces
-    /// it holds. Dropped first of the state's parts, after the faces' records the engine drops
-    /// before the state, whose sets read the keys it holds.
+    /// it holds. Dropped after the faces' rows, whose sets read the keys it holds.
     type App;
     /// What the faces that went still owe the program, kept apart from the faces' records: the
     /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
     /// faces went.
     type Departed;
-    /// What builds each face's set where its record lies as the face is made, and how many places
-    /// the faces take: the face table's own part, kept beside the faces' records.
-    type Sets;
     /// The callbacks the rows of the session's tables hold.
     type Callbacks: RowCallbacks;
     /// Where the session's tables keep their rows.
@@ -113,14 +114,15 @@ impl<P: SessionParts> SessionState<P> {
 }
 
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
-/// link. Its fields are dropped in the order they are declared, the application's half first.
+/// link. Its fields are dropped in the order they are declared, the faces' table first, then the
+/// application's half.
 pub struct SessionState<P: SessionParts> {
+    /// The session's table of its faces ([`SessionParts::Faces`]).
+    pub faces: P::Faces,
     /// What the application holds: the session's tables.
     pub app: P::App,
     /// What the faces that went still owe the program ([`SessionParts::Departed`]).
     pub departed: P::Departed,
-    /// What builds each face's set ([`SessionParts::Sets`]).
-    pub sets: P::Sets,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
     /// The program's watches of what the peers declare.
@@ -285,7 +287,7 @@ mod tests {
                 type Watchers = $watchers;
                 type DeclWatches = ();
                 type Departed = ();
-                type Sets = ();
+                type Faces = ();
                 type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
@@ -380,7 +382,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Departed = (),
-            Sets = (),
+            Faces = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -402,7 +404,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Departed = (),
-            Sets = (),
+            Faces = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -417,7 +419,7 @@ mod tests {
         SessionState {
             app: Tables::default(),
             departed: (),
-            sets: (),
+            faces: (),
             watchers: Default::default(),
             decl_watches: (),
             delivery: (),
