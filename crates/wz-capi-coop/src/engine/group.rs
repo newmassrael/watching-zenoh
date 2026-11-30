@@ -1085,10 +1085,14 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
 
     // Where the read steps the group's session itself, the send half is the row's send place's,
     // let go of under that place, by the stop's own sends or as the read reads the session's end
-    // (`GroupTx::close_link`); where the session is a task, its step lets it go.
+    // (`GroupTx::close_link`); the end is marked on it at once, so whatever holds the place
+    // meanwhile sends nothing more (`GroupLink::end`). Where the session is a task, its step lets
+    // it go.
     fn close(&mut self) {
         #[cfg(wz_round)]
         self.link.close();
+        #[cfg(not(wz_round))]
+        self.link.end();
         self.rx.close();
     }
 
@@ -2473,8 +2477,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// its holder the caller: what the driver is handed after it is lost with the link. A link let
     /// go of already stays so.
     pub(super) fn close_link(&self) {
-        if let Some(mut link) = self.link.filter(GroupLink::is_open) {
-            link.close();
+        if let Some(mut link) = self.link {
+            link.let_go();
         }
     }
 
@@ -4085,6 +4089,27 @@ mod split_tests {
         assert!(side.carrier_up());
         let (_cell, _link, broken, _sent) = joined(true);
         assert!(!broken.carrier_up(), "a failed receive half ends the link");
+    }
+
+    /// The session's side of a group, closed as its session ends, ends the link the group's
+    /// senders share at once: a send after it carries nothing, though the half that sends is let
+    /// go of only by its holder. The CONTROL is the send before the close, which leaves. Turned
+    /// red by a close that leaves the send half carrying until it is let go of
+    /// (`GroupSide::close`, `GroupLink::end`).
+    #[test]
+    fn a_send_after_the_sessions_side_closed_carries_nothing() {
+        use wz_session_mcu::group_drive::GroupPort;
+
+        let (_cell, link, mut side, sent) = joined(false);
+        assert_eq!(
+            link.sender().send_now(b"before"),
+            Some(GroupSend::Sent),
+            "CONTROL: the open link carries it"
+        );
+        side.close();
+        assert!(!link.is_open(), "the session's end is the link's");
+        assert_eq!(link.sender().send_now(b"after"), None);
+        assert_eq!(sent.borrow().as_slice(), [b"before".to_vec()]);
     }
 
     /// A receive half that holds the interface's carrier and counts the passes of its input path.
