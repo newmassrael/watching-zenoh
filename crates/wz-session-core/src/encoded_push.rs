@@ -8,7 +8,8 @@
 //! as, without making the Put whole: a literal head is written for the key, the extensions are
 //! copied but the routing source's, and the body is copied, with the timestamp the router stamps
 //! written into a Put's. A Put the receive lent is read where its frame lies
-//! ([`RoutedPush::Lent`]); one held whole is encoded once to have such bytes. Only the router
+//! ([`RoutedPush::Lent`]); one held whole is written by its own writer into the bytes being made
+//! and edited there. Only the router
 //! reaches this module, so a build without a fan-out links nothing of it.
 //!
 //! A Push is written header, key expression, extensions, body (`PushWire::encode_source` in
@@ -19,11 +20,10 @@
 //! builds a frame (the QoS, whether the payload is shared memory, the class the network counters
 //! charge) is read off the Put once, when it is encoded, not by each session from a message.
 
-use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use sce_forge_runtime::codec::{Bounded, CodecError, SceCursor, SceSink, VecSink};
-use wz_codecs::ext_entry::ExtEntryView;
+use wz_codecs::ext_entry::{ExtEntryView, ExtEntryWire};
 use wz_codecs::push::PushView;
 use wz_codecs::timestamp::{TimestampParts, TimestampWire};
 use wz_codecs::wireexpr::{WireexprSource, WireexprVariantSource, WireexprWire};
@@ -102,15 +102,21 @@ impl Rewrite {
 /// A Push a router received, as it relays it: under its key as a literal, with the routing source
 /// and the hop budget of its [`Rewrite`], and with the timestamp the router stamped it with. The
 /// message [`Self::to_push`] makes, and the bytes [`Self::encode`] writes without making it.
+///
+/// Nothing is written until the bytes are made: the head is kept as its parts and the rest is read
+/// where the Push lies, so a relay whose faces are lent the received Push makes no bytes at all.
 #[derive(Debug, Clone)]
 pub struct RelayPush<'a> {
     /// The received Push when it is held whole and is already what it is relayed as.
     as_received: Option<&'a PushOwned>,
-    /// The header and key expression the Push is relayed under, the header's `Z` flag clear.
-    head: Vec<u8>,
-    /// The received bytes after the key expression: the chain, `chain_len` bytes, then the body.
-    tail: Cow<'a, [u8]>,
-    chain_len: usize,
+    /// The header the Push is relayed under, its `Z` flag clear.
+    header: u8,
+    /// The key expression the Push is relayed under, a literal.
+    key: WireexprLocalParts<'a>,
+    /// Whether the head is the received Push's own, kept as it came.
+    kept: bool,
+    /// Where the bytes after the key expression are read from.
+    received: Received<'a>,
     rewrite: Rewrite,
     /// The timestamp written into the Put's body, and the bytes of the one it replaces.
     stamp: Option<(TimestampHint, usize)>,
@@ -122,6 +128,15 @@ pub struct RelayPush<'a> {
     shared_memory: bool,
     #[cfg(feature = "transport-stats")]
     class: crate::stats::NetworkStatsClass,
+}
+
+/// Where the bytes of a relayed Push after its key expression are read from.
+#[derive(Debug, Clone, Copy)]
+enum Received<'a> {
+    /// The bytes the receive lent: the chain, `chain_len` bytes, then the body.
+    Lent { tail: &'a [u8], chain_len: usize },
+    /// The Push held whole, written by its own writer into the bytes being made.
+    Held(&'a PushOwned),
 }
 
 impl<'a> RelayPush<'a> {
@@ -146,34 +161,53 @@ impl<'a> RelayPush<'a> {
     ) -> Result<Self, CodecError> {
         let key = received.key();
         let kept = key.id == 0 && rewrite.keeps_literal;
-        let (head, keyexpr) = match kept {
-            true => (
-                match received {
-                    RoutedPush::Lent(push, _) => head_of(push.header & !FLAG_PUSH_Z, &push.keyexpr),
-                    RoutedPush::Held(push) => head_of(push.header & !FLAG_PUSH_Z, &push.keyexpr),
-                },
+        let unflagged = received_header(received) & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z);
+        let (header, wire_key, keyexpr) = if kept {
+            // The received key as it came: its suffix, and the mapping its header named.
+            let suffix = key
+                .suffix
+                .map(crate::codec_owned::sent_suffix::<65535>)
+                .transpose()?;
+            let header = unflagged
+                | if suffix.is_some() { FLAG_PUSH_N } else { 0 }
+                | if key.senders { FLAG_PUSH_M } else { 0 };
+            (
+                header,
+                WireexprLocalParts { id: 0, suffix },
                 key.suffix.unwrap_or_default(),
-            ),
-            false => (literal_head(received_header(received), keyexpr)?, keyexpr),
+            )
+        } else {
+            // A literal is in the sender's mapping and carries its key as a suffix.
+            let suffix = crate::codec_owned::sent_suffix::<65535>(keyexpr)?;
+            (
+                unflagged | FLAG_PUSH_N | FLAG_PUSH_M,
+                WireexprLocalParts {
+                    id: 0,
+                    suffix: Some(suffix),
+                },
+                keyexpr,
+            )
         };
-        let tail: Cow<'a, [u8]> = match received {
-            RoutedPush::Lent(_, tail) => Cow::Borrowed(tail),
-            RoutedPush::Held(push) => {
-                let mut wire = push.encode_to_vec();
-                let at = WireexprWire::measure(&push.keyexpr).len().saturating_add(1);
-                if wire.len() < at {
-                    return Err(CodecError::NeedMoreBytes);
-                }
-                wire.drain(..at);
-                Cow::Owned(wire)
+        let (read_from, names_source) = match received {
+            RoutedPush::Lent(_, tail) => {
+                let (chain_len, names_source) = read_chain(received_header(received), tail)?;
+                (Received::Lent { tail, chain_len }, names_source)
             }
+            RoutedPush::Held(push) => (
+                Received::Held(push),
+                crate::push_routing_context::push_names_a_source(push),
+            ),
         };
-        let (chain_len, names_source) = read_chain(received_header(received), &tail)?;
         #[cfg(feature = "pubsub-timestamp")]
         let stamp = match stamp.filter(|_| received.is_put()) {
             Some(stamp) => {
-                let body = tail.get(chain_len..).unwrap_or_default();
-                Some((stamp, carried_timestamp_len(body)?))
+                let replaced = match read_from {
+                    Received::Lent { tail, chain_len } => {
+                        carried_timestamp_len(tail.get(chain_len..).unwrap_or_default())?
+                    }
+                    Received::Held(push) => held_timestamp_len(push)?,
+                };
+                Some((stamp, replaced))
             }
             None => None,
         };
@@ -197,9 +231,10 @@ impl<'a> RelayPush<'a> {
         };
         Ok(Self {
             as_received,
-            head,
-            tail,
-            chain_len,
+            header,
+            key: wire_key,
+            kept,
+            received: read_from,
             rewrite,
             stamp,
             timestamp,
@@ -256,53 +291,13 @@ impl<'a> RelayPush<'a> {
     /// The bytes of the message relayed: the literal head, the received extensions but the routing
     /// source's and the hop budget's where the rewrite names one, then the source and the hop budget the
     /// rewrite names, appended as the owned setters append them, each entry with its chain flag set
-    /// but the last's, then the received body, stamped when the router stamped it. The vector
-    /// refuses no write, so the encode has no failure.
+    /// but the last's, then the received body, stamped when the router stamped it. One buffer is
+    /// asked for, and the vector refuses no write, so the encode has no failure.
     pub fn encode(&self) -> EncodedPush {
-        let body = self.tail.get(self.chain_len..).unwrap_or_default();
-        let mut bytes = Vec::with_capacity(
-            self.head
-                .len()
-                .saturating_add(self.tail.len())
-                .saturating_add(STAMP_ROOM),
-        );
-        bytes.extend_from_slice(&self.head);
-        let tail_at = bytes.len();
-        let mut last = None;
-        for entry in chain_entries(self.tail.get(..self.chain_len).unwrap_or_default()) {
-            let header = entry.first().copied().unwrap_or_default();
-            let rewritten = (self.rewrite.source.is_some() && names_the_source(header))
-                || (self.rewrite.hop.is_some() && names_the_hop(header));
-            if rewritten {
-                continue;
-            }
-            last = Some(append_entry(&mut bytes, entry));
-        }
-        let mut appended = [0u8; Z64_ENTRY_ROOM];
-        if let Some(source) = self.rewrite.source.filter(|source| *source != 0) {
-            let entry = z64_entry(&mut appended, NODEID_EXT_HEADER, u64::from(source));
-            last = Some(append_entry(&mut bytes, entry));
-        }
-        if let Some(hop) = self.rewrite.hop {
-            let entry = z64_entry(&mut appended, HOPLIMIT_EXT_HEADER, u64::from(hop));
-            last = Some(append_entry(&mut bytes, entry));
-        }
-        if let Some(at) = last {
-            if let Some(header) = bytes.get_mut(at) {
-                *header &= !EXT_FLAG_Z;
-            }
-            if let Some(header) = bytes.first_mut() {
-                *header |= FLAG_PUSH_Z;
-            }
-        }
-        match (&self.stamp, body.split_first()) {
-            (Some((stamp, replaced)), Some((&put_header, rest))) => {
-                bytes.push(put_header | FLAG_PUT_T);
-                write_timestamp(&mut bytes, stamp);
-                bytes.extend_from_slice(rest.get(*replaced..).unwrap_or_default());
-            }
-            _ => bytes.extend_from_slice(body),
-        }
+        let (bytes, tail_at) = match self.received {
+            Received::Lent { tail, chain_len } => self.encode_lent(tail, chain_len),
+            Received::Held(push) => self.encode_held(push),
+        };
         #[cfg(feature = "transport-stats")]
         let keyexpr_at = tail_at.saturating_sub(self.keyexpr.len())..tail_at;
         #[cfg(feature = "transport-stats")]
@@ -322,6 +317,168 @@ impl<'a> RelayPush<'a> {
             #[cfg(feature = "transport-stats")]
             keyexpr_at,
         }
+    }
+
+    /// [`Self::encode`] of the bytes the receive lent: the head, then the entries kept and the
+    /// body copied from where they lie. The bytes and where the head ends.
+    fn encode_lent(&self, tail: &[u8], chain_len: usize) -> (Vec<u8>, usize) {
+        let body = tail.get(chain_len..).unwrap_or_default();
+        let mut bytes = Vec::with_capacity(
+            self.head_len()
+                .saturating_add(tail.len())
+                .saturating_add(STAMP_ROOM),
+        );
+        self.write_head(&mut bytes);
+        let tail_at = bytes.len();
+        let mut last = None;
+        for entry in chain_entries(tail.get(..chain_len).unwrap_or_default()) {
+            if self.rewritten(entry.first().copied().unwrap_or_default()) {
+                continue;
+            }
+            last = Some(append_entry(&mut bytes, entry));
+        }
+        let mut room = [0u8; APPENDED_ROOM];
+        let (appended, appended_last) = self.appended_entries(&mut room);
+        let at = bytes.len();
+        bytes.extend_from_slice(appended);
+        if let Some(offset) = appended_last {
+            last = Some(at.saturating_add(offset));
+        }
+        close_chain(&mut bytes, last);
+        match (&self.stamp, body.split_first()) {
+            (Some((stamp, replaced)), Some((&put_header, rest))) => {
+                bytes.push(put_header | FLAG_PUT_T);
+                write_timestamp(&mut bytes, stamp);
+                bytes.extend_from_slice(rest.get(*replaced..).unwrap_or_default());
+            }
+            _ => bytes.extend_from_slice(body),
+        }
+        (bytes, tail_at)
+    }
+
+    /// [`Self::encode`] of a Push held whole: the Push written by its own writer into the one
+    /// buffer, behind the literal head when the key is not kept, then edited in place: its own head
+    /// taken out, the entries the rewrite names taken out, the appended entries put in their room
+    /// and the body stamped. The bytes and where the head ends.
+    fn encode_held(&self, push: &PushOwned) -> (Vec<u8>, usize) {
+        let chain: &[crate::wire::parts::ExtEntryOwned] = push
+            .extensions
+            .as_deref()
+            .map_or(&[], |chain| chain.as_slice());
+        let mut room = [0u8; APPENDED_ROOM];
+        let (appended, appended_last) = self.appended_entries(&mut room);
+        let stamp_room = if self.stamp.is_some() { STAMP_ROOM } else { 0 };
+        let literal_head = if self.kept { 0 } else { self.head_len() };
+        let mut bytes = Vec::with_capacity(
+            literal_head
+                .saturating_add(wz_codecs::push::PushWire::measure(push).len())
+                .saturating_add(appended.len())
+                .saturating_add(stamp_room),
+        );
+        if !self.kept {
+            self.write_head(&mut bytes);
+        }
+        match push.encode(&mut VecSink::new(&mut bytes)) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+        let received_head = WireexprWire::measure(&push.keyexpr).len().saturating_add(1);
+        let tail_at = if self.kept {
+            // The received head is the head kept; only its header's flags are this relay's.
+            if let Some(header) = bytes.first_mut() {
+                *header = self.header;
+            }
+            received_head
+        } else {
+            literal_head
+        };
+        // The entries kept move down over the received head and the entries taken out. Every
+        // offset is inside the bytes just written: an entry moves down, never up.
+        let mut from = literal_head.saturating_add(received_head);
+        let mut to = tail_at;
+        let mut last = None;
+        for entry in chain {
+            let end = from.saturating_add(ExtEntryWire::measure(entry).len());
+            if !self.rewritten(entry.header) {
+                bytes.copy_within(from..end, to);
+                if let Some(header) = bytes.get_mut(to) {
+                    *header |= EXT_FLAG_Z;
+                }
+                last = Some(to);
+                to = to.saturating_add(end.saturating_sub(from));
+            }
+            from = end;
+        }
+        // The body starts at `from`; the appended entries take the room before it.
+        replace_range(&mut bytes, to..from, appended);
+        if let Some(offset) = appended_last {
+            last = Some(to.saturating_add(offset));
+        }
+        close_chain(&mut bytes, last);
+        let body_at = to.saturating_add(appended.len());
+        if let Some((stamp, replaced)) = &self.stamp {
+            if let Some(put_header) = bytes.get_mut(body_at) {
+                *put_header |= FLAG_PUT_T;
+                let mut written = [0u8; STAMP_ROOM];
+                let stamped = timestamp_bytes(stamp, &mut written);
+                let at = body_at.saturating_add(1);
+                replace_range(&mut bytes, at..at.saturating_add(*replaced), stamped);
+            }
+        }
+        (bytes, tail_at)
+    }
+
+    /// The bytes of the head: the header, then the key expression.
+    fn head_len(&self) -> usize {
+        WireexprLocalWire::measure(&self.key)
+            .len()
+            .saturating_add(1)
+    }
+
+    /// Write the head into `bytes`.
+    fn write_head(&self, bytes: &mut Vec<u8>) {
+        bytes.push(self.header);
+        match WireexprLocalWire::encode_source(&self.key, &mut VecSink::new(bytes)) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+    }
+
+    /// Whether the entry of `header` is one the rewrite takes out: the routing source's or the hop
+    /// budget's, where the rewrite names one.
+    fn rewritten(&self, header: u8) -> bool {
+        (self.rewrite.source.is_some() && names_the_source(header))
+            || (self.rewrite.hop.is_some() && names_the_hop(header))
+    }
+
+    /// The entries the rewrite appends after the chain, the source and then the hop budget, each
+    /// with its chain flag set, written into `room`; and where the last one starts in them.
+    fn appended_entries<'r>(&self, room: &'r mut [u8; APPENDED_ROOM]) -> (&'r [u8], Option<usize>) {
+        let entries = [
+            self.rewrite
+                .source
+                .filter(|source| *source != 0)
+                .map(|source| (NODEID_EXT_HEADER, u64::from(source))),
+            self.rewrite
+                .hop
+                .map(|hop| (HOPLIMIT_EXT_HEADER, u64::from(hop))),
+        ];
+        let mut len = 0usize;
+        let mut last = None;
+        let mut entry_room = [0u8; Z64_ENTRY_ROOM];
+        for (header, value) in entries.into_iter().flatten() {
+            let entry = z64_entry(&mut entry_room, header, value);
+            let end = len.saturating_add(entry.len());
+            if let Some(place) = room.get_mut(len..end) {
+                place.copy_from_slice(entry);
+                if let Some(first) = place.first_mut() {
+                    *first |= EXT_FLAG_Z;
+                }
+                last = Some(len);
+                len = end;
+            }
+        }
+        (room.get(..len).unwrap_or_default(), last)
     }
 }
 
@@ -357,20 +514,67 @@ fn head_of<K: WireexprSource + ?Sized>(header: u8, key: &K) -> Vec<u8> {
     bytes
 }
 
-/// The head of a Push under `keyexpr` as a literal, which is in the sender's mapping and carries
-/// the key as its suffix. `LengthOutOfRange` for a key no literal carries.
-fn literal_head(header: u8, keyexpr: &str) -> Result<Vec<u8>, CodecError> {
-    let local = WireexprLocalParts {
-        id: 0,
-        suffix: Some(crate::codec_owned::sent_suffix(keyexpr)?),
+/// The most bytes [`RelayPush::appended_entries`] writes: two entries of [`Z64_ENTRY_ROOM`].
+const APPENDED_ROOM: usize = 22;
+
+/// Close a chain whose last entry starts at `last`: that entry's chain flag taken off and the
+/// Push header's `Z` flag set. With no entry the header keeps the clear flag it was written with.
+fn close_chain(bytes: &mut [u8], last: Option<usize>) {
+    let Some(at) = last else {
+        return;
     };
-    let mut bytes = Vec::with_capacity(WireexprLocalWire::measure(&local).len().saturating_add(1));
-    bytes.push((header & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z)) | FLAG_PUSH_N | FLAG_PUSH_M);
-    match WireexprLocalWire::encode_source(&local, &mut VecSink::new(&mut bytes)) {
-        Ok(()) => {}
-        Err(never) => match never {},
+    if let Some(header) = bytes.get_mut(at) {
+        *header &= !EXT_FLAG_Z;
     }
-    Ok(bytes)
+    if let Some(header) = bytes.first_mut() {
+        *header |= FLAG_PUSH_Z;
+    }
+}
+
+/// Put `with` in the place of the bytes of `bytes` at `range`, moving what follows it. Within
+/// the room the caller reserved nothing is allocated.
+fn replace_range(bytes: &mut Vec<u8>, range: core::ops::Range<usize>, with: &[u8]) {
+    let len = bytes.len();
+    let start = range.start.min(len);
+    let end = range.end.clamp(start, len);
+    let with_end = start.saturating_add(with.len());
+    if with_end > end {
+        bytes.resize(len.saturating_add(with_end.saturating_sub(end)), 0);
+    }
+    bytes.copy_within(end..len, with_end);
+    bytes.truncate(with_end.saturating_add(len.saturating_sub(end)));
+    if let Some(place) = bytes.get_mut(start..with_end) {
+        place.copy_from_slice(with);
+    }
+}
+
+/// `stamp` as a Put carries its timestamp (`TimestampWire`), written into `room`: nothing for a
+/// stamp whose id no timestamp holds, as [`write_timestamp`] writes nothing for it.
+fn timestamp_bytes<'r>(stamp: &TimestampHint, room: &'r mut [u8; STAMP_ROOM]) -> &'r [u8] {
+    let Some(zid) = Bounded::new(stamp.zid.as_slice()) else {
+        return &[];
+    };
+    let parts = TimestampParts {
+        time: stamp.time,
+        zid,
+    };
+    let len = TimestampWire::write_window(&parts, room.as_mut_slice()).unwrap_or(0);
+    room.get(..len).unwrap_or_default()
+}
+
+/// The bytes of the timestamp a held Push's Put carries after its header, none when it carries
+/// none: what a stamp replaces, measured with nothing written.
+#[cfg(feature = "pubsub-timestamp")]
+fn held_timestamp_len(push: &PushOwned) -> Result<usize, CodecError> {
+    let Some(carried) = crate::push_build::read_push_timestamp(push) else {
+        return Ok(0);
+    };
+    let zid = Bounded::new(carried.zid.as_slice()).ok_or(CodecError::LengthOutOfRange)?;
+    Ok(TimestampWire::measure(&TimestampParts {
+        time: carried.time,
+        zid,
+    })
+    .len())
 }
 
 /// How many bytes of `tail` the chain of a Push with `header` occupies, and whether it names a
@@ -1054,6 +1258,28 @@ mod tests {
         let relay = RelayPush::of(RoutedPush::Held(&literal), KEY, None, Rewrite::LITERAL)
             .expect("its own key");
         assert!(relay.is_as_received());
+    }
+
+    /// A range is replaced by fewer, more or as many bytes, at the end or between two, in the buffer
+    /// the bytes are in. Turned red by a replacement that loses or repeats a byte after the range, or
+    /// that moves the bytes to a buffer of its own.
+    #[test]
+    fn a_range_is_replaced_in_place_by_fewer_more_or_as_many_bytes() {
+        let cases: [(&[u8], core::ops::Range<usize>, &[u8], &[u8]); 5] = [
+            (b"abcdef", 2..4, b"XY", b"abXYef"),
+            (b"abcdef", 2..4, b"X", b"abXef"),
+            (b"abcdef", 2..4, b"XYZW", b"abXYZWef"),
+            (b"abcdef", 3..3, b"XY", b"abcXYdef"),
+            (b"abcdef", 6..6, b"XY", b"abcdefXY"),
+        ];
+        for (start, range, with, want) in cases {
+            let mut bytes = Vec::with_capacity(16);
+            bytes.extend_from_slice(start);
+            let before = bytes.as_ptr();
+            replace_range(&mut bytes, range.clone(), with);
+            assert_eq!(&bytes[..], want, "{range:?} by {with:?}");
+            assert_eq!(bytes.as_ptr(), before, "{range:?}: no buffer of its own");
+        }
     }
 
     /// A Put re-forwarded on a mesh and one sent into a mesh as this node's own are encoded into
