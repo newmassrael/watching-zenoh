@@ -1656,20 +1656,22 @@ impl Engine {
             }
             Engine::Tokio(state) => {
                 let wire = tokio_engine::wire_key_of(scope, suffix);
-                // The retraction names its token by id alone, as upstream's does. The registry's
-                // own door, not the port's: the port has no operation that takes a set of links,
-                // and for no restriction the two declare the same.
-                state
+                // Through the port's one entry; with no retraction key named, the retraction
+                // names its token by id alone, as upstream's does.
+                let declared = state
                     .shared
-                    .declare_liveliness_token_on_links(
-                        key.to_owned(),
+                    .as_engine()
+                    .declare_entity_on_link_set(
+                        key,
                         wire,
-                        wz_capi_core::runtime::session::LivelinessOptions::new(),
                         links,
+                        None,
+                        wz_capi_port::EntityOrder::Token,
                     )
                     .map_err(|refused| {
-                        zerror!("the engine refused a liveliness token: {refused}").into()
-                    })
+                        zerror!("the engine refused a liveliness token: {refused}")
+                    })?;
+                tokio_engine::id_of(declared.id, "liveliness token")
             }
         }
     }
@@ -1678,7 +1680,10 @@ impl Engine {
     fn undeclare_liveliness_token(&self, id: Id) {
         match self {
             Engine::Router(router) => router.node.undeclare_token(u64::from(id)),
-            Engine::Tokio(state) => state.shared.undeclare_liveliness_token(id),
+            Engine::Tokio(state) => state
+                .shared
+                .as_engine()
+                .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
         }
     }
 
@@ -1700,8 +1705,13 @@ impl Engine {
                     ..
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
-                let handler = tokio_engine::liveliness_sink(callback, notifier)();
-                let id = router.node.liveliness().subscribe(key, history, handler);
+                // The node tells the subscription through its own face alone: one leg.
+                let leg = tokio_engine::liveliness_legs(callback, notifier)();
+                let id = router.node.liveliness().subscribe(
+                    key,
+                    history,
+                    Box::new(move |change: tokio_engine::LivelinessSample<'_>| leg(change)),
+                );
                 // The ids of a router's subscribers and of its liveliness subscribers are
                 // undeclared through the same call, so the second are marked.
                 u32::try_from(id)
@@ -1729,24 +1739,27 @@ impl Engine {
                 } = subscription;
                 let wire = tokio_engine::wire_key_of(scope, suffix)
                     .keeping(wz_capi_port::lodge::Kept::shared(keeps));
-                // The registry's own door, not the port's, for the reason the token's is.
-                // `#[non_exhaustive]`: built from its default and narrowed.
-                let mut options =
-                    wz_capi_core::runtime::session::LivelinessSubscriberOptions::default();
-                options.history = history;
-                state
+                // Through the port's one entry, its callback minted for each leg the registry tells
+                // it through.
+                let declared = state
                     .shared
-                    .declare_liveliness_subscriber_on_links(
-                        key.to_owned(),
+                    .as_engine()
+                    .declare_entity_on_link_set(
+                        key,
                         wire,
-                        options,
                         links,
-                        tokio_engine::liveliness_sink(callback, notifier),
+                        None,
+                        wz_capi_port::EntityOrder::LivelinessSubscriber {
+                            history,
+                            sink: wz_capi_port::LivelinessSink::per_leg(
+                                tokio_engine::liveliness_legs(callback, notifier),
+                            ),
+                        },
                     )
-                    .map(|declared| declared.id)
                     .map_err(|refused| {
-                        zerror!("the engine refused a liveliness subscriber: {refused}").into()
-                    })
+                        zerror!("the engine refused a liveliness subscriber: {refused}")
+                    })?;
+                tokio_engine::id_of(declared.id, "liveliness subscriber")
             }
         }
     }
@@ -2011,7 +2024,8 @@ impl Engine {
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
-    use wz_capi_core::runtime::declare::{LivelinessSample, LivelinessSampleKind};
+    pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
+    use wz_capi_core::runtime::declare::LivelinessSampleKind;
     #[cfg(feature = "unstable")]
     use wz_capi_core::runtime::sample::SourceInfo as EngineSourceInfo;
     pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
@@ -2029,7 +2043,7 @@ mod tokio_engine {
     pub(super) use wz_capi_core::faces::no_shm_clients;
     pub(super) use wz_capi_core::runtime::sink::SampleView;
     use wz_capi_core::{
-        faces::{FanoutError, LivelinessSink, WireKey},
+        faces::{FanoutError, WireKey},
         runtime::{
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
@@ -2043,7 +2057,7 @@ mod tokio_engine {
     use wz_capi_port::cancellation::CancellableFan;
     use wz_capi_port::{
         EntityRow, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
-        SessionEngine, SubscriberSink,
+        SessionEngine, SharedLivelinessFn, SubscriberSink,
     };
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
@@ -3649,14 +3663,15 @@ mod tokio_engine {
         })
     }
 
-    /// What the engine hands the changes of a liveliness subscription to: the callback, called
-    /// once for each token that comes alive (a put) or is retracted (a delete), from whichever
-    /// thread the engine delivers on. As for a subscriber, the legs share what the subscription
-    /// holds, and the notifier is let go with the last of them.
-    pub(super) fn liveliness_sink(
+    /// What the engine hands the changes of a liveliness subscription to: a callback minted for
+    /// each leg the engine tells the subscription through, called once for each token that comes
+    /// alive (a put) or is retracted (a delete) there, from whichever thread the engine delivers
+    /// on. The legs share what the subscription holds, and the notifier is let go with the last of
+    /// them.
+    pub(super) fn liveliness_legs(
         callback: Callback<Sample>,
         notifier: Option<SyncGroupNotifier>,
-    ) -> LivelinessSink {
+    ) -> impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static {
         struct Delivery {
             ordered: Arc<Ordered<Sample>>,
         }
@@ -3664,9 +3679,9 @@ mod tokio_engine {
             ordered: Ordered::new(callback, notifier),
         });
         let presence = Arc::new(std::sync::Mutex::new(Presence::default()));
-        Arc::new(move || {
+        move || -> Box<SharedLivelinessFn> {
             let delivery = Arc::clone(&delivery);
-            let mut leg = PresenceLeg::mint(&presence);
+            let leg = PresenceLeg::mint(&presence);
             Box::new(move |change: LivelinessSample<'_>| {
                 let told = match change.kind {
                     LivelinessSampleKind::Put => leg.arrives(change.keyexpr, change.token_id),
@@ -3682,7 +3697,7 @@ mod tokio_engine {
                     }
                 }
             })
-        })
+        }
     }
 
     /// Which tokens a liveliness subscription has been told of, by key: a token is alive on a key
@@ -3718,7 +3733,7 @@ mod tokio_engine {
         }
 
         /// Token `id` is alive on `key` at this leg: whether it is the first source of the key.
-        fn arrives(&mut self, key: &str, id: u64) -> bool {
+        fn arrives(&self, key: &str, id: u64) -> bool {
             let mut shared = self
                 .presence
                 .lock()
@@ -3732,7 +3747,7 @@ mod tokio_engine {
         /// Token `id` is retracted on `key` at this leg: whether no source of the key is left. A
         /// retraction of a token this leg never told of (one a peer names by its key) is told when
         /// nothing else keeps the key alive.
-        fn leaves(&mut self, key: &str, id: u64) -> bool {
+        fn leaves(&self, key: &str, id: u64) -> bool {
             let mut shared = self
                 .presence
                 .lock()
@@ -3799,7 +3814,7 @@ mod tokio_engine {
 
         #[test]
         fn a_key_is_told_when_its_first_token_comes_and_its_last_goes() {
-            let mut leg = legs(1).remove(0);
+            let leg = legs(1).remove(0);
             assert!(leg.arrives("a/b", 1));
             assert!(!leg.arrives("a/b", 2), "a second token on the key");
             assert!(!leg.leaves("a/b", 1), "one of two is retracted");
@@ -3810,7 +3825,7 @@ mod tokio_engine {
         #[test]
         fn tokens_of_two_faces_on_one_key_keep_it_alive_together() {
             let mut all = legs(2);
-            let (mut first, mut second) = (all.remove(0), all.remove(0));
+            let (first, second) = (all.remove(0), all.remove(0));
             // The same id at two faces is two tokens.
             assert!(first.arrives("k", 7));
             assert!(!second.arrives("k", 7));
@@ -3820,14 +3835,14 @@ mod tokio_engine {
 
         #[test]
         fn a_retraction_of_a_key_nobody_told_of_is_told() {
-            let mut leg = legs(1).remove(0);
+            let leg = legs(1).remove(0);
             assert!(leg.leaves("sourced/key", 0));
         }
 
         #[test]
         fn a_leg_that_goes_keeps_nothing_alive() {
             let mut all = legs(2);
-            let (mut first, mut second) = (all.remove(0), all.remove(0));
+            let (first, second) = (all.remove(0), all.remove(0));
             assert!(first.arrives("k", 1));
             assert!(!second.arrives("k", 1));
             drop(first);
@@ -14424,6 +14439,42 @@ mod tests {
                 told.recv_timeout(Duration::from_millis(200)),
                 Err(mpsc::RecvTimeoutError::Timeout)
             );
+        }
+
+        /// Two tokens of another node on one key are one key alive to a liveliness subscriber of
+        /// the registry: told alive with the first and gone with the last, as upstream's routing
+        /// tables tell a session of a key once however many tokens sit on it. The subscriber's
+        /// callback is minted for the face's leg once and keeps what it was told there. Turned red
+        /// by a leg minted afresh for each change.
+        #[test]
+        fn two_tokens_of_another_node_on_one_key_are_told_as_one() {
+            let (writer, reader) = pair(("a1b2d8", "a1b2d9"));
+            let (callback, told) = changes();
+            let _subscriber = reader
+                .liveliness()
+                .declare_subscriber("demo/l/t")
+                .callback(callback)
+                .wait()
+                .expect("declares");
+            let first = writer
+                .liveliness()
+                .declare_token("demo/l/t")
+                .wait()
+                .expect("declares");
+            assert_eq!(told.recv_timeout(WAIT), Ok("demo/l/t Put 0".to_owned()));
+            let second = writer
+                .liveliness()
+                .declare_token("demo/l/t")
+                .wait()
+                .expect("declares");
+            first.undeclare().wait().expect("undeclares");
+            assert_eq!(
+                told.recv_timeout(Duration::from_millis(300)),
+                Err(mpsc::RecvTimeoutError::Timeout),
+                "CONTROL: the key is still alive with the second token"
+            );
+            second.undeclare().wait().expect("undeclares");
+            assert_eq!(told.recv_timeout(WAIT), Ok("demo/l/t Delete 0".to_owned()));
         }
 
         /// Two peers on one multicast group, each the router node at node mode Peer: upstream's

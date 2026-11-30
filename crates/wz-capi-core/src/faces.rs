@@ -188,18 +188,33 @@ pub type LivelinessSink =
 pub type ReplyCallback = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
 
 /// The port's callback `sink` as a per-face factory, as [`face_sink`] makes a subscriber's, and
-/// what tells when it is let go of. Each call is a delivery of the session of `deliveries`.
+/// what tells when it is let go of. Each call is a delivery of the session of `deliveries`. Each
+/// leg the factory mints, a face's or one the session tells of its own tokens through, is a leg of
+/// the port's callback too, for a callback that tells its legs apart
+/// ([`wz_capi_port::LivelinessSink::per_leg`]).
 #[cfg(feature = "liveliness")]
 pub(crate) fn face_liveliness_sink(
     sink: wz_capi_port::LivelinessSink,
     deliveries: Deliveries,
 ) -> (LivelinessSink, SinkRelease) {
+    /// One leg: its own callback, when the port's mints one, let go of before the port's
+    /// callback, so that the release is told after both.
+    struct FaceLeg {
+        minted: Option<Box<wz_capi_port::SharedLivelinessFn>>,
+        sink: Arc<Released<wz_capi_port::LivelinessSink>>,
+    }
     let (sink, release) = Released::new(sink, deliveries);
     let sink = Arc::new(sink);
     let factory: LivelinessSink = Arc::new(move || {
-        let sink = Arc::clone(&sink);
+        let leg = FaceLeg {
+            minted: sink.mint_leg(),
+            sink: Arc::clone(&sink),
+        };
         Box::new(move |sample: LivelinessSample<'_>| {
-            deliveries.within(|| sink.call(sample));
+            deliveries.within(|| match &leg.minted {
+                Some(minted) => minted(sample),
+                None => leg.sink.call(sample),
+            });
         })
     });
     (factory, release)
@@ -5616,6 +5631,9 @@ impl SharedSession {
     /// the nodes behind those links only, a link that comes up later is told of it only if its
     /// slot is named, and a multicast group, which no slot names, is not told. The session's own
     /// liveliness subscribers are not behind a link and hear it whatever the restriction says.
+    ///
+    /// Public while the token table is built without the feature, where crate-private it would
+    /// be dead: gating the table by `liveliness` is what lets it go.
     pub fn declare_liveliness_token_on_links(
         &self,
         keyexpr: String,
@@ -5681,7 +5699,7 @@ impl SharedSession {
     /// Retract a C liveliness token: drop the SSOT entry so no future face
     /// announces it, and drop every face's wz token — each emitting that face's
     /// UndeclToken, which is what tells subscribers the resource is gone.
-    pub fn undeclare_liveliness_token(&self, id: TokenId) {
+    fn undeclare_liveliness_token(&self, id: TokenId) {
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
         let mut told = None;
@@ -5751,6 +5769,9 @@ impl SharedSession {
     /// another, a link that comes up later is declared to only if its slot is named, and it does
     /// not listen on a multicast group. The tokens of the session itself are heard whatever the
     /// restriction says: they are not behind a link.
+    ///
+    /// Public while the subscription table is built without the feature, where crate-private it
+    /// would be dead: gating the table by `liveliness` is what lets it go.
     pub fn declare_liveliness_subscriber_on_links(
         &self,
         keyexpr: String,
@@ -9735,6 +9756,67 @@ mod matching_aggregate_tests {
         );
         assert!(replayed.is_empty());
         assert!(found.is_empty());
+    }
+
+    /// A port callback minted per leg is told of the session's own token through a leg the
+    /// registry minted for it, not through the one the callback was made with. Turned red by a
+    /// registry whose legs call the port's callback through its first leg.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_callback_minted_per_leg_is_told_through_the_legs_the_registry_mints() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            test_zid(),
+            SessionResources {
+                liveliness_to_self: true,
+                ..SessionResources::under(SessionPolicy::defaults())
+            },
+        )
+        .expect("test host entropy");
+        let told = Arc::new(StdMutex::new(Vec::new()));
+        let sink = {
+            let minted = AtomicUsize::new(0);
+            let told = Arc::clone(&told);
+            wz_capi_port::LivelinessSink::per_leg(
+                move || -> Box<wz_capi_port::SharedLivelinessFn> {
+                    let leg = minted.fetch_add(1, Ordering::SeqCst);
+                    let told = Arc::clone(&told);
+                    Box::new(move |sample: LivelinessSample<'_>| {
+                        told.lock()
+                            .unwrap()
+                            .push((leg, format!("{} {:?}", sample.keyexpr, sample.kind)));
+                    })
+                },
+            )
+        };
+        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            &shared,
+            "wz/legs/**",
+            WireKey::literal(),
+            LinkRestriction::Any,
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: false,
+                sink,
+            },
+        )
+        .expect("declares");
+        let token = shared
+            .port_token("wz/legs/a", LinkRestriction::Any)
+            .expect("declares");
+        shared.port_retract(token);
+        let told = told.lock().unwrap().clone();
+        assert_eq!(
+            told.iter()
+                .map(|(_, change)| change.as_str())
+                .collect::<Vec<_>>(),
+            ["wz/legs/a Put", "wz/legs/a Delete"]
+        );
+        assert!(
+            told.iter().all(|(leg, _)| *leg != 0),
+            "told through the legs the registry minted, not the first: {told:?}"
+        );
     }
 }
 
