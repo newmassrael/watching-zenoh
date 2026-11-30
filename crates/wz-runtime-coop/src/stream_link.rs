@@ -4389,9 +4389,12 @@ mod tests {
         use wz_session_core::signing_key::SigningKey;
 
         use super::Pipe;
+        use crate::ip_link::{owned_link, OwnedLink};
+        use crate::link_cells::OneTask;
         use crate::link_storage::HeapTx;
-        use crate::session_runtime::new_session_actions;
+        use crate::owned_session::{owned_actions, OwnedSession};
         use crate::stream_link::{StreamDriver, STREAM_RX_CAPACITY};
+        use crate::sync::Shared;
         use crate::time::{ClockSource, CoopTime};
         use crate::CoopRuntime;
 
@@ -4450,17 +4453,30 @@ mod tests {
             .expect("the heap has room")
         }
 
-        /// A session over `sink`, established as one that completed its handshake stands
+        /// The actions of a session over `link`, which the session's parts own, on `runtime`'s
+        /// clock: the actions, and the parts, which keep the link while a test reads it through
+        /// their pump.
+        fn owned(
+            link: crate::link_cells::CellRc<Heap>,
+            runtime: &CoopRuntime<Stopped>,
+        ) -> OwnedSession<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>> {
+            let Ok(opened) = owned_link(link) else {
+                panic!("a link made just now has one handle");
+            };
+            owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                .expect("the heap has room")
+        }
+
+        /// [`owned`], established as a session that completed its handshake stands
         /// (`SessionLinkActions::enter_established`): a data send before establishment is
         /// refused before it asks the stream for room, and each case here is about that ask.
         fn established(
-            sink: crate::link_cells::CellRc<dyn wz_session_core::link::BoxedLinkDriver>,
+            link: crate::link_cells::CellRc<Heap>,
             runtime: &CoopRuntime<Stopped>,
-        ) -> crate::session_runtime::SessionHandle<Stopped> {
-            let actions = new_session_actions(sink, params(), CoopTime::new(runtime))
-                .expect("the heap has room");
+        ) -> OwnedSession<Stopped, Heap, Shared, OwnedLink<Heap, OneTask>> {
+            let (actions, held) = owned(link, runtime);
             actions.enter_established();
-            actions
+            (actions, held)
         }
 
         /// A droppable message on a stream that takes no more bytes waits its
@@ -4470,9 +4486,8 @@ mod tests {
         #[test]
         fn a_droppable_message_on_a_full_stream_is_dropped_within_its_own_wait() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let link = link();
-            let sink = link.clone().into_sink();
-            let actions = established(sink, &runtime);
+            let (actions, held) = established(link(), &runtime);
+            let link = held.pump().reference();
             link.socket.full.set(true);
             actions
                 .send_push_literal_qos("home/drop", b"D", true, Priority::DEFAULT)
@@ -4510,9 +4525,8 @@ mod tests {
         #[test]
         fn a_blocking_message_on_a_full_stream_closes_the_session_after_its_wait() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let link = link();
-            let sink = link.clone().into_sink();
-            let actions = established(sink, &runtime);
+            let (actions, held) = established(link(), &runtime);
+            let link = held.pump().reference();
             link.socket.full.set(true);
             let mut push = wz_session_core::push_build::build_push_literal("home/block", b"B")
                 .expect("a literal Put encodes");
@@ -4553,9 +4567,8 @@ mod tests {
         #[test]
         fn a_droppable_message_on_a_full_stream_is_written_by_a_send_that_waits() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let link = link();
-            let sink = link.clone().into_sink();
-            let actions = established(sink, &runtime);
+            let (actions, held) = established(link(), &runtime);
+            let link = held.pump().reference();
             link.socket.full.set(true);
             actions
                 .send_push_literal_qos("home/drop", b"D", true, Priority::DEFAULT)
@@ -4580,9 +4593,8 @@ mod tests {
         #[test]
         fn a_blocking_message_on_a_full_stream_is_written_and_closes_nothing() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let link = link();
-            let sink = link.clone().into_sink();
-            let actions = established(sink, &runtime);
+            let (actions, held) = established(link(), &runtime);
+            let link = held.pump().reference();
             link.socket.full.set(true);
             let mut push = wz_session_core::push_build::build_push_literal("home/block", b"B")
                 .expect("a literal Put encodes");
@@ -4623,15 +4635,16 @@ mod tests {
         fn two_conduits_alternating_on_a_stream_lose_no_message() {
             use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let link = crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
-                Pipe::<false>::default(),
-                STREAM_RX_CAPACITY,
-                HeapTx::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
-            ))
-            .expect("the heap has room");
-            let sink = link.clone().into_sink();
-            let actions = new_session_actions(sink, params(), CoopTime::new(&runtime))
-                .expect("the heap has room");
+            let (actions, held) = owned(
+                crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
+                    Pipe::<false>::default(),
+                    STREAM_RX_CAPACITY,
+                    HeapTx::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
+                ))
+                .expect("the heap has room"),
+                &runtime,
+            );
+            let link = held.pump().reference();
             assert!(
                 actions.set_qos_offer(true),
                 "the session carries a conduit for each priority"
