@@ -22,9 +22,9 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{SessionRows, TableRows};
 use wz_session_core::slot_observer::ObserverRegionRows;
 
-use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES};
 #[cfg(feature = "query")]
-use super::described::{LegRows, LEG_LINES};
+use super::described::{legs_places, LegRows, LEG_LINES};
+use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES};
 #[cfg(feature = "query")]
 use super::Legs;
 use super::{AppHold, CoopSinks, FaceRow, FACE_SETS};
@@ -95,7 +95,7 @@ impl RegistryRegion {
         );
         #[cfg(feature = "query")]
         let lines = lines.with(
-            &Legs::places(
+            &legs_places(
                 at.wrapping_add(offset_of!(Self, gets)),
                 rows.wrapping_add(offset_of!(RegistryRows, legs)),
             ),
