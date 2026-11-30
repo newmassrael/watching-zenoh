@@ -640,7 +640,10 @@ impl Block {
             || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
             wire,
             |options| {
-                match publisher.publish(engine, payload, Some(options)) {
+                // A copy, tied to the publisher's borrow: the publisher lends its declared encoding
+                // into the options it sends, and the put's own keep the stamps the copy carries.
+                let mut sent: PublishOptions<'_> = options.clone();
+                match publisher.publish(engine, payload, Some(&mut sent)) {
                     code if code == Z_OK => Ok(payload.len()),
                     // Dropped behind a held conduit: the same drop the plain put answers.
                     code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
