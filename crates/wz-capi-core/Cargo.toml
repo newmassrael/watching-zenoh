@@ -102,6 +102,9 @@ default = [
     "handshake-regions",
     # The extension rules zenoh-pico's reader does not have (`ext-body-rules`).
     "ext-body-rules",
+    # A scouting message's mandatory extension read past, as zenoh reads it
+    # (`scouting-ext-read-past`).
+    "scouting-ext-read-past",
     # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
     "outbound-key-canon",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
@@ -384,6 +387,10 @@ handshake-regions = []
 # engine's runtime takes the session core with its defaults, which apply them, so the feature only
 # carries the capability's name.
 ext-body-rules = []
+# A scouting message's mandatory extension read past (`wz-capi-pico/scouting-ext-read-past`): this
+# engine's runtime takes the session core with its defaults, which read past it, so the feature
+# only carries the capability's name.
+scouting-ext-read-past = []
 # The outbound key gate (`wz-capi-pico/outbound-key-canon`): this engine's runtime takes the
 # session core with its defaults, which hold the gate, so the feature only carries the
 # capability's name.
