@@ -2645,7 +2645,7 @@ impl<'a> ChainFace<'a> {
         feature = "session-multicast",
         feature = "codec-join",
         feature = "codec-close",
-        any(not(feature = "alloc"), all(not(feature = "multicast-declarations"),))
+        any(not(feature = "alloc"), not(feature = "multicast-declarations"))
     ),
     inline(never)
 )]
@@ -2655,7 +2655,7 @@ impl<'a> ChainFace<'a> {
         feature = "session-multicast",
         feature = "codec-join",
         feature = "codec-close",
-        any(not(feature = "alloc"), all(not(feature = "multicast-declarations"),))
+        any(not(feature = "alloc"), not(feature = "multicast-declarations"))
     )),
     inline(always)
 )]
