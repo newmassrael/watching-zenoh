@@ -124,6 +124,7 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
             PushOutcome::Congested | PushOutcome::Held => inner.count_drop(conduit),
             PushOutcome::Refused(_) => {}
         }
+        inner.note_held();
         outcome
     }
 
@@ -1046,8 +1047,10 @@ mod tests {
 
     /// The frame the driver holds takes a reply slot: with `MAX_MULTICAST_REPLIES` stated as one,
     /// a reply while a frame is held is dropped and counted, and one after the frame left is sent.
-    /// The JOIN advertises the held frame's number on its lane. Turned red by a quota that does
-    /// not count the held frame, or a JOIN that advertises past a frame still held.
+    /// The JOIN advertises the held frame's number on its lane, and the counts tell a holder that
+    /// sends nothing whether a frame is held. Turned red by a quota that does not count the held
+    /// frame, a JOIN that advertises past a frame still held, or counts not told of the hold
+    /// (`GroupTxCore::note_held`).
     #[cfg(feature = "multicast-send-hold")]
     #[test]
     fn a_held_frame_takes_a_reply_slot_and_its_number_is_advertised() {
@@ -1068,12 +1071,17 @@ mod tests {
         let stage = GroupTxStage::of(&stage_placed.core);
         assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
         assert!(stage.holds(), "the socket refused it");
+        assert!(
+            stage.counts().holds(),
+            "the counts tell a holder that sends nothing of the held frame"
+        );
         assert_eq!(advertised(&stage), 0, "the held frame's number");
         assert!(!stage.answers().has_reply_slot());
         stage.enqueue(put("second"));
         assert_eq!(stage.dropped(), 1);
         wire.borrow_mut().room = 2;
         assert!(!stage.answers().offer_held(), "taken");
+        assert!(!stage.counts().holds(), "and of the frame taken");
         assert_eq!(advertised(&stage), 1);
         stage.enqueue(put("third"));
         assert_eq!(stage.dropped(), 1);

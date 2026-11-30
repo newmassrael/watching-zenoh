@@ -94,6 +94,7 @@ use {
     wz_session_core::owned_send::{with_send, OwnedSend},
     wz_session_core::reassembly_dispatch::{ChainPeers, PeerKey, ReassemblyDispatcher},
     wz_session_core::tx_buf::{kept_body, write_body_into},
+    wz_session_mcu::group_drive::GroupTxCounts,
 };
 #[cfg(wz_on_use)]
 use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
@@ -1318,12 +1319,28 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// When the group, whose session ended on its own, is joined again.
     rejoin_at_us: Option<u64>,
     /// The group's stage, which the session's messages and the group's replies are sent through,
-    /// framed and numbered, on the thread that sends them.
+    /// framed and numbered, on the thread that sends them, where each face's session is a task.
+    #[cfg(wz_round)]
     tx: GroupStage<K, C, G>,
+    /// What the group's transmit state counts and tells of itself, read with no hold of the row's
+    /// send place, where the read steps the group's session itself: the transmit state is reached
+    /// only through that place, which owns the join's send part (`Self::take_row_tx`).
+    #[cfg(not(wz_round))]
+    counts: &'static GroupTxCounts<super::LinkRuntime<C, K>>,
+    /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
+    /// read with no hold of the row's send place.
+    #[cfg(all(not(wz_round), feature = "transport-stats"))]
+    stats: &'static wz_session_core::stats::TransportStats,
+    /// The join's send part, until the read's turn that seats the join places it in the row's
+    /// send place (`CoopEngine::group_turn`).
+    #[cfg(not(wz_round))]
+    row_tx: Option<GroupTx<K, C, G>>,
     /// The group's transport, which the session opens and lets go of, and which the stage's driver
     /// sends on while it is open; `None` once the session's end was read ([`Self::take_outcome`]),
     /// the transport then closed, which lets go of what it holds of the stack's, so a join of the
-    /// group again finds it free whatever still holds the stage.
+    /// group again finds it free whatever still holds the stage. Where the read steps the session
+    /// itself, the link is the join's send part's (`GroupTx::close_link`).
+    #[cfg(wz_round)]
     link: Option<FaceLink<G>>,
     /// What this join owes the group's read slot, the row of the group's place in the read
     /// slots' table, until the holder of that slot takes it and builds the session there
@@ -1456,7 +1473,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             params: parts.params,
             shared: face.shared.unnamed(),
             #[cfg(feature = "transport-stats")]
-            stats: face.tx.stats(),
+            stats: face.stats,
             #[cfg(feature = "connectivity")]
             watch: Some(face.cells().events.watch()),
             due: None,
@@ -1566,6 +1583,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             cells: shared,
             lane,
         };
+        // The join's send part, the one reach of its transmit state and its link's send half,
+        // which the read's turn that seats the join places in the row's send place.
+        #[cfg(not(wz_round))]
+        let row_tx = GroupTx {
+            stage: tx,
+            declarations,
+            link: Some(link),
+        };
         let parts = GroupParts {
             config,
             link: GroupSide::new(link, receive),
@@ -1594,8 +1619,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             replies: MulticastReplySink::new(tx),
             #[cfg(not(wz_round))]
             replies: MulticastReplySink::new(RowReplies { slot }),
+            #[cfg(wz_round)]
             tx,
+            #[cfg(wz_round)]
             link: Some(link),
+            #[cfg(not(wz_round))]
+            counts: tx.counts(),
+            #[cfg(all(not(wz_round), feature = "transport-stats"))]
+            stats: tx.stats(),
+            #[cfg(not(wz_round))]
+            row_tx: Some(row_tx),
             #[cfg(not(wz_round))]
             seat: None,
             #[cfg(not(wz_round))]
@@ -1666,7 +1699,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Read only by `CoopEngine::group_congestion_drops`, and compiled where it is.
     #[cfg(all(test, feature = "std", feature = "app-transport"))]
     pub(super) fn congestion_drops(&self, priority: Priority) -> u32 {
-        self.tx.drops(priority)
+        self.counts().drops(priority)
+    }
+
+    /// What the group's transmit state counts and tells of itself, read with no hold of the row's
+    /// send place.
+    fn counts(&self) -> &GroupTxCounts<super::LinkRuntime<C, K>> {
+        #[cfg(wz_round)]
+        {
+            self.tx.counts()
+        }
+        #[cfg(not(wz_round))]
+        {
+            self.counts
+        }
     }
 
     /// How many messages the group dropped before they reached its socket (`transport-stats`):
@@ -1678,7 +1724,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     pub(super) fn drops_total(&self) -> u32 {
         #[cfg(not(wz_round))]
         {
-            self.tx
+            self.counts
                 .drops_total()
                 .saturating_add(self.slot.replies().dropped())
         }
@@ -1731,7 +1777,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// the datagrams it sent and received, and the network messages read out of those received.
     #[cfg(feature = "transport-stats")]
     pub(super) fn stats_report(&self) -> wz_session_core::stats::TransportStatsReport {
-        self.tx.stats().report()
+        #[cfg(wz_round)]
+        {
+            self.tx.stats().report()
+        }
+        #[cfg(not(wz_round))]
+        {
+            self.stats.report()
+        }
     }
 
     /// What this join of the group received, spaced (`resource-snapshot`): cumulative, and
@@ -1759,10 +1812,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         test,
         feature = "std",
         feature = "app-transport",
-        feature = "transport-stats"
+        feature = "transport-stats",
+        wz_round
     ))]
     pub(super) fn reply_stage(&self) -> &GroupStage<K, C, G> {
         &self.tx
+    }
+
+    /// What the group's dispatch stages a reply through where the read steps the session itself:
+    /// the row's send place, tried, and the group's queue behind it. Read only by
+    /// `CoopEngine::stage_group_replies`, and compiled where it is.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "transport-stats",
+        not(wz_round)
+    ))]
+    pub(super) fn reply_stage(&self) -> RowReplies<K, C, G> {
+        RowReplies { slot: self.slot }
     }
 
     /// Ask the group's session for its JOIN at its next step, between two beacons, as the tokio
@@ -1895,10 +1963,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if let Some(mut link) = self.link.take() {
             link.close();
         }
-        #[cfg(not(wz_round))]
-        {
-            self.link = None;
-        }
         outcome
     }
 
@@ -1971,7 +2035,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     pub(super) fn due_us(&self) -> Option<u64> {
         match self.finished() {
             Some(true) => Some(0),
-            Some(false) if self.tx.holds() => {
+            Some(false) if self.counts().holds() => {
                 let tick_us = self.pace.now_us().saturating_add(GROUP_TICK_US);
                 Some(
                     self.session_due_us()
@@ -2220,7 +2284,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// not be open yet, and every member drops a frame of a session whose JOIN it has not heard,
     /// so an ask made then would be spent and reach no one.
     pub(super) fn owes_keyexpr_ask(&self) -> bool {
-        self.tx.announced() && self.keyexpr_ask_owed.replace(false) && !self.has_ended()
+        self.counts().announced() && self.keyexpr_ask_owed.replace(false) && !self.has_ended()
     }
 
     /// Owe the group the asks of the session's liveliness subscribers, as a join again of the group
@@ -2246,7 +2310,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if self.liveliness_ask_owed.get() {
             return true;
         }
-        self.keyexpr_ask_owed.get() && self.tx.announced() && !self.has_ended()
+        self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -2312,17 +2376,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         multicast_tx_interest(&interest_final(interest_id), |message| push.push(message));
     }
 
-    /// What the send place of the group's row in the face table holds of this join
-    /// (`direct::RowTx`): the handle on the transmit state its row of the table of groups holds,
-    /// which every join of the group places in that one place, and what the session tells the
-    /// group of its declarations.
+    /// The join's send part where each face's session is a task: the handle on the transmit state
+    /// its row of the table of groups holds, and what the session tells the group of its
+    /// declarations.
+    #[cfg(wz_round)]
     pub(super) fn send_tx(&self) -> GroupTx<K, C, G> {
         GroupTx {
             stage: self.tx,
             declarations: self.declarations,
-            #[cfg(not(wz_round))]
-            link: self.link,
         }
+    }
+
+    /// The join's send part, taken once by the read's turn that seats the join, which places it
+    /// in the row's send place (`direct::RowTx`): the one reach of the join's transmit state and
+    /// of its link's send half. `None` once taken.
+    #[cfg(not(wz_round))]
+    pub(super) fn take_row_tx(&mut self) -> Option<GroupTx<K, C, G>> {
+        self.row_tx.take()
     }
 
     /// Put a publication on the group where each face's session is a task, which keeps no send
@@ -2339,9 +2409,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
 /// The send part of a group's row (`direct::RowTx`): a handle on the group's transmit state,
 /// which lies in the group's row of the table of groups for the session's life, and what the
-/// session tells the group of its declarations, which a put's key is named by. Each reach of the
-/// transmit state through it is made with the session's lock held as well, as every other path
-/// to that state reaches it, so one thread at a time.
+/// session tells the group of its declarations, which a put's key is named by. Where the read
+/// steps each group's session itself, the row's send place owns it and is the one reach of the
+/// transmit state, so one thread at a time reaches that state, with no other lock; where each
+/// face's session is a task, it is reached under the session's lock.
 pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     stage: GroupStage<K, C, G>,
     declarations: GroupDeclarations,
@@ -2358,7 +2429,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel as it is pushed onto the group's stage, and written by this call.
+    /// Where the read steps the group's session, a group whose link is not open (a join not yet
+    /// seated, a session that ended) is sent nothing.
     pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
+        #[cfg(not(wz_round))]
+        if !self.is_live() {
+            return Ok(0);
+        }
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
         // engine's group is; any other by its literal.
         let key = self.declarations.key(put.keyexpr, put.wire);
@@ -2387,6 +2464,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
 #[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
+    /// Whether the group's link is open: a join seated and its session not ended.
+    pub(super) fn is_live(&self) -> bool {
+        self.link.is_some_and(|link| link.is_open())
+    }
+
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
     /// its holder the caller: what the driver is handed after it is lost with the link. A link let
     /// go of already stays so.

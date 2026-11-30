@@ -143,6 +143,8 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     dropped: R::Count,
     /// Whether a JOIN of the group left through this state, ahead of which no frame of it leaves.
     announced: R::Flag,
+    /// Whether the driver holds a frame the socket refused, as the state's last send left it.
+    held: R::Flag,
 }
 
 impl<R: SessionRuntime> Default for GroupTxCounts<R> {
@@ -151,6 +153,7 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             drops: core::array::from_fn(|_| R::Count::new(0)),
             dropped: R::Count::new(0),
             announced: R::Flag::new(false),
+            held: R::Flag::new(false),
         }
     }
 }
@@ -209,6 +212,12 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     /// A JOIN of the group left.
     fn tell_announced(&self) {
         self.announced.store(true, Ordering::Release);
+    }
+
+    /// Whether the driver held a frame the socket refused as the state's last send left it: what a
+    /// holder that sends nothing reads to offer the frame again within a tick.
+    pub fn holds(&self) -> bool {
+        self.held.load(Ordering::Acquire)
     }
 }
 
@@ -319,6 +328,15 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     #[cfg(feature = "transport-batching")]
     pub fn batch_stop(&self) {
         self.tx.batch_stop();
+        self.note_held();
+    }
+
+    /// Tell the counts whether the driver holds a frame the socket refused, after a send that may
+    /// have changed it.
+    pub(super) fn note_held(&self) {
+        self.counts
+            .held
+            .store(self.driver.holds(), Ordering::Release);
     }
 
     /// Whether a JOIN of the group left through this state: its holder's beacon, or one sent
@@ -352,7 +370,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     ))]
     pub(super) fn join_at_once(&self) -> bool {
         // A socket that still refuses a frame the driver holds has no room for the JOIN either.
-        if self.driver.offer_held() {
+        if GroupTxAnswers::offer_held(self) {
             return false;
         }
         self.write_join(&mut |join| {
@@ -426,12 +444,15 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
             }
             Ok(PushOutcome::Refused(_)) | Err(_) => {}
         }
+        self.note_held();
     }
 }
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
     fn offer_held(&self) -> bool {
-        self.driver.offer_held()
+        let refused = self.driver.offer_held();
+        self.note_held();
+        refused
     }
 
     fn holds(&self) -> bool {
@@ -465,7 +486,10 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
 
     fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         #[cfg(feature = "transport-batching")]
-        self.tx.batch_flush();
+        {
+            self.tx.batch_flush();
+            self.note_held();
+        }
         let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
         self.advertised(&mut written);
         let mut beacon = [0u8; JOIN_MAX_BYTES];
@@ -499,6 +523,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
     #[cfg(feature = "transport-batching")]
     fn batch_flush(&self) {
         self.tx.batch_flush();
+        self.note_held();
     }
 
     #[cfg(feature = "transport-stats")]
