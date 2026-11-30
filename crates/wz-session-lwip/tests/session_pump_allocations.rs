@@ -30,7 +30,9 @@
 //! its timer table) every window must cost the heap NOTHING, and a full table is a
 //! COUNTED refusal that costs it nothing either. Without it (the profile every
 //! shipped image and the AP run today) the windows that make or host something
-//! must cost it something: that half is the instrument's own control, since a
+//! must cost it something (the runtime, the spawn of each pump, a sleeping task;
+//! a pump of this file's lend-only build stages nothing on the heap and is only
+//! printed there): that half is the instrument's own control, since a
 //! count that read zero on the state that is known to hold boxes, vectors and
 //! reference counts would prove nothing about the state that is meant not to. A
 //! Put makes and hosts nothing, and costs the heap nothing on EVERY profile: it is
@@ -756,7 +758,10 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
             ),
         )
     });
-    costs.check("the two pumps", n);
+    // Free where nothing is on the heap, and only printed on the heap profile: this file is built
+    // with `tx-lend-only`, whose pump stages no frame on the heap, so a pump may cost it nothing
+    // there too. The runtime, the spawn and the sleeper windows are the instrument's control.
+    costs.check_slot("the two pumps", n);
 
     // SPAWN: each pump hosted as a task.
     let ((acceptor_task, initiator_task), n) = m.count("spawn", || {
