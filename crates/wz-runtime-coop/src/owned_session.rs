@@ -27,7 +27,9 @@ use crate::link_cells::{CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
     DefaultRouter, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionPump,
 };
-use crate::session_runtime::{CoopActions, CoopPlace, EntropyOf, RowCell, SessionHandle};
+use crate::session_runtime::{
+    CoopActions, CoopPlace, EntropyOf, GatedHold, RowCell, SessionHandle,
+};
 use crate::sync::LockKind;
 use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 
@@ -41,25 +43,11 @@ pub struct GatedActions<C: ClockSource + 'static, D: BoxedLinkDriver + 'static, 
 }
 
 /// The hold of a session's link its owner keeps (`spawn_owned_session`): the link's one owner,
-/// with the handle of the actions' gate on it, whose drop retires the gate before the link goes,
-/// and a handle on the gate's cell.
-///
-/// The gate lies in the cell of the actions ([`GatedActions`]), which the last handle on the
-/// actions gives back, and the session's pump holds one of those handles and goes before the
-/// hold: the hold's own handle on the cell keeps the gate where the retire finds it, whichever of
-/// the actions' handles went first. Dropped in the order declared: the gate retired and the link
-/// let go, then the cell's handle.
-pub struct OwnedLinkHold<D: BoxedLinkDriver + 'static, K: LockKind> {
-    row: RowCell<D, K::LinkCount, K::Word, OwnedHandles>,
-    gate: CellRc<RowGate<K::Word>, K::LinkCount>,
-}
-
-impl<D: BoxedLinkDriver + 'static, K: LockKind> OwnedLinkHold<D, K> {
-    /// The link, as its owner holds it.
-    pub fn link(&self) -> &D {
-        self.row.link()
-    }
-}
+/// with the place of the actions' gate on it, whose drop retires the gate before the link goes,
+/// and a handle on the actions' cell, which keeps the gate where the retire finds it
+/// ([`GatedHold`]).
+pub type OwnedLinkHold<D, K> =
+    GatedHold<D, <K as LockKind>::LinkCount, <K as LockKind>::Word, OwnedHandles>;
 
 /// What a session's task keeps of its link ([`spawn_owned_session`]): the pump that reads the
 /// link, the reference [`owned_actions`] made or what [`Self::wrap_pump`] put around it, and
@@ -144,10 +132,8 @@ where
             whole.part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).actions))),
         )
     };
-    let held = OwnedLinkHold {
-        row: RowCell::new(row, sink),
-        gate,
-    };
+    // SAFETY: `gate` is a handle on the gate `row` was placed on.
+    let held = unsafe { GatedHold::new(RowCell::new(row, sink), Some(gate)) };
     Ok((CoopActions::Cell(actions), OwnedLinkParts { pump, held }))
 }
 

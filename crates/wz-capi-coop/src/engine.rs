@@ -162,7 +162,7 @@ use wz_runtime_coop::faces::{
 use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 #[cfg(wz_round)]
-use wz_runtime_coop::session_drive::router_session_task_bytes;
+use wz_runtime_coop::session_drive::router_held_task_bytes;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::HoldsLink;
 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
@@ -179,7 +179,7 @@ use wz_runtime_coop::sync::Lend;
 // The cell a link's actions are placed in with their two halves, laid out where the arena holds
 // the links' cells and the links run as tasks.
 #[cfg(all(wz_round, not(wz_on_use)))]
-use wz_runtime_coop::transport::ActionsCell;
+use wz_runtime_coop::transport::TaskActionsCell;
 pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
 use wz_runtime_coop::transport::{
     LinkCalls, TransportFaces, TransportRefusal, TransportSession, WireMaking,
@@ -5886,7 +5886,7 @@ type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
 /// The bytes of each link's cells a session over `links` on the clock `C` lays out: a cell for
 /// each link's driver as large as the largest the links open, one for its gates, and, where its
 /// links run as tasks, one for its actions with the two halves they hold beside them
-/// (`ActionsCell`). None where the tables take
+/// and the gate they send through (`TaskActionsCell`). None where the tables take
 /// their memory on use, whose links' parts are made on the heap ([`LinkCount`]).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<C: ClockSource + 'static, L: CoopLinks>(links: &L) -> LinkCells<usize> {
@@ -5903,11 +5903,18 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
     LinkCells {
         driver,
         gate: CellRc::<LinkGate<C, D>>::cell_bytes(),
-        // A link's actions and their halves lie in a cell of their own where the links run as tasks
-        // of one set (`wz_round`). Where the read steps each face's link itself they lie in the
-        // face's row (`direct::ActionsRoom`), whatever the clock and the sink: no table of them.
+        // A link's actions and their halves lie with the gate they send through in a cell of their
+        // own where the links run as tasks of one set (`wz_round`). Where the read steps each
+        // face's link itself they lie in the face's row (`direct::ActionsRoom`), whatever the clock
+        // and the sink: no table of them.
         #[cfg(wz_round)]
-        actions: CellRc::<ActionsCell<LinkRuntime<C, D>, CoopTime<C>>>::cell_bytes(),
+        actions: CellRc::<
+            TaskActionsCell<
+                LinkRuntime<C, D>,
+                CoopTime<C>,
+                <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+            >,
+        >::cell_bytes(),
         #[cfg(not(wz_round))]
         actions: 0,
     }
@@ -6062,15 +6069,16 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
 }
 
 /// The bytes of the task a link's session runs as on this engine: `RouterSessionTask` over the
-/// link's gates, the place the session lends its one reassembly Router in and `FaceDispatch`.
-/// What each cell the open reserves for a link holds, so a link's session is never refused a cell
-/// for its size. Taken for actions that send through the link behind its table: the task holds its
-/// actions by a handle of one word whatever the type they send through, and a handle on a sink
+/// link's gates, the place the session lends its one reassembly Router in and `FaceDispatch`, and
+/// the link's hold, its owner with the gate its actions send through (`GatedHold`). What each cell
+/// the open reserves for a link holds, so a link's session is never refused a cell for its size.
+/// Taken for actions that send through the link behind its table: the task holds its actions by a
+/// handle of one word whatever the type they send through, and a handle on (or an owner of) a sink
 /// behind a table is at least as large as one on a sink of its own type, so the cell holds the task
 /// of any stack's link.
 #[cfg(wz_round)]
 pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
-    router_session_task_bytes::<
+    router_held_task_bytes::<
         C,
         CellRc<dyn SessionDatagramLink, LinkCount>,
         RouterLend<SessionReassembly, RouterPlace>,
@@ -6078,6 +6086,12 @@ pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
         FaceDispatch<C, dyn wz_session_core::link::BoxedLinkDriver>,
         SessionLock,
         dyn wz_session_core::link::BoxedLinkDriver,
+        wz_runtime_coop::session_runtime::GatedHold<
+            dyn wz_session_core::link::BoxedLinkDriver,
+            LinkCount,
+            <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+            LinkHandles,
+        >,
     >()
 }
 

@@ -38,7 +38,8 @@ mod state;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, ActionsCellOf, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace,
-    RouterOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    RouterOf, StackLinkOf, TaskActionsCell, TaskActionsCellOf, TaskHoldOf, TransportFaces,
+    TransportRouter, TransportState, WireMaking,
 };
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
