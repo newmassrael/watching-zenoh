@@ -23,7 +23,7 @@
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 10088, "pico_text": 13490, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 31798, "pico_text": 35440, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 17953, "pico_text": 45028, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "heap": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling"}
+      "heap": {"ratio_at_most": 3.7233, "debt": "debt-pico-host-size-ceiling"}
     },
     "pico-client-coop-nostd-on-use": {
       "sessions": {"ratio_at_most": 2.4473, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 67318, "pico_text": 27508, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
@@ -33,7 +33,7 @@
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 8006, "pico_text": 13490, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 27405, "pico_text": 35440, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
       "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 5631, "pico_text": 45028, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
-      "heap": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling"}
+      "heap": {"ratio_at_most": 3.6832, "debt": "debt-pico-host-size-ceiling"}
     },
     "pico-peer-coop": {
       "sessions": {"ratio_at_most": 3.2825, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 99761, "pico_text": 30392, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
@@ -43,7 +43,7 @@
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 8147, "pico_text": 13490, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 35504, "pico_text": 35547, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
       "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 36126, "pico_text": 46674, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "heap": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling"}
+      "heap": {"ratio_at_most": 4.6963, "debt": "debt-pico-host-size-ceiling"}
     },
     "pico-api-coop-nostd": {
       "sessions": {"ratio_at_most": 5.4234, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 298980, "pico_text": 55128, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
@@ -53,7 +53,7 @@
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 9253, "pico_text": 14439, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "codec": {"ratio_at_most": 1.9598, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 71938, "pico_text": 36707, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "language": {"ratio_at_most": 1.2217, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 72672, "pico_text": 59485, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "heap": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling"}
+      "heap": {"ratio_at_most": 7.3183, "debt": "debt-pico-host-size-ceiling"}
     }
   },
   "allocator": {
@@ -189,12 +189,12 @@
     "ceilings": {
       "pico-api-coop-nostd": {
         "date": "2026-11-30",
-        "wz_at_most": {"session": 167726, "tasks": 28087, "unicast": 22898, "multicast": 55681, "links": 16573, "codec": 63994, "doors": 53586, "doors/query-get": null, "doors/pubsub": null, "doors/payload": null, "doors/keyexpr": null, "doors/ownership": null, "doors/session": null, "doors/liveliness": null, "doors/connectivity": null, "doors/advanced": null, "doors/other": null, "advanced": 38504, "connectivity": 6958, "scouting": 8983, "keyexpr": 11551, "text": 20022, "system": 25954, "collections": 42680, "heap": 11131, "machines": 8358, "other": 0},
+        "wz_at_most": {"session": 167726, "tasks": 28087, "unicast": 22898, "multicast": 55681, "links": 16573, "codec": 63994, "doors": 53586, "doors/query-get": 16482, "doors/pubsub": 7904, "doors/payload": 8883, "doors/keyexpr": 5071, "doors/ownership": 514, "doors/session": 4338, "doors/liveliness": 1742, "doors/connectivity": 880, "doors/advanced": 4787, "doors/other": 2985, "advanced": 38504, "connectivity": 6958, "scouting": 8983, "keyexpr": 11551, "text": 20022, "system": 25954, "collections": 42680, "heap": 11131, "machines": 8358, "other": 0},
         "targets": {"doors/query-get": 5000, "doors/pubsub": 4100, "doors/payload": 9850, "doors/keyexpr": 1750, "doors/ownership": 3700, "doors/session": 2250, "doors/liveliness": 1000, "doors/connectivity": 800, "doors/advanced": 2400, "doors/other": 948}
       },
       "pico-client-coop-nostd": {
         "date": "2026-11-30",
-        "wz_at_most": {"session": 43728, "tasks": 10690, "unicast": 13843, "multicast": 561, "links": 8813, "codec": 32328, "doors": 26341, "doors/query-get": null, "doors/pubsub": null, "doors/payload": null, "doors/keyexpr": null, "doors/ownership": null, "doors/session": null, "doors/liveliness": null, "doors/connectivity": null, "doors/advanced": null, "doors/other": null, "advanced": 56, "connectivity": 0, "scouting": 0, "keyexpr": 9786, "text": 5180, "system": 5599, "collections": 14374, "heap": 5663, "machines": 5163, "other": 0}
+        "wz_at_most": {"session": 43728, "tasks": 10690, "unicast": 13843, "multicast": 561, "links": 8813, "codec": 32328, "doors": 26341, "doors/query-get": 0, "doors/pubsub": 6380, "doors/payload": 8465, "doors/keyexpr": 4772, "doors/ownership": 1443, "doors/session": 2748, "doors/liveliness": 0, "doors/connectivity": 0, "doors/advanced": 1723, "doors/other": 810, "advanced": 56, "connectivity": 0, "scouting": 0, "keyexpr": 9786, "text": 5180, "system": 5599, "collections": 14374, "heap": 5663, "machines": 5163, "other": 0}
       }
     }
   },
