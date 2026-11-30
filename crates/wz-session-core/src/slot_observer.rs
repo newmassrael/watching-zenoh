@@ -2044,8 +2044,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// `Request` whose `Final` the table cannot hold never reaches one
     /// ([`crate::reply_stage`]). `requesters` is the session's own.
     ///
-    /// Returns how many of the event's Pushes no subscription took
-    /// (`SubscriberPeer::dispatch_iteration_event`), for a node that says so.
+    /// Returns how many of the event's Pushes no subscription took (`SubscriberPeer::dispatch_record`:
+    /// one for a lent Push none took, none for any other event), for a node that says so.
     // Not inlined, for the stack: each plane's fan leaves its temporaries in the frame it runs
     // in, and inlined into the session's `on_event` they are all there for the length of the
     // application layer's call.
@@ -2103,15 +2103,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 return 0;
             }
         }
-        let untaken = peers
-            .subscribers
-            .dispatch_iteration_event(&mut self.tables, cx, event);
         let taken = Taken {
             replies: false,
             ahead: taken,
         };
         self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
-        untaken
+        0
     }
 
     /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
