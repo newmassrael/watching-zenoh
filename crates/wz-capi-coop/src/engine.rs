@@ -149,6 +149,8 @@ use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::executor::SpawnRefusal;
 #[cfg(wz_round)]
 use wz_runtime_coop::faces::DialAnswer;
+#[cfg(not(wz_round))]
+use wz_runtime_coop::faces::DialNamed;
 #[cfg(feature = "listen")]
 use wz_runtime_coop::faces::OwingWaits;
 // A face's link where the read steps the one link itself is a handle on the link's place, read
@@ -4334,6 +4336,17 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// (`CoopEngine::turn_replay`).
     #[cfg(not(wz_round))]
     brought_up: bool,
+    /// The link the face's last dial made until its handshake is begun, with what the dial named
+    /// of the endpoint it reached beside its life's row: nothing in a build without `listen`,
+    /// whose endpoint is the life's row alone. Let go of with the face's links
+    /// (`Core::end_links`) or with the record.
+    #[cfg(not(wz_round))]
+    opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
+    /// Whether the link in `opened` is owed its handshake: its placing found the last link's
+    /// actions still placed in the row, held by parts the face's send place is owed a change of,
+    /// and the look after the place is paid begins it (`CoopEngine::look_input`).
+    #[cfg(all(not(wz_round), feature = "threads"))]
+    handshake_owed: bool,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from its facts as its link comes up, and kept with the face's place, so a departure untold
     /// is told with the names its row names (`told`).
@@ -4370,6 +4383,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
                     refusal: _,
                 #[cfg(not(wz_round))]
                     brought_up: _,
+                #[cfg(not(wz_round))]
+                    opened: _,
+                #[cfg(all(not(wz_round), feature = "threads"))]
+                    handshake_owed: _,
                 #[cfg(feature = "connectivity")]
                     names: _,
                 #[cfg(wz_round)]
@@ -4387,11 +4404,25 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
             core::ptr::addr_of_mut!((*at).refusal).write(None);
             #[cfg(not(wz_round))]
             core::ptr::addr_of_mut!((*at).brought_up).write(false);
+            #[cfg(not(wz_round))]
+            core::ptr::addr_of_mut!((*at).opened).write(None);
+            #[cfg(all(not(wz_round), feature = "threads"))]
+            core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
             #[cfg(wz_round)]
             core::ptr::addr_of_mut!((*at).owed).write(wz_runtime_coop::faces::OwedSlot::new());
             #[cfg(feature = "connectivity")]
             core::ptr::addr_of_mut!((*at).names).write(EndNames::default());
             &mut *at
+        }
+    }
+
+    /// Let go of the link the face's last dial made, with any handshake owed it.
+    #[cfg(not(wz_round))]
+    fn let_go_opened(&mut self) {
+        self.opened = None;
+        #[cfg(feature = "threads")]
+        {
+            self.handshake_owed = false;
         }
     }
 
@@ -9068,7 +9099,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport
             .links
-            .end_faces(&mut self.session.faces, |face| face.replay.discard());
+            .end_faces(&mut self.session.faces, |face| {
+                face.replay.discard();
+                // The link a dial made and no handshake took goes with the dial.
+                #[cfg(not(wz_round))]
+                face.let_go_opened();
+            });
         // Every place but the dial role's went with its face's record, its row with it.
         for at in 1..self.session.faces.places() {
             self.session.faces.let_go(at);
