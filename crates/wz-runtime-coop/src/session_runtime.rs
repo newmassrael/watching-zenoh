@@ -296,8 +296,8 @@ impl<T, N: CountKind> core::ops::Deref for CoopActions<T, N> {
     #[inline]
     fn deref(&self) -> &T {
         match self {
-            Self::Cell(cell) => &**cell,
-            Self::Row(row) => &**row,
+            Self::Cell(cell) => cell,
+            Self::Row(row) => row,
         }
     }
 }
