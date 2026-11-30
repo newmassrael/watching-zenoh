@@ -574,7 +574,7 @@ pub(crate) const fn held_places(handle: core::alloc::Layout) -> wz_capi_coop::ar
     }
     #[cfg(feature = "connectivity")]
     {
-        held = crate::session_ext::held_lodgings(held);
+        held = crate::session_ext::held_hub(held);
     }
     held
 }
@@ -1631,7 +1631,7 @@ mod tests {
                 held.with_entity(entity, layout)
             });
         #[cfg(feature = "connectivity")]
-        let walked = crate::session_ext::held_lodgings(walked);
+        let walked = crate::session_ext::held_hub(walked);
         assert_eq!(HELD, walked);
         assert_ne!(
             HELD,
