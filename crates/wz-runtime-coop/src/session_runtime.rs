@@ -815,7 +815,7 @@ mod cookie_nonce_draw_tests {
         let mut probe = Counting(0);
         let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
         let session = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let (a, b) = (build(), build());
+        let ((a, _a_hold), (b, _b_hold)) = (build(), build());
         assert!(a.draw_cookie_nonce(&mut session.clone()));
         assert!(b.draw_cookie_nonce(&mut session.clone()));
         assert_eq!(

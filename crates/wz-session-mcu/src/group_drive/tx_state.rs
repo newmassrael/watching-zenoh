@@ -149,18 +149,50 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         framing: &MulticastParams,
         limits: &SessionLimits,
     ) -> Self {
-        let tx_limits = GroupTxLimits {
-            // A message behind a held conduit drops at once here, whatever the profile: a sender of
-            // the group may share the host's one thread with the holder, which is below it and
-            // cannot let go while it waits.
+        Self::of(
+            GroupTx::new(sink, 0, Self::tx_limits(framing)),
+            driver,
+            params,
+            limits,
+        )
+    }
+
+    /// [`Self::new`] over a link its holder placed already: `place`, the handle the state's
+    /// transmit half keeps on the link, and `driver`, the typed handle the state reads the driver
+    /// by, which keeps the link where its holder keeps it there (`TypedHold`): it goes after the
+    /// transmit half, as the state's fields are let go of in their order.
+    pub fn placed(
+        place: R::LinkPlace,
+        driver: D,
+        params: &MulticastParams,
+        framing: &MulticastParams,
+        limits: &SessionLimits,
+    ) -> Self {
+        Self::of(
+            GroupTx::placed(place, 0, Self::tx_limits(framing)),
+            driver,
+            params,
+            limits,
+        )
+    }
+
+    /// The limits the group's transmit half is framed by: `framing`'s, a message behind a held
+    /// conduit dropped at once whatever the profile, as a sender of the group may share the host's
+    /// one thread with the holder, which is below it and cannot let go while it waits.
+    fn tx_limits(framing: &MulticastParams) -> GroupTxLimits {
+        GroupTxLimits {
             tx_queue: TxQueueConf {
                 held_drop: HeldDrop::DropAtOnce,
                 ..framing.tx_queue
             },
             ..GroupTxLimits::of_group(framing)
-        };
+        }
+    }
+
+    /// The state over `tx`, its transmit half, and `driver`.
+    fn of(tx: GroupTx<R>, driver: D, params: &MulticastParams, limits: &SessionLimits) -> Self {
         Self {
-            tx: GroupTx::new(sink, 0, tx_limits),
+            tx,
             driver,
             params: params.clone(),
             quota: limits.max_multicast_replies_held(),

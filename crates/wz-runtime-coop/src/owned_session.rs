@@ -22,9 +22,9 @@ use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 
 use crate::ip_link::OwnedLink;
-use crate::link_cells::{CellOwner, CellRc, HeapCells, HeapHalves};
+use crate::link_cells::{CellOwner, CellRc, CellRef, HeapCells, HeapHalves};
 use crate::session_drive::{
-    DefaultRouter, DynSink, OpenedLink, OwnedHandles, RxPathCounts, SessionDatagramLink,
+    DefaultRouter, DynSink, HeldLink, OpenedLink, OwnedHandles, RxPathCounts, SessionDatagramLink,
     SessionDriveConfig, SessionLinks, SessionPump, SharedPump,
 };
 use crate::session_runtime::{
@@ -112,6 +112,74 @@ impl<D: ?Sized + DynSink, K: LockKind, L> OwnedLinkParts<D, K, L> {
 /// A session whose link one owner holds, as [`owned_actions`] makes it: its actions, and what its
 /// task keeps of the link.
 pub type OwnedSession<C, D, K, P> = (SessionHandle<C, D, K>, OwnedLinkParts<D, K, P>);
+
+/// A link placed in a row of its own, as [`row_placed`] places it: the place a transmit half keeps
+/// on it, and the hold that owns the link.
+pub type PlacedLink<D, K> = (
+    CoopPlace<D, <K as LockKind>::LinkCount, <K as LockKind>::Word>,
+    OwnedLinkHold<D, K>,
+);
+
+/// `owner`'s link placed in a row of its own: the place a transmit half keeps on it, and the hold
+/// that owns the link and retires the row's gate before it lets the link go, the gate in a cell of
+/// the heap the hold keeps. What a holder that makes a transmit half of its own over a link (a
+/// group's) places the link with, as [`held_actions`] places a session's. `None`, the link let
+/// go of, when the heap has no room for the gate's cell.
+pub fn row_placed<D, K>(owner: CellOwner<D, K::LinkCount>) -> Option<PlacedLink<D, K>>
+where
+    D: ?Sized + DynSink,
+    K: LockKind,
+{
+    let gate = CellRc::<RowGate<K::Word>, K::LinkCount>::try_on_heap(RowGate::empty())?;
+    // SAFETY: the gate lies in its cell, which the hold keeps until after it retired the gate, so
+    // longer than the link the gate holds.
+    let row = unsafe { gate.place(NonNull::from(&*owner)) };
+    // SAFETY: `gate` is a handle on the gate `row` was placed on.
+    let hold = unsafe { GatedHold::new(RowCell::new(row, owner), Some(gate)) };
+    Some((CoopPlace::Row(row), hold))
+}
+
+/// A link of the type `X` held by one owner of the sink type `D`, the type a session's walk sends
+/// through, read as its own type: what a holder that makes a transmit half over a link it holds
+/// beside a stack's (a group's driver) keeps as its typed handle on the link. Its drop retires the
+/// link's row and lets the link go.
+pub struct TypedHold<X: ?Sized + 'static, D: ?Sized + DynSink, K: LockKind> {
+    typed: CellRef<X, K::LinkCount>,
+    _hold: OwnedLinkHold<D, K>,
+}
+
+impl<X: ?Sized + 'static, D: ?Sized + DynSink, K: LockKind> core::ops::Deref
+    for TypedHold<X, D, K>
+{
+    type Target = X;
+
+    fn deref(&self) -> &X {
+        // The reference is read while the hold, the link's owner, stands: it is this value's.
+        &self.typed
+    }
+}
+
+/// A link held beside a stack's, placed in a row of its own ([`place_held`]): the place a transmit
+/// half keeps on it, and the typed hold on it.
+pub type PlacedTyped<X, D, K> = (
+    CoopPlace<D, <K as LockKind>::LinkCount, <K as LockKind>::Word>,
+    TypedHold<X, D, K>,
+);
+
+/// `held`, a link a sink type holds beside a stack's (`HoldsLink::hold`): its owner and a
+/// reference on it as its own type, placed in a row of its own ([`row_placed`]), the place a
+/// transmit half keeps on the link and the typed hold that owns it. `None`, the link let go of,
+/// when the heap has no room for the row's gate.
+pub fn place_held<X, D, K>(held: HeldLink<D, X, K::LinkCount>) -> Option<PlacedTyped<X, D, K>>
+where
+    X: ?Sized + 'static,
+    D: ?Sized + DynSink,
+    K: LockKind,
+{
+    let (owner, typed) = held;
+    let (place, hold) = row_placed::<D, K>(owner)?;
+    Some((place, TypedHold { typed, _hold: hold }))
+}
 
 /// A session whose link one owner holds, as [`held_actions`] makes it: its actions, and the link's
 /// hold, which retires the gate they send through and lets the link go.
@@ -675,5 +743,55 @@ mod tests {
         );
         drop(actions);
         assert_eq!(drops.get(), 1, "the actions kept no link of their own");
+    }
+
+    /// A link placed in a row of its own resolves through its place while its hold stands, and
+    /// once the hold goes the place resolves to nothing and the link is let go of once. Turned red
+    /// by a place that resolves past its hold, or a hold that lets the link go twice or not at all.
+    #[test]
+    fn a_row_placed_link_resolves_until_its_hold_lets_it_go() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        let (place, hold) =
+            row_placed::<Dropping, crate::sync::Shared>(owner).expect("the heap has room");
+        assert!(
+            place.resolve().is_some(),
+            "the place reaches the link its hold owns"
+        );
+        assert_eq!(drops.get(), 0);
+        drop(hold);
+        assert!(place.resolve().is_none(), "the hold retired the place");
+        assert_eq!(drops.get(), 1, "and let the link go, once");
+    }
+
+    /// A link held beside a stack's and placed in a row of its own reads as its own type through
+    /// the typed hold while the hold stands, the place reaching it too; the hold's drop retires the
+    /// place and lets the link go once. Turned red by a typed hold that keeps the link past its
+    /// drop, or a place that reaches it after.
+    #[test]
+    fn a_held_link_placed_in_a_row_reads_as_its_own_type_until_its_hold_goes() {
+        use crate::session_drive::HoldsLink;
+
+        let drops = Rc::new(Cell::new(0));
+        let held =
+            <dyn BoxedLinkDriver as HoldsLink<Dropping, OneTask>>::hold(Dropping(drops.clone()))
+                .expect("the heap has room");
+        let (place, typed) = place_held::<Dropping, dyn BoxedLinkDriver, crate::sync::Shared>(held)
+            .expect("the heap has room");
+        assert!(
+            typed.try_recv().is_none(),
+            "the typed hold reads the link as its own type"
+        );
+        assert!(place.resolve().is_some(), "and the place reaches it");
+        drop(typed);
+        assert!(
+            place.resolve().is_none(),
+            "the hold's drop retired the place"
+        );
+        assert_eq!(drops.get(), 1, "and let the link go, once");
     }
 }

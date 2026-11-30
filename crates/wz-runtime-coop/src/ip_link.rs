@@ -223,6 +223,16 @@ where
         // (`write_tagged`), as long as the link does.
         unsafe { whole.part(|link| field_of::<Self, V>(link)) }
     }
+
+    /// [`Self::variant`] for a reference that counts nothing, read while the link's owner lives.
+    ///
+    /// # Safety
+    /// The variant the cell holds has a field of type `V`.
+    unsafe fn variant_ref<V>(whole: CellRef<Self, N>) -> CellRef<V, N> {
+        // SAFETY: the caller's contract: the field lies `align_of::<V>()` bytes into the link
+        // (`write_tagged`), as long as the link does.
+        unsafe { whole.part(|link| field_of::<Self, V>(link)) }
+    }
 }
 
 /// The variant `tag` of the `repr(u8)` enum `E` written in `place`: its field, a `V`, by
@@ -518,7 +528,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    fn hold(link: X) -> Option<(CellRc<Self, N>, CellRc<X, N>)> {
+    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
         let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
             // SAFETY: `ADDED` is the discriminant of the variant whose field is an `AddedLink`,
             // `HELD` that of its variant whose field is an `X`, and the maker leaves a whole `X`
@@ -528,13 +538,15 @@ where
                     write_tagged(added, HELD, |field| field.write(link))
                 })
             })?;
+        // SAFETY: the cell was made just now, and `whole` is its one handle.
+        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
         // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding the
         // variant `HELD`, whose field is an `X`.
         let held = unsafe {
-            Self::variant::<AddedLink<X, K>>(whole.clone())
+            Self::variant_ref::<AddedLink<X, K>>(owner.reference())
                 .part(|added| field_of::<AddedLink<X, K>, X>(added))
         };
-        Some((whole, held))
+        Some((owner, held))
     }
 }
 
@@ -552,16 +564,18 @@ where
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
-    fn hold(link: X) -> Option<(CellRc<Self, N>, CellRc<X, N>)> {
+    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
         let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
             // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and the
             // maker leaves a whole `X` at the place it is handed.
             .made(|place| unsafe {
                 Self::write_variant::<X>(place, ADDED, |field| field.write(link))
             })?;
+        // SAFETY: the cell was made just now, and `whole` is its one handle.
+        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
         // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`.
-        let added = unsafe { Self::variant::<X>(whole.clone()) };
-        Some((whole, added))
+        let added = unsafe { Self::variant_ref::<X>(owner.reference()) };
+        Some((owner, added))
     }
 }
 

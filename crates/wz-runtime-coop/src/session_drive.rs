@@ -76,7 +76,11 @@ use crate::reassembly_rx::{mcu_reassembly, CoopReassembly};
 
 use crate::session_runtime::{EntropyOf, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
-use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+use crate::{yield_now, ClockSource, CoopRuntime, CoopTime};
+// What spawns a session's task onto a local set: the router's spawn off the fixed-memory profile,
+// and the pump's on it.
+#[cfg(any(feature = "reassembly", feature = "session-slot"))]
+use crate::{CoopLocalJoinHandle, CoopLocalSet};
 
 /// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
 /// write or waits for a receive buffer. A face keeps its link behind this table alone
@@ -1506,30 +1510,31 @@ impl DynSink for dyn BoxedLinkDriver {
 /// instance for both; the driver's trait holds any driver behind its table.
 #[cfg(not(feature = "session-slot"))]
 pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
-    /// `link` in a cell of the heap, as two handles on it: the one the session's actions send
-    /// through, of this type, and one on the link as its own type. `None`, with `link` let go of,
-    /// when the heap refuses the cell.
-    fn hold(
-        link: X,
-    ) -> Option<(
-        crate::link_cells::CellRc<Self, N>,
-        crate::link_cells::CellRc<X, N>,
-    )>;
+    /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send
+    /// through, of this type, and a reference on the link as its own type, read while the owner
+    /// lives. `None`, with `link` let go of, when the heap refuses the cell.
+    fn hold(link: X) -> Option<HeldLink<Self, X, N>>;
 }
+
+/// A link a sink type holds beside the stack's links ([`HoldsLink::hold`]): the cell's owner, of
+/// the sink type, and a reference on the link as its own type.
+#[cfg(not(feature = "session-slot"))]
+pub type HeldLink<S, X, N> = (
+    crate::link_cells::CellOwner<S, N>,
+    crate::link_cells::CellRef<X, N>,
+);
 
 /// The driver's trait holds a driver of any type behind its table, in a cell of its own.
 #[cfg(not(feature = "session-slot"))]
 impl<X: BoxedLinkDriver + 'static, N: crate::link_cells::CountKind> HoldsLink<X, N>
     for dyn BoxedLinkDriver
 {
-    fn hold(
-        link: X,
-    ) -> Option<(
-        crate::link_cells::CellRc<Self, N>,
-        crate::link_cells::CellRc<X, N>,
-    )> {
-        let link = crate::link_cells::CellRc::<X, N>::try_on_heap(link)?;
-        Some((link.clone().into_sink(), link))
+    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
+        let whole = crate::link_cells::CellRc::<X, N>::try_on_heap(link)?;
+        // SAFETY: the cell was made just now, and `whole` is its one handle.
+        let owner = unsafe { crate::link_cells::CellOwner::of_only_unchecked(whole) };
+        let typed = owner.reference();
+        Some((X::owner_into_dyn_sink(owner), typed))
     }
 }
 

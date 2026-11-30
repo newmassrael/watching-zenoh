@@ -3808,7 +3808,11 @@ mod tests {
         type Whole = IpLinkOf<Datagrams, Dial, NoDial, OneTask, WaitsInLoop, ClosedSet<Added>>;
 
         /// The two handles name the one type: the stack's links' sink and the added link's.
-        fn one_type<K: ?Sized>(_stack: &crate::link_cells::CellOwner<K>, _added: &CellRc<K>) {}
+        fn one_type<K: ?Sized>(
+            _stack: &crate::link_cells::CellOwner<K>,
+            _added: &crate::link_cells::CellOwner<K>,
+        ) {
+        }
 
         let added = |seen: &Rc<RefCell<Vec<Vec<u8>>>>, drops: &Rc<Cell<u32>>| Added {
             tx: TxLender::new(HeapTx::new(1, 64)),
@@ -3839,15 +3843,15 @@ mod tests {
             panic!("the added link is the stack's added variant");
         };
         assert!(
-            core::ptr::eq(field, CellRc::as_ptr(&link)),
-            "the typed handle is on the held kind's field"
+            core::ptr::eq(field, crate::link_cells::CellRef::as_ptr(&link)),
+            "the typed reference is on the held kind's field"
         );
         assert_eq!(
-            CellRc::as_ptr(&link) as usize - CellRc::as_ptr(&whole) as usize,
+            crate::link_cells::CellRef::as_ptr(&link) as usize
+                - core::ptr::from_ref::<Whole>(&whole) as usize,
             offset,
             "the field lies where the variants' layouts put it"
         );
-        assert_eq!(CellRc::handles(&whole), 2, "the two handles share one cell");
         assert_eq!(
             whole.link_mtu(),
             1_234,
@@ -3863,19 +3867,24 @@ mod tests {
             "the send reached the added link's slot"
         );
         drop(whole);
-        assert_eq!(drops.get(), 0, "the typed handle keeps the link");
-        drop(link);
-        assert_eq!(drops.get(), 1, "the last handle drops the link once");
+        assert_eq!(
+            drops.get(),
+            1,
+            "the owner lets the link go once, the reference keeping nothing"
+        );
 
         let (sink, link) =
             <dyn BoxedLinkDriver as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops))
                 .expect("a heap cell");
         assert!(
-            core::ptr::addr_eq(CellRc::as_ptr(&sink), CellRc::as_ptr(&link)),
+            core::ptr::addr_eq(
+                core::ptr::from_ref::<dyn BoxedLinkDriver>(&*sink),
+                crate::link_cells::CellRef::as_ptr(&link)
+            ),
             "CONTROL: the table's sink is the link's own cell"
         );
         assert_eq!(sink.link_mtu(), 1_234);
-        drop((sink, link));
+        drop(sink);
         assert_eq!(drops.get(), 2);
     }
 

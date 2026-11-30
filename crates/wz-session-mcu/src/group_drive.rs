@@ -329,7 +329,7 @@ pub use driver::{
 mod lent_tx;
 #[cfg(feature = "session-slot")]
 pub use lent_tx::TransmitPlace;
-pub use lent_tx::{AtOnce, GroupTransmit, LentDriver, LentRuntime, LentSink, LentStore};
+pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime, LentSink, LentStore};
 // What a group's holder and its session share, made as one value the holder places where the group
 // is joined.
 mod shared;
