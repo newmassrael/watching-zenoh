@@ -4,21 +4,19 @@
 //! A session whose link one owner holds (the drive loop's spawn over a closed set): the link's
 //! sink is its owner (`CellOwner`), the session's pump reads it through a reference that counts
 //! nothing (`OwnedLink`), and the session's actions send through a gate kept beside them in their
-//! own cell (`GatedActions`), which every handle on the actions outlives the link by. The task the
-//! session runs as holds the owner and lets the link go as it ends, the gate retired first
+//! own cell (`GatedActions`), which every handle on the actions outlives the link by. The
+//! session's pump (`OwnedPump`, stepped by its caller or by the task `spawn_owned_session`
+//! makes) holds the owner and lets the link go after the pump, the gate retired first
 //! (`RowCell`), so a send through an actions handle the program kept past the session finds no
 //! link and answers that its writer went. Nothing on the link is counted.
 //!
 //! The counted form is `session_drive::spawn_session` over an open set, whose actions and pump
 //! share the link's cell by counted handles.
 
-use core::future::Future;
 use core::mem::MaybeUninit;
-use core::pin::Pin;
 use core::ptr::{addr_of_mut, NonNull};
-use core::task::{Context, Poll};
 
-use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
+use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent};
 use wz_session_core::link::{BoxedLinkDriver, HeapRefused, ShareValues};
 use wz_session_core::row_link::RowGate;
 use wz_session_core::session_actions::SessionLinkActions;
@@ -27,7 +25,7 @@ use wz_session_core::session_init_params::SessionInitParams;
 use crate::ip_link::OwnedLink;
 use crate::link_cells::{CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
-    OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionPump,
+    DefaultRouter, OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionPump,
 };
 use crate::session_runtime::{CoopActions, CoopPlace, EntropyOf, RowCell, SessionHandle};
 use crate::sync::LockKind;
@@ -105,30 +103,75 @@ where
     Ok((CoopActions::Cell(actions), OwnedLinkParts { pump, held }))
 }
 
-/// The task a session whose link one owner holds runs as ([`spawn_owned_session`]): the session's
-/// steps, then the hold of its link. Dropped in the order declared, whether the session ended or
-/// the task was dropped before: the session, which reads the link through its pump, first, then
-/// the hold, which retires the gate and lets the link go.
-struct OwnedTask<S, D: BoxedLinkDriver + 'static, K: LockKind> {
-    session: S,
+/// A session whose link one owner holds, as a pump its caller steps: the session's pump, which
+/// reads the link through a reference that counts nothing, and the link's hold, which retires the
+/// actions' gate and lets the link go ([`OwnedLinkHold`]).
+///
+/// # Safety argument
+///
+/// The pump reads the link the hold owns, so nothing may read through it once the hold let the
+/// link go. The two are made together ([`Self::try_new`]) and never handed out: the pump is only
+/// stepped ([`Self::step`]), so it cannot be moved into another `OwnedPump` whose hold owns
+/// another link. Dropped in the order declared, the pump first, then the hold, whether the session
+/// ended or its caller let it go before. A debug build checks it besides: each read through the
+/// pump's reference asserts the owner it was made from still lives (`CellRef`).
+pub struct OwnedPump<C, D, K>
+where
+    C: ClockSource,
+    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    K: LockKind,
+{
+    pump: SessionPump<C, OwnedLink<D, K::LinkCount>, D, DefaultRouter, K>,
     held: OwnedLinkHold<D, K>,
 }
 
-impl<S: Future, D: BoxedLinkDriver + 'static, K: LockKind> Future for OwnedTask<S, D, K> {
-    type Output = S::Output;
+impl<C, D, K> OwnedPump<C, D, K>
+where
+    C: ClockSource,
+    D: SessionDatagramLink + BoxedLinkDriver + 'static,
+    K: LockKind,
+{
+    /// The session over `link`, the parts of a link [`owned_actions`] made with `actions`, as
+    /// `SessionPump::try_new` builds it. `None` when the pump is refused room, the link let go
+    /// of then, after the pump's reference.
+    pub fn try_new(
+        runtime: CoopRuntime<C, D, K>,
+        link: OwnedLinkParts<D, K>,
+        actions: SessionHandle<C, D, K>,
+        entropy: EntropyOf<C, D, K>,
+        clock: CoopTime<C>,
+        config: SessionDriveConfig,
+    ) -> Option<Self> {
+        let OwnedLinkParts { pump, held } = link;
+        let pump = SessionPump::try_new(runtime, pump, actions, entropy, clock, config)?;
+        Some(Self { pump, held })
+    }
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<S::Output> {
-        // SAFETY: the session is pinned where the task is, never moved out of it, and the hold
-        // beside it is not pinned (it is only dropped).
-        unsafe { self.map_unchecked_mut(|task| &mut task.session) }.poll(cx)
+    /// Advance the session by one iteration (`SessionPump::step`): `Some(outcome)` once it is
+    /// finished.
+    pub fn step<F: EventSink>(&mut self, on_event: &mut F) -> Option<DriverOutcome> {
+        self.pump.step(on_event)
+    }
+
+    /// The runtime the session was built against, whose executor pass a synchronous driver takes
+    /// between steps (`SessionPump::runtime`).
+    pub fn runtime(&self) -> &CoopRuntime<C, D, K> {
+        self.pump.runtime()
+    }
+
+    /// The link, as its hold owns it: what the caller reads off the link while the session stands
+    /// (its locators, a fault it kept), before the pump lets it go.
+    pub fn link(&self) -> &D {
+        self.held.link()
     }
 }
 
 /// The steps of the session over `link`, as `session_drive::session_task` makes them, for a
-/// session of any driver and lock kind.
-async fn owned_session_steps<C, L, D, K, F>(
+/// session of any driver and lock kind. The pump is built here, in the task, so a dialling
+/// session speaks only once the task that steps it exists.
+async fn owned_session_steps<C, D, K, F>(
     runtime: CoopRuntime<C, D, K>,
-    link: L,
+    link: OwnedLinkParts<D, K>,
     actions: SessionHandle<C, D, K>,
     entropy: EntropyOf<C, D, K>,
     clock: CoopTime<C>,
@@ -137,13 +180,11 @@ async fn owned_session_steps<C, L, D, K, F>(
 ) -> DriverOutcome
 where
     C: ClockSource,
-    L: SessionDatagramLink,
-    D: BoxedLinkDriver + 'static,
+    D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    let Some(mut pump) = SessionPump::try_new(runtime, link, actions, entropy, clock, config)
-    else {
+    let Some(mut pump) = OwnedPump::try_new(runtime, link, actions, entropy, clock, config) else {
         return DriverOutcome::Refused;
     };
     loop {
@@ -174,11 +215,9 @@ where
     F: FnMut(IterationEvent<'_, '_>) + 'static,
 {
     let runtime: CoopRuntime<C, D, K> = local.runtime().retyped();
-    let OwnedLinkParts { pump, held } = link;
-    local.spawn_local(OwnedTask {
-        session: owned_session_steps(runtime, pump, actions, entropy, clock, config, on_event),
-        held,
-    })
+    local.spawn_local(owned_session_steps(
+        runtime, link, actions, entropy, clock, config, on_event,
+    ))
 }
 
 #[cfg(test)]
@@ -329,5 +368,70 @@ mod tests {
         assert_eq!(drops.get(), 0, "the pump's reference lets nothing go");
         drop(sink);
         assert_eq!(drops.get(), 1, "the sink lets the link go, once");
+    }
+
+    /// A source that answers sevens: the session draws its nonce from it and nothing here reads
+    /// the value.
+    struct Sevens;
+
+    impl wz_session_core::entropy::EntropySource for Sevens {
+        fn try_fill_bytes(
+            &mut self,
+            buf: &mut [u8],
+        ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+            buf.fill(7);
+            Ok(())
+        }
+    }
+
+    /// An owned pump steps the session over the link its hold owns, and lets the link go once, as
+    /// it is dropped; the actions kept past it reach the link no more. CONTROL: the actions reach
+    /// the link while the pump stands. Turned red by a pump that lets the link go before it is
+    /// dropped, or keeps it after.
+    #[test]
+    fn an_owned_pump_steps_its_session_and_lets_its_link_go_once_as_it_is_dropped() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared>(
+            crate::ip_link::owned_opened(whole),
+            params(),
+            clock.clone(),
+        )
+        .expect("the heap has room");
+        let entropy =
+            crate::session_runtime::SessionEntropy::try_new(Sevens).expect("the heap has room");
+        let mut pump = OwnedPump::try_new(
+            runtime.retyped(),
+            link,
+            actions.clone(),
+            entropy,
+            clock,
+            SessionDriveConfig {
+                timeouts: wz_session_core::session_timeouts::SessionTimeouts::from_build(),
+                role: crate::session_drive::SessionRole::Acceptor,
+                max_iters: Some(1),
+            },
+        )
+        .expect("the heap has room");
+        pump.runtime().run_until_idle();
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert!(
+            actions.link.tx.place().resolve().is_some(),
+            "CONTROL: the actions reach the link while the pump stands"
+        );
+        assert!(
+            Rc::ptr_eq(&pump.link().0, &drops),
+            "the pump's link is the link its hold owns"
+        );
+        assert_eq!(drops.get(), 0, "the link stands while its pump does");
+        drop(pump);
+        assert_eq!(drops.get(), 1, "the pump let the link go, once");
+        assert!(
+            actions.link.tx.place().resolve().is_none(),
+            "the actions outlive the link and reach it no more"
+        );
     }
 }
