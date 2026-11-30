@@ -13509,12 +13509,14 @@ layer_c1co_pico_client_dials_a_listener() {
         "${WZ_TEST_ARGS[@]}" || return 1
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step
     # T4 of L6, `crates/wz-capi-pico/tests/tls_coop_roundtrip.rs`): a listener presents a chain and
-    # a dial that trusts it opens a session that carries a put each way, and a dial that trusts
-    # another certificate does not open. `tls-mbedtls` is the cooperative engine's secure channel
-    # (Mbed TLS built from the pinned submodules), so there is no tokio engine in this build; with
-    # the link left out of the stack the listener itself is refused and both tests fail.
+    # a dial that trusts it opens a session that carries a put each way, by the inline keys and by
+    # the path keys whose files the library's host layer reads, and a dial that trusts another
+    # certificate, or names an empty roots file or none, does not open. `tls-mbedtls` is the
+    # cooperative engine's secure channel (Mbed TLS built from the pinned submodules), so there is
+    # no tokio engine in this build; with the link left out of the stack the listener itself is
+    # refused and all four tests fail.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 2 \
+    _runci_guarded_test "C1co tls os-host" 4 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
