@@ -1301,10 +1301,15 @@ impl<T: ?Sized, N: CountKind> CellRef<T, N> {
     /// ([`Self::owner_lives`]): the refusal every read through the reference asserts it does not
     /// meet. Outside a debug build, which keeps no generation to tell, always the value.
     pub fn try_get(this: &Self) -> Option<&T> {
-        // SAFETY: read only while the owner lives, which a debug build checked just now; outside
-        // one, the holder's order keeps every read inside the owner's life (`CellOwner`'s safety
-        // argument).
-        Self::owner_lives(this).then(|| unsafe { this.value.as_ref() })
+        // The value is formed only once the owner is found living.
+        if Self::owner_lives(this) {
+            // SAFETY: read only while the owner lives, which a debug build checked just now;
+            // outside one, the holder's order keeps every read inside the owner's life
+            // (`CellOwner`'s safety argument).
+            Some(unsafe { this.value.as_ref() })
+        } else {
+            None
+        }
     }
 
     /// Whether the owner the reference was made from still owns the value, read off the cell's
