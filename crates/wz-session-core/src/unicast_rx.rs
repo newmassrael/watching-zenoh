@@ -400,6 +400,13 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     ) {
         match event {
             LinkEvent::Rx(frame) => {
+                // The records walked out of the unit are lent with the storage the link read it
+                // into, so a range of one a consumer keeps is that storage and not a copy.
+                #[cfg(feature = "rx-shared-bytes")]
+                let on_event = &mut InFrame {
+                    frame: &frame.bytes,
+                    sink: on_event,
+                };
                 self.dispatch_datagram(&frame.bytes, actions, engine, now_ms, on_event);
             }
             LinkEvent::Ready => {
@@ -439,10 +446,128 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     }
 }
 
+/// The sink of one unit a link read into shareable storage, `frame`: each record walked out of
+/// the unit is handed on lent with that storage
+/// ([`InPlaceRecord::in_frame`](crate::driver_loop::InPlaceRecord::in_frame)), everything else
+/// as it came. It walks a lent payload itself (the provided `EventSink::walk_lent`), so every
+/// record of the unit passes through it.
+#[cfg(all(feature = "rx-shared-bytes", feature = "rx-in-place"))]
+struct InFrame<'s, F: ?Sized> {
+    frame: &'s crate::link::RxBytes,
+    sink: &'s mut F,
+}
+
+#[cfg(all(feature = "rx-shared-bytes", feature = "rx-in-place"))]
+impl<F: EventSink + ?Sized> EventSink for InFrame<'_, F> {
+    fn event(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        match event {
+            crate::driver_loop::IterationEvent::InPlace(record) => self.record(record),
+            other => self.sink.event(other),
+        }
+    }
+
+    fn judges(&self) -> bool {
+        self.sink.judges()
+    }
+
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        self.sink.admit(facts)
+    }
+
+    fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        self.sink.record(record.in_frame(self.frame));
+    }
+
+    fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
+        self.sink.fragment(fragment);
+    }
+
+    fn takes_another(&mut self) -> bool {
+        self.sink.takes_another()
+    }
+
+    fn end_records(&mut self) {
+        self.sink.end_records();
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.sink.holds_datagram()
+    }
+
+    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
+        self.sink.lend_rejoined(message);
+    }
+
+    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
+        self.sink.end_rejoined(message);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::driver_loop::IterationEvent;
+
+    /// A unit read into shareable storage lends each of its records with that storage: a record
+    /// handed to the receive's sink, by `record` or as the in-place event, reaches the session's
+    /// sink with the very frame it was walked out of, and any other event reaches it as it came.
+    /// CONTROL: the record as the walk makes it carries no frame. Turned red by an `InFrame` that
+    /// hands a record on without its frame, or that swallows another event.
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        feature = "rx-in-place",
+        feature = "codec-request"
+    ))]
+    #[test]
+    fn a_shared_units_records_are_handed_on_with_their_frame() {
+        let request = crate::request_build::RequestQueryBuilder::new(
+            3,
+            crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
+        )
+        .build()
+        .expect("build");
+        let frame =
+            crate::link::RxBytes::lend(request.try_as_borrowed().expect("a view").encode_to_vec());
+        let decoded = wz_codecs::request::RequestView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(frame.as_slice()),
+        )
+        .expect("the record decodes");
+        let record = || {
+            crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            )
+        };
+        assert!(
+            record().frame().is_none(),
+            "CONTROL: the walk lends a record with no frame"
+        );
+        let mut framed = alloc::vec::Vec::new();
+        let mut others = 0usize;
+        {
+            let mut session = |event: IterationEvent<'_, '_>| match event {
+                IterationEvent::InPlace(record) => {
+                    framed.push(
+                        record
+                            .frame()
+                            .is_some_and(|held| core::ptr::eq(held, &frame)),
+                    );
+                }
+                _ => others += 1,
+            };
+            let mut sink = InFrame {
+                frame: &frame,
+                sink: &mut session,
+            };
+            sink.record(record());
+            sink.event(IterationEvent::InPlace(record()));
+            sink.event(IterationEvent::ReassemblyTimeout(1));
+        }
+        assert_eq!(framed, [true, true], "each record carries the unit's frame");
+        assert_eq!(others, 1, "the other event is handed on as it came");
+    }
 
     /// A lent Router is reached inside the lend alone, by one call at a time: outside it no call
     /// reaches it; inside it a call takes it out for its own length, so a call made meanwhile
