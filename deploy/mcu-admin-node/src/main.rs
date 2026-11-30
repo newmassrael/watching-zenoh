@@ -46,10 +46,10 @@ use wz::link_lwip::ethernet::{EthernetIf, Ipv4Config};
 #[cfg(not(feature = "fixed-memory"))]
 use wz::link_lwip::LwipLink;
 #[cfg(not(feature = "fixed-memory"))]
-use wz::runtime_coop::session_runtime::{new_session_actions, SessionEntropy};
+use wz::runtime_coop::session_runtime::SessionEntropy;
 use wz::runtime_coop::ClockSource;
 #[cfg(not(feature = "fixed-memory"))]
-use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime};
+use wz::runtime_coop::{CoopLocalSet, CoopRuntime};
 #[cfg(not(feature = "fixed-memory"))]
 use wz::session_lwip::admin_host::ConnectControl;
 #[cfg(not(feature = "fixed-memory"))]
@@ -262,7 +262,6 @@ fn run_heap() -> ! {
         fail("the heap has no room for the local set");
     };
     let zid_hex = zid_to_zenoh_hex(&ZID);
-    let accept_runtime = runtime.clone();
     // The node's one source: every session it accepts or dials draws its handshake's secrets
     // from it, each through a handle on it.
     let Ok(entropy) = SessionEntropy::try_new(ClockSeededXorshift::seeded()) else {
@@ -271,7 +270,8 @@ fn run_heap() -> ! {
     let accept_entropy = entropy.clone();
     let node = AdminNode::new(
         &local,
-        Rc::new(LwipLinks::new(link.clone())),
+        // Each session owns its link, as lwIP's driver beside the lwIP link it pumps.
+        Rc::new(LwipLinks::new(link.clone()).owned()),
         &CONTROL,
         &STATUS,
         NodeIdentity {
@@ -283,18 +283,8 @@ fn run_heap() -> ! {
         LISTEN_PORT,
         SessionTimeouts::from_build(),
         move || params(&key, &policy, &limits),
-        // A link whose session the heap has no room for is left unaccepted.
-        move |sink| {
-            Some((
-                new_session_actions(
-                    sink,
-                    params(&key, &policy, &limits),
-                    CoopTime::new(&accept_runtime),
-                )
-                .ok()?,
-                accept_entropy.clone(),
-            ))
-        },
+        // A link whose session the heap has no room for is left unaccepted, by the node.
+        move || Some((params(&key, &policy, &limits), accept_entropy.clone())),
         entropy,
     );
     let mut node = match node {

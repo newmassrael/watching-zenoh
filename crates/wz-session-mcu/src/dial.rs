@@ -48,7 +48,7 @@
 
 use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::{CoopRuntime, CoopTime};
-use wz_session_core::link::HeapRefused;
+use wz_session_core::link::{BoxedLinkDriver, HeapRefused};
 use wz_session_core::session_actions::SessionLinkActions;
 
 use crate::connect_manager::{DialFailed, DialRefused};
@@ -61,8 +61,10 @@ use crate::connect_manager::{DialFailed, DialRefused};
 #[cfg(not(feature = "session-slot"))]
 pub use heap::*;
 
-/// The action bundle of one MCU session.
-pub type McuActions<C> = SessionLinkActions<CoopRuntime<C>, CoopTime<C>>;
+/// The action bundle of one MCU session, sending through its link as `D`: the stack's own type
+/// where the session's link is one owner's (`wz_runtime_coop::owned_session`).
+pub type McuActions<C, D = dyn BoxedLinkDriver> =
+    SessionLinkActions<CoopRuntime<C, D>, CoopTime<C>>;
 
 pub use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator, parse_locator_for};
 
@@ -90,12 +92,15 @@ mod heap {
     use alloc::boxed::Box;
     use alloc::rc::Rc;
 
-    use wz_runtime_coop::session_drive::{
-        spawn_session, OpenSetLinks, OpenedLink, SessionDriveConfig, SessionRole,
+    use wz_runtime_coop::owned_session::{
+        owned_actions, spawn_owned_session, OwnedSetLinks, OwnedSinkOf,
     };
+    use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
+    use wz_runtime_coop::sync::Shared;
     use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopTime};
     use wz_session_core::close_reason::CloseReason;
     use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
+    use wz_session_core::link::BoxedLinkDriver;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::session_timeouts::SessionTimeouts;
     use wz_session_core::sn::sn_resolution_admitted;
@@ -109,16 +114,16 @@ mod heap {
     /// `crate::app_layer::dispatch_to` over the node's observer.
     pub type EventSink = Box<dyn FnMut(IterationEvent<'_, '_>)>;
 
-    /// A session this dialer started.
-    pub struct UdpSession<C: ClockSource + 'static> {
+    /// A session this dialer started, sending through its link as `D`.
+    pub struct UdpSession<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static> {
         handle: CoopLocalJoinHandle<DriverOutcome>,
-        actions: SessionHandle<C>,
+        actions: SessionHandle<C, D>,
         established: bool,
     }
 
-    impl<C: ClockSource + 'static> UdpSession<C> {
+    impl<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static> UdpSession<C, D> {
         /// The session's action bundle, to publish or declare through.
-        pub fn actions(&self) -> &SessionHandle<C> {
+        pub fn actions(&self) -> &SessionHandle<C, D> {
             &self.actions
         }
 
@@ -152,8 +157,8 @@ mod heap {
     /// `None` until it is established. What `UdpSession::admin_session` reports,
     /// for a session this dialer did not start (the node's acceptor).
     #[cfg(feature = "adminspace-core")]
-    pub fn admin_session_of<C: ClockSource + 'static>(
-        actions: &McuActions<C>,
+    pub fn admin_session_of<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static>(
+        actions: &McuActions<C, D>,
     ) -> Option<wz_admin::adminspace::AdminSession> {
         use wz_admin::adminspace::SessionAdminRow;
 
@@ -179,17 +184,17 @@ mod heap {
     }
 
     /// Dials UDP endpoints as initiator sessions on the firmware's task set, over
-    /// whichever network stack `L` is.
+    /// whichever network stack `L` is, each session the one owner of its link.
     ///
     /// `params` is asked for a fresh [`SessionInitParams`] per dial, so each
     /// session can carry its own initial sequence number and cookie; `on_event`
     /// is asked for the sink each new session reports to.
     pub struct UdpDialer<'a, L, C, P, E>
     where
-        L: OpenSetLinks,
+        L: OwnedSetLinks,
         C: ClockSource + 'static,
         P: FnMut() -> SessionInitParams,
-        E: FnMut(&SessionHandle<C>) -> EventSink,
+        E: FnMut(&SessionHandle<C, OwnedSinkOf<L>>) -> EventSink,
     {
         local: &'a CoopLocalSet<C>,
         links: Rc<L>,
@@ -204,10 +209,10 @@ mod heap {
 
     impl<'a, L, C, P, E> UdpDialer<'a, L, C, P, E>
     where
-        L: OpenSetLinks,
+        L: OwnedSetLinks,
         C: ClockSource + 'static,
         P: FnMut() -> SessionInitParams,
-        E: FnMut(&SessionHandle<C>) -> EventSink,
+        E: FnMut(&SessionHandle<C, OwnedSinkOf<L>>) -> EventSink,
     {
         /// A dialer spawning onto `local`, over `links`, with the handshake
         /// deadlines `timeouts`, its sessions drawing from the node's `entropy`.
@@ -242,7 +247,7 @@ mod heap {
             &mut self,
             endpoint: &str,
             expected_zid: Option<DirectoryZid>,
-        ) -> Result<UdpSession<C>, DialFailed> {
+        ) -> Result<UdpSession<C, OwnedSinkOf<L>>, DialFailed> {
             let to = parse_locator_for(endpoint, L::IPV6).map_err(DialFailed::Refused)?;
             // A width the build's domain leaves out is the node's to change, not the endpoint's:
             // refused before a link is opened, and not retried.
@@ -251,17 +256,22 @@ mod heap {
                 .map_err(|_| DialFailed::Refused(DialRefused::SnResolution))?;
             // The stack picks the local port, one per session, and may have none
             // left to give: that is a failed attempt of this outage, not a refusal.
-            let OpenedLink { sink, pump } = self.links.open_initiator(to).map_err(dial_failed)?;
+            let opened = self.links.open_initiator(to).map_err(dial_failed)?;
             let runtime = self.local.runtime();
-            let actions = McuActions::<C>::new_generic(sink, params, CoopTime::new(runtime))
-                .map_err(bundle_refused)?;
+            // The session owns its link, and its actions send through a gate beside them.
+            let (actions, link) = owned_actions::<C, OwnedSinkOf<L>, Shared, _>(
+                opened,
+                params,
+                CoopTime::new(runtime),
+            )
+            .map_err(bundle_refused)?;
             if let Some(zid) = expected_zid {
                 actions.expect_peer_zid(zid);
             }
             let on_event = (self.on_event)(&actions);
-            let handle = spawn_session(
+            let handle = spawn_owned_session(
                 self.local,
-                pump,
+                link,
                 actions.clone(),
                 self.entropy.clone(),
                 CoopTime::new(runtime),
@@ -282,12 +292,12 @@ mod heap {
 
     impl<'a, L, C, P, E> Dialer for UdpDialer<'a, L, C, P, E>
     where
-        L: OpenSetLinks,
+        L: OwnedSetLinks,
         C: ClockSource + 'static,
         P: FnMut() -> SessionInitParams,
-        E: FnMut(&SessionHandle<C>) -> EventSink,
+        E: FnMut(&SessionHandle<C, OwnedSinkOf<L>>) -> EventSink,
     {
-        type Session = UdpSession<C>;
+        type Session = UdpSession<C, OwnedSinkOf<L>>;
 
         fn classify(endpoint: &str) -> Result<(), DialRefused> {
             parse_locator_for(endpoint, L::IPV6).map(|_| ())
@@ -380,17 +390,21 @@ mod tests {
     use alloc::rc::Rc;
     use alloc::vec;
 
+    use wz_runtime_coop::ip_link::OwnedLink;
+    use wz_runtime_coop::link_cells::OneTask;
+    use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
     use wz_runtime_coop::session_drive::{
-        spawn_session, LinkOpenError, Locator, OpenedLink, SessionDriveConfig, SessionLinks,
-        SessionRole,
+        LinkOpenError, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
     };
     use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
-    use wz_runtime_coop::{ClockSource, CoopLocalSet};
+    use wz_runtime_coop::sync::Shared;
+    use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet};
+    use wz_session_core::driver_loop::DriverOutcome;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::session_timeouts::SessionTimeouts;
 
     use crate::connect_manager::{DialFailed, Dialer, Ended};
-    use crate::memory::{MemoryLinks, MemoryNetwork};
+    use crate::memory::{MemoryEnd, MemoryLinks, MemoryNetwork, OwnedMemoryLinks};
 
     const NODE: [u8; 4] = [10, 0, 0, 2];
     const FAR: [u8; 4] = [10, 0, 0, 1];
@@ -443,8 +457,42 @@ mod tests {
         }
     }
 
-    fn quiet(_: &SessionHandle<FrozenClock>) -> EventSink {
+    fn quiet(_: &SessionHandle<FrozenClock, MemoryEnd>) -> EventSink {
         Box::new(|_| {})
+    }
+
+    /// The far end of a dial: an acceptor session on `far`'s port `port`, as node `zid`, which
+    /// owns its link. An acceptor mints its cookie from a per-handshake nonce and refuses to mint
+    /// without an entropy source, so it is given one, as a board's is.
+    fn accepting(
+        local: &CoopLocalSet<FrozenClock>,
+        far: &OwnedMemoryLinks,
+        port: u16,
+        zid: u8,
+    ) -> (
+        SessionHandle<FrozenClock, MemoryEnd>,
+        CoopLocalJoinHandle<DriverOutcome>,
+    ) {
+        let (actions, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+            far.open_acceptor(port).expect("bind acceptor"),
+            params(zid),
+            CoopTime::new(local.runtime()),
+        )
+        .expect("the heap has room");
+        let task = spawn_owned_session(
+            local,
+            link,
+            actions.clone(),
+            SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
+            CoopTime::new(local.runtime()),
+            SessionDriveConfig {
+                timeouts: SessionTimeouts::from_build(),
+                role: SessionRole::Acceptor,
+                max_iters: None,
+            },
+            |_| {},
+        );
+        (actions, task)
     }
 
     /// A width of sequence numbers the build's `sn-resolution` domain leaves out is refused by
@@ -456,7 +504,7 @@ mod tests {
         use wz_session_core::policy_binding::PolicyValue;
 
         let net = MemoryNetwork::new();
-        let near = Rc::new(MemoryLinks::new(net, NODE));
+        let near = Rc::new(MemoryLinks::new(net, NODE).owned());
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         for width in SnResolution::WIDTHS {
@@ -494,38 +542,13 @@ mod tests {
     fn a_dialled_endpoint_becomes_an_established_session() {
         let net = MemoryNetwork::new();
         // The acceptor's host and the dialling node's are two hosts on one net.
-        let far = Rc::new(MemoryLinks::new(net.clone(), FAR));
-        let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
+        let far = MemoryLinks::new(net.clone(), FAR).owned();
+        let near = Rc::new(MemoryLinks::new(net.clone(), NODE).owned());
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // The acceptor the dial will reach.
-        let OpenedLink {
-            sink: acceptor_sink,
-            pump: acceptor_pump,
-        } = far.open_acceptor(7494).expect("bind acceptor");
-        // An acceptor mints its cookie from a per-handshake nonce and refuses
-        // to mint without an entropy source, so it is built through the seam
-        // a board uses.
-        let acceptor_actions = wz_runtime_coop::session_runtime::new_session_actions(
-            acceptor_sink,
-            params(0xa1),
-            CoopTime::new(&runtime),
-        )
-        .expect("the heap has room");
-        let _acceptor = spawn_session(
-            &local,
-            acceptor_pump,
-            acceptor_actions.clone(),
-            SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
-            CoopTime::new(&runtime),
-            SessionDriveConfig {
-                timeouts: SessionTimeouts::from_build(),
-                role: SessionRole::Acceptor,
-                max_iters: None,
-            },
-            |_| {},
-        );
+        let (acceptor_actions, _acceptor) = accepting(&local, &far, 7494, 0xa1);
 
         let mut dialer = UdpDialer::new(
             &local,
@@ -620,35 +643,15 @@ mod tests {
         }
 
         let net = MemoryNetwork::new();
-        let far = Rc::new(MemoryLinks::new(net.clone(), FAR));
-        let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
+        let far = MemoryLinks::new(net.clone(), FAR).owned();
+        let near = Rc::new(MemoryLinks::new(net.clone(), NODE).owned());
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // Three acceptors, all node 0xa1, one per dial below.
         let mut acceptors = vec![];
         for port in [7494u16, 7495, 7496] {
-            let OpenedLink { sink, pump } = far.open_acceptor(port).expect("bind acceptor");
-            let actions = wz_runtime_coop::session_runtime::new_session_actions(
-                sink,
-                params(0xa1),
-                CoopTime::new(&runtime),
-            )
-            .expect("the heap has room");
-            let task = spawn_session(
-                &local,
-                pump,
-                actions.clone(),
-                SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
-                CoopTime::new(&runtime),
-                SessionDriveConfig {
-                    timeouts: SessionTimeouts::from_build(),
-                    role: SessionRole::Acceptor,
-                    max_iters: None,
-                },
-                |_| {},
-            );
-            acceptors.push((actions, task));
+            acceptors.push(accepting(&local, &far, port, 0xa1));
         }
 
         let mut dialer = UdpDialer::new(
@@ -715,7 +718,7 @@ mod tests {
     fn a_stack_with_no_link_left_makes_the_dial_exhausted_and_not_refused() {
         struct NoLinks;
         impl SessionLinks for NoLinks {
-            type Pump = wz_runtime_coop::link_cells::CellRc<crate::memory::MemoryEnd>;
+            type Pump = OwnedLink<MemoryEnd, OneTask>;
             type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
             type Group = wz_runtime_coop::group_transport::NoGroup;
             type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;

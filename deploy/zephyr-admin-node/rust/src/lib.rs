@@ -11,7 +11,7 @@
 //! this firmware changes is the stack under it, which the BOARD chooses, so that a
 //! lab can drive one on whatever it has on the bench.
 //!
-//! What a board contributes is a [`NodeNet`]: its links (`OpenSetLinks`), the
+//! What a board contributes is a [`NodeNet`]: its links (`OwnedSetLinks`), the
 //! address it advertises, the id it claims, and whatever work its stack needs
 //! each pass. [`net_zephyr`] is Zephyr's own sockets, for a board whose
 //! Ethernet Zephyr drives. Nothing in the node's assembly or its loop names a
@@ -40,15 +40,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[cfg(not(storage_fixed))]
-use wz::runtime_coop::session_drive::OpenSetLinks;
-#[cfg(all(role_admin, not(storage_fixed)))]
-use wz::runtime_coop::session_runtime::new_session_actions;
+use wz::runtime_coop::owned_session::OwnedSetLinks;
 #[cfg(not(storage_fixed))]
 use wz::runtime_coop::session_runtime::SessionEntropy;
 #[cfg(any(not(storage_fixed), feature = "mac-cyt4bf"))]
 use wz::runtime_coop::ClockSource;
-#[cfg(all(role_admin, not(storage_fixed)))]
-use wz::runtime_coop::CoopTime;
 #[cfg(not(storage_fixed))]
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime};
 use wz::runtime_zephyr::core_clock::{assess_core_clock, CoreClockOutcome};
@@ -251,8 +247,9 @@ static STATUS: NodeStatus = NodeStatus::new(true);
 /// What a board's network stack gives the node, beyond the links themselves.
 #[cfg(not(storage_fixed))]
 pub trait NodeNet {
-    /// The links the node opens: one that accepts, one per endpoint it dials.
-    type Links: OpenSetLinks + 'static;
+    /// The links the node opens: one that accepts, one per endpoint it dials, each owned by its
+    /// session.
+    type Links: OwnedSetLinks + 'static;
 
     /// The node's links.
     fn links(&self) -> Rc<Self::Links>;
@@ -351,7 +348,6 @@ fn run<N: NodeNet>(mut net: N) -> i32 {
     };
     let zid_hex = zid_to_zenoh_hex(&zid);
     let locators: Vec<String> = net.addresses().into_iter().map(locator).collect();
-    let accept_runtime = runtime.clone();
     let policy = resolve_policy();
     let limits = resolve_limits();
     // The node's one source, the board's: every session it accepts or dials draws its
@@ -376,14 +372,9 @@ fn run<N: NodeNet>(mut net: N) -> i32 {
         SessionTimeouts::from_build(),
         move || params(WhatAmI::Peer, zid, &key, &policy, &limits),
         // A link whose session the heap has no room for is left unaccepted.
-        move |sink| {
+        move || {
             Some((
-                new_session_actions(
-                    sink,
-                    params(WhatAmI::Peer, zid, &key, &policy, &limits),
-                    CoopTime::new(&accept_runtime),
-                )
-                .ok()?,
+                params(WhatAmI::Peer, zid, &key, &policy, &limits),
                 accept_entropy.clone(),
             ))
         },

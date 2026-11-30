@@ -27,7 +27,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use wz_runtime_coop::session_drive::OpenSetLinks;
+use wz_runtime_coop::owned_session::{OwnedSetLinks, OwnedSinkOf};
 use wz_runtime_coop::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
 use wz_session_core::limits::SessionLimits;
@@ -45,7 +45,7 @@ use crate::connect_manager::{ConnectManager, EndpointSource};
 use crate::dial::{EventSink, McuActions, UdpDialer};
 
 /// Builds the sink each dialled session reports to.
-type DialSink<C> = Box<dyn FnMut(&SessionHandle<C>) -> EventSink>;
+type DialSink<C, D> = Box<dyn FnMut(&SessionHandle<C, D>) -> EventSink>;
 
 /// What the application asked the node to declare on every session.
 enum Declaration {
@@ -56,28 +56,29 @@ enum Declaration {
 /// A client of a router that answers queries and receives pushes.
 pub struct ClientNode<'a, L, C, P>
 where
-    L: OpenSetLinks,
+    L: OwnedSetLinks,
     C: ClockSource + 'static,
     P: FnMut() -> SessionInitParams,
 {
     observer: Rc<RefCell<ApplicationLayerObserver>>,
-    manager: ConnectManager<UdpDialer<'a, L, C, P, DialSink<C>>>,
+    manager: ConnectManager<UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>>,
     /// The declarations, in the order they were registered. A declaration's id on the wire is its
     /// index plus one; ids are per session.
     declarations: Vec<Declaration>,
     /// The sessions the declarations have been sent on, by identity, and how many of them each
     /// has heard: a declaration registered after a session established is sent to it alone, and
     /// never twice, since a router reads a second declaration of an id as a different one.
-    declared: Vec<(*const McuActions<C>, usize)>,
+    declared: Vec<(*const McuActions<C, OwnedSinkOf<L>>, usize)>,
 }
 
 impl<'a, L, C, P> ClientNode<'a, L, C, P>
 where
-    L: OpenSetLinks,
+    L: OwnedSetLinks,
     C: ClockSource + 'static,
     P: FnMut() -> SessionInitParams,
 {
-    /// A node that holds a session with each endpoint of `endpoints`, over the network `links`.
+    /// A node that holds a session with each endpoint of `endpoints`, over the network `links`,
+    /// each session the one owner of its link.
     /// `dial_params` gives each dialled session its parameters, and `entropy` is the node's one
     /// source, which every session it dials draws its handshake's secrets from.
     ///
@@ -101,7 +102,7 @@ where
         };
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::with_limits(&limits)));
         let dial_observer = observer.clone();
-        let on_event: DialSink<C> = Box::new(move |actions| {
+        let on_event: DialSink<C, OwnedSinkOf<L>> = Box::new(move |actions| {
             Box::new(dispatch_to(dial_observer.clone(), actions.clone())) as EventSink
         });
         let dialer = UdpDialer::new(local, links, timeouts, dial_params, on_event, entropy);
@@ -172,7 +173,7 @@ where
     /// Send each established session the declarations it has not heard, and forget the sessions
     /// that are gone. A declaration that cannot be sent now is tried again at the next tick.
     fn declare_on_new_sessions(&mut self) {
-        let live: Vec<&SessionHandle<C>> =
+        let live: Vec<&SessionHandle<C, OwnedSinkOf<L>>> =
             self.manager.sessions().map(|(_, s)| s.actions()).collect();
         self.declared
             .retain(|(done, _)| live.iter().any(|a| CoopActions::as_ptr(a) == *done));
@@ -204,8 +205,11 @@ where
 }
 
 /// Declare `declaration`, the `index`th, on `actions`: `true` once it went out.
-fn declare_one<C: ClockSource + 'static>(
-    actions: &McuActions<C>,
+fn declare_one<
+    C: ClockSource + 'static,
+    D: ?Sized + wz_session_core::link::BoxedLinkDriver + 'static,
+>(
+    actions: &McuActions<C, D>,
     index: usize,
     declaration: &Declaration,
 ) -> bool {
@@ -230,17 +234,16 @@ mod tests {
     use wz_codecs::lent::{
         Query, Request, RequestVariant, Wireexpr, WireexprNonlocal, WireexprVariant,
     };
-    use wz_runtime_coop::session_drive::{
-        spawn_session, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
-    };
-    use wz_runtime_coop::session_runtime::new_session_actions;
+    use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+    use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionLinks, SessionRole};
+    use wz_runtime_coop::sync::Shared;
     use wz_runtime_coop::{CoopRuntime, CoopTime};
     use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::sample::EncodingHint;
 
     use crate::connect_manager::StaticEndpoints;
-    use crate::memory::{MemoryLinks, MemoryNetwork};
+    use crate::memory::{MemoryEnd, MemoryLinks, MemoryNetwork};
 
     #[derive(Clone, Default)]
     struct FrozenClock;
@@ -334,24 +337,24 @@ mod tests {
         static ENDPOINTS: StaticEndpoints = StaticEndpoints::new(&["udp/10.0.0.1:7447"]);
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
-        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
+        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]).owned();
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
-        let OpenedLink {
-            sink: far_sink,
-            pump: far_pump,
-        } = far_links
-            .open_acceptor(7447)
-            .expect("bind the router's end");
-        let far_actions = new_session_actions(far_sink, params(0xc3), CoopTime::new(&runtime))
-            .expect("the heap has room");
+        let (far_actions, far_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+            far_links
+                .open_acceptor(7447)
+                .expect("bind the router's end"),
+            params(0xc3),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
         let seen = Rc::new(Seen::default());
         let router_sees = seen.clone();
-        let _far = spawn_session(
+        let _far = spawn_owned_session(
             &local,
-            far_pump,
+            far_link,
             far_actions.clone(),
             SessionEntropy::try_new(Counting(9)).expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -501,7 +504,7 @@ mod tests {
 
         let mut node = ClientNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2])),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned()),
             &ENDPOINTS,
             SessionTimeouts::from_build(),
             move || SessionInitParams {
@@ -531,7 +534,7 @@ mod tests {
         // CONTROL: the build's limits take the subscriber the stated ones refused.
         let mut control = ClientNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3])),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3]).owned()),
             &ENDPOINTS,
             SessionTimeouts::from_build(),
             || params(0xb2),

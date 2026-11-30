@@ -31,10 +31,11 @@
 //! The node was written on lwIP and named for it. What it needs from the stack
 //! is two things: a link that accepts on a port, and a link that dials an
 //! address. Both are a stack's
-//! [`SessionLinks`](wz_runtime_coop::session_drive::SessionLinks), sent through behind the
-//! driver's table ([`OpenSetLinks`]), so the node is generic over `L` and a
-//! board's network is a type parameter: lwIP's, Zephyr's sockets, or the
-//! in-memory network its tests run on. The node's own code names none of them.
+//! [`SessionLinks`](wz_runtime_coop::session_drive::SessionLinks) whose links one owner holds,
+//! each sent through as the stack's own type ([`OwnedSetLinks`]): the session owns its link and
+//! nothing on the link is counted. So the node is generic over `L` and a board's network is a
+//! type parameter: lwIP's, Zephyr's sockets, or the in-memory network its tests run on. The node's
+//! own code names none of them.
 //!
 //! A firmware's loop is then: run the task set, service its network (poll its
 //! Ethernet interface, pump the stack's timers: the stack's business, done
@@ -48,11 +49,12 @@ use core::cell::RefCell;
 
 use wz_admin::admin_config_space::write_config_space_pattern;
 use wz_admin::adminspace::admin_queryable_key;
-use wz_runtime_coop::link_cells::CellRc;
-use wz_runtime_coop::session_drive::{
-    spawn_session, OpenSetLinks, OpenedLink, SessionDriveConfig, SessionRole,
+use wz_runtime_coop::owned_session::{
+    owned_actions, spawn_owned_session, OwnedSetLinks, OwnedSinkOf,
 };
+use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 use wz_runtime_coop::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
+use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopTime};
 use wz_session_core::driver_loop::DriverOutcome;
 use wz_session_core::limits::SessionLimits;
@@ -72,30 +74,33 @@ use crate::connect_manager::{ConnectManager, SlotState};
 use crate::dial::{admin_session_of, EventSink, McuActions, UdpDialer};
 
 /// Builds the sink each dialled session reports to.
-type DialSink<C> = Box<dyn FnMut(&SessionHandle<C>) -> EventSink>;
+type DialSink<C, D> = Box<dyn FnMut(&SessionHandle<C, D>) -> EventSink>;
+
+/// A session of the node over the links `L`, which owns its link.
+type NodeSession<C, L> = SessionHandle<C, OwnedSinkOf<L>>;
 
 /// An MCU node a host can reach, and reconfigure, at runtime.
 pub struct AdminNode<'a, L, C, P, A>
 where
-    L: OpenSetLinks,
+    L: OwnedSetLinks,
     C: ClockSource + 'static,
     P: FnMut() -> SessionInitParams,
-    A: FnMut(CellRc<dyn BoxedLinkDriver>) -> Option<(SessionHandle<C>, SessionEntropy)>,
+    A: FnMut() -> Option<(SessionInitParams, SessionEntropy)>,
 {
     local: &'a CoopLocalSet<C>,
     links: Rc<L>,
     observer: Rc<RefCell<ApplicationLayerObserver>>,
     status: &'static NodeStatus,
-    manager: ConnectManager<UdpDialer<'a, L, C, P, DialSink<C>>>,
+    manager: ConnectManager<UdpDialer<'a, L, C, P, DialSink<C, OwnedSinkOf<L>>>>,
     listen_port: u16,
     timeouts: SessionTimeouts,
     accept: A,
-    acceptor: Option<(CoopLocalJoinHandle<DriverOutcome>, SessionHandle<C>)>,
+    acceptor: Option<(CoopLocalJoinHandle<DriverOutcome>, NodeSession<C, L>)>,
     admin_key: String,
     config_key: String,
     /// The sessions the admin declarations have been sent on, each held while it is listed: a
     /// held session's place is not given to another, so one made after it is never taken for it.
-    declared: Vec<SessionHandle<C>>,
+    declared: Vec<NodeSession<C, L>>,
 }
 
 /// The declaration ids the node uses on each session; ids are per session.
@@ -104,8 +109,8 @@ const CONFIG_SUBSCRIBER_ID: wz_session_core::wire_id::EntityId = 2;
 
 /// Declare upstream's two admin-space interests on `actions`: `true` once
 /// both went out.
-fn declare_admin<C: ClockSource + 'static>(
-    actions: &McuActions<C>,
+fn declare_admin<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static>(
+    actions: &McuActions<C, D>,
     admin_key: &str,
     config_key: &str,
 ) -> bool {
@@ -123,20 +128,20 @@ fn declare_admin<C: ClockSource + 'static>(
 
 impl<'a, L, C, P, A> AdminNode<'a, L, C, P, A>
 where
-    L: OpenSetLinks,
+    L: OwnedSetLinks,
     C: ClockSource + 'static,
     P: FnMut() -> SessionInitParams,
-    A: FnMut(CellRc<dyn BoxedLinkDriver>) -> Option<(SessionHandle<C>, SessionEntropy)>,
+    A: FnMut() -> Option<(SessionInitParams, SessionEntropy)>,
 {
     /// A node that listens on `listen_port`, answers as `identity`, applies
     /// writes to `control` and reports through `status`, over the network `links`.
     ///
     /// `dial_params` gives each dialled session its parameters. `accept`
-    /// builds the action bundle of each acceptor session over the sink it
-    /// is given, with the entropy source the session draws its cookies from (a handle on
-    /// the board's one source), or `None` when the heap has no room for them, which leaves that
-    /// link unaccepted and the node listening. `entropy` is the node's source, which its dialled
-    /// sessions draw from.
+    /// gives each acceptor session its parameters, with the entropy source the session draws its
+    /// cookies from (a handle on the board's one source), or `None` when the heap has no room for
+    /// them, which leaves that link unaccepted and the node listening; a session whose actions the
+    /// heap has no room for is left unaccepted the same way. Every session owns its link. `entropy`
+    /// is the node's source, which its dialled sessions draw from.
     ///
     /// The node's observer is every session's, dialled and accepted, so it is held to one
     /// snapshot of the session limits: the `limits` of the parameters `dial_params` gives, which
@@ -181,7 +186,7 @@ where
             host_admin_queryable(&mut o, identity, status, Some(control), Some(control))?;
         }
         let dial_observer = observer.clone();
-        let on_event: DialSink<C> = Box::new(move |actions| {
+        let on_event: DialSink<C, OwnedSinkOf<L>> = Box::new(move |actions| {
             Box::new(dispatch_to(dial_observer.clone(), actions.clone())) as EventSink
         });
         let dialer = UdpDialer::new(
@@ -214,7 +219,7 @@ where
     }
 
     /// The session a host reached this node on, while there is one.
-    pub fn acceptor(&self) -> Option<&SessionHandle<C>> {
+    pub fn acceptor(&self) -> Option<&NodeSession<C, L>> {
         self.acceptor.as_ref().map(|(_, actions)| actions)
     }
 
@@ -282,7 +287,7 @@ where
     /// Send the admin declarations on every established session that has
     /// not had them, and forget the sessions that are gone.
     fn declare_on_new_sessions(&mut self) {
-        let live: Vec<&SessionHandle<C>> = self
+        let live: Vec<&NodeSession<C, L>> = self
             .acceptor
             .iter()
             .map(|(_, actions)| actions)
@@ -305,14 +310,20 @@ where
         }
     }
 
-    fn listen(&mut self) -> Option<(CoopLocalJoinHandle<DriverOutcome>, SessionHandle<C>)> {
+    fn listen(&mut self) -> Option<(CoopLocalJoinHandle<DriverOutcome>, NodeSession<C, L>)> {
         // The peer is whoever speaks first; the link learns it on receive.
-        let OpenedLink { sink, pump } = self.links.open_acceptor(self.listen_port).ok()?;
-        let (actions, entropy) = (self.accept)(sink)?;
+        let opened = self.links.open_acceptor(self.listen_port).ok()?;
+        let (params, entropy) = (self.accept)()?;
+        let (actions, link) = owned_actions::<C, OwnedSinkOf<L>, Shared, _>(
+            opened,
+            params,
+            CoopTime::new(self.local.runtime()),
+        )
+        .ok()?;
         let on_event = dispatch_to(self.observer.clone(), actions.clone());
-        let handle = spawn_session(
+        let handle = spawn_owned_session(
             self.local,
-            pump,
+            link,
             actions.clone(),
             entropy,
             CoopTime::new(self.local.runtime()),
@@ -337,13 +348,12 @@ mod tests {
 
     use wz_codecs::lent::{Push, PushVariant, Wireexpr, WireexprNonlocal, WireexprVariant};
     use wz_runtime_coop::session_drive::SessionLinks;
-    use wz_runtime_coop::session_runtime::new_session_actions;
     use wz_runtime_coop::CoopRuntime;
     use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
-    use crate::memory::{MemoryLinks, MemoryNetwork};
+    use crate::memory::{MemoryEnd, MemoryLinks, MemoryNetwork};
 
     #[derive(Clone, Default)]
     struct FrozenClock;
@@ -493,24 +503,24 @@ mod tests {
         static STATUS: NodeStatus = NodeStatus::new(true);
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
-        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
+        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]).owned();
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // The peer the write will name: a plain acceptor on 7522.
-        let OpenedLink {
-            sink: far_sink,
-            pump: far_pump,
-        } = far_links.open_acceptor(7522).expect("bind far peer");
-        let far_actions = new_session_actions(far_sink, params(0xc3), CoopTime::new(&runtime))
-            .expect("the heap has room");
+        let (far_actions, far_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+            far_links.open_acceptor(7522).expect("bind far peer"),
+            params(0xc3),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
         // R2838 — what the peer is told: every Declare the node sends it.
         let declares = Rc::new(core::cell::Cell::new(0usize));
         let seen = declares.clone();
-        let _far = spawn_session(
+        let _far = spawn_owned_session(
             &local,
-            far_pump,
+            far_link,
             far_actions.clone(),
             SessionEntropy::try_new(Counting(9)).expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -538,7 +548,6 @@ mod tests {
             },
         );
 
-        let accept_runtime = runtime.clone();
         let mut node = AdminNode::new(
             &local,
             node_links,
@@ -553,10 +562,9 @@ mod tests {
             7521,
             SessionTimeouts::from_build(),
             || params(0xb1),
-            move |sink| {
+            move || {
                 Some((
-                    new_session_actions(sink, params(0xb1), CoopTime::new(&accept_runtime))
-                        .expect("the heap has room"),
+                    params(0xb1),
                     SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
                 ))
             },
@@ -640,10 +648,9 @@ mod tests {
         static LIVES: Lives = Lives::new();
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let accept_runtime = runtime.clone();
         let mut node = AdminNode::new(
             &local,
             node_links,
@@ -658,10 +665,9 @@ mod tests {
             7531,
             SessionTimeouts::from_build(),
             || params(0xb2),
-            move |sink| {
+            move || {
                 Some((
-                    new_session_actions(sink, params(0xb2), CoopTime::new(&accept_runtime))
-                        .expect("the heap has room"),
+                    params(0xb2),
                     SessionEntropy::try_new(Witness::new(&LIVES)).expect("the heap has room"),
                 ))
             },
@@ -713,10 +719,9 @@ mod tests {
         static LIVES: Lives = Lives::new();
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let accept_runtime = runtime.clone();
         let mut room = false;
         let mut node = AdminNode::new(
             &local,
@@ -732,14 +737,13 @@ mod tests {
             7533,
             SessionTimeouts::from_build(),
             || params(0xb6),
-            move |sink| {
+            move || {
                 // The first link finds no room; the ones after it do.
                 if !core::mem::replace(&mut room, true) {
                     return None;
                 }
                 Some((
-                    new_session_actions(sink, params(0xb6), CoopTime::new(&accept_runtime))
-                        .expect("the heap has room"),
+                    params(0xb6),
                     SessionEntropy::try_new(Witness::new(&LIVES)).expect("the heap has room"),
                 ))
             },
@@ -777,11 +781,10 @@ mod tests {
         static LIVES: Lives = Lives::new();
 
         let net = MemoryNetwork::new();
-        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
-        let host_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
+        let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned());
+        let host_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]).owned();
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let accept_runtime = runtime.clone();
         let mut node = AdminNode::new(
             &local,
             node_links,
@@ -796,10 +799,9 @@ mod tests {
             7541,
             SessionTimeouts::from_build(),
             || params(0xb3),
-            move |sink| {
+            move || {
                 Some((
-                    new_session_actions(sink, params(0xb3), CoopTime::new(&accept_runtime))
-                        .expect("the heap has room"),
+                    params(0xb3),
                     SessionEntropy::try_new(Witness::new(&LIVES)).expect("the heap has room"),
                 ))
             },
@@ -809,17 +811,19 @@ mod tests {
         node.tick(0);
 
         // A host reaches the node and the handshake completes.
-        let OpenedLink { sink, pump } = host_links
-            .open_initiator(wz_runtime_coop::session_drive::Locator::udp(
-                core::net::SocketAddr::from(([10, 0, 0, 2], 7541)),
-            ))
-            .expect("host link");
-        let host_actions =
-            McuActions::<FrozenClock>::new_generic(sink, params(0xc1), CoopTime::new(&runtime))
-                .expect("the heap has room");
-        let _host = spawn_session(
+        let (host_actions, host_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+            host_links
+                .open_initiator(wz_runtime_coop::session_drive::Locator::udp(
+                    core::net::SocketAddr::from(([10, 0, 0, 2], 7541)),
+                ))
+                .expect("host link"),
+            params(0xc1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        let _host = spawn_owned_session(
             &local,
-            pump,
+            host_link,
             host_actions.clone(),
             SessionEntropy::try_new(Counting(3)).expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -892,10 +896,9 @@ mod tests {
             locators: vec![String::from("udp/10.0.0.2:7551")],
         };
 
-        let accept_runtime = runtime.clone();
         let node = AdminNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2])),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]).owned()),
             &CONTROL,
             &STATUS,
             identity(),
@@ -905,10 +908,9 @@ mod tests {
                 limits: stated,
                 ..params(0xb4)
             },
-            move |sink| {
+            move || {
                 Some((
-                    new_session_actions(sink, params(0xb4), CoopTime::new(&accept_runtime))
-                        .expect("the heap has room"),
+                    params(0xb4),
                     SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
                 ))
             },
@@ -931,20 +933,18 @@ mod tests {
         std::assert_eq!(observer.read_app(|app| app.subscribers.len()), 2);
 
         // CONTROL: the build's limits take the subscriber the stated ones refused.
-        let control_runtime = runtime.clone();
         let control = AdminNode::new(
             &local,
-            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3])),
+            Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 3]).owned()),
             &CONTROL,
             &STATUS,
             identity(),
             7552,
             SessionTimeouts::from_build(),
             || params(0xb5),
-            move |sink| {
+            move || {
                 Some((
-                    new_session_actions(sink, params(0xb5), CoopTime::new(&control_runtime))
-                        .expect("the heap has room"),
+                    params(0xb5),
                     SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
                 ))
             },
