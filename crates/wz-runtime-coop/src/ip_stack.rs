@@ -2723,9 +2723,7 @@ mod tests {
 
     /// The kind of link a heap stack opened, as the link names it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn kind(
-        link: &crate::link_cells::CellRc<dyn BoxedLinkDriver>,
-    ) -> Option<wz_session_core::link::LinkKind> {
+    fn kind(link: &dyn BoxedLinkDriver) -> Option<wz_session_core::link::LinkKind> {
         link.link_subject().and_then(|subject| subject.kind)
     }
 
@@ -2779,7 +2777,7 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link")
             .sink;
-        assert_eq!(kind(&udp), Some(wz_session_core::link::LinkKind::Udp));
+        assert_eq!(kind(&*udp), Some(wz_session_core::link::LinkKind::Udp));
         assert!(!udp.batch_length_prefixed());
         assert_eq!(
             udp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -2789,7 +2787,7 @@ mod tests {
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link")
             .sink;
-        assert_eq!(kind(&tcp), Some(wz_session_core::link::LinkKind::Tcp));
+        assert_eq!(kind(&*tcp), Some(wz_session_core::link::LinkKind::Tcp));
         assert!(tcp.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(
             tcp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -3160,7 +3158,7 @@ mod tests {
             .open_initiator(Locator::tls(ROUTER))
             .expect("a secure stream link")
             .sink;
-        assert_eq!(kind(&tls), Some(wz_session_core::link::LinkKind::Tls));
+        assert_eq!(kind(&*tls), Some(wz_session_core::link::LinkKind::Tls));
         assert_eq!(
             tls.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
             Some("tls/10.0.0.1:7447")
@@ -3294,7 +3292,7 @@ mod tests {
             .expect("the dial answered")
             .expect("the channel is made")
             .sink;
-        assert_eq!(kind(&tls), Some(wz_session_core::link::LinkKind::Tls));
+        assert_eq!(kind(&*tls), Some(wz_session_core::link::LinkKind::Tls));
         assert_eq!(
             tls.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
             Some("tls/10.0.0.1:7447")
@@ -3797,13 +3795,20 @@ mod tests {
         }
 
         /// The stack's links, closed over the kind `Added`.
-        type Closed =
-            IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, WaitsInLoop, ClosedSet<Added>>;
+        type Closed = IpLinks<
+            Datagrams,
+            Dial,
+            NoDial,
+            NoGroups,
+            OneTask,
+            WaitsInLoop,
+            ClosedSet<Added, crate::ip_link::NoKinds, crate::session_drive::OwnedHandles>,
+        >;
         /// The one type those links are sent through.
         type Whole = IpLinkOf<Datagrams, Dial, NoDial, OneTask, WaitsInLoop, ClosedSet<Added>>;
 
         /// The two handles name the one type: the stack's links' sink and the added link's.
-        fn one_type<K: ?Sized>(_stack: &CellRc<K>, _added: &CellRc<K>) {}
+        fn one_type<K: ?Sized>(_stack: &crate::link_cells::CellOwner<K>, _added: &CellRc<K>) {}
 
         let added = |seen: &Rc<RefCell<Vec<Vec<u8>>>>, drops: &Rc<Cell<u32>>| Added {
             tx: TxLender::new(HeapTx::new(1, 64)),
@@ -3812,7 +3817,7 @@ mod tests {
         };
         let seen = Rc::default();
         let drops = Rc::new(Cell::new(0));
-        let links: Closed = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed();
+        let links: Closed = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed_as();
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link of the stack");
@@ -4294,7 +4299,10 @@ mod tests {
     fn a_heap_acceptor_is_a_datagram_link_with_no_peer_yet() {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial);
         let accepting = links.open_acceptor(7447).expect("an accepting link").sink;
-        assert_eq!(kind(&accepting), Some(wz_session_core::link::LinkKind::Udp));
+        assert_eq!(
+            kind(&*accepting),
+            Some(wz_session_core::link::LinkKind::Udp)
+        );
         assert!(
             accepting.link_endpoints().is_none(),
             "no peer until an InitSyn names one"
@@ -4398,10 +4406,11 @@ mod tests {
         const SYN: &[u8] = &[0x01, 0x09];
 
         /// A listener over a fresh [`Inbox`], with the queue the test fills and what was sent:
-        /// counted for one task, as the links it opens (`HeapLink`) are, its port over rows of
-        /// two peers and slots enough for one peer's whole backlog beside the slot read into.
+        /// counted for one task and held by their sinks, as the links it opens (`OwnedHeapLink`)
+        /// are, its port over rows of two peers and slots enough for one peer's whole backlog beside
+        /// the slot read into.
         fn listener() -> (
-            IpUdpListener<Inbox, NoStream, NoStream, OneTask, WaitsInLoop, OpenSet>,
+            IpUdpListener<Inbox, NoStream, NoStream, OneTask, WaitsInLoop, OwnedOpenSet>,
             Queue,
             Sent,
         ) {
@@ -4423,7 +4432,7 @@ mod tests {
         }
 
         /// Everything `link` reads now, a datagram at a time.
-        fn read_all(link: &OpenedLink<HeapLink>) -> Vec<Vec<u8>> {
+        fn read_all(link: &OpenedLink<OwnedHeapLink>) -> Vec<Vec<u8>> {
             let mut got = Vec::new();
             while link.pump.recv_with(&mut |bytes| got.push(bytes.to_vec())) {}
             got
@@ -4458,7 +4467,7 @@ mod tests {
                 listener.accept().expect("a readable port").is_none(),
                 "two sources, two links"
             );
-            assert_eq!(kind(&a.sink), Some(wz_session_core::link::LinkKind::Udp));
+            assert_eq!(kind(&*a.sink), Some(wz_session_core::link::LinkKind::Udp));
             assert!(
                 b.pump.holds_input(),
                 "what the listener took for B waits as B's input"
