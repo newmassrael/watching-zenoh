@@ -360,15 +360,17 @@ pub(super) type HeldGroup<K, G> =
 pub(super) type GroupDriverHold<K, G> =
     wz_runtime_coop::owned_session::TypedHold<FaceDriver<G>, K, super::SessionLock>;
 
+/// A group's driver placed in a row of its own ([`place_group`]): the place the group's walk sends
+/// through, as the engine's runtime names it, and the typed hold on the driver.
+type PlacedGroup<K, C, G> = (
+    <super::LinkRuntime<C, K> as SessionRuntime>::LinkPlace,
+    GroupDriverHold<K, G>,
+);
+
 /// `held`, a group's driver the session's links hold, placed in a row of its own: the place the
 /// group's walk sends through and the typed hold on the driver. `None` when the heap has no room
 /// for the row's gate.
-fn place_group<K, C, G>(
-    held: HeldGroup<K, G>,
-) -> Option<(
-    <super::LinkRuntime<C, K> as SessionRuntime>::LinkPlace,
-    GroupDriverHold<K, G>,
-)>
+fn place_group<K, C, G>(held: HeldGroup<K, G>) -> Option<PlacedGroup<K, C, G>>
 where
     K: ?Sized + wz_runtime_coop::session_drive::DynSink,
     C: ClockSource + 'static,

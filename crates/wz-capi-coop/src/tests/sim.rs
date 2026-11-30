@@ -1896,7 +1896,7 @@ impl Sim {
             IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner()
-                .closed_as(),
+                .closed(),
             self.clock(),
             self.entropy_on(SESSION_HOST),
             config,

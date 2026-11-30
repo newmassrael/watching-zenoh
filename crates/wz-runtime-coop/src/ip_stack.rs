@@ -7,7 +7,7 @@
 //! it is unsupported). On the slot profile each is an [`IpDriver`], so a session slot holds one type
 //! for all; on the heap profile each is a variant of one [`IpLink`](crate::ip_link::IpLink) in its
 //! cell, read as that type where nothing adds to the stack's links (`IpLinks::closed`) and behind
-//! its variant's table where a stack wrapping this one does (`HeapLink`).
+//! its variant's table where a stack wrapping this one does (`OwnedHeapLink`).
 //!
 //! On the slot profile the stack is `IpStack`, whose links claim their buffers from the image's
 //! tables and live in the session slots. On the heap profile it is `IpLinks`, the session shell's
@@ -55,9 +55,7 @@ use crate::ip_link::SerialKind;
 #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::WsKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::{
-    AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OpenSet, OwnedOpenSet, PlacesLink,
-};
+use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesLink};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::TxStore;
@@ -114,7 +112,7 @@ type PortPeerOf<U, N> = PortPeer<U, <N as CountKind>::Shared, <N as CountKind>::
 /// no secure channel, whose `L` is [`NoStream`], the `tls/` case holds nothing. `B` holds its
 /// receive buffer and `X` the memory it encodes its frames into, the image's byte tables by
 /// default. The slot profile's link, a value in a session slot; the heap profile holds each driver
-/// behind its own table instead (`HeapLink`).
+/// behind its own table instead (`OwnedHeapLink`).
 ///
 /// Laid out by its primitive representation (`repr(u8)`), as the heap profile's `IpLink` is: each
 /// variant is a C struct of the tag and the variant's field, so a stream link is written where the
@@ -191,18 +189,14 @@ where
     }
 }
 
-/// A link of the heap profile's stack ([`IpLinks`]), as the session shell holds it: the datagram
-/// or stream driver the dial named, behind one pointer, each call going through the driver's own
-/// table and nothing else. The heap profile's sessions already reach their link through a table
-/// (`Rc<dyn BoxedLinkDriver>`), so the slot profile's one type for every link, [`IpDriver`], would
-/// be a second dispatch under the first there.
+/// A link of the heap profile's stack ([`IpLinks`]), as the session shell's pump reads it: the
+/// datagram or stream driver the dial named, behind one pointer, each read going through the
+/// driver's own table and nothing else, a reference that counts nothing on the link its session's
+/// sink owns (`crate::ip_link::OwnedOpenSet`). The heap profile's sessions already reach their link
+/// through a table, so the slot profile's one type for every link, [`IpDriver`], would be a second
+/// dispatch under the first there.
 ///
-/// `N` is how the session counts the handles on it (`crate::link_cells::CountKind`).
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type HeapLink<N = OneTask> = crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
-
-/// [`HeapLink`] held by one owner, its session's sink: a reference that counts nothing on the
-/// link, read behind the same table (`crate::ip_link::OwnedOpenSet`).
+/// `N` is how the cells the links lie in are counted (`crate::link_cells::CountKind`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type OwnedHeapLink<N = OneTask> = crate::ip_link::OwnedLink<dyn SessionDatagramLink, N>;
 
@@ -257,7 +251,7 @@ impl<K, N: CountKind> LinkCell<K, N> {
     /// The link `make` writes in the cell's place, which it is handed, as a handle on the cell:
     /// what a stack hands its session as the set of its links reads them, the stack's own type
     /// where the set is closed ([`crate::ip_link::IpLink`]) and its traits' tables where it is
-    /// open ([`OpenedLink::behind_tables`]). [`LinkOpenError::Exhausted`] when `make` left the
+    /// open ([`crate::ip_link::OwnedOpenSet`]). [`LinkOpenError::Exhausted`] when `make` left the
     /// link elsewhere, the cell given back unread.
     /// Inlined: what `make` captures is then written into the cell from where it lies, not first
     /// gathered into the maker on the stack.
@@ -479,7 +473,7 @@ pub struct IpLinks<
     G = NoGroups,
     N: CountKind = OneTask,
     W = WaitsInLoop,
-    F = OpenSet,
+    F = OwnedOpenSet,
 > {
     local: IpAddr,
     dial: D,
@@ -893,30 +887,6 @@ where
         }
     }
 
-    /// [`Self::closed`] with the handles each link is held by named (`H`): counted
-    /// (`crate::session_drive::CountedHandles`, what `closed` makes), or one owner, the sink, and
-    /// references that count nothing (`crate::session_drive::OwnedHandles`), for a session that
-    /// keeps each link in a face's row and lets it go there in one known order. What a composer
-    /// whose form picks the kind names by type.
-    #[must_use]
-    pub fn closed_as<X: SessionDatagramLink + BoxedLinkDriver + 'static, K: AddedKinds, H>(
-        self,
-    ) -> IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>> {
-        IpLinks {
-            local: self.local,
-            dial: self.dial,
-            tls: self.tls,
-            groups: self.groups,
-            shape: self.shape,
-            #[cfg(feature = "udp-listen")]
-            ports: self.ports,
-            group_rx: self.group_rx,
-            datagrams: self.datagrams,
-            waiter: self.waiter,
-            set: core::marker::PhantomData,
-        }
-    }
-
     /// Links that lend the session `slots` buffers of `bytes` each to encode its frames into, as
     /// a datagram stack's do: `bytes` is the batch the sessions negotiate, and a link holds at
     /// least the slots its session needs whatever `slots` says (`HeapTx::for_link`).
@@ -1202,39 +1172,8 @@ where
 }
 
 /// A stack whose set is open places a wrapping stack's link behind its tables, in a cell of the
-/// link's own type, as every link of an open set is read.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, K: AddedKind> PlacesLink<K, N>
-    for IpLinks<U, D, L, G, N, W, OpenSet>
-where
-    U: DatagramSocket + 'static,
-    D: StreamDial,
-    D::Stream: 'static,
-    L: StreamDial,
-    L::Stream: 'static,
-    G: GroupJoiner,
-{
-    type Placed = CellRc<K::Driver, N>;
-
-    fn place(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        crate::ip_link::placed_behind_tables::<K::Driver, N>(cells, fits, make)
-    }
-
-    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
-        Some(placed)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        OpenedLink::behind_tables(placed)
-    }
-}
-
-/// A stack whose set is open and owned places a wrapping stack's link as an open set does, held by
-/// its sink, the one owner, and read by its pump through a reference ([`OwnedOpenSet`]).
+/// link's own type, held by its sink, the one owner, and read by its pump through a reference
+/// ([`OwnedOpenSet`]).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<U, D, L, G, N: CountKind, W: InputWaiter, K: AddedKind> PlacesLink<K, N>
     for IpLinks<U, D, L, G, N, W, OwnedOpenSet>
@@ -1269,10 +1208,10 @@ where
 /// A stack whose set is closed over the `ws/` kind places that kind's link as its one type's
 /// added variant, in a cell of the session's table, read and sent through with no table.
 #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K, H> PlacesLink<WsKind<K::Ws>, N>
-    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>>
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<WsKind<K::Ws>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
 where
-    ClosedSet<X, K, H>: LinkSet<N, Added = AddedLink<X, K>>,
+    ClosedSet<X, K>: LinkSet<N, Added = AddedLink<X, K>>,
     U: DatagramSocket + 'static,
     D: StreamDial,
     D::Stream: 'static,
@@ -1282,7 +1221,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K, H>>, N>;
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
 
     fn place(
         cells: &N::Cells,
@@ -1307,17 +1246,17 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         // A closed set hands its link on as its own type: the tables' form is never asked.
-        <ClosedSet<X, K, H> as LinkSet<N>>::opened(placed, OpenedLink::behind_tables)
+        <ClosedSet<X, K> as LinkSet<N>>::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
     }
 }
 
 /// A stack whose set is closed over the `serial/` kind places that kind's link as its one type's
 /// added variant, in a cell of the session's table, read and sent through with no table.
 #[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K, H> PlacesLink<SerialKind<K::Serial>, N>
-    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>>
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<SerialKind<K::Serial>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
 where
-    ClosedSet<X, K, H>: LinkSet<N, Added = AddedLink<X, K>>,
+    ClosedSet<X, K>: LinkSet<N, Added = AddedLink<X, K>>,
     U: DatagramSocket + 'static,
     D: StreamDial,
     D::Stream: 'static,
@@ -1327,7 +1266,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K, H>>, N>;
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
 
     fn place(
         cells: &N::Cells,
@@ -1352,17 +1291,17 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         // A closed set hands its link on as its own type: the tables' form is never asked.
-        <ClosedSet<X, K, H> as LinkSet<N>>::opened(placed, OpenedLink::behind_tables)
+        <ClosedSet<X, K> as LinkSet<N>>::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
     }
 }
 
 /// A stack whose set is closed over the `unixpipe/` kind places that kind's link as its one
 /// type's added variant, in a cell of the session's table, read and sent through with no table.
 #[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K, H> PlacesLink<PipeKind<K::Pipe>, N>
-    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K, H>>
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<PipeKind<K::Pipe>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
 where
-    ClosedSet<X, K, H>: LinkSet<N, Added = AddedLink<X, K>>,
+    ClosedSet<X, K>: LinkSet<N, Added = AddedLink<X, K>>,
     U: DatagramSocket + 'static,
     D: StreamDial,
     D::Stream: 'static,
@@ -1372,7 +1311,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K, H>>, N>;
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
 
     fn place(
         cells: &N::Cells,
@@ -1397,7 +1336,7 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         // A closed set hands its link on as its own type: the tables' form is never asked.
-        <ClosedSet<X, K, H> as LinkSet<N>>::opened(placed, OpenedLink::behind_tables)
+        <ClosedSet<X, K> as LinkSet<N>>::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
     }
 }
 
@@ -1409,7 +1348,7 @@ where
     not(feature = "session-slot"),
     feature = "dial-in-flight"
 ))]
-pub struct IpDial<U, S, T, N: CountKind = OneTask, W = WaitsInLoop, F = OpenSet>(
+pub struct IpDial<U, S, T, N: CountKind = OneTask, W = WaitsInLoop, F = OwnedOpenSet>(
     IpDialing<U, S, T, N, W, F>,
 )
 where
@@ -2729,9 +2668,9 @@ mod tests {
 
     /// A stack made owned opens each link as an open set does, behind the tables of its variant,
     /// held by its sink, the one owner, and read by its pump through a reference: the sink names
-    /// the link's protocol and ends as the counted stack's does, and the pump reads the link while
-    /// the sink holds it. Turned red by an owned stack that hands a counted handle on, or opens a
-    /// link of another protocol than the one dialled.
+    /// the link's protocol and ends, and the pump reads the link while the sink holds it. Turned
+    /// red by an owned stack that hands a counted handle on, or opens a link of another protocol
+    /// than the one dialled.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn an_owned_open_stack_opens_each_link_held_by_its_sink() {
@@ -3562,49 +3501,55 @@ mod tests {
 
     /// Links closed by their build are read and sent through as the stack's one type: a `udp/`
     /// dial is the `Udp` variant and a `tcp/` one the `Tcp` variant, each field where the
-    /// variant's layout puts it, and the sink the session sends through is the same handle on the
-    /// whole link as the pump, whose sends each answer as the variant's. Turned red by a variant
+    /// variant's layout puts it, and the sink the session sends through owns the whole link the
+    /// pump reads, whose sends each answer as the variant's. Links left open pump the variant
+    /// behind its own table instead, beside the whole link their sink owns. Turned red by a variant
     /// written under another tag, by a field written anywhere but `align_of` of it into the link,
-    /// by a closed set that pumps or sends through the variant behind its table, or by a send the
-    /// link answers itself instead of passing to its variant.
+    /// by a closed set that pumps or sends through the variant behind its table, by an open set
+    /// that pumps the whole link, or by a send the link answers itself instead of passing to its
+    /// variant.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn closed_links_are_read_as_the_stacks_one_type() {
         use crate::ip_link::{NoKinds, NoLink};
+        use crate::link_cells::CellRef;
         use wz_session_core::link::BoxedLinkDriver;
 
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink, NoKinds>();
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
-        let whole = datagram.pump.cell();
-        let IpLink::Udp(driver) = &**whole else {
+        let whole = datagram.pump.reference();
+        let IpLink::Udp(driver) = &*whole else {
             panic!("a udp/ dial is the stack's Udp link");
         };
         assert_eq!(
-            core::ptr::from_ref(driver) as usize - CellRc::as_ptr(whole) as usize,
+            core::ptr::from_ref(driver) as usize - CellRef::as_ptr(&whole) as usize,
             core::mem::align_of_val(driver),
             "the variant's field lies where the variant's layout puts it"
         );
         assert!(
-            core::ptr::eq(CellRc::as_ptr(&datagram.sink), CellRc::as_ptr(whole)),
-            "the sink is the whole link, as the pump is"
+            core::ptr::eq(
+                core::ptr::from_ref(&*datagram.sink),
+                CellRef::as_ptr(&whole)
+            ),
+            "the sink owns the whole link the pump reads"
         );
         assert!(!BoxedLinkDriver::batch_length_prefixed(&*datagram.sink));
         let stream = links
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link");
-        let whole = stream.pump.cell();
-        let IpLink::Tcp(driver) = &**whole else {
+        let whole = stream.pump.reference();
+        let IpLink::Tcp(driver) = &*whole else {
             panic!("a tcp/ dial is the stack's Tcp link");
         };
         assert_eq!(
-            core::ptr::from_ref(driver) as usize - CellRc::as_ptr(whole) as usize,
+            core::ptr::from_ref(driver) as usize - CellRef::as_ptr(&whole) as usize,
             core::mem::align_of_val(driver)
         );
         assert!(core::ptr::eq(
-            CellRc::as_ptr(&stream.sink),
-            CellRc::as_ptr(whole)
+            core::ptr::from_ref(&*stream.sink),
+            CellRef::as_ptr(&whole)
         ));
         assert!(
             BoxedLinkDriver::batch_length_prefixed(&*stream.sink),
@@ -3614,9 +3559,11 @@ mod tests {
         let open = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
+        let pumped = CellRef::as_ptr(&open.pump.reference()).cast::<u8>() as usize;
+        let owned = core::ptr::from_ref(&*open.sink).cast::<u8>() as usize;
         assert!(
-            core::ptr::addr_eq(CellRc::as_ptr(&open.pump), CellRc::as_ptr(&open.sink)),
-            "CONTROL: links left open pump the variant behind its own table"
+            pumped > owned,
+            "CONTROL: links left open pump the variant inside the link the sink owns"
         );
     }
 
@@ -3635,8 +3582,7 @@ mod tests {
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
-            .closed_as::<NoLink, NoKinds, crate::session_drive::OwnedHandles>();
+        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink, NoKinds>();
         let size = links.link_cell_bytes();
         let bytes = Arena::byte_cells_bytes(size, 1).expect("within the address space");
         let region: &'static mut [Block] =
@@ -3684,11 +3630,11 @@ mod tests {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink, NoKinds>();
         for at in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
             let opened = links.open_initiator(at).expect("a link");
-            let whole = opened.pump.cell();
+            let whole = opened.pump.reference();
             let grant = whole
                 .tx_slot_acquire(0, Priority::DEFAULT)
                 .expect("a slot the link lends");
-            let variant: &dyn BoxedLinkDriver = match &**whole {
+            let variant: &dyn BoxedLinkDriver = match &*whole {
                 IpLink::Udp(driver) => driver,
                 IpLink::Tcp(driver) => driver,
                 _ => panic!("a udp/ or tcp/ dial is the stack's own link"),
@@ -3703,7 +3649,7 @@ mod tests {
                 assert_eq!(whole.tx_slot_spare(), variant.tx_slot_spare());
                 assert_eq!(whole.tx_slot_claimable(), variant.tx_slot_claimable());
                 assert!(
-                    !SessionDatagramLink::waits_for_buffer(&**whole),
+                    !SessionDatagramLink::waits_for_buffer(&*whole),
                     "a buffer of the link's own is never waited for"
                 );
             }
@@ -3715,10 +3661,10 @@ mod tests {
     /// its own: the whole link is the type the stack's links are sent through, its tag the added
     /// variant's and its field where the variant's layout puts it, the typed handle on that field
     /// shares the cell, and a send or a read through the whole link answers as the added link; the
-    /// cell goes, and the link with it once, when the last of the two handles goes. Turned red by
-    /// a held link written under another tag, a typed handle on another place or another cell, a
-    /// send through the stack's type that does not reach the added link's slots, or a link dropped
-    /// while a handle remains. The CONTROL is the driver's table, which holds the same link
+    /// cell goes, and the link with it once, when its owner goes. Turned red by a held link written
+    /// under another tag, a typed handle on another place or another cell, a send through the
+    /// stack's type that does not reach the added link's slots, or a link its owner does not drop
+    /// once. The CONTROL is the driver's table, which holds the same link
     /// behind it in a cell of the link's own.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
@@ -3802,7 +3748,7 @@ mod tests {
             NoGroups,
             OneTask,
             WaitsInLoop,
-            ClosedSet<Added, crate::ip_link::NoKinds, crate::session_drive::OwnedHandles>,
+            ClosedSet<Added, crate::ip_link::NoKinds>,
         >;
         /// The one type those links are sent through.
         type Whole = IpLinkOf<Datagrams, Dial, NoDial, OneTask, WaitsInLoop, ClosedSet<Added>>;
@@ -3821,7 +3767,7 @@ mod tests {
         };
         let seen = Rc::default();
         let drops = Rc::new(Cell::new(0));
-        let links: Closed = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed_as();
+        let links: Closed = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed();
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link of the stack");
@@ -3889,10 +3835,10 @@ mod tests {
     }
 
     /// A closed set over a `ws/` kind places the link a wrapping stack makes as its added variant
-    /// of that kind, in the one cell both the sink and the pump of the stack's one type read, and
+    /// of that kind, in the one cell the sink of the stack's one type owns and its pump reads, and
     /// answers the kind's driver from it. Turned red by a placed link written under another tag
     /// (the held kind's, say), whose driver the stack would not find, by a pump and a sink on two
-    /// cells, or by a placed link the last handle does not drop once.
+    /// cells, or by a placed link its owner does not drop once.
     #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_closed_set_places_a_wrapping_stacks_link_as_its_kind() {
@@ -3998,19 +3944,22 @@ mod tests {
         let at = CellRc::as_ptr(&placed);
         let opened = <Closed as PlacesLink<Ws, OneTask>>::opened(placed);
         assert!(
-            core::ptr::eq(CellRc::as_ptr(&opened.sink), at),
-            "the sink is the placed cell"
+            core::ptr::eq(core::ptr::from_ref(&*opened.sink), at),
+            "the sink owns the placed cell"
         );
         assert!(
-            core::ptr::eq(CellRc::as_ptr(opened.pump.cell()), at),
+            core::ptr::eq(
+                crate::link_cells::CellRef::as_ptr(&opened.pump.reference()),
+                at
+            ),
             "the pump reads the same cell"
         );
-        assert_eq!(drops.get(), 0, "the handles keep the link");
+        assert_eq!(drops.get(), 0, "the owner keeps the link");
         drop(opened);
-        assert_eq!(drops.get(), 1, "the last handle drops the link once");
+        assert_eq!(drops.get(), 1, "the owner drops the link once");
     }
 
-    /// A closed link placed in a lent cell gives the cell back when its last handle goes, the link
+    /// A closed link placed in a lent cell gives the cell back when its sink goes, the link
     /// dropped whole as the variant it was written as. Turned red by a link whose tag does not name
     /// the variant written, whose drop would read another variant's field.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -4064,10 +4013,9 @@ mod tests {
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link on the heap beside it");
-        assert_eq!(
-            CellRc::handles(&datagram.pump),
-            2,
-            "a link's sink and pump are two handles on its one cell"
+        assert!(
+            crate::link_cells::CellRef::owner_lives(&datagram.pump.reference()),
+            "a link's pump reads the one cell its sink owns"
         );
         assert_eq!(
             datagram.sink.link_rx_capacity(),
@@ -4085,8 +4033,8 @@ mod tests {
     }
 
     /// Links counted as several threads count a link's handles place each link in a cell of a
-    /// table of atomic flags, and its sink and pump are two handles so counted: the cell goes back
-    /// when the last of them goes, and a link past the cells is refused as exhausted.
+    /// table of atomic flags, which the link's sink owns and its pump reads: the cell goes back
+    /// when the sink goes, and a link past the cells is refused as exhausted.
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
@@ -4121,10 +4069,9 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link in the cell");
         assert_eq!(cells.in_use(), 1, "the link took the cell");
-        assert_eq!(
-            CellRc::handles(&link.pump),
-            2,
-            "the sink and the pump are the link's two handles"
+        assert!(
+            crate::link_cells::CellRef::owner_lives(&link.pump.reference()),
+            "the sink owns the link the pump reads"
         );
         assert!(
             matches!(
@@ -4134,11 +4081,7 @@ mod tests {
             "a link past the cells is refused"
         );
         drop(link);
-        assert_eq!(
-            cells.in_use(),
-            0,
-            "the link's last handle gave its cell back"
-        );
+        assert_eq!(cells.in_use(), 0, "the link's sink gave its cell back");
     }
 
     /// A stream dial begun before its stream is made is placed, once made, where the links' own

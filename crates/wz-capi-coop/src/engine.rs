@@ -16018,7 +16018,7 @@ where
         G,
         N,
         W,
-        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K, LinkHandles>,
+        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
     >;
     #[cfg(feature = "group")]
     type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
@@ -16031,7 +16031,6 @@ where
         wz_runtime_coop::ip_link::ClosedSet<
             group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
             K,
-            LinkHandles,
         >,
     >;
 }

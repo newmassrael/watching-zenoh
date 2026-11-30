@@ -76,7 +76,7 @@ use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use crate::group_transport::{
     GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
 };
-use crate::ip_link::{OpenKind, OpenSet, OwnedOpenSet};
+use crate::ip_link::{OpenKind, OwnedOpenSet};
 use crate::ip_stack::heap_link;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, RxStore, TxOf, TxStore};
@@ -842,7 +842,7 @@ impl StreamDial for AppStreamDial {
 
 /// A dial of [`AppLinks`] ([`SessionLinks::begin_initiator`]): a link made when it was begun, or
 /// one the program was asked to open and has not reported up.
-pub struct AppDial<N: CountKind = OneTask, F: OpenKind<N> = OpenSet>(AppDialing<N, F>);
+pub struct AppDial<N: CountKind = OneTask, F: OpenKind<N> = OwnedOpenSet>(AppDialing<N, F>);
 
 /// Where an [`AppDial`] stands.
 // Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
@@ -1376,9 +1376,9 @@ impl GroupReceive for AppGroupReceive {
 /// listener and a `udp/` listen naming an interface a group the program joins, and nothing is a
 /// socket of the system's. A `tls/` locator is not carried. Each link is held to the queue bound
 /// of the session the links are made for. `N` is how the sessions they serve count the handles on
-/// a link, and `F` how each link is held ([`OpenKind`]): by counted handles, or by its session's
-/// sink as its one owner ([`Self::owned`]).
-pub struct AppLinks<N: CountKind = OneTask, F: OpenKind<N> = OpenSet> {
+/// a link, and `F` how each link is held ([`OpenKind`]): by its session's sink as its one owner
+/// ([`OwnedOpenSet`]).
+pub struct AppLinks<N: CountKind = OneTask, F: OpenKind<N> = OwnedOpenSet> {
     transport: SessionTransport,
     /// The waits of the transport, made with the links: every link they open shares its wake.
     waits: AppWaits,
@@ -3426,8 +3426,8 @@ mod tests {
 
     /// Links made owned open each link held by its session's sink, the one owner, and read by its
     /// pump through a reference on that very link: a dialled stream and datagram link, and a begun
-    /// dial once the program reports it up, as the counted links open them. Turned red by an owned
-    /// form that hands a counted handle on, or a pump that reads another link than its sink holds.
+    /// dial once the program reports it up. Turned red by an owned form that hands a counted handle
+    /// on, or a pump that reads another link than its sink holds.
     #[test]
     fn links_made_owned_hold_each_link_by_its_sink() {
         use crate::link_cells::{CellOwner, CellRef};
