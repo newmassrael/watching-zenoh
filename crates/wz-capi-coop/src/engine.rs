@@ -6147,6 +6147,9 @@ struct LinkMaking<'a> {
     /// key ids from and its round's lane from: none of them read in a build without them.
     #[cfg(any(feature = "queryable", feature = "shared-key-ids", wz_round))]
     session: &'a mut SessionState,
+    /// The session's borrow held by its lifetime alone, in a build where no field reads it.
+    #[cfg(not(any(feature = "queryable", feature = "shared-key-ids", wz_round)))]
+    session: core::marker::PhantomData<&'a mut SessionState>,
     /// The face whose link is made, by its place and id: what the link's records are dispatched
     /// to, its set found in its record by the face table.
     face: HeldFace,

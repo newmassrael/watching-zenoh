@@ -4948,6 +4948,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut calls = LinkMaking {
             #[cfg(any(feature = "queryable", feature = "shared-key-ids", wz_round))]
             session: &mut core.session,
+            #[cfg(not(any(feature = "queryable", feature = "shared-key-ids", wz_round)))]
+            session: core::marker::PhantomData,
             face: held,
             #[cfg(feature = "shared-key-ids")]
             reads_key_ids: false,
