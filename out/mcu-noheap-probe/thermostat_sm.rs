@@ -71,6 +71,15 @@
 // fails the statement. `unwrap_or_else(|| d)` would move that `?` into a
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
+// docs/adr/0086, section 16.3: a machine of `platform.class: mcu`, or of none,
+// keeps every collection in itself (`Inline`), so the payload enum holds each
+// event's payload in place and is as large as its largest event by design: the
+// room a build reserves and never allocates. Boxing that variant, what this
+// perf-category lint asks for, would allocate, which such a machine is built
+// not to do. Seen 2026-11-29 under `-D warnings`: `static_composed_payload`
+// (`BatchSent`, 544 bytes) and `todo_peer` (`RecordListChange`, 9248
+// bytes). A machine of `ap` keeps its collections on the heap and stays held
+// to the lint.
 
 // SCE-MAP: thermostat.scxml:24 :: _machine
 
@@ -261,6 +270,18 @@ impl ThermostatEvent {
     ];
 }
 
+/// Where this machine keeps every text, byte string, list and map it holds
+/// (docs/adr/0086, section 16.3): the storage its deployment chose, `Inline`
+/// for a machine of `platform.class: mcu` and for one generated with no
+/// deployment, `Heap` for one of `ap`. A host names it to build a value the
+/// machine takes. Named for the machine, so the machines of one package, which
+/// its index re-exports whole, each keep their own.
+#[allow(dead_code)]
+pub type ThermostatStorage = ::sce_rust_runtime::portable::Inline;
+
+#[allow(dead_code)]
+type SceStorage = ThermostatStorage;
+
 // ── NL→IR Item C1 Path A: EventSchema typed `_event.data` payload ──
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThermostatTempReadingPayload {
@@ -419,8 +440,9 @@ impl StatePolicy for ThermostatPolicy {
     // both runtime profiles. The queue holds events as numbers and only the
     // payloads as this machine's type (docs/adr/0068).
     type ExternalQueue = sce_rust_runtime::EventQueue<Self::Payload>;
-    // docs/adr/0116: the document reads no person, so its events and its runs
-    // hold a slot of no size, and no field, copy or drop of a person.
+    // docs/adr/0116: the document reads no person and no deployment proves one
+    // to the machine, so its events and its runs hold a slot of no size, and no
+    // field, copy or drop of a person.
     type Principal = ::sce_rust_runtime::NoPrincipal;
 
     // W3C SCXML Appendix D internalQueue: only what this machine raises for
@@ -696,3 +718,18 @@ impl StatePolicy for ThermostatPolicy {
         self.session_id
     }
 }
+
+
+
+// ======================================================================
+// The machine a host names (docs/adr/0159)
+// ======================================================================
+
+/// The form the machine a host names is printed in: `Engine` over the
+/// document's tables, since its document is not of the compiled class
+/// (docs/adr/0159).
+pub const THERMOSTAT_FORM: ::sce_rust_runtime::MachineForm = ::sce_rust_runtime::MachineForm::Tables;
+
+/// The machine a host names: `Engine` over the document's tables
+/// (docs/adr/0159).
+pub type ThermostatMachine = ::sce_rust_runtime::Engine<ThermostatPolicy>;

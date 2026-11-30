@@ -875,3 +875,18 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
         self.session_id
     }
 }
+
+
+
+// ======================================================================
+// The machine a host names (docs/adr/0159)
+// ======================================================================
+
+/// The form the machine a host names is printed in: `Engine` over the
+/// document's tables, since its document is not of the compiled class
+/// (docs/adr/0159).
+pub const SCOUTING_FORM: ::sce_rust_runtime::MachineForm = ::sce_rust_runtime::MachineForm::Tables;
+
+/// The machine a host names: `Engine` over the document's tables
+/// (docs/adr/0159).
+pub type ScoutingMachine<A> = ::sce_rust_runtime::Engine<ScoutingPolicy<A>>;

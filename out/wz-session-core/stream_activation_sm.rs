@@ -753,3 +753,200 @@ impl<A: StreamActivationActions + 'static> StatePolicy for StreamActivationPolic
         self.session_id
     }
 }
+
+
+
+// ======================================================================
+// The machine a host names (docs/adr/0159)
+// ======================================================================
+
+/// The form the machine a host names is printed in: its own transition body,
+/// since its document is of the compiled class (docs/adr/0159).
+pub const STREAM_ACTIVATION_FORM: ::sce_rust_runtime::MachineForm = ::sce_rust_runtime::MachineForm::Compiled;
+
+/// The machine a host names: the document's own transition body
+/// (docs/adr/0159). `Engine` over the same policy is printed too, for a host
+/// that queues its events or posts them from other threads.
+pub type StreamActivationMachine<A> = StreamActivationCompiled<A>;
+
+// Each state's onentry, onexit and initial content, and each transition's
+// guard and content, as one function of the policy that the effects below
+// call (docs/adr/0159).
+impl<A: StreamActivationActions + 'static> StreamActivationPolicy<A> {
+    fn sce_enter_1(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="begin_delay">
+            self.actions.begin_delay();
+    }
+
+    fn sce_enter_3(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="activate">
+            self.actions.activate();
+    }
+
+}
+
+/// The machine printed as its own transition body (docs/adr/0159): the policy,
+/// and what its run keeps.
+///
+/// Driven as `Engine` drives the same policy, and answering as it answers:
+/// `initialize`, `process_event` and `stop` run what the engine runs, in the
+/// order it runs it, and through `Deref` the machine answers its current
+/// state, whether its run ended in a top-level final, the counts of the events
+/// it discarded and of those it never looked at, and, with the runtime's
+/// `transition-observer` feature, each transition it takes, by the names
+/// `EngineState` answers them. It links none of the engine: one event is one
+/// `match` on the state and the event.
+pub struct StreamActivationCompiled<A: StreamActivationActions + 'static> {
+    policy: StreamActivationPolicy<A>,
+    run: ::sce_rust_runtime::CompiledRun<StreamActivationState, StreamActivationEvent>,
+}
+
+impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
+    /// Held when a machine is built: the document of a compiled machine takes
+    /// the reactive turn (docs/adr/0148), which the runtime answers from the
+    /// tables and the policy, so the generator's class and the runtime's
+    /// cannot part in silence.
+    const REACTIVE: () = assert!(
+        <StreamActivationPolicy<A> as ::sce_rust_runtime::StatePolicy>::REACTIVE_TURN,
+        "the document of a compiled machine takes the reactive turn (docs/adr/0148)"
+    );
+
+    /// A machine over `policy` that has not started, as `Engine::new` builds
+    /// one. A `const fn`, so a bare-metal program can place one in a `static`.
+    pub const fn new(policy: StreamActivationPolicy<A>) -> Self {
+        let () = Self::REACTIVE;
+        Self {
+            policy,
+            run: ::sce_rust_runtime::CompiledRun::new(StreamActivationState::Unclocked),
+        }
+    }
+
+    /// A machine over `policy` that has not started, written into `slot`, as
+    /// `Engine::new_in_place` writes one: the slot may be uninitialised, and
+    /// what it held is overwritten without being dropped.
+    pub fn new_in_place(slot: &mut ::core::mem::MaybeUninit<Self>, policy: StreamActivationPolicy<A>) -> &mut Self {
+        slot.write(Self::new(policy))
+    }
+
+    /// The policy the machine runs.
+    pub fn policy(&self) -> &StreamActivationPolicy<A> {
+        &self.policy
+    }
+
+    /// The host the `<sce:action>` operations are dispatched to.
+    pub fn actions(&self) -> &A {
+        self.policy.actions()
+    }
+
+    /// Enter the initial configuration: the run starts, and the states the
+    /// document's initial transition enters are entered in entry order. A run
+    /// whose entry reaches a top-level final ends at once. Its start cannot be
+    /// refused: the document needs no script engine.
+    pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
+        self.run.start();
+        self.sce_effect_3();
+        Ok(())
+    }
+
+    /// Take `event`: the first candidate of the state's cell for it whose
+    /// guard holds, and its effect. An event no transition takes is counted
+    /// as discarded, and one told a machine that is not running as unseen,
+    /// as `Engine::process_event` counts them.
+    #[inline(never)]
+    pub fn process_event(&mut self, event: StreamActivationEvent) {
+        if !self.run.is_running() {
+            self.run.refuse(event);
+            return;
+        }
+        match self.run.get_current_state() {
+            StreamActivationState::Unclocked => match event {
+                StreamActivationEvent::ClockSeen => {
+                    self.run.observe(StreamActivationState::Unclocked, 0);
+                    self.sce_effect_0();
+                    return;
+                }
+                _ => {}
+            },
+            StreamActivationState::Delaying => match event {
+                StreamActivationEvent::DelayOver => {
+                    self.run.observe(StreamActivationState::Delaying, 0);
+                    self.sce_effect_1();
+                    return;
+                }
+                _ => {}
+            },
+            StreamActivationState::Inactive => match event {
+                StreamActivationEvent::ConditionHolds => {
+                    self.run.observe(StreamActivationState::Inactive, 0);
+                    self.sce_effect_2();
+                    return;
+                }
+                _ => {}
+            },
+            StreamActivationState::Active => match event {
+                StreamActivationEvent::ConditionFails => {
+                    self.run.observe(StreamActivationState::Active, 0);
+                    self.sce_effect_1();
+                    return;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        self.run.discard(event);
+    }
+
+    /// Stop the run: one that has not ended exits every active state, the
+    /// atomic state first, as Appendix D's exitInterpreter exits them, and
+    /// takes no event after. A run that ended was exited when it ended.
+    pub fn stop(&mut self) {
+        if self.run.is_running() {
+            match self.run.get_current_state() {
+                _ => {}
+            }
+        }
+        self.run.exit();
+    }
+
+    fn sce_effect_0(&mut self) {
+        self.sce_entries_0();
+        self.run.enter(StreamActivationState::Delaying);
+    }
+
+    fn sce_effect_1(&mut self) {
+        self.run.enter(StreamActivationState::Inactive);
+    }
+
+    fn sce_effect_2(&mut self) {
+        self.sce_entries_1();
+        self.run.enter(StreamActivationState::Active);
+    }
+
+    fn sce_effect_3(&mut self) {
+        self.run.enter(StreamActivationState::Unclocked);
+    }
+
+    fn sce_entries_0(&mut self) {
+        self.policy.sce_enter_1();
+    }
+
+    fn sce_entries_1(&mut self) {
+        self.policy.sce_enter_3();
+    }
+}
+
+impl<A: StreamActivationActions + 'static> ::core::ops::Deref for StreamActivationCompiled<A> {
+    type Target = ::sce_rust_runtime::CompiledRun<StreamActivationState, StreamActivationEvent>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.run
+    }
+}
+
+impl<A: StreamActivationActions + 'static> ::core::ops::DerefMut for StreamActivationCompiled<A> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.run
+    }
+}
