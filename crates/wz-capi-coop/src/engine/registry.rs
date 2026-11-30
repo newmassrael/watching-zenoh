@@ -99,9 +99,12 @@ use wz_session_core::session_tables::{PeerDeclarations, Plane};
 #[allow(unused_imports)]
 use crate::prelude::*;
 use core::mem::{ManuallyDrop, MaybeUninit};
+#[cfg(any(feature = "query", feature = "liveliness", not(wz_on_use)))]
+use core::ptr;
+#[cfg(any(feature = "query", feature = "liveliness", wz_lent, wz_on_use))]
+use core::ptr::addr_of_mut;
 #[cfg(any(not(wz_on_use), wz_round))]
 use core::ptr::NonNull;
-use core::ptr::{self, addr_of_mut};
 
 #[cfg(any(
     feature = "remote-declaration-watch",
@@ -147,23 +150,13 @@ const SNAPSHOT_LEGS: usize =
 /// observer's fan carries none. A face keeps no table of legs: its loss ends the legs on it here,
 /// and the face that takes its place after finds none.
 #[cfg(feature = "query")]
+#[derive(Default)]
 pub(super) struct Legs {
     /// The legs of the session's queries, under their request ids.
     pub(super) queries: GetLegs<FaceId, PendingGetHandle, RowPolicy, QUERY_LEGS>,
     /// The legs of the session's liveliness snapshots, under their Interest ids.
     #[cfg(feature = "liveliness-get")]
     pub(super) snapshots: GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>,
-}
-
-#[cfg(feature = "query")]
-impl Default for Legs {
-    fn default() -> Self {
-        Self {
-            queries: GetLegs::default(),
-            #[cfg(feature = "liveliness-get")]
-            snapshots: GetLegs::default(),
-        }
-    }
 }
 
 #[cfg(feature = "query")]
@@ -1866,23 +1859,18 @@ impl Registry {
     }
 }
 
+/// What a dispatch of one face does with the parts [`Dispatch::with_face`] hands it: the
+/// application's part, the delivery, the face's set, what the observer's fan reads of the session's
+/// gets on that face and the sets of the faces beside it.
+type WithFace<'w> = dyn FnMut(&mut App, &mut RoundDelivery, &mut FaceTables, &mut FaceAsks<'_>, &dyn OtherSets)
+    + 'w;
+
 impl Dispatch<'_> {
     /// Hand `with` the application's part, the delivery, the set of face `face` in the face table,
     /// what the observer's fan reads of the session's gets on that face (`FaceAsks`) and the sets
     /// of the faces beside it, looked up as [`Registry::face_set`] looks a set up: whether the face
     /// table holds the face, `with` not run where not.
-    fn with_face(
-        &mut self,
-        face: HeldFace,
-        written: bool,
-        with: &mut dyn FnMut(
-            &mut App,
-            &mut RoundDelivery,
-            &mut FaceTables,
-            &mut FaceAsks<'_>,
-            &dyn OtherSets,
-        ),
-    ) -> bool {
+    fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_>) -> bool {
         if written {
             self.registry.writing();
         }
@@ -3261,12 +3249,60 @@ mod leg_tests {
         fn each_mut(&mut self, _each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool) {}
     }
 
+    /// The legs of the session's gets as a session of the build under test holds them, each
+    /// relation with its rows: counted where the tables take their memory on use, otherwise
+    /// placed over rows laid out beside them, as the region lays them (`placed`). Leaked, so the
+    /// rows outlive the relations.
+    #[cfg(wz_on_use)]
+    fn held_legs() -> &'static mut Legs {
+        #[cfg(feature = "liveliness-get")]
+        let liveliness_gets = SNAPSHOT_LEGS;
+        #[cfg(not(feature = "liveliness-get"))]
+        let liveliness_gets = 0;
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Legs::counted(
+            wz_session_core::slot_observer::RequesterRows {
+                queries: QUERY_LEGS,
+                liveliness_gets,
+            },
+        )))
+    }
+
+    /// See the form of a build whose tables take their memory on use.
+    #[cfg(not(wz_on_use))]
+    fn held_legs() -> &'static mut Legs {
+        /// The legs and their rows in one block, as a region keeps them.
+        #[repr(C)]
+        struct Laid {
+            legs: Legs,
+            rows: super::described::LegRows,
+        }
+        let layout = core::alloc::Layout::new::<Laid>();
+        // SAFETY: `Laid` holds rows of at least one leg, so it is not of zero bytes.
+        let at = unsafe { alloc::alloc::alloc_zeroed(layout) }.cast::<Laid>();
+        let at = core::ptr::NonNull::new(at).expect("the host has the memory");
+        // SAFETY: `at` is valid for a `Laid`, all zero, and leaked: the legs are written whole,
+        // the rows are `MaybeUninit` (`LegRows: ZeroEmpty`), and the description is the legs'
+        // at their offset with their rows at theirs, every line inside the block.
+        unsafe {
+            core::ptr::addr_of_mut!((*at.as_ptr()).legs).write(Legs::default());
+            wz_session_core::bounded::place_seqs(
+                at.cast::<u8>(),
+                Legs::places(
+                    core::mem::offset_of!(Laid, legs),
+                    core::mem::offset_of!(Laid, rows),
+                )
+                .seq_lines(),
+            );
+            &mut (*at.as_ptr()).legs
+        }
+    }
+
     /// The loss of a face ends the legs on it alone, each get handed back once for each leg it had
     /// there, and a get its row retired is forgotten on every face. Turned red by a loss that ends
     /// another face's legs or leaves one of its own, or by a forget that keeps a face's leg.
     #[test]
     fn a_lost_face_ends_its_own_legs_and_a_retired_get_leaves_every_face() {
-        let mut legs = Legs::default();
+        let legs = held_legs();
         let id = wz_session_core::wire_id::request_id_at(1, 0);
         assert!(legs.queries.hold(DIAL_FACE, id, get(1)));
         assert!(legs.queries.hold(5, id, get(1)));
@@ -3296,7 +3332,7 @@ mod leg_tests {
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn the_legs_of_faces_that_went_are_let_go_of() {
-        let mut legs = Legs::default();
+        let legs = held_legs();
         let id = wz_session_core::wire_id::request_id_at(1, 0);
         assert!(legs.queries.hold(DIAL_FACE, id, get(1)));
         assert!(legs.queries.hold(5, id, get(1)));

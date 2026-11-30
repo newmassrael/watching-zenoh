@@ -85,7 +85,7 @@ impl Legs {
     /// (`RowCount::Queries` and `RowCount::LivelinessGets`, `crate::arena::GetTables::legs`). A
     /// leg keeps no key and the relations state no quota (the session's table of gets bounds
     /// them), so nothing holds them to the limits after.
-    const fn places(at: usize, rows: usize) -> RegionLines<LEG_LINES> {
+    pub(super) const fn places(at: usize, rows: usize) -> RegionLines<LEG_LINES> {
         let lines = RegionLines::EMPTY.with(
             &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::QUERY_LEGS }>::places(
                 at.wrapping_add(offset_of!(Legs, queries)),
