@@ -261,3 +261,10 @@ writers (1,636 B, the transport lane's L2 steps). The client stays under at ever
 
 (Each commit of this lane adds its row: the change, the tests, and the line whose change turns each
 red.)
+
+- **C1.** `lent_layout::store_tx` is `#[inline(never)]`: every sender of a get, a reply, a
+  publication, an Interest and a final calls the one body. No behaviour changes, so no test turns
+  red on it; the codec job's ceiling at the step's SHA holds it (the five copies of section 2.2,
+  M2, gone from `send_get_parts`, `multicast_tx_reply_parts`, `multicast_tx_request`,
+  `write_plain_put` and `write_publication`). `lent_layout::tests::a_laid_out_message_is_stored_in_each_place_a_buffer_offers`
+  and the `lent_*` writers' tests hold the store's three places as before.
