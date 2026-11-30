@@ -38,10 +38,10 @@ use wz_session_core::zid_hex::same_zid;
 use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
-use crate::link_cells::{CountKind, FaceHeld, FaceParts, OneTask};
+use crate::link_cells::{CellRef, CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    DynLink, HandleKind, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink,
-    OwnedHandles, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    DynLink, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
+    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator};
@@ -379,12 +379,12 @@ impl<G: 'static> Drop for HeldTaskEnd<G> {
 /// its input and its room, read off the link when it is made. It reads as the session's half
 /// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
-/// copying receive among them) are not kept alive by the face. `H` is how the session's handles on
-/// the link are made ([`HandleKind`]).
-pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask, H: HandleKind = OwnedHandles> {
+/// copying receive among them) are not kept alive by the face. The link is read through a reference
+/// that counts nothing, while its owner lives.
+pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
     session: S,
     end: E,
-    link: H::Facts<N>,
+    link: CellRef<dyn LinkReadiness, N>,
     input: Option<WaitOn>,
     room: Option<WaitOn>,
 }
@@ -404,7 +404,7 @@ fn waits_for_buffer<L: ?Sized + LinkReadiness>(link: &L) -> bool {
     }
 }
 
-impl<S, E: LinkEnd, N: CountKind, H: HandleKind> Wire<S, E, N, H> {
+impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
     /// The link whose session half is `session`, ended by `end`: `link` is what the session's
     /// step reads, behind whatever gates the session put on it, as the type the stack's links are
     /// read as (`L`), kept here behind the table of its facts; `input_wait` and `room_wait` are
@@ -413,14 +413,14 @@ impl<S, E: LinkEnd, N: CountKind, H: HandleKind> Wire<S, E, N, H> {
     pub fn over<L: ?Sized + DynLink>(
         session: S,
         end: E,
-        link: H::Of<L, N>,
+        link: CellRef<L, N>,
         input_wait: Option<WaitOn>,
         room_wait: Option<WaitOn>,
     ) -> Self {
         Self {
             session,
             end,
-            link: H::into_facts::<L, N>(link),
+            link: L::ref_into_facts(link),
             input: input_wait,
             room: room_wait,
         }
@@ -452,7 +452,7 @@ impl<S, E: LinkEnd, N: CountKind, H: HandleKind> Wire<S, E, N, H> {
     }
 }
 
-impl<S, E, N: CountKind, H: HandleKind> Deref for Wire<S, E, N, H> {
+impl<S, E, N: CountKind> Deref for Wire<S, E, N> {
     type Target = S;
 
     fn deref(&self) -> &S {
@@ -460,7 +460,7 @@ impl<S, E, N: CountKind, H: HandleKind> Deref for Wire<S, E, N, H> {
     }
 }
 
-impl<S: FaceSession, E, N: CountKind, H: HandleKind> FaceSession for Wire<S, E, N, H> {
+impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
     fn established(&self) -> bool {
         self.session.established()
     }
@@ -488,7 +488,7 @@ impl<S: FaceSession, E, N: CountKind, H: HandleKind> FaceSession for Wire<S, E, 
     }
 }
 
-impl<S: FaceSession, E: LinkEnd, N: CountKind, H: HandleKind> FaceWire for Wire<S, E, N, H> {
+impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
     fn finished(&self) -> bool {
         self.end.finished()
     }
@@ -543,7 +543,7 @@ pub trait LendsSession: FaceWire {
     fn owe(&self, debts: u32);
 }
 
-impl<S: FaceSession, E: LinkEnd, N: CountKind, H: HandleKind> LendsSession for Wire<S, E, N, H> {
+impl<S: FaceSession, E: LinkEnd, N: CountKind> LendsSession for Wire<S, E, N> {
     type Session = S;
 
     fn try_session<U: Send>(&self, f: impl FnOnce(&S) -> U + Send) -> Lend<U> {
@@ -3993,7 +3993,7 @@ mod tests {
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
-    use crate::session_drive::{DynLink, LinkListener, Locator, OwnedHandles};
+    use crate::session_drive::{DynLink, LinkListener, Locator};
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
 
     struct Still;
@@ -4603,7 +4603,7 @@ mod tests {
 
     /// The wires of these tests: their link held by the end beside the wire's session, read by a
     /// reference that counts nothing.
-    type TestWire<E = TaskEnd> = Wire<Session, Owning<E>, OneTask, OwnedHandles>;
+    type TestWire<E = TaskEnd> = Wire<Session, Owning<E>, OneTask>;
 
     /// `link` in a cell of its own, held by an owner `end` keeps beside it, and a reference on the
     /// link as its own type, read while the owner lives.

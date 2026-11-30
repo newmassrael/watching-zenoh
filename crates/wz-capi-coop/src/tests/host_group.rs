@@ -51,7 +51,6 @@ type Links = IpLinks<
     HostGroups<PosixUdpSocket>,
     crate::LinkCount,
     WaitedByOwner,
-    wz_runtime_coop::ip_link::OwnedOpenSet,
 >;
 
 type Engine = CoopEngine<Links, PosixClock>;

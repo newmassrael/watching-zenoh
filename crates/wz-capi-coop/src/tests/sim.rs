@@ -1529,14 +1529,14 @@ impl Drop for SimStream {
 /// The engine's own IP links over the world's datagram sockets and streams, each held by its
 /// session's sink as the engine's form holds a link, waited on by their owner as the host's links
 /// the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <<IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::OwnedOpen as crate::ComposedLinks>::WaitedByOwner;
+pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
 
 /// The engine a test opens over the closed set the engine composes of `SimIpLinks`
 /// (`ComposedLinks::Closed`): each link held by its sink alone where the read steps each link in
-/// its face's row (`crate::engine::LinkHandles`).
+/// its face's row.
 #[cfg(not(wz_round))]
 pub(super) type ClosedIpEngine = CoopEngine<<SimIpLinks as crate::ComposedLinks>::Closed, SetClock>;
 
@@ -1877,7 +1877,6 @@ impl Sim {
         CoopEngine::open_with_key_ids(
             IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
-                .owned_open()
                 .waited_by_owner(),
             self.clock(),
             self.entropy_on(host),
@@ -2068,7 +2067,6 @@ impl Sim {
         let batch = usize::from(super::params(WhatAmI::Router, zid).batch_size);
         let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
-            .owned_open()
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
@@ -2517,7 +2515,7 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's
 /// own IP links over the world's sockets, counted for the stand-in's one task and each held by the
 /// stand-in's session, its one owner.
-type StandInLinks = <IpLinks<SimUdpSocket, SimTcpDial> as crate::ComposedLinks>::OwnedOpen;
+type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
 
 /// The link a stand-in's listener takes off its port.
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
@@ -3677,7 +3675,7 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
 }
 
 /// A session over the closed set the engine composes of its own IP links, where the read steps
-/// each link in its face's row and each link is held by its sink alone (`OwnedHandles`), meets
+/// each link in its face's row and each link is held by its sink alone, meets
 /// the stand-in, loses its link when the stand-in closes it, and meets the next stand-in on a new
 /// one, as a session over the same links counted does. Every read of a link through a reference
 /// that counts nothing is asserted, in a debug build, to fall inside its owner's life
@@ -3687,17 +3685,11 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
 /// # Control
 ///
 /// The same walk over the links counted (`Sim::open_ip`) passes first: a failure of the owned
-/// walk alone is the ownership's. Turned red by a drop order that lets a link go early, or by a
-/// closed set the engine composes that is not owned in this form. Run under each seed of
-/// `SEEDS`.
+/// walk alone is the ownership's. Turned red by a drop order that lets a link go early. Run under
+/// each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
 fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
-    use wz_runtime_coop::session_drive::{OwnedHandles, SharedPump};
-    fn owned<P: SharedPump<crate::LinkCount, Handles = OwnedHandles>>() {}
-    owned::<<<SimIpLinks as crate::ComposedLinks>::Closed as SessionLinks<crate::LinkCount>>::Pump>(
-    );
-
     // A session that dials again once its link is lost: without a redial wait it ends there. Its
     // first round after the loss is dialled with no stand-in to answer, so the link comes up again
     // past that round's deadline and the redial wait, each short here.

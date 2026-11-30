@@ -867,26 +867,6 @@ where
         }
     }
 
-    /// The same links, each held by one owner, its session's sink, and read behind the tables of
-    /// its variant as an open set's are ([`OwnedOpenSet`]): what a session made with
-    /// `crate::owned_session::owned_actions` opens over.
-    #[must_use]
-    pub fn owned_open(self) -> IpLinks<U, D, L, G, N, W, OwnedOpenSet> {
-        IpLinks {
-            local: self.local,
-            dial: self.dial,
-            tls: self.tls,
-            groups: self.groups,
-            shape: self.shape,
-            #[cfg(feature = "udp-listen")]
-            ports: self.ports,
-            group_rx: self.group_rx,
-            datagrams: self.datagrams,
-            waiter: self.waiter,
-            set: core::marker::PhantomData,
-        }
-    }
-
     /// Links that lend the session `slots` buffers of `bytes` each to encode its frames into, as
     /// a datagram stack's do: `bytes` is the batch the sessions negotiate, and a link holds at
     /// least the slots its session needs whatever `slots` says (`HeapTx::for_link`).
@@ -2666,17 +2646,15 @@ mod tests {
         link.link_subject().and_then(|subject| subject.kind)
     }
 
-    /// A stack made owned opens each link as an open set does, behind the tables of its variant,
-    /// held by its sink, the one owner, and read by its pump through a reference: the sink names
-    /// the link's protocol and ends, and the pump reads the link while the sink holds it. Turned
-    /// red by an owned stack that hands a counted handle on, or opens a link of another protocol
-    /// than the one dialled.
+    /// A stack whose set is open opens each link behind the tables of its variant, held by its
+    /// sink, the one owner, and read by its pump through a reference: the sink names the link's
+    /// protocol and ends, and the pump reads the link while the sink holds it. Turned red by a
+    /// stack that hands a counted handle on, or opens a link of another protocol than the one
+    /// dialled.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
-    fn an_owned_open_stack_opens_each_link_held_by_its_sink() {
-        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
-            .with_tx_buffers(2, 34)
-            .owned_open();
+    fn an_open_stack_opens_each_link_held_by_its_sink() {
+        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_tx_buffers(2, 34);
         let udp: crate::ip_link::OwnedOpenLink<OneTask> = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");

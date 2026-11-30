@@ -48,14 +48,14 @@ use crate::faces::{
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
-use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
+use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_session_with_router, HandleKind, LinkOpenError, LinkWait,
-    OpenedLink, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump,
-    SessionRole, SharedPump, WaitOn,
+    place_session_with_router, spawn_session_with_router, LinkOpenError, LinkWait, OpenedLink,
+    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
+    SharedPump, WaitOn,
 };
 use crate::session_runtime::{
     CoopActions, EntropyCount, GatedHold, RowCell, SessionEntropy, SessionHandle,
@@ -151,11 +151,11 @@ pub type TaskActionsCellOf<T> = TaskActionsCell<LinkRuntime<T>, LinkTime<T>, Due
 type GateCellOf<T> = CellRc<RowGate<DueWordOf<T>>, CountOf<T>>;
 
 /// The owner of a link over the network of `T`, as its stack hands it to the session's sink.
-type OwnerOf<T> = <HandlesOf<T> as HandleKind>::Owner<SinkOf<T>, CountOf<T>>;
+type OwnerOf<T> = CellOwner<SinkOf<T>, CountOf<T>>;
 
 /// What keeps a link over the transport of `T` that runs as a task while its session runs: its
 /// owner with the gate's place on it, and the handle on the gate's cell.
-pub type TaskHoldOf<T> = GatedHold<SinkOf<T>, CountOf<T>, DueWordOf<T>, HandlesOf<T>>;
+pub type TaskHoldOf<T> = GatedHold<SinkOf<T>, CountOf<T>, DueWordOf<T>>;
 
 /// How the handles on the parts of a link over the transport of `T` are counted: as the lock kind
 /// of the values its session is lent counts them (`LockKind::LinkCount`).
@@ -172,19 +172,16 @@ pub type StackLinkOf<T> =
         CountOf<T>,
     >>::Link;
 
-/// The shared handle on the link a session over the transport of `T` reads by, made as the
-/// stack's handles are: what the pump of a link no gate holds back reads.
+/// The shared reference on the link a session over the transport of `T` reads by: what the pump
+/// of a link no gate holds back reads.
 pub type LinkOf<T> = HandleOn<T, StackLinkOf<T>>;
 
 /// The wire a face keeps of a link over the transport of `T` whose session half is `S`, ended by
-/// `E`: its facts held as the stack's handles are made.
-pub type WireOver<T, S, E> = Wire<S, E, CountOf<T>, HandlesOf<T>>;
+/// `E`: its facts held by a reference on the link.
+pub type WireOver<T, S, E> = Wire<S, E, CountOf<T>>;
 
-/// How the handles on a link over the transport of `T` are made (`SharedPump::Handles`).
-pub type HandlesOf<T> = <PumpOf<T> as SharedPump<CountOf<T>>>::Handles;
-
-/// A handle on a link over the transport of `T` read as `X`, made as the stack's handles are.
-pub type HandleOn<T, X> = <HandlesOf<T> as HandleKind>::Of<X, CountOf<T>>;
+/// A reference on a link over the transport of `T` read as `X`, read while the link's owner lives.
+pub type HandleOn<T, X> = CellRef<X, CountOf<T>>;
 
 /// What a session's transport is made of: the session's clock, the network its links are opened
 /// on, and the engine's records of the session's half of a link, of a face and of a group it
@@ -513,7 +510,7 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
 pub struct PlacedWire<
     'p,
     T: TransportFaces,
-    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>,
+    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
     E,
 > {
     /// The wire the face keeps.
@@ -529,15 +526,12 @@ pub struct PlacedWire<
 }
 
 /// The cell of a link over the transport of `T` its owner keeps beside its row ([`RowCell`]).
-pub type HeldOf<T> = RowCell<SinkOf<T>, CountOf<T>, DueWordOf<T>, HandlesOf<T>>;
+pub type HeldOf<T> = RowCell<SinkOf<T>, CountOf<T>, DueWordOf<T>>;
 
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
 /// type the gates read it as (`LinkCalls::Link`).
-struct WireBuilt<
-    T: TransportFaces,
-    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>,
-> {
+struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>> {
     fields: LinkFields<T, HandleOn<T, K::Link>>,
     dispatch: K::Dispatch,
     session: K::Session,
@@ -558,7 +552,6 @@ pub type TaskOwnersOf<T, K> = (
         <T as TransportFaces>::Lock,
         StackLinkOf<T>,
         SinkOf<T>,
-        HandlesOf<T>,
     >>::GateOwner,
     TaskHoldOf<T>,
 );
@@ -572,7 +565,6 @@ pub type TaskWireOf<T, K> = WireOver<
         <T as TransportFaces>::Lock,
         StackLinkOf<T>,
         SinkOf<T>,
-        HandlesOf<T>,
     >>::Session,
     HeldTaskEnd<TaskOwnersOf<T, K>>,
 >;
@@ -1016,8 +1008,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// pump behind the gates the session puts it behind (`calls`), placed in theirs, and its task
     /// spawned. What the session's tables keep of the link is the session's to do (`LinkCalls`).
     /// [`TransportRefusal::EntropyUnavailable`] when an acceptor's source is dry, since its
-    /// binding would refuse every handshake; [`TransportRefusal::HeapRefused`] when the heap has
-    /// no room for the link's shared handle.
+    /// binding would refuse every handshake.
     ///
     /// The wire's end owns the link and its gates and ends the task before it lets them go; the
     /// task and the session's half read them by references alone (`HeldTaskEnd`). An end let go
@@ -1029,9 +1020,7 @@ impl<T: TransportFaces> TransportState<T> {
     // Always inlined: its one caller is never inlined, so what is built here lies in that frame,
     // which has returned before the link's task first runs.
     #[inline(always)]
-    pub unsafe fn make_wire<
-        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>,
-    >(
+    pub unsafe fn make_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
         opened: OpenedOf<T>,
@@ -1087,7 +1076,6 @@ impl<T: TransportFaces> TransportState<T> {
             T::Lock,
             StackLinkOf<T>,
             SinkOf<T>,
-            HandlesOf<T>,
             Link = StackLinkOf<T>,
             GateOwner = (),
         >,
@@ -1126,7 +1114,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// halves placed in their cell, the session's tables told of the link, its pump behind the
     /// gates, placed in theirs, and the parts the session's pump is built of.
     #[inline(always)]
-    fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>>(
+    fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
         opened: OpenedOf<T>,
@@ -1172,12 +1160,9 @@ impl<T: TransportFaces> TransportState<T> {
         {
             return Err(TransportRefusal::EntropyUnavailable);
         }
-        // One handle to the link, which its gates hold: a stack whose pump is a shared handle
-        // already gives that one (`SharedPump::share`), read as the type the stack's links are.
-        // Had before the session's tables learn of the link, so a heap with no room for it leaves
-        // them as they were.
-        let pump = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump)
-            .ok_or(TransportRefusal::HeapRefused)?;
+        // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
+        // the stack's links are.
+        let pump = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
         #[cfg(feature = "shared-key-ids")]
         let key_form = Some(self.key_form_of(endpoint));
         #[cfg(not(feature = "shared-key-ids"))]
@@ -1196,7 +1181,7 @@ impl<T: TransportFaces> TransportState<T> {
         let (dispatch, session) = calls.wire_parts(face, actions.clone(), &gate);
         Ok(WireBuilt {
             fields: PumpFields {
-                link: link.clone(),
+                link,
                 actions,
                 entropy: entropy.clone(),
                 clock: clock.clone(),

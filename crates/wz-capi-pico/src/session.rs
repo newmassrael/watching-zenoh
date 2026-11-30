@@ -987,10 +987,9 @@ pub(crate) type HostLinks = TtyLinks;
 /// over them is built once and reached as its own type, with no table of its functions.
 /// The program's transport as a cooperative session's links: counted as the engine's sessions
 /// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
-/// a link, and as the host's links beside them are (`wz_capi_coop::LinkHandles`).
+/// a link, and as the host's links beside them are.
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
-pub(crate) type AppLinks =
-    wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, wz_capi_coop::OwnedOpenSet>;
+pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>;
 
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
@@ -3462,7 +3461,6 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 wz_session_core::app_transport::SessionTransport::new(transport, &limits),
             )
             .counted_by::<wz_capi_coop::LinkCount>()
-            .owned()
             .with_rx_capacity(limits.pico_unicast_batch_bytes())
             .waited_by_owner(),
             &clock,

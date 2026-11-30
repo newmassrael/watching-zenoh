@@ -24,8 +24,7 @@ use wz_runtime_coop::session_drive::Locator;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
 use wz_runtime_coop::session_drive::{
-    OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
-    SharedPump,
+    OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::Shared;
@@ -61,9 +60,8 @@ use crate::{CoopConfig, CoopEngine};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link (`crate::engine::LinkHandles`).
-pub(crate) type HostLinks =
-    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::OwnedOpen;
+/// form holds a link.
+pub(crate) type HostLinks = wz_runtime_posix::links::PosixLinks<crate::LinkCount>;
 
 /// The host's links an engine opens over: [`HostLinks`], waited for by their owner, as
 /// [`host_links`] made `waited_by_owner` are.
@@ -72,24 +70,19 @@ pub(crate) type PosixLinks = <HostLinks as crate::ComposedLinks>::WaitedByOwner;
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
 pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
-    wz_runtime_posix::links::PosixLinks::new(local, dial)
-        .counted_by::<crate::LinkCount>()
-        .owned_open()
+    wz_runtime_posix::links::PosixLinks::new(local, dial).counted_by::<crate::LinkCount>()
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
 /// held as its form holds them.
 #[cfg(feature = "app-transport")]
-pub(crate) type AppLinks =
-    crate::app_link::AppLinks<crate::LinkCount, wz_runtime_coop::ip_link::OwnedOpenSet>;
+pub(crate) type AppLinks = crate::app_link::AppLinks<crate::LinkCount>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them.
 #[cfg(feature = "app-transport")]
 pub(crate) fn app_links(transport: wz_session_core::app_transport::SessionTransport) -> AppLinks {
-    crate::app_link::AppLinks::new(transport)
-        .counted_by::<crate::LinkCount>()
-        .owned()
+    crate::app_link::AppLinks::new(transport).counted_by::<crate::LinkCount>()
 }
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -528,10 +521,9 @@ type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cel
 /// The host's links the router stand-in accepts on: each lends its session [`ROUTER_TX_SLOTS`]
 /// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
 /// by the session's sink, its one owner.
-fn router_links(batch_size: u16) -> <RouterLinks as crate::ComposedLinks>::OwnedOpen {
+fn router_links(batch_size: u16) -> RouterLinks {
     RouterLinks::new(LOOPBACK, PosixTcpDial)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
-        .owned_open()
 }
 
 /// Which end of its link the stand-in's session is.
@@ -679,9 +671,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         clock: C,
     ) -> Self
     where
-        P: SharedPump<Handles = OwnedHandles, Sink = dyn BoxedLinkDriver>
-            + SessionDatagramLink
-            + 'static,
+        P: SharedPump<Sink = dyn BoxedLinkDriver> + SessionDatagramLink + 'static,
     {
         let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
@@ -3405,7 +3395,6 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     let engine = CoopEngine::open(
         IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
             .counted_by::<crate::LinkCount>()
-            .owned_open()
             .waited_by_owner(),
         StoppedClock,
         PosixEntropy,
