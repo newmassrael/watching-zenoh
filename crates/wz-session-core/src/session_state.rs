@@ -51,6 +51,9 @@ pub trait SessionParts {
     type Keys;
     /// Where a face coming up or going is reported.
     type Watchers;
+    /// The program's watches of what the peers declare, beside the watchers of the faces: what
+    /// the dispatch of a face's records tells them is held for them.
+    type DeclWatches;
     /// How many rows each table of the session's own declarations was lent: what a write filter of
     /// each plane is held to.
     type Entities;
@@ -112,6 +115,8 @@ pub struct SessionState<P: SessionParts> {
     pub registry: P::Registry,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
+    /// The program's watches of what the peers declare.
+    pub decl_watches: P::DeclWatches,
     /// How many rows each table of the session's own declarations was lent.
     pub entities: P::Entities,
     /// The store the rows of those tables keep their keys in ([`SessionParts::Keys`]).
@@ -253,6 +258,7 @@ mod tests {
                 type Storage = Profile;
                 type Keys = KeySpace;
                 type Watchers = $watchers;
+                type DeclWatches = ();
                 type Entities = ();
                 type Queryables = ();
                 type Gets = ();
@@ -346,6 +352,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Registry = (),
+            DeclWatches = (),
             Entities = (),
             Queryables = (),
             Gets = (),
@@ -365,6 +372,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Registry = (),
+            DeclWatches = (),
             Entities = (),
             Queryables = (),
             Gets = (),
@@ -378,6 +386,7 @@ mod tests {
             app: Tables::default(),
             registry: (),
             watchers: Default::default(),
+            decl_watches: (),
             entities: (),
             keys: keys(64),
             key_ids: (),

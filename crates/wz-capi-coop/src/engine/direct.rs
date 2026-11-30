@@ -410,7 +410,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event_to(face, event, planes);
         hand.flush_pending_replies(face, self.answer.sink());
         self.owe_finals(hand.registry, hand.faces);
@@ -427,7 +427,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(face, record);
         hand.flush_pending_replies(face, self.answer.sink());
         self.owe_finals(hand.registry, hand.faces);
@@ -488,7 +488,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_to(self.face, event, planes, self.answer.sink());
     }
 
@@ -500,7 +500,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(self.face, record);
         hand.drain_after(self.face, self.answer.sink());
     }

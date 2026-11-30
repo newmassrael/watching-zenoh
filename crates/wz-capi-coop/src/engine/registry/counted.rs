@@ -12,11 +12,6 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
 
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use super::DeclWatches;
 #[cfg(feature = "query")]
 use super::Legs;
 use super::{App, AppHold, Registry};
@@ -44,38 +39,18 @@ impl Registry {
     /// builds each face's set of `peers`' rows of its peer's tables as the face is made, and the
     /// legs of the session's gets, `gets` counting them where it asks them, every table holding no
     /// row until its first and held to `limits`, every key counted against `keys`, the session's
-    /// key budget. What the application's subscribers match goes to `delivery`. Refused when
-    /// `limits` admit more declaration watches than the build.
+    /// key budget. What the application's subscribers match goes to `delivery`.
     pub(in crate::engine) fn counted(
         limits: &SessionLimits,
         keys: BudgetKeys,
         gets: GetTables,
         peers: FacePeers,
         delivery: RoundDelivery,
-    ) -> Result<Self, ArenaRefused> {
+    ) -> Self {
         let sets = super::sets::SetSource::counted(keys, &peers, *limits);
         #[cfg(not(feature = "query"))]
         let _ = gets;
-        // The watches' events wait in the session's round where the build keeps one; a read that
-        // hands each record out as it reads it hands them out itself.
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            wz_round
-        ))]
-        let decl_watches =
-            DeclWatches::under(limits, &delivery.round).map_err(ArenaRefused::Lend)?;
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            not(wz_round)
-        ))]
-        let decl_watches = DeclWatches::under(limits).map_err(ArenaRefused::Lend)?;
-        Ok(Self {
+        Self {
             delivery,
             sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
@@ -84,11 +59,6 @@ impl Registry {
             legs: Legs::counted(gets.legs()),
             #[cfg(feature = "local-queryable")]
             local_replies: wz_session_core::reply::ReplyReceive::default(),
-            #[cfg(any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ))]
-            decl_watches,
             faces_written: 0,
             #[cfg(all(
                 feature = "liveliness",
@@ -109,7 +79,7 @@ impl Registry {
             drains_within_frames: 0,
             #[cfg(all(test, feature = "std", feature = "query"))]
             settles: 0,
-        })
+        }
     }
 }
 
@@ -160,8 +130,7 @@ mod tests {
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
-        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers(), delivery())
-            .expect("the build's limits admit the build's watches");
+        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers(), delivery());
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
@@ -237,8 +206,7 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let registry = Registry::counted(limits, keys, gets, peers, delivery())
-            .expect("the limits admit the build's watches");
+        let registry = Registry::counted(limits, keys, gets, peers, delivery());
         (app, registry)
     }
 
@@ -486,8 +454,9 @@ mod tests {
         );
         #[cfg(wz_round)]
         {
+            let watches = super::super::test_faces::watches_beside(&registry.delivery);
             assert!(
-                super::super::Dispatch::of(&mut app, &mut registry, &mut faces)
+                super::super::Dispatch::of(&mut app, &mut registry, &watches, &mut faces)
                     .retract_owed(&mut || true),
                 "every token retracted"
             );
