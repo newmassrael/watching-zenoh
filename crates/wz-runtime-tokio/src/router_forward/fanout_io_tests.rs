@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWrite;
 use wz_session_core::declare_build::build_declare_subscriber;
-use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::network_message::NetworkMessage;
@@ -29,7 +28,7 @@ use wz_session_core::sample::QosLevel;
 
 use super::{hold_face_link, RouterForwarder, WhatAmI, Zid};
 use crate::accept_loop::{FaceForwarder, FaceId};
-use crate::session_glue::{IterationEvent, SessionLinkActions};
+use crate::session_glue::SessionLinkActions;
 use crate::stream_link::{stream_outbound_channel, writer_task, StreamWriteDriver};
 use crate::writer_queue::{InlineWrite, OutboundRx, WriterHandle};
 
@@ -194,15 +193,7 @@ fn writer_of(
 }
 
 fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
-    let outcome = DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: 0,
-        messages,
-        has_ext: false,
-        extensions: Vec::new(),
-    };
-    fwd.forward(face, IterationEvent::Poll(&outcome));
+    super::route_frame_lent(fwd, face, &messages, true, Priority::DEFAULT);
 }
 
 /// A put that may not be dropped, as the throughput publisher of the router cells sends.
