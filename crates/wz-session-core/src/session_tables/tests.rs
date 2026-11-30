@@ -2082,7 +2082,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.end_leg(last), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
-    let marked = core::cell::Cell::new(0);
+    let marked = core::cell::Cell::new(0u32);
     let mut retired = Vec::new();
     let mut cursor = 0;
     while let Some((handle, removal)) = tables.retire_next_get_of(
@@ -2158,7 +2158,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
     let mut tables = Tables::new();
     let cancelled = begin(&mut tables, 7);
     let other = begin(&mut tables, 8);
-    let marked = core::cell::Cell::new(0);
+    let marked = core::cell::Cell::new(0u32);
     let removal = tables
         .cancel_get(cancelled, |callback| {
             assert_eq!(*callback, 7, "the get its handle names");
