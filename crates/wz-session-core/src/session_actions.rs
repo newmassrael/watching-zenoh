@@ -4303,8 +4303,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn link_endpoints_all(&self) -> Vec<crate::link::LinkEndpoints> {
         let render = |tx: &crate::transport_tx::LinkTx<R>| {
-            tx.placed_facts()
-                .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()))
+            tx.with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()))
                 .unwrap_or_default()
         };
         #[cfg(feature = "transport-multilink")]
@@ -4320,7 +4319,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         alloc::vec![render(&self.link.tx)]
     }
 
-    /// The ends of each link of the session, handed to `visit` as their placements copied them, in
+    /// The ends of each link of the session, handed to `visit` as each link names them now, in
     /// the order [`Self::link_endpoints_all`] lists them and `None` for a link whose driver names
     /// none, until `visit` answers `false`. Nothing is written or copied, so a reader that writes
     /// the ends into a row of its own allocates nothing, and one that counts the links writes
@@ -4337,14 +4336,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
                 for link in links.iter() {
-                    if !link.tx.placed_facts().with_ends(&mut visit) {
+                    if !link.tx.with_ends(&mut visit) {
                         break;
                     }
                 }
                 return;
             }
         }
-        let _ = self.link.tx.placed_facts().with_ends(&mut visit);
+        let _ = self.link.tx.with_ends(&mut visit);
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -7083,7 +7082,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let ends = link
                 .tx
-                .placed_facts()
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
             let slot = ends.map(|ends| {
                 self.tx.metrics(|metrics| {
@@ -7647,7 +7645,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// This binding's own link's two ends, as its placement copied them from its driver, or
+    /// This binding's own link's two ends, as its driver names them now (`LinkTx::with_ends`), or
     /// `None` where the driver could not name them (a test double, a FIFO pair, an MCU stack
     /// with no address), lent to `read` under the link's lock. Allocation-free: a reader that
     /// reports them writes their locators into a row of its own. The admin space's lent
@@ -7657,7 +7655,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X,
     ) -> X {
-        self.link.tx.placed_facts().with_ends(read)
+        self.link.tx.with_ends(read)
     }
 
     /// The peer's zid as the handshake carried it, lent to `f`, or `None` before

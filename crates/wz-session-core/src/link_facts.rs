@@ -5,91 +5,27 @@
 //! link's driver once, where the link is placed, and read after that with no driver asked.
 //!
 //! A link's frame bounds, its batch framing, whether it reports its wire writes, the key its peer
-//! proved, its two ends and its subject do not change for the life of the link: each is settled
-//! before the link is handed to a session (a stream is placed once it is made and its channel's
-//! handshake is over). So the session holds them as its own ([`PlacedFacts`]), written by the
-//! placement and again by the placement of the link a reconnect dials, and none is borrowed from
-//! the driver: the facts are there whether or not the link they came from can still be reached.
-//! The scalars are words a send reads with a load ([`FactWords`]); the ends and the subject,
-//! which own text, are read under the row's lock, lent to the reader for the read.
+//! proved and its subject do not change for the life of the link: each is settled before the link
+//! is handed to a session (a stream is placed once it is made and its channel's handshake is over).
+//! So the session holds them as its own ([`PlacedFacts`]), written by the placement and again by
+//! the placement of the link a reconnect dials, and none is borrowed from the driver: the facts are
+//! there whether or not the link they came from can still be reached. The scalars are words a send
+//! reads with a load ([`FactWords`]); the subject, which owns text, is read under the row's lock,
+//! lent to the reader for the read.
+//!
+//! The link's two ends are not copied: no send and no negotiation reads them, and their readers
+//! (the faces' rows, the admin space, the stats labels) ask the link itself when they read
+//! (`crate::transport_tx::LinkTx::with_ends`), so a build that compiles none of those readers
+//! makes no copy of them at any placement.
 
-use core::net::SocketAddr;
 use core::sync::atomic::Ordering;
 
 use crate::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(feature = "alloc")]
 use crate::link::LinkSubject;
-use crate::link::{BoxedLinkDriver, LinkEnd, LinkEnds, LinkKind, LocatorText, SessionRuntime};
+use crate::link::{BoxedLinkDriver, LinkKind, SessionRuntime};
 use crate::reliability::Reliability;
 use crate::runtime_cell::WordCell;
-
-/// One end of a link as the session holds it: an IP socket's address, or the name of an end of
-/// another family in text this build holds ([`LocatorText`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HeldLinkEnd {
-    /// The address of an IP socket.
-    Ip(SocketAddr),
-    /// A socket path, a vsock `cid:port`, a pipe or a device.
-    Named(LocatorText),
-}
-
-/// The two ends of a link and its kind, held by the session from the link's placement on
-/// ([`BoxedLinkDriver::link_ends`], copied): what its locator pair is written from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeldLinkEnds {
-    kind: LinkKind,
-    src: HeldLinkEnd,
-    dst: HeldLinkEnd,
-}
-
-impl HeldLinkEnds {
-    /// The ends `ends` lends, held; `None` for a named end longer than this build's text holds,
-    /// which a link of this build is refused for where it is admitted.
-    pub fn of(ends: LinkEnds<'_>) -> Option<Self> {
-        Some(Self {
-            kind: ends.kind,
-            src: held_end(ends.src)?,
-            dst: held_end(ends.dst)?,
-        })
-    }
-
-    /// The ends, lent as a driver lends them.
-    pub fn ends(&self) -> LinkEnds<'_> {
-        LinkEnds {
-            kind: self.kind,
-            src: lent_end(&self.src),
-            dst: lent_end(&self.dst),
-        }
-    }
-}
-
-/// `end` held, or `None` for a name this build's text does not hold.
-fn held_end(end: LinkEnd<'_>) -> Option<HeldLinkEnd> {
-    match end {
-        LinkEnd::Ip(at) => Some(HeldLinkEnd::Ip(at)),
-        LinkEnd::Named(name) => held_text(name).map(HeldLinkEnd::Named),
-    }
-}
-
-/// `end` lent.
-fn lent_end(end: &HeldLinkEnd) -> LinkEnd<'_> {
-    match end {
-        HeldLinkEnd::Ip(at) => LinkEnd::Ip(*at),
-        HeldLinkEnd::Named(name) => LinkEnd::Named(name.as_str()),
-    }
-}
-
-/// `text` as held text: a `String` holds any.
-#[cfg(not(feature = "session-slot"))]
-fn held_text(text: &str) -> Option<LocatorText> {
-    Some(LocatorText::from(text))
-}
-
-/// `text` as held text, at most [`crate::caps::MAX_LOCATOR_LEN`] bytes.
-#[cfg(feature = "session-slot")]
-fn held_text(text: &str) -> Option<LocatorText> {
-    LocatorText::try_from(text).ok()
-}
 
 /// The facts of one link, as its driver answers them where the link is placed
 /// ([`Self::of`]).
@@ -108,7 +44,6 @@ pub struct LinkFacts {
     best_effort_apart: bool,
     peer_credential_zid: Option<[u8; CREDENTIAL_ZID_BYTES]>,
     kind: Option<LinkKind>,
-    ends: Option<HeldLinkEnds>,
     #[cfg(feature = "alloc")]
     subject: Option<LinkSubject>,
 }
@@ -136,7 +71,6 @@ impl LinkFacts {
             best_effort_apart: driver.carries_apart(Reliability::BestEffort),
             peer_credential_zid: driver.peer_credential_zid(),
             kind,
-            ends: driver.link_ends().and_then(HeldLinkEnds::of),
             #[cfg(feature = "alloc")]
             subject,
         }
@@ -169,7 +103,6 @@ impl LinkFacts {
             best_effort_apart: false,
             peer_credential_zid: None,
             kind: None,
-            ends: None,
             #[cfg(feature = "alloc")]
             subject: None,
         }
@@ -227,11 +160,6 @@ impl LinkFacts {
         self.kind
     }
 
-    /// Its two ends, `None` for a link that names none.
-    pub fn ends(&self) -> Option<LinkEnds<'_>> {
-        self.ends.as_ref().map(HeldLinkEnds::ends)
-    }
-
     /// Its subject ([`BoxedLinkDriver::link_subject`]), `None` for a link that names none.
     #[cfg(feature = "alloc")]
     pub fn subject(&self) -> Option<&LinkSubject> {
@@ -240,11 +168,10 @@ impl LinkFacts {
 }
 
 /// The facts a session holds of the link placed under it: the scalars as words ([`FactWords`])
-/// and the ends and the subject, which own text, under locks of the runtime's, each lent to its
-/// reader for the read. Written whole by a placement ([`Self::place`]).
+/// and the subject, which owns text, under a lock of the runtime's, lent to its reader for the
+/// read. Written whole by a placement ([`Self::place`]).
 pub struct PlacedFacts<R: SessionRuntime> {
     words: FactWords<R::Word>,
-    ends: R::Mutex<Option<HeldLinkEnds>>,
     #[cfg(feature = "alloc")]
     subject: R::Mutex<Option<LinkSubject>>,
 }
@@ -254,7 +181,6 @@ impl<R: SessionRuntime> PlacedFacts<R> {
     pub fn of(facts: LinkFacts) -> Self {
         Self {
             words: FactWords::of(&facts),
-            ends: R::new_mutex(facts.ends),
             #[cfg(feature = "alloc")]
             subject: R::new_mutex(facts.subject),
         }
@@ -263,28 +189,14 @@ impl<R: SessionRuntime> PlacedFacts<R> {
     /// Write `facts` over those held: the placement of the next link, a reconnect's.
     pub fn place(&self, facts: LinkFacts) {
         self.words.place(&facts);
-        let LinkFacts {
-            ends,
-            #[cfg(feature = "alloc")]
-            subject,
-            ..
-        } = facts;
-        R::with_mutex_mut(&self.ends, |held| *held = ends);
         #[cfg(feature = "alloc")]
-        R::with_mutex_mut(&self.subject, |held| *held = subject);
+        R::with_mutex_mut(&self.subject, |held| *held = facts.subject);
     }
 
     /// The scalar facts, each read with a load.
     #[inline]
     pub fn words(&self) -> &FactWords<R::Word> {
         &self.words
-    }
-
-    /// The link's ends, lent to `read` under the row's lock.
-    pub fn with_ends<X>(&self, read: impl FnOnce(Option<LinkEnds<'_>>) -> X) -> X {
-        R::with_mutex_mut(&self.ends, |held| {
-            read(held.as_ref().map(HeldLinkEnds::ends))
-        })
     }
 
     /// The link's subject, lent to `read` under the row's lock.
@@ -479,7 +391,7 @@ impl<W: WordCell> FactWords<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::LinkSendOutcome;
+    use crate::link::{LinkEnds, LinkSendOutcome};
     use core::cell::Cell;
 
     /// A link whose every fact differs between the two classes and from the defaults.
@@ -644,17 +556,38 @@ mod tests {
         assert_eq!(proved.peer_credential_zid(), Some(zeros));
     }
 
-    /// The ends a driver lends are held as the session's own text, and lent back as the driver
-    /// lent them, whose locators are the same. Turned red by an end that keeps the driver's
-    /// borrow, or by `ends` swapping the two.
+    /// A placement asks the driver its facts and not its ends, in every build: no copy of the ends
+    /// is made at a placement, whichever readers of them the build compiles, and the facts of the
+    /// next link are asked the same way. Turned red by a placement that copies the ends again
+    /// (`LinkFacts::of` calling `link_ends`).
     #[test]
-    fn the_ends_are_held_and_lent_back_as_the_driver_lent_them() {
-        let driver = Particular::proving(None);
-        let facts = LinkFacts::of(&driver);
-        drop(driver);
-        let ends = facts.ends().expect("the driver named its ends");
-        assert_eq!(ends, LinkEnds::named(LinkKind::UnixsockStream, LOCAL, PEER));
-        assert_eq!(LinkFacts::of(&Plain).ends(), None, "a link that names none");
+    fn a_placement_asks_the_link_for_no_ends() {
+        /// A link that counts how often it is asked its ends, and names them.
+        struct Counting(Cell<usize>);
+
+        impl BoxedLinkDriver for Counting {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close_blocking(&self) {}
+            fn link_ends(&self) -> Option<LinkEnds<'_>> {
+                self.0.set(self.0.get().saturating_add(1));
+                Some(LinkEnds::named(LinkKind::UnixsockStream, LOCAL, PEER))
+            }
+        }
+
+        let link = Counting(Cell::new(0));
+        let facts = LinkFacts::of(&link);
+        let words = FactWords::<Cell<u64>>::of(&facts);
+        words.place(&LinkFacts::of(&link));
+        assert_eq!(link.0.get(), 0, "the ends were asked at a placement");
+        assert_eq!(
+            link.link_ends(),
+            Some(LinkEnds::named(LinkKind::UnixsockStream, LOCAL, PEER)),
+            "CONTROL: the link names its ends when asked"
+        );
+        assert_eq!(link.0.get(), 1);
     }
 
     /// A placement writes the next link's facts over every word, so nothing of the link before
@@ -677,7 +610,7 @@ mod tests {
     }
 
     /// The facts of no link carry nothing: no frame of either class, no receive, no framing, no
-    /// key, kind, end or subject. Turned red by `LinkFacts::none` answering a fact a link that
+    /// key, kind or subject. Turned red by `LinkFacts::none` answering a fact a link that
     /// carries nothing would not, such as the default MTU a driver answers.
     #[test]
     fn the_facts_of_no_link_carry_nothing() {
@@ -689,7 +622,6 @@ mod tests {
         assert_eq!(none.rx_capacity(), 0);
         assert_eq!(none.peer_credential_zid(), None);
         assert_eq!(none.kind(), None);
-        assert_eq!(none.ends(), None);
         #[cfg(feature = "alloc")]
         assert_eq!(none.subject(), None);
         assert_words_hold(&FactWords::<Cell<u64>>::of(&none), &none);

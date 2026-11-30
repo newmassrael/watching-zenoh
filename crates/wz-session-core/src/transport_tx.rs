@@ -819,10 +819,22 @@ impl<R: SessionRuntime> LinkTx<R> {
         self.facts.words()
     }
 
-    /// Every fact of the link its placement copied, its ends and its subject among them.
+    /// Every fact of the link its placement copied, its subject among them.
     #[inline]
     pub fn placed_facts(&self) -> &crate::link_facts::PlacedFacts<R> {
         &self.facts
+    }
+
+    /// The two ends of the link this half sends by, asked of the link itself under its place's
+    /// hold and lent to `read`: `None` for a link that names none
+    /// ([`crate::link::BoxedLinkDriver::link_ends`]) and for a place that resolves to no link, one
+    /// retired. Asked when read and not copied where the link is placed, since no send reads them
+    /// (`crate::link_facts`).
+    pub fn with_ends<X>(&self, read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X) -> X {
+        match self.hold() {
+            Some(link) => read(link.link_ends()),
+            None => read(None),
+        }
     }
 
     /// Write the facts of the link placed in this half's place, the link a reconnect dialled:
