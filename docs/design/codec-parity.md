@@ -291,3 +291,9 @@ red.)
   The consumers (`lent_request`'s hand-laid encoding head, the readers in `ext_view`,
   `query`, `query/in_place`, `request_build`, `ext_admit`, `dissect`) follow the
   regenerated tree in the next commit.
+- **C4 (needs a regeneration).** `xtask` names the hot roots, `InlineDecode::Codecs` of
+  `HOT_DECODE_CODECS` (the transport frame header, the frame, the Push), with
+  `ColdCodecs::Tables`: the codecs their bodies read are printed held in place, every other codec
+  whose fields a table states is read and written by the runtime's walker (SCE ADR 0155), the rest
+  printed and named by the generator with its reason. No document changes. Held by the regen-diff
+  lane, the `wz-codecs` document vectors, `it_zenoh_pico_sys` and the receive window row.
