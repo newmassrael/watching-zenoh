@@ -675,37 +675,10 @@ impl NamespaceIngress {
     }
 }
 
-/// What the walk of a frame read where it lies asks of each record before it is lent: whether
-/// the session keeps it, its key expression changed in place to what the session reads it as. The
-/// record's key names a range of the same frame either way, and nothing is copied. Every method
-/// keeps the record as it is unless an implementation says otherwise, which is the walk of a
-/// session with no namespace.
+// The question the walk asks of each record lives with the walk, which asks it of a group
+// member's declarations as well as of a namespace; a namespace answers it here.
 #[cfg(feature = "codec-frame")]
-pub trait LentIngress {
-    /// A Push's key expression: `false` drops the Push.
-    fn push(&mut self, _key: &mut WireexprView<'_>) -> bool {
-        true
-    }
-
-    /// A Request's or a Response's key expression: `false` drops the record.
-    fn keyed(&mut self, _key: &mut WireexprView<'_>) -> bool {
-        true
-    }
-
-    /// A Declare: `false` drops it.
-    fn declare(&mut self, _declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
-        true
-    }
-
-    /// An Interest: `false` drops it.
-    fn interest(&mut self, _interest: &mut wz_codecs::interest::InterestView<'_>) -> bool {
-        true
-    }
-}
-
-/// The walk of a session with no namespace: every record kept as it is.
-#[cfg(feature = "codec-frame")]
-impl LentIngress for () {}
+pub use crate::lent_ingress::LentIngress;
 
 /// [`NamespaceIngress::apply`] for a record read where its frame lies: a kept key expression
 /// under the namespace is the range of the frame past the namespace and its `/`, which the view

@@ -1738,6 +1738,20 @@ fn acl_admits_group<R: SessionRuntime>(
     )
 }
 
+/// [`acl_admits_group`] for the facts of a message the receive read, lent or whole: the ingress
+/// gate's answer (the session's `ingress_gate`), with the same empty-chain fast path.
+#[cfg(feature = "access-acl-multicast")]
+fn acl_admits_group_facts<R: SessionRuntime>(
+    chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
+    link: &wz_session_core::link::LinkSubject,
+    facts: &crate::interceptor::JudgedFacts<'_>,
+) -> bool {
+    if R::with_mutex_mut(chain_slot, |chain| chain.is_empty()) {
+        return true;
+    }
+    acl_judges_group::<R>(chain_slot, link, facts)
+}
+
 /// [`acl_admits_group`] for the facts of a message already read, past its empty-chain check.
 #[cfg(feature = "access-acl-multicast")]
 fn acl_judges_group<R: SessionRuntime>(
@@ -4054,9 +4068,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
     {
         let chain = self.interceptors_ingress.clone();
         let link = self.transport.link.clone();
-        Box::new(move |msg| {
+        Box::new(move |facts: &crate::interceptor::JudgedFacts<'_>| {
             let link = link.get().unwrap_or(&transport::GROUP_LINK_UNKNOWN);
-            acl_admits_group::<R>(&chain, link, msg)
+            acl_admits_group_facts::<R>(&chain, link, facts)
         })
     }
 

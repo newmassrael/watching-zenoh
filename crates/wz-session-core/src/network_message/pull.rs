@@ -90,7 +90,7 @@ fn lend_body<'f, B: RecordBody<'f>>(
     let mut body = B::View::default();
     B::read(cursor, &mut body)?;
     // The session's namespace strips the record's key in place or drops it, before it is lent.
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     if let Some(ingress) = each.ingress() {
         if !B::admit(&mut body, ingress) {
             each.refuse_record(B::walked(&body));
@@ -122,8 +122,8 @@ trait RecordBody<'f> {
         'f: 'v;
     /// Whether `ingress` keeps the body, its key expression changed in place to what the session
     /// reads it as.
-    #[cfg(feature = "routing-namespace")]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool;
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool;
 }
 
 /// The body of a Push record.
@@ -133,8 +133,8 @@ enum PushBody {}
 #[cfg(all(feature = "codec-push", feature = "rx-push"))]
 impl<'f> RecordBody<'f> for PushBody {
     type View = PushRead<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         ingress.push(&mut view.view.keyexpr)
     }
     fn read(
@@ -158,8 +158,8 @@ enum RequestBody {}
 #[cfg(feature = "codec-request")]
 impl<'f> RecordBody<'f> for RequestBody {
     type View = super::RequestRead<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         ingress.keyed(&mut view.view.keyexpr)
     }
     fn read(
@@ -183,8 +183,8 @@ enum ResponseBody {}
 #[cfg(all(feature = "codec-response", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseBody {
     type View = super::ResponseRead<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         ingress.keyed(&mut view.view.keyexpr)
     }
     fn read(
@@ -208,8 +208,8 @@ enum ResponseFinalBody {}
 #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseFinalBody {
     type View = wz_codecs::response_final::ResponseFinalView<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         true
     }
     fn read(
@@ -233,8 +233,8 @@ enum DeclareBody {}
 #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
 impl<'f> RecordBody<'f> for DeclareBody {
     type View = wz_codecs::declare::DeclareView<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         ingress.declare(view)
     }
     fn read(
@@ -258,8 +258,8 @@ enum InterestBody {}
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for InterestBody {
     type View = wz_codecs::interest::InterestView<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         ingress.interest(view)
     }
     fn read(
@@ -283,8 +283,8 @@ enum OamBody {}
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for OamBody {
     type View = wz_codecs::oam::OamView<'f>;
-    #[cfg(feature = "routing-namespace")]
-    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::namespace::LentIngress) -> bool {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
         true
     }
     fn read(

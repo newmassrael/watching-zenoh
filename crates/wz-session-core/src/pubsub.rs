@@ -2087,10 +2087,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
-                not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             if record.is_past_sender_bound() {
                 self.naming.aliases_mut().count_refused();
@@ -7059,10 +7056,7 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     #[test]
     fn a_members_keyexpr_binds_under_its_tag_and_one_past_its_bound_is_counted() {

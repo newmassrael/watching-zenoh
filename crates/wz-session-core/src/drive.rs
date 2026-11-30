@@ -2233,6 +2233,9 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         #[cfg(feature = "routing-namespace")]
         &mut crate::session_actions::NamespaceAdmit(actions),
+        // A link of a build that strips no namespace asks nothing of a record before it is lent.
+        #[cfg(all(feature = "multicast-declarations", not(feature = "routing-namespace")))]
+        &mut (),
         on_event,
     );
     match walked {
@@ -2340,6 +2343,9 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         #[cfg(feature = "routing-namespace")]
         &mut crate::session_actions::NamespaceAdmit(actions),
+        // A link of a build that strips no namespace asks nothing of a record before it is lent.
+        #[cfg(all(feature = "multicast-declarations", not(feature = "routing-namespace")))]
+        &mut (),
         on_event,
     );
     match walked {
@@ -2430,10 +2436,7 @@ pub(crate) struct RecordCarrier {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
-                    not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 )
             )
         ),
@@ -2460,8 +2463,9 @@ impl RecordCarrier {
 /// Walk `payload`'s records where they lie and lend each to `on_event` before the next is read:
 /// the walk of the session's sink (`EventSink::walk_lent`), the one a group's member's records go
 /// through as well, handed no member's column. `count` is told the class of each record
-/// (`transport-stats`): a `Frame`'s count, a rejoined message's count nothing. `ingress` is the
-/// session's namespace (`routing-namespace`), which strips each record's key in place or drops it.
+/// (`transport-stats`): a `Frame`'s count, a rejoined message's count nothing. `ingress` is what
+/// the walk asks of each record before it is lent (`crate::lent_ingress`): the session's namespace
+/// (`routing-namespace`), which strips each record's key in place or drops it, or nothing.
 #[cfg(feature = "codec-frame")]
 pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
@@ -2470,7 +2474,8 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
         &crate::network_message::RecordClass<'_>,
     ),
-    #[cfg(feature = "routing-namespace")] ingress: &mut dyn crate::namespace::LentIngress,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    ingress: &mut dyn crate::lent_ingress::LentIngress,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let walk = crate::driver_loop::LentWalk::new(
@@ -2484,7 +2489,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     );
     #[cfg(feature = "alloc")]
     let walk = walk.with_ext(carrier.has_ext);
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     let walk = walk.with_admission(ingress);
     #[cfg(feature = "rx-shared-bytes")]
     let walk = walk.with_frame(frame);
@@ -2605,14 +2610,7 @@ where
         feature = "session-multicast",
         feature = "codec-join",
         feature = "codec-close",
-        any(
-            not(feature = "alloc"),
-            all(
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
-            )
-        )
+        any(not(feature = "alloc"), not(feature = "multicast-declarations"))
     ))]
     crate::driver_loop::rejoin_fragment(
         reasm,
@@ -2628,14 +2626,7 @@ where
         feature = "session-multicast",
         feature = "codec-join",
         feature = "codec-close",
-        any(
-            not(feature = "alloc"),
-            all(
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
-            )
-        )
+        any(not(feature = "alloc"), not(feature = "multicast-declarations"))
     )))]
     crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
     DatagramPath::FragmentInPlace
@@ -3886,7 +3877,7 @@ mod walk_admission_tests {
             super::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             &mut (),
             host,
         )
@@ -3970,7 +3961,7 @@ mod walk_frame_tests {
             frame,
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             &mut (),
             host,
         )

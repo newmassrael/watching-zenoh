@@ -107,11 +107,27 @@ Per `twin-budget.md` section 3.0, L3:
    loses its in-place arms.
 4. **Shared state holds data only.** The face (`HeldFace`) and a group member's sender are the
    call's context, passed with the record, so receive stays parallel across faces.
-5. **No copying receive.** Once the tokio runtime reads in place (ingress (3), then steps 4a to 4d of
-   `capi-c-engine.md` section 4.4), `dispatch_link_event_in`, `dispatch_unit`,
-   `dispatch_unit_in`, `read_unit_in`, `decode_unit_in`, `UnicastRx::dispatch_frame`,
-   `parse_frame_payload_out_of_line` and every `owned_records` site are deleted, and with them the
-   owned arms of the registries' dispatch.
+5. **No copying receive.** The unicast copying receive is gone (`dispatch_link_event_in`,
+   `dispatch_unit`, `UnicastRx::dispatch_frame` and `parse_frame_payload_out_of_line` are
+   deleted), and the tokio runtime's unicast hands its records lent: a host's default intake
+   (`RecordIntake for ()` in `wz-runtime-tokio/src/session_glue.rs`) hands each record where its
+   frame lies. What is left of the owned path is three things. The adapter that makes a lent record
+   owned again for a host that asks (`OwnedRecords`, `OwnedFrames`,
+   `InPlaceRecord::to_owned_outcome`), which only tests ask for. The group's walk
+   (`wz-session-core/src/multicast_rx.rs`), which decodes a group's frame whole in every build with
+   a group instrument (`transport-stats`, `routing-namespace`, `multicast-declarations`,
+   `multicast-ingress-gate`, or no `session-unicast`), and a completed group chain whole
+   (`reassembled_chain_outcome`), because those instruments (alias resolution, declared
+   subscriptions, receive stats, namespace strip, ingress gate, member scope and retractions) read
+   an owned batch. And the readers of those owned batches: the nineteen `owned_records` sites, the
+   registries' owned arms, and the hosts' (the router's frame run, the group's ingress fold, the
+   gossip plane's read). So B2 (`twin-sessions.md` section 6.6: the group's walk lends its records,
+   folded into the one walk, each instrument over the record view) is the precondition of deleting
+   the readers: until it lands, `OWNED_RECORDS` holds for the tokio runtime and `rx-lent-only` is
+   refused there.
+   `dispatch_unit_in`, `read_unit_in` and `decode_unit_in` (`wz-session-core/src/drive.rs`) are
+   not a copying receive and stay: they are the no-alloc build's in-place read of a unit that is
+   not a `Frame` (a handshake), which the control read (`dispatch_unit_borrowed`) calls.
 
 ## 4. What the structure deletes, and the steps
 
@@ -124,7 +140,7 @@ the receive's of one Push (client). "In" means the body is inlined into the name
 | S2 sink keyed by kind | `DirectSink::hand`'s guard chain over the record (`lent_push`, `response()`, `is_reply()`, `request()`, `declare()` re-matched per record) for one `match record.kind()` in `DirectSink::record`; the record no longer wrapped as an event to reach the sink | -150 to -400 | -300 to -800 | -10 to -30 |
 | S3 registries by record | the in-place arms of the five `dispatch_iteration_event_with_local`, `take_control_of_event`, `dispatch_event_but_samples`, `dispatch_event_beside_subscribers`; `Registry::dispatch_record(face, record)` keyed by kind | -400 to -800 | -1,500 to -3,000 | -20 to -60 |
 | S4 DeclareView (RD3) | `read_chain_into`, `ExtEntryIn<Lent>::read_into`, the lent Declare's wire-expression read; needs the codec lane's RD2 (de02b4e718) merged first | -300 to -450 | -250 to -400 | 0 |
-| S5 tokio in place, copying receive deleted | the chain of section 3 item 5 and nineteen `owned_records` sites; the registries' owned arms | 0 to -300 | 0 to -300 | 0 |
+| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`twin-sessions.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` false and `rx-lent-only` allowed in the tokio runtime; not the three `drive.rs` control reads (section 3 item 5) | 0 to -300 | 0 to -300 | 0 |
 | **this lane** | | **-950 to -2,250** | **-2,200 to -4,900** | **not up** |
 
 ## 5. Target bytes per case, and what cannot reach zenoh-pico in this lane
