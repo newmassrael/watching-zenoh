@@ -10097,6 +10097,30 @@
       "carry_forward_bullets": [
         "Main's other reds of run 46265548567 (capi-coop arena and coverage, zephyr deploy links, pico Layer E) are repaid on their own branch; Layer E there still stops at a duplicate panic_impl in the cooperative no_std build."
       ]
+    },
+    "Round 4773": {
+      "decision_summary": "Main's other hosted reds of run 46265548567 are repaid at their roots. The capi-coop arena test built its other config with the build's face count over the preset's limits; two test accessors were built outside the std tests the coverage build lacks; two Zephyr deploy crates missed the input-waiter parameter a trait gained and the node accessor the verbs gained; Layer E compared the tokio engine's default arm with a defconfig that resolves on the cooperative one. Under that, Layer E's cooperative library with the host tls/ link defined a second panic handler: the link selected std through wz-capi-coop and wz-tls-pem. The coop TLS glue now takes the host's own calls (wz-host-sync's once and wall clock, host-sys locks), and wz-capi-pico states with a new std feature that a build links std (the tokio engine, the TLS link), so c_library_runtime defines nothing there. A querier test waits for each get to end, so a slow host no longer runs out of pending-query places.",
+      "changes_bullets": [
+        "wz-capi-coop: arena test limits, std-only test accessors, tls.rs without std and tls-mbedtls on host-sys.",
+        "deploy/zephyr-tls-loopback and zephyr-admin-loopback: the input waiter and InBandVerbs::node.",
+        "scripts/run-ci.sh: Layer E holds the cooperative default arm to the pico defconfig.",
+        "wz-capi-pico std feature; c_library_runtime and the MSVC C runtime follow it; crate no_std by it.",
+        "wz-capi-pico querier_declared_encoding_roundtrip: each get ends before the next."
+      ],
+      "verification_bullets": [
+        "capi-coop arena 49, coverage build, Layer Qz pass; TLS tests: coop 10, pico 4; four clippy forms.",
+        "The cooperative no_std library builds with and without tls-mbedtls; the querier test passed 5 of 5.",
+        "Layer E reaches all 16 legs; its drop-in leg fails two tests on pc2.",
+        "Control with the reference library built with and without TLS on one machine: zping passes and zsub fails in both, so neither comes from this change.",
+        "The pre-push static gate bundle: 197 gates, none failed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer E's drop-in zsub on the cooperative engine receives nothing from a declared pico publisher, independent of TLS; hidden behind earlier Layer E failures since 11-26, to be repaid next.",
+        "Layer E's clang leg needs a machine with clang; this workstation and pc4 have none."
+      ]
     }
   },
   "inventory_entries": {
