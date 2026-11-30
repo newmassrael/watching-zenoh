@@ -189,7 +189,9 @@ use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{registry_bytes, registry_row_bytes, set_peer_bytes, ROUTER_LEND_BYTES};
+use crate::engine::{
+    registry_bytes, registry_row_bytes, set_peer_bytes, FACE_ROW_PLACE_BYTES, ROUTER_LEND_BYTES,
+};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -295,6 +297,7 @@ pub enum ArenaPart {
     DeclarationWatchers,
     PendingGets,
     PeerTables,
+    FaceRows,
     PeerAliasPool,
     PeerDeclarationPools,
     PeerInterestPool,
@@ -395,6 +398,7 @@ impl ArenaPart {
             Self::DeclarationWatchers => ("declaration watchers", "MAX_DECL_OBSERVERS"),
             Self::PendingGets => ("pending gets", GETS),
             Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
+            Self::FaceRows => ("face rows", "MAX_FACES + 1"),
             Self::PeerAliasPool => ("peer alias pool", ALIAS_LIMITS.session.name()),
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
@@ -2658,6 +2662,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
             self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
+            // The session's table of its faces: a span of one place's row and told column for each
+            // place, the dial role's first (`engine::registry::FaceTable`).
+            let place_bytes = self.sized(Arena::span(FACE_ROW_PLACE_BYTES));
+            self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
         }
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a build of the region's form does.

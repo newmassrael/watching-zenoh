@@ -505,8 +505,8 @@ pub trait LegHeads {
 /// The face table as the session's legs reach it: the heads of each face's chains, by the face's
 /// key, and which key is the session's own queryables'.
 pub trait LegFaces<F> {
-    /// The heads a face's row holds.
-    type Heads: LegHeads;
+    /// The heads a face's row holds: plain heads of chains, which borrow nothing.
+    type Heads: LegHeads + 'static;
     /// The heads of face `face`'s chains, `None` for a face the table does not hold.
     fn heads_of(&mut self, face: F) -> Option<&mut Self::Heads>;
     /// Whether the table holds face `face`.
@@ -518,7 +518,7 @@ pub trait LegFaces<F> {
 /// Whether a leg of a get may be held on the face `face` names: a face `faces` holds, or the
 /// session's own queryables. Holding or forgetting a leg is not a write of the face's peer tables:
 /// a leg is the session's own ask, which no answer read off the peers' declarations depends on.
-pub fn asks<F, Fs: LegFaces<F> + ?Sized>(faces: &Fs, face: F) -> bool {
+pub fn asks<F: Copy, Fs: LegFaces<F> + ?Sized>(faces: &Fs, face: F) -> bool {
     Fs::is_own(face) || faces.holds(face)
 }
 
@@ -560,7 +560,7 @@ struct ChainsOf<'f, Fs: ?Sized> {
     own: Option<&'f mut LegChain>,
 }
 
-impl<F, Fs: LegFaces<F> + ?Sized> LegChains<F> for ChainsOf<'_, Fs> {
+impl<F: Copy, Fs: LegFaces<F> + ?Sized> LegChains<F> for ChainsOf<'_, Fs> {
     fn chain_of(&mut self, face: F) -> Option<&mut LegChain> {
         if Fs::is_own(face) {
             return self.own.as_deref_mut();
