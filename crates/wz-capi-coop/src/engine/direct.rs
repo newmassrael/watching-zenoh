@@ -3305,6 +3305,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 }
 
+/// The first term of a look's judgment of a face's quiet that the face failed
+/// (`CoopEngine::quiet_until`): what keeps the face from being read with no look until its
+/// quiet deadline, which a test counts at each look (`Takes::not_quiet`).
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotQuiet {
+    /// The session ended at the look.
+    Ended,
+    /// The look brought the link up, owed the replay's first turn.
+    BroughtUp,
+    /// A periodic job is due by the look's reading.
+    JobsDue,
+    /// A change of the face's send place is owed (`DirectSlot::pay_site`).
+    PlaceOwed,
+    /// A lost link's tokens are to be retracted.
+    Retracting,
+    /// The face's link is not up, or gives no wait of its own.
+    LinkNotUp,
+    /// A link a dial made is held, not yet placed.
+    Opened,
+    /// The link's end is over.
+    Over,
+    /// A chain is staged in the face's Router.
+    ChainStaged,
+    /// The link's session is not established.
+    NotEstablished,
+    /// A port is to be asked for a connection.
+    PortsToAsk,
+    /// The bookkeeping is owed whatever the time.
+    LedgerOwed,
+    /// The bookkeeping's due time came.
+    LedgerDue,
+    /// A count the bookkeeping follows moved.
+    CountsMoved,
+}
+
+#[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+impl NotQuiet {
+    /// Every term, in the order of the judgment.
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Ended,
+        Self::BroughtUp,
+        Self::JobsDue,
+        Self::PlaceOwed,
+        Self::Retracting,
+        Self::LinkNotUp,
+        Self::Opened,
+        Self::Over,
+        Self::ChainStaged,
+        Self::NotEstablished,
+        Self::PortsToAsk,
+        Self::LedgerOwed,
+        Self::LedgerDue,
+        Self::CountsMoved,
+    ];
+}
+
 /// What a look at the link's life came to, under the session's lock.
 struct LinkTurn {
     /// Whether a link lost at the look left tokens its peer declared to retract
@@ -3752,9 +3809,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         kept.begin_pass();
         let mut read = Ok(());
         let mut jobs_due_ms = None;
-        // Whether a face was turned whole, its quiet judged at its look before the rest of the pass.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let mut turned_whole = false;
         // The reading of the clock of the last face turned, which a group's row past it is
         // stepped at.
         #[cfg(feature = "group")]
@@ -3830,10 +3884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            {
-                kept.whole();
-                turned_whole = true;
-            }
+            kept.whole();
             if !turn_face(face, slot) {
                 break;
             }
@@ -3877,47 +3928,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.run_due_tickers(started_ms);
             }
         }
-        // A face turned whole was judged quiet or not at its look, before its step, the records'
-        // hand-out, the connections taken and the jobs run moved what that judgment reads: one it
-        // left unquiet is judged again as the pass leaves the session, or the next read waits on,
-        // unquiet, until the face's own due with nothing owed it.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        if turned_whole && read.is_ok() {
-            self.judge_quiet_again();
-        }
         (read, again)
-    }
-
-    /// Judge again whether each face the read turns and left unquiet is quiet, as the pass that
-    /// turned it whole leaves the session (`Self::quiet_until`): its read slot tried first, then
-    /// the session's lock taken, as every read takes them. A face whose slot another read holds is
-    /// that read's to judge.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn judge_quiet_again(&self) {
-        for face in self.direct.walked() {
-            let marks = &face.read.marks;
-            if marks.kind() != RowKind::Face || marks.rests() || marks.quiet_until_us().is_some() {
-                continue;
-            }
-            let Some(slot) = self.try_read_slot(face) else {
-                continue;
-            };
-            let Some(held) = self.live() else {
-                return;
-            };
-            // Marked as a read that holds no send, as the quiet pass's take is
-            // (`LinkRooms::for_held`).
-            let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
-            let core = &held.0;
-            let now_us = core.now_us();
-            marks.mark_quiet(Self::quiet_until(
-                face,
-                core,
-                &slot.0,
-                now_us,
-                core.jobs_due_at(now_us).is_none(),
-            ));
-        }
     }
 
     /// A try of `face`'s read slot by a read (`Self::read_faces`), counted by a test.
@@ -4924,13 +4935,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let jobs_due_ms = core.jobs_due_at(now_us);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        face.read.marks.mark_quiet(Self::quiet_until(
-            face,
-            core,
-            slot,
-            now_us,
-            end.is_none() && !brought_up && jobs_due_ms.is_none(),
-        ));
+        {
+            let settled = if end.is_some() {
+                Err(NotQuiet::Ended)
+            } else if brought_up {
+                Err(NotQuiet::BroughtUp)
+            } else if jobs_due_ms.is_some() {
+                Err(NotQuiet::JobsDue)
+            } else {
+                Ok(())
+            };
+            let judged = Self::quiet_until(face, core, slot, now_us, settled);
+            #[cfg(test)]
+            if let Err(why) = judged {
+                self.takes.not_quiet(why);
+            }
+            face.read.marks.mark_quiet(judged.ok());
+        }
         Some(LinkTurn {
             #[cfg(feature = "liveliness")]
             retracts: core.session.registry.retracting(&core.transport.links),
@@ -4946,9 +4967,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// When a quiet read of `face` ends, judged at its look under the session's lock `core`, its
-    /// read slot held as `slot`, the look's reading of the clock `now_us`, and `settled` when
-    /// the look owes the face nothing more (no end, no bring-up, no job due): `None` where the
-    /// face is not quiet. A quiet face's link is up and established, with no dial, no opened link
+    /// read slot held as `slot`, the look's reading of the clock `now_us`, and `settled`, what the
+    /// look still owes the face (an end, a bring-up, a job due), if anything: the first term the
+    /// face fails ([`NotQuiet`]) where it is not quiet. A quiet face's link is up and established, with no dial, no opened link
     /// and no change of its send place owed, and gives a wait of its own; no port is to be asked,
     /// no chain is staged in its Router, and the bookkeeping owes nothing, a replay's next turn
     /// among it. What the link holds, owes or waits for now (`WireLook`) is not judged here: the
@@ -4967,15 +4988,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         core: &Core<L, C>,
         slot: &DirectSlot<L, C>,
         now_us: u64,
-        settled: bool,
-    ) -> Option<u64> {
-        if slot.site_owed.is_some() {
-            return None;
-        }
+        settled: Result<(), NotQuiet>,
+    ) -> Result<u64, NotQuiet> {
+        settled?;
         #[cfg(feature = "liveliness")]
-        if core.session.registry.retracting(&core.transport.links) {
-            return None;
-        }
+        let retracting = core.session.registry.retracting(&core.transport.links);
+        #[cfg(not(feature = "liveliness"))]
+        let retracting = false;
         let lone_link = core.transport.links.face(slot.at()).is_some_and(|row| {
             matches!(row.row.life.phase(), LinkPhase::Up)
                 && row
@@ -4983,16 +5002,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .wire()
                     .is_some_and(|wire| wire.input_wait().is_some())
         });
-        let quiet = settled
-            && lone_link
-            && slot.opened.is_none()
-            && !face.end.over()
-            && slot.router().due_ms() == u64::MAX
-            && slot.established()
-            && !core.transport.links.ports_to_ask()
-            && !core.ledger.owes(now_us, core.seen());
-        if !quiet {
-            return None;
+        let first_failed = [
+            (slot.site_owed.is_some(), NotQuiet::PlaceOwed),
+            (retracting, NotQuiet::Retracting),
+            (!lone_link, NotQuiet::LinkNotUp),
+            (slot.opened.is_some(), NotQuiet::Opened),
+            (face.end.over(), NotQuiet::Over),
+            (slot.router().due_ms() != u64::MAX, NotQuiet::ChainStaged),
+            (!slot.established(), NotQuiet::NotEstablished),
+            (core.transport.links.ports_to_ask(), NotQuiet::PortsToAsk),
+            (core.ledger.owed(), NotQuiet::LedgerOwed),
+            (now_us >= core.ledger.next_due_us(), NotQuiet::LedgerDue),
+            (core.ledger.counts_moved(core.seen()), NotQuiet::CountsMoved),
+        ]
+        .into_iter()
+        .find_map(|(failed, why)| failed.then_some(why));
+        if let Some(why) = first_failed {
+            return Err(why);
         }
         let bound_us =
             now_us.saturating_add(u64::from(core.config.idle_wait_ms).saturating_mul(1000));
@@ -5001,7 +5027,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .tickers
             .next_due_ms()
             .map_or(bound_us, |due_ms| bound_us.min(due_ms.saturating_mul(1000)));
-        Some(bound_us.min(core.ledger.next_due_us()))
+        Ok(bound_us.min(core.ledger.next_due_us()))
     }
 
     /// Step the pump with nothing of the session held: its own bookkeeping when it is due or owes

@@ -1961,6 +1961,14 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
+    /// The looks that found a face not quiet, by the first term of the judgment it failed
+    /// (`direct::NotQuiet`, its place in `NotQuiet::ALL`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) not_quiet: [core::sync::atomic::AtomicUsize; direct::NotQuiet::ALL.len()],
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -2107,6 +2115,34 @@ impl Takes {
         };
         ended.fetch_add(1, Ordering::Relaxed);
         self.quiet_waits_ended.fetch_add(1, Ordering::Release);
+    }
+
+    /// Count a look that found a face not quiet by the term it failed, `why`.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn not_quiet(&self, why: direct::NotQuiet) {
+        self.not_quiet[why as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The looks that found a face not quiet, each term that failed with its count, what a
+    /// stalled test prints.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn not_quiet_named(&self) -> alloc::string::String {
+        direct::NotQuiet::ALL
+            .iter()
+            .zip(&self.not_quiet)
+            .filter_map(|(why, count)| {
+                let count = count.load(Ordering::SeqCst);
+                (count != 0).then(|| alloc::format!("{why:?} {count}, "))
+            })
+            .collect()
     }
 
     /// Count the wait a read is about to make.
