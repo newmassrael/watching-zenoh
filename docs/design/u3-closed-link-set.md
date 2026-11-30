@@ -673,9 +673,66 @@ the Zephyr image moved with it. Tests: `an_owned_pump_steps_its_session_and_lets
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
 make those counts unsound; C2 is withdrawn.
 
+**The closed-set step closed** (`2d2f832788` to `d0c66ac977`). Every cooperative link of every
+stack is held by one owner, the session's sink, and read through references that count nothing, in
+both forms of the engine and in wz-session-lwip, wz-session-mcu, wz-mcu-session-acceptor, the
+Zephyr image and the coop fuzz target. With no second kind of handle or of open set left, the seams
+that named the kind went with the counted forms.
+
+What was deleted:
+
+| what | where it was |
+|---|---|
+| the counted handles: `CountedHandles`, the `CellRc` and `Rc<T>` pumps, `OpenSetLinks`, `OpenedLink::behind_tables`, the counted `DynLink::into_dyn`/`into_facts` and `DynSink::into_dyn_sink`, `faces::Wire::new` | wz-runtime-coop `session_drive`, `faces` |
+| the counted sets: `OpenSet`, `ClosedLink`, `closed_opened`, `ClosedSet`'s handle parameter, `IpLinks::closed_as`, `HeapLink`, `IpLink::variant` | wz-runtime-coop `ip_link`, `ip_stack` |
+| the counted spawns and sends: the held spawn, `spawn_held_session_with_router`, `router_held_task_bytes`, actions over a counted sink, `CoopPlace` (both arms), the counted `LinkSink` | wz-runtime-coop `session_drive`, `session_runtime` |
+| the handle-kind seam: `HandleKind`, `OwnedHandles`, `Kept`, `SharedPump::Handles`, `HandleOf`; the `H` of `RowCell`, `GatedHold`, `faces::Wire`, `LinkCalls`; wz-capi-coop's `LinkHandles`, `HandlesOf` and the `H` of its `Wire`, `RoundOwners`, `RoundEnd`, `LinkTx`, `Again`, `direct::{Held, HeldFaces, FaceTx}` | wz-runtime-coop, wz-capi-coop |
+| the open-set seam: `OpenKind`, the `F` of `AppLinks` and `AppDial`, `AppLinks::owned`, `IpLinks::owned_open`, `ComposedLinks::OwnedOpen` | wz-runtime-coop `app_link`, `ip_link`, `ip_stack`; wz-capi-coop |
+| `TransportRefusal::HeapRefused`: sharing a pump no longer makes a cell | wz-runtime-coop `transport` |
+
+The one handle left. A link's sink is the one owner of its cell (`OpenedLink::sink`, a
+`CellOwner`), and its pump, its gates and its face's facts are `CellRef`s on that cell, read only
+while the owner lives, which a debug build checks at each read (the argument above, "What makes a
+reference sound"). `SharedPump::share` hands the pump's one reference and cannot fail.
+
+The set kinds left. `IpLinks` chooses between two sets that differ in what the session reads:
+`OwnedOpenSet`, its default, where the pump reads each link behind its variant's own table (the
+variant reference `LinkSet::opened` is handed) and the sink sends behind the whole link's, the form
+a wrapping stack's links take; and `ClosedSet<X, K>`, where the pump is an `OwnedLink` of the stack's
+own type and every read and send is the tag test and the variant's body. `AppLinks` has one form,
+its pump `AppPump`. Every cooperative session's actions send through a `RowPlace` on a gate: the
+direct face's row (TL1bc), the actions' own cell where one owner holds a session's link
+(`owned_session::held_actions`, `GatedActions`), and a row of its own for a group's driver
+(`owned_session::place_held`, `TypedHold`, `GroupTx::placed`).
+
+The round form's ownership. Where each link runs as a task (`wz_round`), the link's end
+(`RoundEnd`, a `faces::HeldTaskEnd<RoundOwners>`) owns what the task reads: the owner of the
+round's gates in their cell of the session's table (`GateKeeper`), then the link's hold
+(`GatedHold`: the link's owner with its gate's place, and a handle on the actions' cell), dropped in
+that order after the task is ended. A task cannot be let go of inside its own pass, so an end dropped
+there owes its owners to its face's `OwedSlot`, one optional slot a face since a face holds at most
+one wire, and the engine pays every face's slot after each pass of the set
+(`CoopEngine::run_tasks_at`), never under it: nothing is leaked in any build and nothing is dropped
+under the pass that reads it. Test: `an_end_dropped_inside_its_tasks_pass_owes_its_owners_until_the_pass_is_over`
+(wz-runtime-coop `faces`). What a link's hold keeps includes the actions' cell, whose clock holds
+the runtime: a hold kept outside its task keeps the runtime with it until it goes
+(`a_sealed_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set`, `session_drive`).
+
+The sizes, measured off the types placed. The cells an open reserves are read off the types the
+paths that fill them place, so a size cannot name a handle no longer used:
+`the_cell_reserved_for_a_links_task_holds_the_task_its_gates_spawn` (wz-capi-coop
+`link_task_bytes_tests`, the round form) sizes the task from the very link the gates hand it
+(`LinkCalls::gated_link`, a `CellRef`) and holds it equal to `link_task_bytes`;
+`the_table_of_gates_holds_what_the_gate_path_places` (`link_cells_tests`, both forms) holds the
+gate table's cell to what the gate path's owner keeps (`LinkCalls::GateOwner`): the round's gate
+cell, sized with the flags of the count the gate is placed with, and no table at all where the read
+steps each face's link itself, whose link is its own gate. That form's `cells_of` and `link_cells`
+take no clock and no sink, which size nothing there.
+
 ## 7. What this note does not claim
 
-No step here is measured yet. The estimates of G1, G2, L1, C1 and C2 are read off the bodies of
-section 1.2 and the arms each removes; TL1, TL3 and TL4 are twin-areas 9.3's. A step whose
-measurement on the twin or the client is above its base is paid inside the step before the next
-lands.
+The bytes of G1, G2, L1, C1a and C3a are measured on the twin as section 6 states; the estimates of
+C1 and C2 are read off the bodies of section 1.2 and the arms each removes, and TL1, TL3 and TL4 are
+twin-areas 9.3's. The closed-set step's bytes, and the non-round arena's smaller cell tables, are
+read off the twin at the merge, not here. A step whose measurement on the twin or the client is
+above its base is paid inside the step before the next lands.
