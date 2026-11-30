@@ -689,9 +689,7 @@ mod tests {
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
             let (actions, _hold) = established(sink, clock);
-            actions
-                .send_push_literal("home/lent", payload, true)
-                .expect("push");
+            actions.send_push_literal("home/lent", payload, true)
         };
         let delivered = |driver: &LwipUdpDriver| {
             link.poll_loopback();
@@ -757,13 +755,19 @@ mod tests {
             inner: lending.clone(),
             by_slot: Rc::clone(&by_slot),
             by_bytes: Rc::clone(&by_bytes),
-        }));
+        }))
+        .expect("the lent push leaves");
         std::assert_eq!(
             (by_slot.get(), by_bytes.get()),
             (1, 0),
             "the push went through the lent slot and not the copying send"
         );
         let lent = delivered(&lending);
+        std::assert_eq!(lent.len(), 1, "one push is one datagram");
+        std::assert!(
+            lent[0].windows(payload.len()).any(|w| w == payload),
+            "and it carries the payload"
+        );
 
         let copying = Rc::new(LwipUdpDriver::new(
             Rc::new(RefCell::new(
@@ -772,14 +776,93 @@ mod tests {
             ipv4_addr_loopback(),
             7491,
         ));
-        push_through(owned_sink(NoLend(copying.clone())));
+        let copied_sent = push_through(owned_sink(NoLend(copying.clone())));
         let copied = delivered(&copying);
 
-        std::assert_eq!(lent.len(), 1, "one push is one datagram");
-        std::assert_eq!(lent, copied, "the same datagram either way");
+        // A lend-only session has no copying send: through a driver that lends nothing its push
+        // is refused, counted, and nothing reaches the wire.
+        #[cfg(feature = "tx-lend-only")]
+        {
+            std::assert_eq!(
+                copied_sent,
+                Err(
+                    wz_session_core::send_wire_error::SendWireError::LinkRefused(
+                        wz_session_core::link::LinkDropCause::NoTxSlot
+                    )
+                ),
+                "CONTROL: a lend-only push with no slot lent is refused"
+            );
+            std::assert!(copied.is_empty(), "and puts nothing on the wire");
+        }
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            copied_sent.expect("the copying push leaves");
+            std::assert_eq!(lent, copied, "the same datagram either way");
+        }
+    }
+
+    /// A push a session sends over a link of lwIP's open set, which its sink owns and the session
+    /// sends through behind the driver's table, is written into the slot the link's driver lends
+    /// and leaves as that slot: the owned link passes the lend on to the driver. CONTROL: the
+    /// peer reads the payload. Turned red by an owned link that answers the lend with the trait's
+    /// default (no slot) instead of the driver's, which a lend-only session refuses and any other
+    /// builds on the heap.
+    #[cfg(feature = "codec-push")]
+    #[test]
+    fn a_push_over_an_owned_lwip_link_leaves_as_the_slot_its_driver_lends() {
+        use wz_runtime_coop::session_drive::{Locator, SessionLinks};
+
+        let (_serial, link) = wz_link_lwip::lwip_test_link();
+        let links = crate::links::test_links(Rc::new(link));
+        let port = 7498;
+        let peer = links.open_acceptor(port).expect("bind the peer");
+        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+        let (actions, _owned) = session_actions(
+            links
+                .open_initiator(Locator::udp(core::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    port,
+                ))))
+                .expect("open the link"),
+            test_params(),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+
+        // The peer's link is an acceptor's: an InitSyn header from the session's end binds it.
+        let syn: &[u8] = &[0x01, 0x09];
+        std::assert_eq!(
+            actions
+                .link
+                .tx
+                .hold()
+                .expect("the parts hold the link")
+                .send_blocking(syn, Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        peer.pump.service();
+        std::assert!(peer.pump.try_recv().is_some(), "the InitSyn bound the peer");
+
+        let payload: &[u8] = b"lent over an owned link";
+        let before = actions.frame_lend_counts();
+        actions
+            .send_push_literal("home/owned", payload, true)
+            .expect("the push leaves");
+        let after = actions.frame_lend_counts();
+        std::assert_eq!(
+            (
+                after.slot_frames - before.slot_frames,
+                after.heap_frames - before.heap_frames
+            ),
+            (1, 0),
+            "the push left as the slot the driver lent, none of it on the heap"
+        );
+        peer.pump.service();
+        let frame = peer.pump.try_recv().expect("the peer reads the push");
         std::assert!(
-            lent[0].windows(payload.len()).any(|w| w == payload),
-            "and it carries the payload"
+            frame.bytes.windows(payload.len()).any(|w| w == payload),
+            "CONTROL: the datagram carries the payload"
         );
     }
 
@@ -800,7 +883,9 @@ mod tests {
         use wz_link_lwip::tx_pool::{self, TxPoolStorage};
 
         /// The same driver with the lend taken away: every default method.
+        #[cfg(not(feature = "tx-lend-only"))]
         struct NoLend(Rc<LwipUdpDriver>);
+        #[cfg(not(feature = "tx-lend-only"))]
         impl BoxedLinkDriver for NoLend {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
                 self.0.send_blocking(bytes, reliability)
@@ -912,20 +997,24 @@ mod tests {
             "one pool slot for the whole window: {after:?}"
         );
         let lent = delivered(&lending);
-
-        let copying = Rc::new(LwipUdpDriver::new(
-            Rc::new(RefCell::new(
-                bind_session_rx(&link, 7493).expect("bind copying"),
-            )),
-            ipv4_addr_loopback(),
-            7493,
-        ));
-        let control = window(owned_sink(NoLend(copying.clone())));
-        std::assert_eq!(control.heap_no_slot, 1, "CONTROL: the heap stage, counted");
-        let copied = delivered(&copying);
-
         std::assert_eq!(lent.len(), 1, "the whole window is one datagram");
-        std::assert_eq!(lent, copied, "the same datagram either way");
+
+        // The heap stage is the CONTROL where there is one: a lend-only session stages no window
+        // on the heap, and its refusal of a send no slot is lent for is `tx_allocations`'.
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            let copying = Rc::new(LwipUdpDriver::new(
+                Rc::new(RefCell::new(
+                    bind_session_rx(&link, 7493).expect("bind copying"),
+                )),
+                ipv4_addr_loopback(),
+                7493,
+            ));
+            let control = window(owned_sink(NoLend(copying.clone())));
+            std::assert_eq!(control.heap_no_slot, 1, "CONTROL: the heap stage, counted");
+            let copied = delivered(&copying);
+            std::assert_eq!(lent, copied, "the same datagram either way");
+        }
         let s = tx_pool::stats().expect("installed");
         std::assert_eq!(
             s.lent - s.abandoned - s.completed - s.unarmed,
