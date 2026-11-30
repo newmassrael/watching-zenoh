@@ -2009,32 +2009,6 @@ pub unsafe extern "C" fn z_query_encoding(
     &marshal.loaned_encoding as *const crate::encoding::z_loaned_encoding_t
 }
 
-/// The `(zid, eid)` identity behind a loaned queryable, for
-/// [`crate::session::z_queryable_id`] (R311y559).
-///
-/// The projection into the ABI struct lives in ONE place (`entity_id_of`), so
-/// this hands back the raw pair rather than the struct.
-///
-/// # Safety
-/// `queryable` must be null or a live loaned queryable.
-#[cfg(feature = "unstable-api")]
-pub(crate) unsafe fn queryable_identity(
-    queryable: *const z_loaned_queryable_t,
-) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
-    // Read off the session's record of the queryable, which a closed session no longer holds: the
-    // null id is answered then, as zenoh-pico answers.
-    crate::abi::handle_at::<z_loaned_queryable_t, crate::pubsub::SubscriberState>(queryable)
-        .and_then(|state| {
-            // A live loaned queryable names a live state in its place, whose lender holds the
-            // engine.
-            let engine =
-                crate::session::EngineHold::as_ref(crate::object_slot::entity_engine(state));
-            let row = (*state).row()?;
-            let eid = wz_capi_port::SessionEngine::entity_id_of(engine, row)?;
-            Some((wz_capi_port::SessionEngine::zid(engine), eid))
-        })
-}
-
 /// Borrow a query's source info, or NULL when it carried none (pico
 /// `z_query_source_info`).
 ///
