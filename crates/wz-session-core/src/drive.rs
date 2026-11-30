@@ -64,8 +64,12 @@ fn count_rx_record<R: SessionRuntime, T: TimeSource>(
 /// `resource-snapshot` — the same message is spaced from the one before it on the
 /// session's own clock, so the two instruments count the same messages from one seam
 /// and cannot disagree about which they are.
-/// Either feature alone puts the seam in the build; with both off it is absent.
-#[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
+/// Either feature alone puts the seam in the build, where the build reads frames or lean
+/// batches, the only units it is called for; with both off it is absent.
+#[cfg(all(
+    any(feature = "transport-stats", feature = "resource-snapshot"),
+    any(feature = "codec-frame", feature = "transport-lowlatency")
+))]
 fn note_rx_transport_message<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) {
     #[cfg(feature = "transport-stats")]
     {

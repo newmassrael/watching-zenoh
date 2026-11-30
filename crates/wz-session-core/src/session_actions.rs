@@ -4476,7 +4476,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// undecoded body, [`crate::stats::NetworkStatsClass::undecoded`]) no
     /// label, so neither is observed. The per-key family counts it under the
     /// `stats/filters` keys its class matched ([`Self::stats_keys_of`]).
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            all(feature = "alloc", feature = "codec-frame"),
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     pub(crate) fn observe_payload(
         &self,
         direction: crate::stats_registry::StatsDirection,
@@ -4520,7 +4535,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `class` matched against this session's `stats/filters`: `keyexpr` is the key expression
     /// the message addresses, asked only for a payload class of a session that holds a filter,
     /// and never while the metrics are held, since resolving an alias takes the mapping table.
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            all(feature = "alloc", feature = "codec-frame"),
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     pub(crate) fn stats_keys_of<K: AsRef<str>>(
         &self,
         class: crate::stats::NetworkStatsClass,
@@ -4540,7 +4570,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2825 — count one network message on the link that carries it
     /// (`commons/zenoh-stats/src/link.rs` @ `pub fn inc_network_message(&self, direction: StatsDirection, msg: impl NetworkMessageExt) {`).
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            all(feature = "alloc", feature = "codec-frame"),
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     pub(crate) fn count_network_message(
         &self,
         direction: crate::stats_registry::StatsDirection,
