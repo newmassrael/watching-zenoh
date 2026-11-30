@@ -3640,10 +3640,16 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
 /// A session over the closed set the engine composes of its own IP links, where the read steps
 /// each link in its face's row and each link is held by its sink alone (`OwnedHandles`), meets
 /// the stand-in, loses its link when the stand-in closes it, and meets the next stand-in on a new
-/// one. Every read of a link through a reference that counts nothing is asserted, in a debug
-/// build, to fall inside its owner's life (`CellRef`), so a face that let a link go before its
-/// pump, its wire's facts or a send that held its place fails here. Turned red by such an order,
-/// or by a closed set the engine composes that is not owned in this form. Run under each seed of
+/// one, as a session over the same links counted does. Every read of a link through a reference
+/// that counts nothing is asserted, in a debug build, to fall inside its owner's life
+/// (`CellRef`), so a face that let a link go before its pump, its wire's facts or a send that
+/// held its place fails here.
+///
+/// # Control
+///
+/// The same walk over the links counted (`Sim::open_ip`) passes first: a failure of the owned
+/// walk alone is the ownership's. Turned red by a drop order that lets a link go early, or by a
+/// closed set the engine composes that is not owned in this form. Run under each seed of
 /// `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
@@ -3653,26 +3659,58 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     owned::<<<SimIpLinks as crate::ComposedLinks>::Closed as SessionLinks<crate::LinkCount>>::Pump>(
     );
 
+    // A session that dials again once its link is lost: without a redial wait it ends there.
+    let config = |sim: &Sim| CoopConfig {
+        redial_ms: Some(50),
+        ..sim.config()
+    };
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip_closed(sim.config());
-        assert_eq!(engine.faces_up(), 1, "the dial role's link is up");
-        let received = counting_subscriber(&engine);
-        sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
-            router.seen(|s| s.declares >= 1)
-        });
-        router.push("demo/owned", b"v");
-        sim.steps_until(&engine, 0, "the push", || {
-            received.load(Ordering::SeqCst) == 1
-        });
-        router.send(Command::Close);
-        drop(router);
-        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
-        let _router = sim.stand_in(CatchAll::None);
-        sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
-            engine.faces_up() == 1
-        });
+        let engine = sim.open_ip(config(&sim));
+        meets_loses_and_meets_again(&sim, &engine, router, "CONTROL: counted");
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_closed(config(&sim));
+        meets_loses_and_meets_again(&sim, &engine, router, "owned");
+    });
+}
+
+/// The walk of [`a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss`] on
+/// `engine`, up on `router`: a push heard, the link lost when `router` closes it, and the
+/// link up again on a new stand-in. `what` names the run in each failure.
+#[cfg(not(wz_round))]
+fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
+    sim: &Sim,
+    engine: &CoopEngine<L, SetClock>,
+    router: StandIn,
+    what: &str,
+) {
+    assert_eq!(engine.faces_up(), 1, "{what}: the dial role's link is up");
+    let received = counting_subscriber(engine);
+    sim.steps_until(engine, 0, "the stand-in to see the subscriber", || {
+        router.seen(|s| s.declares >= 1)
+    });
+    router.push("demo/owned", b"v");
+    sim.steps_until(engine, 0, "the push", || {
+        received.load(Ordering::SeqCst) == 1
+    });
+    assert!(
+        !SessionDrive::is_closed(engine),
+        "{what}: up through the push"
+    );
+    router.send(Command::Close);
+    drop(router);
+    sim.reads_until(engine, "the link to be lost", || engine.faces_up() == 0);
+    assert!(
+        !SessionDrive::is_closed(engine),
+        "{what}: the session outlives its link"
+    );
+    let _router = sim.stand_in(CatchAll::None);
+    sim.steps_with_time(engine, 10, "the link to be dialled again", || {
+        engine.faces_up() == 1
     });
 }
 

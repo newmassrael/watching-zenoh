@@ -150,6 +150,10 @@ pub type StackLinkOf<T> =
 /// stack's handles are: what the pump of a link no gate holds back reads.
 pub type LinkOf<T> = HandleOn<T, StackLinkOf<T>>;
 
+/// The wire a face keeps of a link over the transport of `T` whose session half is `S`, ended by
+/// `E`: its facts held as the stack's handles are made.
+pub type WireOver<T, S, E> = Wire<S, E, CountOf<T>, HandlesOf<T>>;
+
 /// How the handles on a link over the transport of `T` are made (`SharedPump::Handles`).
 pub type HandlesOf<T> = <PumpOf<T> as SharedPump<CountOf<T>>>::Handles;
 
@@ -440,7 +444,7 @@ pub struct PlacedWire<
     E,
 > {
     /// The wire the face keeps.
-    pub wire: Wire<K::Session, E, CountOf<T>, HandlesOf<T>>,
+    pub wire: WireOver<T, K::Session, E>,
     /// What the owner hands each step of the pump.
     pub dispatch: K::Dispatch,
     /// The pump, in its place.
@@ -904,7 +908,7 @@ impl<T: TransportFaces> TransportState<T> {
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-    ) -> Result<Wire<K::Session, TaskEnd, CountOf<T>, HandlesOf<T>>, TransportRefusal>
+    ) -> Result<WireOver<T, K::Session, TaskEnd>, TransportRefusal>
     where
         K::Dispatch: EventSink + 'static,
     {
