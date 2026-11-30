@@ -16,7 +16,6 @@ use wz_session_core::session_tables::TableRows;
 use super::Legs;
 use super::{App, AppHold, Registry};
 use crate::arena::{ArenaRefused, FacePeers, GetTables};
-use crate::engine::RoundDelivery;
 
 impl AppHold {
     /// The application's half of a session that holds nothing and has been told nothing, made by
@@ -39,19 +38,17 @@ impl Registry {
     /// builds each face's set of `peers`' rows of its peer's tables as the face is made, and the
     /// legs of the session's gets, `gets` counting them where it asks them, every table holding no
     /// row until its first and held to `limits`, every key counted against `keys`, the session's
-    /// key budget. What the application's subscribers match goes to `delivery`.
+    /// key budget.
     pub(in crate::engine) fn counted(
         limits: &SessionLimits,
         keys: BudgetKeys,
         gets: GetTables,
         peers: FacePeers,
-        delivery: RoundDelivery,
     ) -> Self {
         let sets = super::sets::SetSource::counted(keys, &peers, *limits);
         #[cfg(not(feature = "query"))]
         let _ = gets;
         Self {
-            delivery,
             sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             owed: super::owed::Owed::counted(&peers, limits),
@@ -99,18 +96,6 @@ mod tests {
     #[cfg(any(feature = "listen", feature = "group"))]
     use wz_session_core::slot_observer::RequesterRows;
 
-    /// Where a registry no session holds hands what its tables match.
-    fn delivery() -> RoundDelivery {
-        RoundDelivery {
-            #[cfg(wz_round)]
-            round: crate::round::leaked(4),
-            #[cfg(feature = "queryable")]
-            plane: wz_session_core::placed::PlacedRef::of_static(alloc::boxed::Box::leak(
-                crate::engine::query::leaked_plane(1),
-            )),
-        }
-    }
-
     /// A registry of the on-use form, counted at the open, holds the application's tables at the
     /// rows the plan of the build's client counts and its dial face's one set, counted from the
     /// plan's rows of a face; no table of the application's has taken a row, and no key is counted
@@ -130,7 +115,7 @@ mod tests {
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
-        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers(), delivery());
+        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers());
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
@@ -206,7 +191,7 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let registry = Registry::counted(limits, keys, gets, peers, delivery());
+        let registry = Registry::counted(limits, keys, gets, peers);
         (app, registry)
     }
 
@@ -379,6 +364,15 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let (mut app, mut registry) = many(&limits, keys, 3, true);
+        // Where the session's state would have the registry's dispatch hand what its tables match.
+        let mut delivery = crate::engine::RoundDelivery {
+            #[cfg(wz_round)]
+            round: crate::round::leaked(4),
+            #[cfg(feature = "queryable")]
+            plane: wz_session_core::placed::PlacedRef::of_static(alloc::boxed::Box::leak(
+                crate::engine::query::leaked_plane(1),
+            )),
+        };
         let mut faces = TestFaces::with_dial(&mut registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
@@ -409,7 +403,6 @@ mod tests {
             faces.add(&mut registry, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let delivery = &mut registry.delivery;
             let peer = &mut faces.of(id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
@@ -417,7 +410,7 @@ mod tests {
                 let (_, subscribers) = app.tables.liveliness_mut();
                 peer.tokens.dispatch_declare_historical(
                     subscribers,
-                    delivery,
+                    &mut delivery,
                     &declare.body,
                     peer.subscribers.mapping_spaces(),
                     false,
@@ -429,8 +422,8 @@ mod tests {
         #[cfg(wz_round)]
         {
             // SAFETY: this thread is the round's one writer.
-            unsafe { registry.delivery.round.seal() };
-            assert!(registry.delivery.round.deliver(), "the appearances");
+            unsafe { delivery.round.seal() };
+            assert!(delivery.round.deliver(), "the appearances");
         }
         let held_keys = budget.counts().used;
         for id in [5, 6] {
@@ -454,15 +447,21 @@ mod tests {
         );
         #[cfg(wz_round)]
         {
-            let watches = super::super::test_faces::watches_beside(&registry.delivery);
+            let watches = super::super::test_faces::watches_beside(&delivery);
             assert!(
-                super::super::Dispatch::of(&mut app, &mut registry, &watches, &mut faces)
-                    .retract_owed(&mut || true),
+                super::super::Dispatch::of(
+                    &mut app,
+                    &mut registry,
+                    &watches,
+                    delivery.clone(),
+                    &mut faces
+                )
+                .retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
-            unsafe { registry.delivery.round.seal() };
-            assert!(registry.delivery.round.deliver(), "the retractions");
+            unsafe { delivery.round.seal() };
+            assert!(delivery.round.deliver(), "the retractions");
         }
         // The read hands each token it takes to the subscribers itself; here the test is that
         // read, and the subscriber's sink is told nothing.

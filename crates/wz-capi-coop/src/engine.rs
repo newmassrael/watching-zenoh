@@ -979,7 +979,7 @@ struct SessionLent {
     /// The program's watches of what the peers declare, which the session's state keeps beside its
     /// watchers.
     decl_watches: DeclWatchesOf,
-    /// After the registry, whose dispatch reaches it by a handle that counts nothing.
+    /// Reached by each dispatch through a handle that counts nothing (`RoundDelivery::of_state`).
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane>,
     handle_place: Option<HandlePlace>,
@@ -1004,8 +1004,8 @@ struct SessionLent {
     room_places: RoomPlaces,
     /// The places the session lends its registry and its Router in for a step, in the arena.
     steps: StepPlaces,
-    /// The session's round of deliveries, which lies in the arena: after the registry, which
-    /// holds a handle of it, and before the arena. A build that puts nothing in the round
+    /// The session's round of deliveries, which lies in the arena: after the declaration watches,
+    /// which hold a handle of it, and before the arena. A build that puts nothing in the round
     /// (`wz_round`) places none.
     #[cfg(wz_round)]
     samples: Placed<Round>,
@@ -1360,22 +1360,17 @@ fn lend_session(
     // SAFETY: as above, for the queryables' field.
     #[cfg(all(feature = "queryable", not(wz_lent)))]
     let plane = unsafe { StatePlaces::queries(region_places, final_holds) };
-    // SAFETY: the registry holds the handle, and is dropped before the round's owner wherever
-    // both are held (`SessionLent`, and the session's state, whose round is its last field); the
-    // owner changes the round no more.
-    #[cfg(wz_round)]
+    // SAFETY: the watches hold the handle, and are dropped before the round's owner wherever both
+    // are held (`SessionLent`, and the session's state, whose round is its last field); the owner
+    // changes the round no more.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        wz_round
+    ))]
     let lane = unsafe { samples.share() };
-    // SAFETY: the delivery is held by the registry, dropped before the plane wherever both are
-    // held: here, where the registry is made after it, and in `SessionLent` and the session's
-    // state, which hold the plane in a field after the registry's.
-    #[cfg(feature = "queryable")]
-    let asked = unsafe { plane.share() };
-    let delivery = RoundDelivery {
-        #[cfg(wz_round)]
-        round: lane,
-        #[cfg(feature = "queryable")]
-        plane: asked,
-    };
     // The program's watches of what the peers declare: their events wait in the session's round
     // where the build keeps one; a read that hands each record out as it reads it hands them out
     // itself. Refused when the limits admit more watches than the build.
@@ -1387,7 +1382,7 @@ fn lend_session(
         wz_round
     ))]
     let decl_watches =
-        DeclWatches::under(resolve_limits(config), &delivery.round).map_err(ArenaRefused::Lend)?;
+        DeclWatches::under(resolve_limits(config), &lane).map_err(ArenaRefused::Lend)?;
     #[cfg(all(
         any(
             feature = "remote-declaration-watch",
@@ -1443,7 +1438,6 @@ fn lend_session(
                 gets: plan.gets(),
                 peers: plan.peers(),
             },
-            delivery,
         )
     };
     #[cfg(wz_lent)]
@@ -1457,7 +1451,6 @@ fn lend_session(
             StateRegion::registry_at(state.as_ptr()),
             resolve_limits(config),
             &plan.tables(),
-            delivery,
         )
     };
     // The application's tables and the faces', made by value and counted from the rows the plan
@@ -1466,13 +1459,7 @@ fn lend_session(
     #[cfg(wz_on_use)]
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
     #[cfg(wz_on_use)]
-    let registry = Registry::counted(
-        resolve_limits(config),
-        keys,
-        plan.gets(),
-        plan.peers(),
-        delivery,
-    );
+    let registry = Registry::counted(resolve_limits(config), keys, plan.gets(), plan.peers());
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
     // refuses from here, and each field but the registry, which its maker wrote above where the
     // lend lends the registry, is written once, below, from the local it was made in.
@@ -4941,17 +4928,60 @@ impl SubscriberCall {
 /// What the session's dispatch hands what a row of its tables matched to: a sample, the round of
 /// deliveries, which holds a call begun on a subscriber's row until a delivery makes it with no
 /// lock held; a query, the queryables' plane, which holds a call begun on a queryable's row until
-/// the query is handed to its callback. The registry holds it and hands it to each dispatch, so no
-/// row keeps a reference to either.
+/// the query is handed to its callback. Each dispatch is made one of the session's state's round
+/// and plane ([`Self::of_state`]), so no row keeps a reference to either, and nothing but the
+/// state holds them.
 /// The round is held only where a plane tells it through the delivery: where the read runs beside
 /// the program's calls, a subscriber's sample, a token, a query and a declaration watch's event.
 /// The read that hands each record out as it is read hands each of them out itself, so its delivery
 /// holds the queryables' plane alone, for the session's own get, or nothing.
+#[derive(Clone)]
 pub(crate) struct RoundDelivery {
     #[cfg(wz_round)]
     round: PlacedRef<Round>,
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
+}
+
+impl RoundDelivery {
+    /// The delivery of the session's round `lane` and its queryables' plane `plane`, as the
+    /// session's state holds them.
+    ///
+    /// # Safety
+    /// The delivery and every clone of it are let go of before the owners of `lane` and `plane`
+    /// are: a dispatch holds it no longer than its borrow of the state.
+    unsafe fn of_state(
+        lane: &<CoopSession as SessionParts>::Lane,
+        plane: &<CoopSession as SessionParts>::Queryables,
+    ) -> Self {
+        #[cfg(not(wz_round))]
+        let _ = lane;
+        #[cfg(not(feature = "queryable"))]
+        let _ = plane;
+        Self {
+            // SAFETY: the caller's contract.
+            #[cfg(wz_round)]
+            round: unsafe { lane.share() },
+            // SAFETY: as the round's.
+            #[cfg(feature = "queryable")]
+            plane: unsafe { plane.share() },
+        }
+    }
+
+    /// Hold `reply` in the round for the call admission began, under the session's lock: the
+    /// round hands it to the get's callback as it is emptied, and ends the call then, or at once
+    /// when it refuses the reply.
+    #[cfg(all(feature = "query", wz_round))]
+    fn offer_reply(
+        &self,
+        call: Option<GetCall>,
+        reply: &dyn wz_session_core::reply_sink::ReplyView,
+    ) {
+        if let Some(call) = call {
+            // SAFETY: a dispatch is made under the session's lock alone.
+            unsafe { self.round.offer_reply(call, reply) };
+        }
+    }
 }
 
 // The read that hands each record out as it is read hands every sample out itself, one subscriber
@@ -6964,15 +6994,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
-    /// What a dispatch of a face is handed of the session ([`Dispatch`]): its application's half,
-    /// its registry, its declaration watches and its face table, each borrowed for the dispatch.
+    /// What a dispatch of a face is handed of the session ([`Dispatch`]): its state and its face
+    /// table, each borrowed for the dispatch.
     fn hand(&mut self) -> Dispatch<'_> {
-        Dispatch::of(
-            &mut self.session.app,
-            &mut self.session.registry,
-            &self.session.decl_watches,
-            &mut self.transport.links,
-        )
+        Dispatch::over(&mut self.session, &mut self.transport.links)
     }
 }
 
@@ -7610,13 +7635,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 );
             #[cfg(wz_round)]
             let replies = group.replies();
-            Dispatch::of(
-                &mut self.session.app,
-                &mut self.session.registry,
-                &self.session.decl_watches,
-                &mut self.transport.links,
-            )
-            .settle(HeldFace::new(group.at(), group.id()), replies);
+            Dispatch::over(&mut self.session, &mut self.transport.links)
+                .settle(HeldFace::new(group.at(), group.id()), replies);
         }
     }
 
@@ -8299,16 +8319,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Self {
             transport, session, ..
         } = self;
-        let round = &session.lane;
+        let mut hand = Dispatch::over(session, &mut transport.links);
+        // The round the dispatch delivers to, read apart from the dispatch that writes the faces.
+        let round = hand.delivery.round.clone();
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
         let mut has_room = || unsafe { round.has_room(room) };
-        let done = Dispatch::of(
-            &mut session.app,
-            &mut session.registry,
-            &session.decl_watches,
-            &mut transport.links,
-        )
-        .retract_owed(&mut has_room);
+        let done = hand.retract_owed(&mut has_room);
         round.owe(wz_session_core::round::Owing::Retractions, !done);
     }
 
@@ -8649,16 +8665,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             ..
         } = self;
         {
-            // SAFETY: the four borrows stand across the lend below, and nothing else reaches any
-            // of them meanwhile: the tasks reach them through the lend alone.
-            let mut registered = unsafe {
-                Registered::over(
-                    &mut session.app,
-                    &mut session.registry,
-                    &session.decl_watches,
-                    links,
-                )
-            };
+            // SAFETY: the borrows of the session's state and of the face table stand across the
+            // lend below, and nothing else reaches either meanwhile: the tasks reach them through
+            // the lend alone.
+            let mut registered = unsafe { Registered::over(session, links) };
             registry_lend.lend_for(&mut registered, || {
                 lend.lend_for(router, || local.run_ready(due_at))
             });
@@ -12311,16 +12321,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A group whose queue is full runs the session's tasks while it waits for room
                 // (`group::SessionPace`): what they dispatch reaches the registry and the face
                 // table lent for that wait.
-                // SAFETY: the four borrows stand across the lend below, and nothing else
-                // reaches any of them meanwhile.
-                let mut registered = unsafe {
-                    Registered::over(
-                        &mut session.app,
-                        &mut session.registry,
-                        &session.decl_watches,
-                        &mut transport.links,
-                    )
-                };
+                // SAFETY: the borrows of the session's state and of the face table stand across
+                // the lend below, and nothing else reaches either meanwhile.
+                let mut registered = unsafe { Registered::over(session, &mut transport.links) };
                 let sent = registry_lend.lend_for(&mut registered, || group.publish(put));
                 if sent.is_err() {
                     outcome = sent;
@@ -13410,12 +13413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // can arrive before its entry, under the get's own request id, which its peer's
                 // answer names.
                 let (rid, get) = match self.hold_leg(
-                    Dispatch::of(
-                        &mut core.session.app,
-                        &mut core.session.registry,
-                        &core.session.decl_watches,
-                        &mut core.transport.links,
-                    ),
+                    Dispatch::over(&mut core.session, &mut core.transport.links),
                     &mut core.ledger,
                     &mut ask,
                     LegEntry {
@@ -13537,12 +13535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A group's leg is never known to be the get's last in its hold: the asker's own leg
             // ends in the hold that finds no group left.
             let (rid, get) = match self.hold_leg(
-                Dispatch::of(
-                    &mut core.session.app,
-                    &mut core.session.registry,
-                    &core.session.decl_watches,
-                    &mut core.transport.links,
-                ),
+                Dispatch::over(&mut core.session, &mut core.transport.links),
                 &mut core.ledger,
                 &mut ask,
                 LegEntry {
@@ -13567,12 +13560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if !group.ask(rid, keyexpr, wire, request) {
                 // Nothing was queued: the leg goes, and with it its count on the get's row.
                 forget_unsent_leg(
-                    Dispatch::of(
-                        &mut core.session.app,
-                        &mut core.session.registry,
-                        &core.session.decl_watches,
-                        &mut core.transport.links,
-                    ),
+                    Dispatch::over(&mut core.session, &mut core.transport.links),
                     face,
                     get,
                 );
@@ -13593,12 +13581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = &mut guard.0;
             let rid = own.rid();
             let asked = match self.hold_leg(
-                Dispatch::of(
-                    &mut core.session.app,
-                    &mut core.session.registry,
-                    &core.session.decl_watches,
-                    &mut core.transport.links,
-                ),
+                Dispatch::over(&mut core.session, &mut core.transport.links),
                 &mut core.ledger,
                 &mut ask,
                 LegEntry {
