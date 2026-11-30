@@ -5935,6 +5935,28 @@ mod group_tx_tests {
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 7, "nothing minted");
     }
 
+    /// A group made over a link its holder placed sends through that place as one made over a sink
+    /// does, and once the place is retired a send finds no link and nothing more leaves: the group
+    /// reaches its link through the place alone. Turned red by a placed group that keeps a handle
+    /// of its own on the link, or reads it past the place's retirement.
+    #[test]
+    fn a_group_over_a_placed_link_sends_through_the_place_until_it_is_retired() {
+        let socket = Arc::new(Socket::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
+        let group = GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits());
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
+        assert!(
+            group.route().own.place().retire(),
+            "the holder retires its place"
+        );
+        assert!(
+            !matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)),
+            "a send past the retirement reaches no link"
+        );
+        assert_eq!(socket.sent().len(), 1, "and nothing more leaves");
+    }
+
     /// A sender is read as holding its conduit while its body is written, and as gone once its
     /// send returned. Turned red by a reading of no flag, or of a flag the walk does not raise.
     #[test]
