@@ -656,34 +656,28 @@ impl SampleKeep for CacheStore {
 /// with no time are not kept, as every kept sample is stamped. The timestamp and the source info
 /// are the publisher's and no caller's, as `ze_advanced_publisher_put` overwrites them
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
-pub fn publish_sample<K: SampleKeep + ?Sized>(
-    put: OnePut<'_>,
+pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
+    put: &'a OnePut<'a>,
     stamps: SampleStamps<'_>,
     keep: Option<&K>,
     time: impl FnOnce() -> Result<u64, PublishError>,
     wire: PublishOptions<'static>,
-    send: impl FnOnce(&mut PublishOptions<'_>) -> Result<usize, PublishError>,
+    send: impl FnOnce(&mut PublishOptions<'a>) -> Result<usize, PublishError>,
 ) -> Result<usize, PublishError> {
-    let OnePut {
-        keyexpr,
-        payload,
-        options,
-        kind,
-    } = put;
     let kept = match keep {
         Some(keep) => {
             let body = SampleBody {
-                keyexpr,
-                payload: match &payload {
+                keyexpr: put.keyexpr,
+                payload: match &put.payload {
                     SamplePayload::Bytes(bytes) => bytes,
                     #[cfg(feature = "transport-shm")]
                     SamplePayload::Chunk(_) => &[],
                 },
-                kind,
-                encoding: options.encoding.as_ref().map(CarriedEncoding::view),
-                attachment: options.attachment.as_deref(),
+                kind: put.kind,
+                encoding: put.options.encoding.as_ref().map(CarriedEncoding::view),
+                attachment: put.options.attachment.as_deref(),
                 #[cfg(feature = "transport-shm")]
-                shared: match &payload {
+                shared: match &put.payload {
                     SamplePayload::Bytes(_) => None,
                     SamplePayload::Chunk(chunk) => Some(Arc::clone(chunk).send_handle()),
                 },
@@ -703,9 +697,10 @@ pub fn publish_sample<K: SampleKeep + ?Sized>(
             counter.fetch_add(1, Ordering::Relaxed),
         )
     });
-    // Set in place: the options are written once, where the send reads them and the keep after.
-    let mut opts: PublishOptions<'_> = wire;
-    opts.kind = kind;
+    // Set in place and lent for the put's own lifetime, which the send's publisher may lend into
+    // too: the options are written once, where the send reads them and the keep after.
+    let mut opts: PublishOptions<'a> = wire;
+    opts.kind = put.kind;
     opts.set_timestamp(timestamp);
     if let Some(si) = source_info {
         opts.set_source_info(si);
@@ -713,11 +708,11 @@ pub fn publish_sample<K: SampleKeep + ?Sized>(
     // Each fold sits behind the gate of the setter it calls; the cache keeps both whatever the
     // build sends.
     #[cfg(feature = "pubsub-encoding")]
-    if let Some(enc) = &options.encoding {
+    if let Some(enc) = &put.options.encoding {
         opts.set_encoding_ref(enc.view());
     }
     #[cfg(feature = "pubsub-attachment")]
-    if let Some(att) = &options.attachment {
+    if let Some(att) = &put.options.attachment {
         opts.set_attachment(att);
     }
     let written = send(&mut opts)?;
@@ -820,7 +815,7 @@ impl PublisherBlock {
         send: impl FnOnce(PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
         publish_sample(
-            OnePut {
+            &OnePut {
                 keyexpr: &self.keyexpr,
                 payload,
                 options,
