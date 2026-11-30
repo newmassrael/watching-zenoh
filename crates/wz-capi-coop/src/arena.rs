@@ -573,8 +573,8 @@ const CELL_ROWS: usize = 6;
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The flags and the places the ABI keeps its objects of the session's entities in, of each kind
-/// the session keeps rows of ([`ArenaPlan::holding`]): publishers, subscribers and queriers, and
-/// queryables (`queryable`), tokens and liveliness subscribers (`liveliness`), pending gets
+/// the session keeps rows of and that keeps a place of its own ([`ArenaPlan::holding`],
+/// [`EntityKind::keeps_place`]): publishers and queriers, pending gets
 /// (`query`), pending liveliness gets (`liveliness-get`), matching listeners, declaration watches
 /// (`remote-declaration-watch` or `declarations-synced-event`), transport and link events
 /// listeners (`connectivity`) and advanced publishers and subscribers (`advanced`), as many as the
@@ -582,9 +582,7 @@ const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// places are each an allocation of their own, taken as the ABI claims it (`EntityPlaces`).
 const ENTITY_PLACE_ROWS: usize = 2
     * !cfg!(wz_on_use) as usize
-    * (4 + cfg!(feature = "queryable") as usize
-        + 2 * cfg!(feature = "liveliness") as usize
-        + cfg!(feature = "query") as usize
+    * (3 + cfg!(feature = "query") as usize
         + cfg!(feature = "liveliness-get") as usize
         + cfg!(any(
             feature = "remote-declaration-watch",
