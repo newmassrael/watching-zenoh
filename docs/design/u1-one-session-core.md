@@ -721,9 +721,10 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   The pin is `tests/listen_host.rs` `a_link_a_step_ends_is_looked_at_in_that_turn`.
 - **S1g-3, one wait, then the rows.** A read is `pump_wait` then `turn_rows`, the read task's
   loop the two again while its run stays steady. `pump_wait` is the one wait over the rows: the
-  kept set served with nothing held (`pass_on_kept`, now `Break` with what it came to or
-  `Continue` with the bound of the wait to gather), else the gathered wait, or behind the leading
-  read; then the quiet pass's one take. Removed: `read_pass` and `KeptPass`. `KeptWaits` stays as
+  kept set served with nothing held (`pass_on_kept`, now `Break` with the pass's reading, or `None`
+  where the read ends, or `Continue` with the bound of the wait to gather), else the gathered wait, or behind the leading
+  read; then the quiet pass's one take. `pump_wait` answers a `ControlFlow`: `Break` with the read's
+  answer, `Continue` with what the wait leaves the turn. Removed: `read_pass` and `KeptPass`. `KeptWaits` stays as
   the pump's state across its passes.
 
 The commits still to write, in this order:

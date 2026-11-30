@@ -184,11 +184,26 @@ fn in_quiet_wait(session: &Engine) -> bool {
     begun > session.takes.quiet_waits_ended.load(Ordering::Acquire)
 }
 
-/// Whether the read task of `session` waits in a quiet read now for some time: a wait bounded at
-/// nothing is a look, which the task's whole turns follow at once, each holding a face's read
-/// slot, so a read made then finds the slot held and reads nothing rather than waiting behind.
-fn in_rest_wait(session: &Engine) -> bool {
-    in_quiet_wait(session) && session.takes.quiet_wait_bound_ms.load(Ordering::Acquire) > 0
+/// The least time a read task's quiet wait is to have before it a test's read is made behind it.
+const REST_LEFT_MS: usize = 1_000;
+
+/// Wait until the read task of `session` begins a quiet wait bounded at [`REST_LEFT_MS`] at least,
+/// after this call, and is in it: polled each millisecond, a read made at once then finds the task
+/// waiting with nearly all of that bound left. A wait already under way when the call is made may
+/// be about to end (its bound reached, a KeepAlive due), whose whole turn then holds the faces' read
+/// slots and hands the session's buffer back, so a read made then leads rather than waits behind;
+/// so may a short wait.
+fn until_fresh_rest_wait(session: &Engine) {
+    let before = begun(session);
+    until_reporting(
+        "a fresh rest wait of the read task",
+        &[("session", session)],
+        || {
+            begun(session) > before
+                && in_quiet_wait(session)
+                && session.takes.quiet_wait_bound_ms.load(Ordering::Acquire) >= REST_LEFT_MS
+        },
+    );
 }
 
 /// How many KeepAlives the faces of `session` sent.
@@ -979,11 +994,7 @@ fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
     until("the listener's face found quiet", || {
         listener.quiet_faces() == 1
     });
-    until_reporting(
-        "the read task waiting at rest",
-        &[("listener", &*listener)],
-        || in_rest_wait(&listener),
-    );
+    until_fresh_rest_wait(&listener);
     let behind = listener.takes.behind_reads.load(Ordering::SeqCst);
     let woken = listener.takes.behind_woken.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
