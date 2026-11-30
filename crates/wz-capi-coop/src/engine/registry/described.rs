@@ -9,7 +9,8 @@
 //! `SlotObserverOf::places`, `PeerTables::places`, `GetLegs::places`); these join them at the
 //! offsets the application's half, the registry and a set keep them at, so where a table lies and
 //! how many rows it is lent is one fact, read by both forms. The legs of the session's gets are
-//! the registry's, one relation for every face, so a set describes none.
+//! the session's state's gets' part, one relation for every face, described at that part's place,
+//! so neither a set nor the registry describes them.
 //!
 //! A plan walks the application's half's lines and then the registry's at the open, from one
 //! lender, and each face's set when the face is made in its place's span (`sets::SetSource`), so
@@ -68,11 +69,9 @@ unsafe impl ZeroEmpty for LegRows {}
 /// The lines the legs of the session's gets take in a description: a relation of legs each for
 /// its queries and its snapshots, none in a build that asks nothing.
 #[cfg(all(feature = "query", not(feature = "liveliness-get")))]
-const LEG_LINES: usize = GET_LEGS_LINES;
+pub(super) const LEG_LINES: usize = GET_LEGS_LINES;
 #[cfg(all(feature = "query", feature = "liveliness-get"))]
-const LEG_LINES: usize = 2 * GET_LEGS_LINES;
-#[cfg(not(feature = "query"))]
-const LEG_LINES: usize = 0;
+pub(super) const LEG_LINES: usize = 2 * GET_LEGS_LINES;
 
 #[cfg(feature = "query")]
 impl Legs {
@@ -129,12 +128,12 @@ pub(super) const fn row_places(at: usize, rows: usize) -> RegionLines<FACE_ROW_L
 pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
 
 /// The bytes of an arena the legs of the session's gets take, `legs` rows of them
-/// (`crate::arena::GetTables::legs`): the registry's description's lines of the legs' counts,
-/// each other line lent none under them. What a plan reports as the session's pending gets
+/// (`crate::arena::GetTables::legs`): the lines of the legs' own description, which the state's
+/// gets' part is lent by (`Legs::lent`). What a plan reports as the session's pending gets
 /// (`crate::arena::ArenaPart::PendingGets`). `None` past the address space.
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
-    seq_bytes(Registry::LINES.seq_lines(), &legs.counts())
+    seq_bytes(Legs::LINES.seq_lines(), &legs.counts())
 }
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
@@ -163,10 +162,10 @@ const OWED_LINES: usize = 0;
 /// and its tables'.
 pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
-/// The lines of the registry's own description (`Registry::places`), at most: the owed tokens' and
-/// the legs of the session's gets. Each face's set is the face's record's, described by the set's
-/// own lines where it lies (`row_places`).
-pub(super) const REGISTRY_LINES: usize = OWED_LINES + LEG_LINES;
+/// The lines of the registry's own description (`Registry::places`), at most: the owed tokens'.
+/// Each face's set is the face's record's, described by the set's own lines where it lies
+/// (`row_places`), and the legs of the session's gets are the state's gets' part's (`Legs::places`).
+pub(super) const REGISTRY_LINES: usize = OWED_LINES;
 
 /// Where a region keeps the rows of each part of the application's half's description, from the
 /// start of what the description describes. A plan keeps none: it lends each line the arena's next
@@ -182,23 +181,6 @@ pub(super) struct AppRowsAt {
 impl AppRowsAt {
     /// A plan's: no rows kept beside the application's half.
     const LENT: Self = Self { app: 0, tables: 0 };
-}
-
-/// Where a region keeps the rows of each part of the registry's own description, as
-/// [`AppRowsAt`] says of the application's half's.
-pub(super) struct RegistryRowsAt {
-    /// The rows of the legs of the session's gets.
-    #[cfg(feature = "query")]
-    pub(super) legs: usize,
-}
-
-#[cfg(wz_lent)]
-impl RegistryRowsAt {
-    /// A plan's: no rows kept beside the registry.
-    const LENT: Self = Self {
-        #[cfg(feature = "query")]
-        legs: 0,
-    };
 }
 
 impl AppHold {
@@ -217,29 +199,18 @@ impl AppHold {
 }
 
 impl Registry {
-    /// The description of a registry at `at` and, in a region, its rows where `rows` says: the
-    /// tokens owed by the faces that went where faces go, and the legs of the session's gets where
-    /// it asks them; and the handle each keeps to the key arena. A set's own lines are the set's
-    /// description (`row_places`), walked where the set lies.
-    pub(super) const fn places(at: usize, rows: RegistryRowsAt) -> RegionLines<REGISTRY_LINES> {
+    /// The description of a registry at `at`: the tokens owed by the faces that went where faces
+    /// go, whose rows a region keeps none of. A set's own lines are the set's description
+    /// (`row_places`), walked where the set lies.
+    pub(super) const fn places(at: usize) -> RegionLines<REGISTRY_LINES> {
         let lines = RegionLines::EMPTY;
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         let lines = lines.seq(super::owed::Owed::place(
             at.wrapping_add(offset_of!(Self, owed)),
         ));
-        #[cfg(feature = "query")]
-        let lines = lines.with(
-            &Legs::places(at.wrapping_add(offset_of!(Self, legs)), rows.legs),
-            0,
-        );
-        // A build whose faces never go and that asks no get describes no table of the registry's:
-        // its place and its rows name nothing.
-        #[cfg(not(feature = "query"))]
-        let _ = rows;
-        #[cfg(not(any(
-            all(feature = "liveliness", any(feature = "listen", feature = "group")),
-            feature = "query"
-        )))]
+        // A build whose faces never go describes no table of the registry's: its place names
+        // nothing.
+        #[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
         let _ = at;
         lines
     }
@@ -256,7 +227,14 @@ impl AppHold {
 impl Registry {
     /// The registry's own description from its start: the lines `Registry::init_at` lends after
     /// the application's half's.
-    pub(super) const LINES: RegionLines<REGISTRY_LINES> = Self::places(0, RegistryRowsAt::LENT);
+    pub(super) const LINES: RegionLines<REGISTRY_LINES> = Self::places(0);
+}
+
+#[cfg(all(feature = "query", wz_lent))]
+impl Legs {
+    /// The legs' own description from their start: the lines `Legs::lent` lends the state's gets'
+    /// part.
+    pub(super) const LINES: RegionLines<LEG_LINES> = Self::places(0, 0);
 }
 
 /// The bytes of an arena the lines of the application's half's description and of the registry's

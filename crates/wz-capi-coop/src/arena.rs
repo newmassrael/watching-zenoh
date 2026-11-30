@@ -2615,8 +2615,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             },
             tables,
         };
-        // The legs of the session's gets, one relation the registry is lent at the open
-        // (`GetTables::legs`), counted as a share for each holder of legs: the shares' spans hold
+        // The legs of the session's gets, one relation the state's gets' part is lent at the open
+        // (`GetTables::legs`, `Legs::lent`), counted as a share for each holder of legs: the shares' spans hold
         // the one span of all of them. A build that asks no query holds no leg, and its plan no row
         // of them. A build of the region's form holds them in its region (`RegistryRegion`).
         #[cfg(all(feature = "query", wz_lent))]

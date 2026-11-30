@@ -286,6 +286,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session
             .registry
             .depart(&mut self.transport.links, HeldFace::new(at, id));
+        #[cfg(feature = "query")]
+        self.session.gets.face_went(HeldFace::new(at, id));
         if let Some(face) = self.transport.links.record_mut(at) {
             face.departed = true;
         }

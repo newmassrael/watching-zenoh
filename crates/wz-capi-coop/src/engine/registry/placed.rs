@@ -22,11 +22,9 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{SessionRows, TableRows};
 use wz_session_core::slot_observer::ObserverRegionRows;
 
+use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES, REGISTRY_LINES};
 #[cfg(feature = "query")]
-use super::described::LegRows;
-use super::described::{
-    row_places, AppRowsAt, FaceRowRows, RegistryRowsAt, APP_LINES, REGISTRY_LINES,
-};
+use super::described::{LegRows, LEG_LINES};
 #[cfg(feature = "query")]
 use super::Legs;
 use super::{AppHold, CoopSinks, FaceRow, Registry, FACE_SETS};
@@ -53,22 +51,30 @@ struct RegistryRows {
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
 unsafe impl ZeroEmpty for RegistryRows {}
 
-/// The application's half and the registry of a session of the build's shape and their rows, a
-/// field of the session's region.
+/// The application's half, the registry and the legs of the session's gets of a session of the
+/// build's shape and their rows, a field of the session's region. The legs are the state's gets'
+/// part (`SessionParts::Gets`), which the state holds by its handle here.
 pub(crate) struct RegistryRegion {
     app: MaybeUninit<AppHold>,
     registry: MaybeUninit<Registry>,
+    #[cfg(feature = "query")]
+    gets: MaybeUninit<Legs>,
     rows: RegistryRows,
 }
 
-// SAFETY: two `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows
-// (`ZeroEmpty`).
+// SAFETY: `MaybeUninit`s, valid as any bytes and dropped by nothing, and the rows (`ZeroEmpty`).
 unsafe impl ZeroEmpty for RegistryRegion {}
 
+/// The lines of the legs of the session's gets, none in a build that asks nothing.
+#[cfg(feature = "query")]
+const GETS_LINES: usize = LEG_LINES;
+#[cfg(not(feature = "query"))]
+const GETS_LINES: usize = 0;
+
 /// The lines of a [`RegistryRegion`]'s description, at most: the application's half's, the
-/// registry's own, and each set's.
+/// registry's own, the legs', and each set's.
 pub(crate) const REGISTRY_REGION_LINES: usize =
-    APP_LINES + REGISTRY_LINES + FACE_SETS * FACE_ROW_LINES;
+    APP_LINES + REGISTRY_LINES + GETS_LINES + FACE_SETS * FACE_ROW_LINES;
 
 impl RegistryRegion {
     /// The description of a registry region at `at` in a region: the application's half's and the
@@ -79,7 +85,7 @@ impl RegistryRegion {
         let rows = at.wrapping_add(offset_of!(Self, rows));
         let sets = rows.wrapping_add(offset_of!(RegistryRows, sets));
         let set_rows = rows.wrapping_add(offset_of!(RegistryRows, set_rows));
-        let mut lines = RegionLines::EMPTY
+        let lines = RegionLines::EMPTY
             .with(
                 &AppHold::places(
                     at.wrapping_add(offset_of!(Self, app)),
@@ -91,15 +97,18 @@ impl RegistryRegion {
                 0,
             )
             .with(
-                &Registry::places(
-                    at.wrapping_add(offset_of!(Self, registry)),
-                    RegistryRowsAt {
-                        #[cfg(feature = "query")]
-                        legs: rows.wrapping_add(offset_of!(RegistryRows, legs)),
-                    },
-                ),
+                &Registry::places(at.wrapping_add(offset_of!(Self, registry))),
                 0,
             );
+        #[cfg(feature = "query")]
+        let lines = lines.with(
+            &Legs::places(
+                at.wrapping_add(offset_of!(Self, gets)),
+                rows.wrapping_add(offset_of!(RegistryRows, legs)),
+            ),
+            0,
+        );
+        let mut lines = lines;
         let mut set = 0;
         while set < FACE_SETS {
             lines = lines.with(
@@ -116,8 +125,8 @@ impl RegistryRegion {
 
     /// Write, where they lie, the parts of the zeroed registry region at `at` whose empty value is
     /// not all zero bytes: each row's set columns (its peer's tables held to `limits`, the read of
-    /// its peer's Responses), the legs of the session's gets and the read of its own queryables'
-    /// replies. A row's number and life are written by the record that holds it.
+    /// its peer's Responses), and the legs of the session's gets with the read of its own
+    /// queryables' replies. A row's number and life are written by the record that holds it.
     /// Asked before the region is placed, which then hands each of them its rows and its key arena
     /// over what is written here.
     ///
@@ -136,18 +145,12 @@ impl RegistryRegion {
             }
             set = set.wrapping_add(1);
         }
+        // SAFETY: the caller's contract; the legs are written once, whole, before anything reads
+        // them.
         #[cfg(feature = "query")]
-        // SAFETY: the caller's contract; each field is written once, whole, before anything reads
-        // it.
         unsafe {
-            let registry = addr_of_mut!((*at).registry).cast::<Registry>();
-            core::ptr::write(addr_of_mut!((*registry).legs), Legs::default());
-            #[cfg(feature = "local-queryable")]
-            core::ptr::write(
-                addr_of_mut!((*registry).local_replies),
-                wz_session_core::reply::ReplyReceive::default(),
-            );
-        }
+            core::ptr::write(addr_of_mut!((*at).gets).cast::<Legs>(), Legs::default())
+        };
     }
 
     /// Make the placed registry region at `at` the session's application's half and registry and
@@ -164,8 +167,7 @@ impl RegistryRegion {
         tables: &TableRows,
     ) -> (RegionField<AppHold>, RegionField<Registry>) {
         // SAFETY: the caller's contract. Every field of the two holds its value already: the
-        // application's tables and the count of the faces' writes at zero bytes, and the legs of
-        // the session's gets as `write_parts` wrote them.
+        // application's tables and the count of the faces' writes at zero bytes.
         unsafe {
             let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
@@ -178,6 +180,22 @@ impl RegistryRegion {
 }
 
 impl RegistryRegion {
+    /// The handle of the legs of the session's gets in the placed registry region at `at`, which
+    /// [`Self::write_parts`] wrote and the region's walk lent their rows: the state's gets' part.
+    ///
+    /// # Safety
+    /// As [`Self::bind`]'s, and the handle is made once.
+    #[cfg(feature = "query")]
+    pub(in crate::engine) unsafe fn gets(at: NonNull<Self>) -> RegionField<Legs> {
+        // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
+        // null either.
+        unsafe {
+            RegionField::new(NonNull::new_unchecked(
+                addr_of_mut!((*at.as_ptr()).gets).cast::<Legs>(),
+            ))
+        }
+    }
+
     /// The one face's row of the registry region at `at`: the dial role's face's, which its record
     /// holds from the open on (`RowHold::placed`). Its set columns are written; its number and
     /// life are once the record is made.
