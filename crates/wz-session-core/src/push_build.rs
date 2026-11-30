@@ -104,9 +104,8 @@ type ExtChain = Bounded<Vec<ExtEntryOwned>, { usize::MAX }, 1>;
 /// signature-stability sweep per `feedback_signature_stability`).
 pub fn build_push_literal(keyexpr_suffix: &str, value: &[u8]) -> Result<PushOwned, CodecError> {
     Ok(PushOwned {
-        // `N_MID_PUSH | N_flag(0x20)` — M flag derives from the
-        // WireexprLocal arm at encode time (push.rs:189).
-        header: wire_const::N_MID_PUSH | 0x20,
+        // `N_MID_PUSH | M | N`: the key is a literal in the sender's mapping.
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20,
         keyexpr: literal_wireexpr(keyexpr_suffix)?,
         extensions: None,
         // The bare Put header, no optional field, the application bytes in the
@@ -133,8 +132,16 @@ pub use crate::wireexpr_build::literal_wireexpr;
 /// link (no shared alias table) receives a self-contained literal Push, even
 /// when the inbound was a pure-aliased Push whose `N` bit was clear.
 pub fn set_push_keyexpr_literal(push: &mut PushOwned, suffix: &str) -> Result<(), CodecError> {
-    crate::wireexpr_build::set_literal_keyexpr_fields(&mut push.keyexpr, &mut push.header, suffix)
+    crate::wireexpr_build::set_literal_keyexpr_fields(&mut push.keyexpr, &mut push.header, suffix)?;
+    push.header |= FLAG_PUSH_M;
+    Ok(())
 }
+
+/// The `M` flag of a Push header: its key expression's id is in the sender's mapping
+/// (`WireexprLocal`). The Push's writer writes the flag from the key expression's arm, and the
+/// reader keeps the header it read, so a Push built or rewritten here carries the flag its own
+/// bytes carry and is the Push they read back as.
+const FLAG_PUSH_M: u8 = 0x40;
 
 /// R121g — build a `Push` network-message that references a peer-
 /// declared keyexpr mapping. Mirror of [`build_push_literal`] for
@@ -186,7 +193,7 @@ pub fn build_push_aliased(
     // `_z_network_message_decode` MID switch on a stale byte).
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | n_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | n_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
@@ -213,8 +220,7 @@ pub fn build_push_aliased(
 ///   - No `payload_len` / `payload` fields — `MsgDel` is a marker
 ///     message; the keyexpr identifies the resource being deleted.
 /// * Push.header N flag (0x20) is set the same as the literal-keyexpr
-///   Put path; M flag derives at encode time from the WireexprLocal
-///   arm selection.
+///   Put path, and so is the M flag of its WireexprLocal key.
 ///
 /// Subscriber-side observation: zenoh-pico's `_z_trigger_subscriptions`
 /// fires the registered callback with `z_sample_kind = DELETE`. The
@@ -226,12 +232,11 @@ pub fn build_push_aliased(
 pub fn build_push_del_literal(keyexpr_suffix: &str) -> Result<PushOwned, CodecError> {
     let suffix_len = keyexpr_suffix.len() as u64;
     Ok(PushOwned {
-        // `N_MID_PUSH | N_flag(0x20)` — M flag derives from the
-        // WireexprLocal arm at encode time (push.rs:189). Identical
+        // `N_MID_PUSH | M | N`: the literal Put path's header. Identical
         // header shape to the Put path; only the inner body MID
         // (0x02 vs 0x01) and the absence of payload bytes differ
         // on the wire.
-        header: wire_const::N_MID_PUSH | 0x20,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
@@ -275,8 +280,9 @@ pub fn reliteralize_push(push: &PushOwned, keyexpr: &str) -> Result<PushOwned, C
     };
     // Push.header N flag (0x20, "suffix carrier present") — set because the
     // re-literalized keyexpr now carries a suffix (an aliased source had it
-    // clear). Same header bit `build_push_literal` sets; M derives at encode.
-    fwd.header |= 0x20;
+    // clear). The same header bits `build_push_literal` sets, M with them: the key is now
+    // a literal in the sender's mapping.
+    fwd.header |= FLAG_PUSH_M | 0x20;
     Ok(fwd)
 }
 
@@ -316,7 +322,7 @@ pub fn build_push_del_aliased(
     // regardless of the inner body MID (Put vs Del).
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | n_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | n_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
@@ -737,7 +743,7 @@ pub fn build_push_literal_with_meta(
     let outer_exts = outer_extensions_of(meta)?;
     let z_flag = if outer_exts.is_some() { 0x80u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | 0x20 | z_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20 | z_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
@@ -811,7 +817,7 @@ pub fn build_push_shm_literal(
     let outer_exts = outer_extensions_of(meta)?;
     let z_flag = if outer_exts.is_some() { 0x80u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | 0x20 | z_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20 | z_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
@@ -860,7 +866,7 @@ pub fn build_push_shm_aliased(
     // The same N flag the aliased Put sets: present exactly when a suffix follows the id.
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | n_flag | z_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | n_flag | z_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
@@ -897,7 +903,7 @@ pub fn build_push_aliased_with_meta(
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | n_flag | z_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | n_flag | z_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
@@ -927,7 +933,7 @@ pub fn build_push_del_literal_with_meta(
     let outer_exts = outer_extensions_of(meta)?;
     let z_flag = if outer_exts.is_some() { 0x80u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | 0x20 | z_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20 | z_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
@@ -961,7 +967,7 @@ pub fn build_push_del_aliased_with_meta(
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
     Ok(PushOwned {
-        header: wire_const::N_MID_PUSH | n_flag | z_flag,
+        header: wire_const::N_MID_PUSH | FLAG_PUSH_M | n_flag | z_flag,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
@@ -1465,19 +1471,58 @@ mod tests {
         }
     }
 
+    /// A Push built or rewritten here is the Push its own bytes read back as, header included:
+    /// a literal, an alias with and without a suffix, a Del, a Push re-literalized and one set to a
+    /// literal. Turned red by a builder or a setter whose header leaves out a flag its key's
+    /// writer writes, the `M` flag of a key in the sender's mapping among them.
+    #[test]
+    fn a_built_push_is_the_push_its_bytes_read_back_as() {
+        let read_back = |push: &PushOwned| {
+            let bytes = push.encode_to_vec();
+            let view = wz_codecs::push::PushView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+            )
+            .expect("its own bytes decode");
+            crate::wire::push_of_view(&view).expect("the owned form")
+        };
+        let aliased = build_push_aliased(9, None, b"hi").unwrap();
+        let mut set_literal = aliased.clone();
+        set_push_keyexpr_literal(&mut set_literal, "home/temp").unwrap();
+        let pushes = [
+            (
+                "literal",
+                build_push_literal("demo/test", b"hello").unwrap(),
+            ),
+            ("alias", aliased.clone()),
+            (
+                "alias with suffix",
+                build_push_aliased(9, Some("/x"), b"hi").unwrap(),
+            ),
+            ("del literal", build_push_del_literal("demo/test").unwrap()),
+            ("del alias", build_push_del_aliased(7, None).unwrap()),
+            (
+                "re-literalized",
+                reliteralize_push(&aliased, "home/temp").unwrap(),
+            ),
+            ("set to a literal", set_literal),
+        ];
+        for (case, push) in pushes {
+            assert_eq!(read_back(&push), push, "{case}");
+        }
+    }
+
     /// `build_push_literal` populates the Push struct with the
     /// header / wireexpr / msg_put shape the wire-spec calls for:
-    /// `N_MID_PUSH | N_flag` in the header (M derives at encode),
+    /// `N_MID_PUSH | M | N` in the header, the flags its bytes carry,
     /// `WireexprLocal { id=0, suffix=Some(s) }` for the literal
     /// keyexpr, and `MsgPut` with the supplied payload bytes.
     #[test]
     fn build_push_literal_shapes_struct_for_literal_keyexpr() {
         let push = build_push_literal("demo/test", b"hello").unwrap();
-        // header bits: N_MID_PUSH (0x1D) | N flag (0x20) = 0x3D.
-        // M flag (0x40) is set at encode time, not on the struct.
+        // header bits: N_MID_PUSH (0x1D) | M flag (0x40) | N flag (0x20) = 0x7D.
         assert_eq!(
-            push.header, 0x3D,
-            "Push.header must carry N_MID_PUSH (0x1D) | N flag (0x20); M derives at encode"
+            push.header, 0x7D,
+            "Push.header must carry N_MID_PUSH (0x1D) | M flag (0x40) | N flag (0x20)"
         );
         match &push.keyexpr.body {
             WireexprOwnedVariant::WireexprLocal(arm) => {
@@ -1587,8 +1632,8 @@ mod tests {
     fn build_push_del_literal_shapes_struct_for_literal_keyexpr() {
         let push = build_push_del_literal("demo/test").unwrap();
         assert_eq!(
-            push.header, 0x3D,
-            "Push.header must carry N_MID_PUSH (0x1D) | N flag (0x20) — same as the Put literal path"
+            push.header, 0x7D,
+            "Push.header must carry N_MID_PUSH (0x1D) | M (0x40) | N (0x20) — same as the Put literal path"
         );
         match &push.keyexpr.body {
             WireexprOwnedVariant::WireexprLocal(arm) => {
@@ -1645,7 +1690,7 @@ mod tests {
         let pure = build_push_del_aliased(7, None).unwrap();
         assert_eq!(
             pure.header,
-            wire_const::N_MID_PUSH,
+            wire_const::N_MID_PUSH | FLAG_PUSH_M,
             "pure aliased Push (no suffix) must clear the N flag",
         );
         match &pure.keyexpr.body {
@@ -1666,7 +1711,7 @@ mod tests {
         let composite = build_push_del_aliased(7, Some("tail")).unwrap();
         assert_eq!(
             composite.header,
-            wire_const::N_MID_PUSH | 0x20,
+            wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20,
             "composite aliased Push (suffix present) must set the N flag",
         );
         match &composite.keyexpr.body {
@@ -1946,7 +1991,7 @@ mod tests {
         let aliased = build_push_aliased(9, None, b"hi").unwrap();
         assert_eq!(
             aliased.header,
-            wire_const::N_MID_PUSH,
+            wire_const::N_MID_PUSH | FLAG_PUSH_M,
             "aliased source carries the N flag clear (no suffix)"
         );
 
@@ -1968,7 +2013,7 @@ mod tests {
         // N flag SET (suffix now present), same header bit build_push_literal uses.
         assert_eq!(
             fwd.header,
-            wire_const::N_MID_PUSH | 0x20,
+            wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20,
             "N flag set after re-literalize (the keyexpr now carries a suffix)"
         );
         // The Put body is preserved verbatim through the re-key.
