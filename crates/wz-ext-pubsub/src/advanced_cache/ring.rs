@@ -1148,13 +1148,17 @@ mod tests {
         ring.set_state(TAIL, at);
         ring.set_state(HEAD, capacity);
         ring.set_state(COUNT, 1);
-        ring.data[at + R_TOTAL..at + R_TOTAL + 4].copy_from_slice(&8u32.to_ne_bytes());
-        ring.data[at + R_OWNER..at + R_OWNER + 4].copy_from_slice(&7u32.to_ne_bytes());
+        ring.span_mut(at + R_TOTAL, 4)
+            .expect("in the records")
+            .copy_from_slice(&8u32.to_ne_bytes());
+        ring.span_mut(at + R_OWNER, 4)
+            .expect("in the records")
+            .copy_from_slice(&7u32.to_ne_bytes());
         assert_eq!(ring.live(7), 0);
         assert!(ring.held(at).is_none());
         ring.forget(7);
         assert_eq!(
-            ring.data[at + R_OWNER..at + R_OWNER + 4],
+            ring.data()[at + R_OWNER..at + R_OWNER + 4],
             7u32.to_ne_bytes(),
             "nothing was written for it"
         );
