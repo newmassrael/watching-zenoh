@@ -168,6 +168,14 @@ pub mod keyexpr_prefix;
 #[cfg(feature = "routing-namespace")]
 pub mod namespace;
 
+// What the walk of a frame read in place asks of each record before it is lent: a namespace's
+// strip and a group member's declarations.
+#[cfg(all(
+    feature = "codec-frame",
+    any(feature = "routing-namespace", feature = "multicast-declarations")
+))]
+pub mod lent_ingress;
+
 /// Capacity-generic backing store (`BoundedVec<T, N>`) for the
 /// application-layer registries: `alloc::Vec` on the AP profile,
 /// `heapless::Vec<T, N>` on the MCU no-heap profile (§2.3 / §2.4).

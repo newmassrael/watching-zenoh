@@ -18,8 +18,8 @@
 //! A recording proxy would prove bytes moved; it would not prove they are a
 //! session a conforming peer accepts. So the peer here runs the same
 //! `accept_and_open_session` every wz acceptor runs, completes a real
-//! handshake, and the assertion is on `DriverLoopOutcome::FramePayload` — the
-//! messages its own transport decoded out of the frames that arrived.
+//! handshake, and the assertion is on the records its own transport read out of
+//! the frames that arrived, each lent where its frame lies and read as its message.
 //!
 //! Reading the decoded messages rather than declaring a subscriber is
 //! deliberate: `declare_subscriber` would pull the subscriber plane into this
@@ -34,9 +34,8 @@ use tokio::net::TcpListener;
 
 use wz::runtime_tokio::runtime_impl::TokioTime;
 use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal_with_extra_deadline, DriverLoopOutcome, ExtraDeadline,
-    IterationEvent, LoopStages, NetworkMessage, OwnedRecords, SessionInitParams, SessionTimeouts,
-    SigningKey, WhatAmI,
+    drive_session_until_terminal_with_extra_deadline, ExtraDeadline, IterationEvent, LoopStages,
+    NetworkMessage, SessionInitParams, SessionTimeouts, SigningKey, WhatAmI,
 };
 use wz::runtime_tokio::session_open::{
     accept_and_open_session, DialedLink, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
@@ -105,23 +104,20 @@ async fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
             &clock,
             &timeouts,
             |event: IterationEvent<'_, '_>| {
-                let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event
-                else {
+                let IterationEvent::InPlace(record) = event else {
                     return;
                 };
-                for message in messages {
-                    if let Some(sample) = keyexpr_and_payload(message) {
-                        recorder.lock().expect("not poisoned").push(sample);
-                    }
+                if let Some(sample) = record.to_message().as_ref().and_then(keyexpr_and_payload) {
+                    recorder.lock().expect("not poisoned").push(sample);
                 }
             },
             ExtraDeadline {
                 next_ms: || None,
                 revised: None,
             },
-            // The peer reads the messages its transport decoded, each record owned.
+            // The peer is handed each record lent where its frame lies, and reads its message.
             LoopStages {
-                intake: OwnedRecords,
+                intake: (),
                 after_dispatch: || core::future::ready(()),
             },
         )
@@ -241,23 +237,20 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
             &clock,
             &timeouts,
             |event: IterationEvent<'_, '_>| {
-                let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event
-                else {
+                let IterationEvent::InPlace(record) = event else {
                     return;
                 };
-                for message in messages {
-                    if let Some(sample) = keyexpr_and_payload(message) {
-                        recorder.lock().expect("not poisoned").push(sample);
-                    }
+                if let Some(sample) = record.to_message().as_ref().and_then(keyexpr_and_payload) {
+                    recorder.lock().expect("not poisoned").push(sample);
                 }
             },
             ExtraDeadline {
                 next_ms: || None,
                 revised: None,
             },
-            // The peer reads the messages its transport decoded, each record owned.
+            // The peer is handed each record lent where its frame lies, and reads its message.
             LoopStages {
-                intake: OwnedRecords,
+                intake: (),
                 after_dispatch: || core::future::ready(()),
             },
         )
@@ -450,23 +443,20 @@ async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
             &clock,
             &timeouts,
             |event: IterationEvent<'_, '_>| {
-                let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event
-                else {
+                let IterationEvent::InPlace(record) = event else {
                     return;
                 };
-                for message in messages {
-                    if let Some(sample) = keyexpr_and_payload(message) {
-                        recorder.lock().expect("not poisoned").push(sample);
-                    }
+                if let Some(sample) = record.to_message().as_ref().and_then(keyexpr_and_payload) {
+                    recorder.lock().expect("not poisoned").push(sample);
                 }
             },
             ExtraDeadline {
                 next_ms: || None,
                 revised: None,
             },
-            // The peer reads the messages its transport decoded, each record owned.
+            // The peer is handed each record lent where its frame lies, and reads its message.
             LoopStages {
-                intake: OwnedRecords,
+                intake: (),
                 after_dispatch: || core::future::ready(()),
             },
         )

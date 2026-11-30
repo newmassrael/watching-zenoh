@@ -539,7 +539,8 @@ enum StandInEnd {
 /// Answer each CURRENT Interest in tokens that `event` carries with the tokens `observer` holds:
 /// one `DeclToken` for each that matches, then the `DeclareFinal`, staged and drained as the
 /// session core does where it answers a peer's Interest (`interest-answer`), through the same
-/// staging (`TokenAnswers::answer_iteration_event`), answered from the stand-in's tokens. The
+/// staging (`TokenAnswers::answer_record` for a lent Interest, `answer_iteration_event` for an
+/// owned frame's), answered from the stand-in's tokens. The
 /// router stand-in's session is built with the session core of the engine under test, and a core
 /// built without `interest-answer` (`wz_interest_answer`, the zenoh-pico preset's peer that joins
 /// no group) answers none; a router answers every one, so the stand-in answers here.
@@ -554,7 +555,15 @@ fn answer_token_interests<S>(
     use wz_session_core::declare::local_token::{DeclResponseItem, TokenAnswers};
     observer.read_parts(|app, face| {
         let mut answers: TokenAnswers = TokenAnswers::default();
-        answers.answer_iteration_event(app.local_tokens, event, face.subscribers.mapping_spaces());
+        let spaces = face.subscribers.mapping_spaces();
+        // A lent Interest is taken by its kind, as the session core's own planes take it: the
+        // event entry reads owned frames alone.
+        match event {
+            IterationEvent::InPlace(record) => {
+                answers.answer_record(app.local_tokens, &record, spaces);
+            }
+            event => answers.answer_iteration_event(app.local_tokens, event, spaces),
+        }
         assert_eq!(
             answers.refusals(),
             0,

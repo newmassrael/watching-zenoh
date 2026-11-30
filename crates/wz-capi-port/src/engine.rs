@@ -502,6 +502,24 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// already retracted, or one never declared, does nothing.
     fn undeclare_entity(&self, row: EntityRow);
 
+    /// Let go of what `node` names once no delivery of this engine in flight can still reach it:
+    /// the session's own list of deferred let-goes, for what a retraction made inside a callback
+    /// of the session cannot let go of before that callback has returned. Run at once where no
+    /// delivery of the engine is in flight, and otherwise where the last one in flight returns,
+    /// with no lock of the engine held. `false`, running nothing, from an engine that keeps no
+    /// such list, the provided answer: one whose callbacks run on threads of a runtime and are
+    /// each held by a count that the last call to end lets go of (`wz-capi-core`'s registry and its
+    /// router node), where what a callback reaches is held by that count and its caller lets go by
+    /// it. The cooperative engine, whose session owns the memory its callbacks reach, keeps the list.
+    ///
+    /// # Safety
+    /// `node` stands, unmoved, until its function has run, and is deferred once; its function
+    /// may then be called on any thread.
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<crate::DeferredLetGo>) -> bool {
+        let _ = node;
+        false
+    }
+
     /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
     /// on another thread runs to its end, and the callback is let go of as that call ends, as
     /// zenoh's undeclare returns unless it is asked to wait for the callbacks

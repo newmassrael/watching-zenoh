@@ -9927,7 +9927,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
-            addr_of_mut!((*at).deliveries).write(Deliveries::new());
+            Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             addr_of_mut!((*at).handle_place).write(handle_place);
@@ -10975,9 +10975,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Its row stands until then, which is what a stop made on another thread waits on.
             if let Some(done) = done {
                 drop(done);
-                if let Some(mut core) = self.live() {
-                    core.0.tickers.let_go(id);
-                }
+                // Whether or not the session closed meanwhile: a close leaves a running job's row
+                // for its runner to free, so a stop waiting on it returns only now.
+                self.core.lock().0.tickers.let_go(id);
+                #[cfg(feature = "threads")]
+                self.deliveries.tell_let_go();
             }
             next = after;
         }
@@ -14777,16 +14779,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
     #[inline(never)]
     fn stop_ticker(&self, id: TickerId) {
         let word = ticker::runner_word();
-        let stopped = self.live().map(|mut core| core.0.tickers.stop(id, word));
+        // Read whether or not the session closed: a job a close found running keeps its row
+        // until its runner lets it go (`Tickers::take_all`).
+        let stopped = self.core.lock().0.tickers.stop(id, word);
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go.
-            Some(ticker::Stopped::Taken(tick)) => drop(tick),
-            // A run on another thread: waited for until its runner has let the job go, unless
-            // this thread delivers for the session, whose call the run may be waiting for.
-            Some(ticker::Stopped::Running) if !self.deliveries.delivers_here() => {
-                while self.live().is_some_and(|core| core.0.tickers.holds(id)) {
-                    sleep_ms(1);
-                }
+            ticker::Stopped::Taken(tick) => drop(tick),
+            // A run on another thread: waited for until its runner has let the job go and told so,
+            // unless this thread delivers for the session, whose call the run may be waiting for.
+            // Where every call runs on one thread, a job runs only below this call on its stack.
+            #[cfg(feature = "threads")]
+            ticker::Stopped::Running if !self.deliveries.delivers_here() => {
+                self.deliveries
+                    .wait_let_go(|| self.core.lock().0.tickers.holds(id));
             }
             // Inside its own run, or not held: the run's end lets it go.
             _ => {}
@@ -15164,6 +15169,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         if let Some(row) = DeclaredRow::from_bits(row.bits()) {
             self.undeclare_row(row);
         }
+    }
+
+    // The session's own list, run where the last delivery in flight returns.
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.deliveries.defer(node) };
+        true
     }
 
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {

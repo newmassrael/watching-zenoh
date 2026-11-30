@@ -832,8 +832,15 @@ impl<R: SessionRuntime> LinkTx<R> {
         ))
     }
 
-    /// Write the link's slot, `None` for none: one store of its word.
-    #[cfg(feature = "transport-stats")]
+    /// Write the link's slot, `None` for none: one store of its word. Its one reader is a link
+    /// joining a session's aggregate (`SessionLinkActions::add_link`), which reopens the link in the
+    /// aggregate's partition.
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "transport-multilink",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
         crate::runtime_cell::WordCell::store(
             &self.stats_slot,
@@ -843,8 +850,14 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// Take the link's slot out, leaving none: the slot it held, `None` where it held none. One
-    /// exchange of its word, so two takes never both answer the slot.
-    #[cfg(feature = "transport-stats")]
+    /// exchange of its word, so two takes never both answer the slot. Its one reader is a link
+    /// leaving a session's aggregate (`SessionLinkActions::del_link`).
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "transport-multilink",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     pub(crate) fn take_stats_slot(&self) -> Option<crate::stats_registry::LinkSlot> {
         use crate::runtime_cell::WordCell;
         use core::sync::atomic::Ordering;

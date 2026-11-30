@@ -256,9 +256,20 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
     // Interest reached the router.
     let (_, future) = subscribe(&engine, "demo/**", false);
     let (_, history) = subscribe(&engine, "demo/**", true);
-    until(&engine, "the history subscriber to be told", || {
-        *history.lock().unwrap() == [put("demo/held")]
-    });
+    // Waited for here rather than by `until`, so a timeout says what each subscriber heard.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while *history.lock().unwrap() != [put("demo/held")] {
+        let (told, told_future) = (
+            history.lock().unwrap().clone(),
+            future.lock().unwrap().clone(),
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the history subscriber to be told: it heard {told:?}, the \
+             future-only one {told_future:?}"
+        );
+        let _ = SessionDrive::read(&*engine, false);
+    }
     assert!(
         future.lock().unwrap().is_empty(),
         "CONTROL: a subscriber that asked no history is told none"
