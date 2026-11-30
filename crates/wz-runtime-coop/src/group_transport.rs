@@ -365,6 +365,21 @@ pub enum GroupSend {
     Failed,
 }
 
+/// What one receive of a group's socket did, made after a wait found the socket ready by a reader
+/// that holds nothing of its session: a datagram the group's own sender sent costs that receive
+/// alone, and a member's is kept for the group's step to lend, with no receive made past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadyRead {
+    /// A member's datagram is kept: the next receive lends it where it lies.
+    Kept,
+    /// The receive found a datagram the group's own sender sent, and dropped it, or found
+    /// nothing queued: the group's step has nothing to read.
+    Nothing,
+    /// No receive was made, as the half was released, or the receive failed, which the half
+    /// records for the group's step to end the group by.
+    Unread,
+}
+
 /// The buffer a group transport receives into: one of its own, or one its session lent from the
 /// memory it reserved when it opened (`SessionLinks::lend_groups`), which goes back to the
 /// session as the group is left ([`GroupTransport::give_back_rx`]). The transport reads and writes it whole,

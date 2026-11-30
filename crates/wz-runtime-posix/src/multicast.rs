@@ -23,7 +23,9 @@ use core::ffi::c_int;
 use core::fmt;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use wz_runtime_coop::group_transport::{GroupInterface, GroupRx, GroupSend, GroupTransport};
+use wz_runtime_coop::group_transport::{
+    GroupInterface, GroupRx, GroupSend, GroupTransport, ReadyRead,
+};
 use wz_runtime_coop::udp_link::{unspecified_like, UDP_RX_CAPACITY};
 use wz_session_core::address_text::{read_ip_addr, read_ipv4_addr, read_ipv6_addr};
 use wz_session_core::byte_cells::ByteBuf;
@@ -1041,6 +1043,44 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                     self.failed = true;
                     return false;
                 }
+            }
+        }
+    }
+
+    /// Read the joined socket once, without waiting, after a wait found it ready: a datagram the
+    /// group's own send socket sent is dropped with no receive after it, and a member's is kept for
+    /// the next receive to lend. A datagram already kept is not read past. Nothing of the session is
+    /// needed, so a reader makes it before it takes the session, and takes it only for a member's
+    /// datagram: where the host loops a publish back to the joined socket, the own datagram the
+    /// publish queued wakes the reader into this receive alone. A failed receive is recorded as the
+    /// step's receive records one.
+    pub fn read_once(&mut self) -> ReadyRead {
+        if self.kept.is_some() {
+            return ReadyRead::Kept;
+        }
+        let Some(socket) = &self.read else {
+            return ReadyRead::Unread;
+        };
+        match socket.try_recv(self.rx.as_mut_slice()) {
+            Ok(Some((len, from))) => {
+                // The buffer no longer holds what the last receive lent.
+                self.lent = None;
+                if self.own.is_some_and(|own| sent_by_own(own, from)) {
+                    ReadyRead::Nothing
+                } else {
+                    self.kept = Some((len, from));
+                    ReadyRead::Kept
+                }
+            }
+            // Nothing queued, or a signal cut the read short.
+            Ok(None) => ReadyRead::Nothing,
+            Err(e) => {
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a receive: {e:?}",
+                    AddrText(self.group)
+                );
+                self.failed = true;
+                ReadyRead::Unread
             }
         }
     }
@@ -2112,6 +2152,71 @@ mod tests {
                 seen,
                 Some((b"member".to_vec(), member.local())),
                 "kept past the group's own datagram, and lent by the next receive"
+            );
+        }
+
+        /// A read of the joined socket a wait found ready reads it once: what the group's own send
+        /// socket sent costs that receive and is dropped with no receive after it, a member's is
+        /// kept and lent by the next receive, a datagram kept is not read past, and a released half
+        /// reads nothing. The half is made without the kernel's filter of the own datagrams, as on a
+        /// host that loops them back to the joined socket. Turned red by the `sent_by_own` arm
+        /// removed from `read_once` (the own datagram kept), or by a read that goes on past the own
+        /// datagram (the member's taken by the first read).
+        #[test]
+        fn read_once_drops_an_own_datagram_and_keeps_a_members() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+            let read = PosixUdpSocket::bind(loopback).expect("a joined socket");
+            let write = PosixUdpSocket::bind(loopback).expect("the group's send socket");
+            let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+            let to = read.local();
+            let mut half = HostGroupReceive::of(
+                Some(read),
+                Some(write.local()),
+                to,
+                GroupRx::lent_or_own(None, || alloc::vec![0; 64]),
+            );
+            let waits = crate::net::PosixWaits;
+            let ready = LinkWait::input(half.input_wait().expect("the joined socket's input"));
+            write.send_to(to, b"own").expect("sent");
+            member.send_to(to, b"member").expect("sent");
+            waits.wait(&[ready], 5_000);
+            assert_eq!(
+                half.read_once(),
+                ReadyRead::Nothing,
+                "the group's own datagram, dropped"
+            );
+            waits.wait(&[ready], 5_000);
+            assert_eq!(
+                half.read_once(),
+                ReadyRead::Kept,
+                "the member's, read by a receive of its own"
+            );
+            member.send_to(to, b"later").expect("sent");
+            assert_eq!(
+                half.read_once(),
+                ReadyRead::Kept,
+                "a kept datagram is not read past"
+            );
+            let mut seen = None;
+            assert!(half.receive(&mut |bytes, from| seen = Some((bytes.to_vec(), from))));
+            assert_eq!(seen, Some((b"member".to_vec(), member.local())));
+            waits.wait(&[ready], 5_000);
+            assert_eq!(
+                half.read_once(),
+                ReadyRead::Kept,
+                "the datagram queued behind it"
+            );
+            let mut later = None;
+            assert!(half.receive(&mut |bytes, _| later = Some(bytes.to_vec())));
+            assert_eq!(later, Some(b"later".to_vec()));
+            assert_eq!(half.read_once(), ReadyRead::Nothing, "nothing is queued");
+            half.stop();
+            assert_eq!(
+                half.read_once(),
+                ReadyRead::Unread,
+                "a released half reads nothing"
             );
         }
 
