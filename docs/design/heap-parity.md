@@ -224,7 +224,9 @@ the copy itself (`deep_copy_into`) rather than built in a frame and moved; the r
 value, task store and owner are written through `SharedClaim::value` where they stay rather than
 moved by `Shared::placed`. Removes the moves (`fill` 612 B, `placed` 285 B; client 72 and 285);
 the writes stay in the types' own code once. Also removes the frame copy from the stack of each
-door. Pinned by `an_object_written_in_place_is_held_and_let_go_once` and the door tests of
+door. Two commits: H6a the doors' copies (`ReplyMarshal::deep_copy_into`,
+`QueryMarshal::write_deferred_copy`), H6b the runtime's placements (`runtime_impl`, `executor`,
+`local`) through `SharedClaim`. Pinned by `an_object_written_in_place_is_held_and_let_go_once` and the door tests of
 `z_reply_clone` and `z_query_clone`.
 
 ### H7. Entity places are the session's rows (after U1 P1, R1)
