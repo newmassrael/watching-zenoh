@@ -3331,8 +3331,6 @@ pub(crate) enum NotQuiet {
     ChainStaged,
     /// The link's session is not established.
     NotEstablished,
-    /// A port is to be asked for a connection.
-    PortsToAsk,
     /// The bookkeeping is owed whatever the time.
     LedgerOwed,
     /// The bookkeeping's due time came.
@@ -3344,7 +3342,7 @@ pub(crate) enum NotQuiet {
 #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
 impl NotQuiet {
     /// Every term, in the order of the judgment.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Ended,
         Self::BroughtUp,
         Self::JobsDue,
@@ -3355,7 +3353,6 @@ impl NotQuiet {
         Self::Over,
         Self::ChainStaged,
         Self::NotEstablished,
-        Self::PortsToAsk,
         Self::LedgerOwed,
         Self::LedgerDue,
         Self::CountsMoved,
@@ -4057,13 +4054,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         most_ms: u32,
         wait: &mut Option<IdleWait>,
     ) -> KeptPass {
-        // Until a wait on the buffer is made, every entry of it counts as found, as a wait not made
-        // yet reads every one.
+        // Until a wait on the buffer is made this pass, it found nothing: the last pass served what
+        // the last wait found, and a set handed back unwaited (a pass that ends before its wait, or
+        // steps input its faces held with no wait) tells no port it was ready
+        // (`LinkSupervisor::seen`). Told every entry found, it would mark a port ready with no
+        // connection waiting, whose asking moves the links' count and owes the session a look.
         let Some(set) = wait.as_mut() else {
             return KeptPass::Gather;
         };
         match set {
-            IdleWait::Input { on, found, .. } => *found = on.len(),
+            IdleWait::Input { found, .. } => *found = 0,
             _ => return KeptPass::Gather,
         }
         if kept.turned_whole || kept.owns.is_empty() || kept.passes == 0 {
@@ -4980,10 +4980,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// When a quiet read of `face` ends, judged at its look under the session's lock `core`, its
     /// read slot held as `slot`, the look's reading of the clock `now_us`, and `settled`, what the
     /// look still owes the face (an end, a bring-up, a job due), if anything: the first term the
-    /// face fails ([`NotQuiet`]) where it is not quiet. A quiet face's link is up and established, with no dial, no opened link
-    /// and no change of its send place owed, and gives a wait of its own; no port is to be asked,
-    /// no chain is staged in its Router, and the bookkeeping owes nothing, a replay's next turn
-    /// among it. What the link holds, owes or waits for now (`WireLook`) is not judged here: the
+    /// face fails ([`NotQuiet`]) where it is not quiet. A quiet face's link is up and established,
+    /// with no dial, no opened link and no change of its send place owed, and gives a wait of its
+    /// own; no chain is staged in its Router, and the bookkeeping owes nothing, a replay's next
+    /// turn among it. A port to ask is not the face's: the pass whose look found it asks it after
+    /// its turns (`LinkTurn::accepts`), and one still to ask owes the session a look
+    /// (`Core::quiet_due_ms`), which turns the faces whole at the next pass. What the link holds, owes or waits for now (`WireLook`) is not judged here: the
     /// step after this look changes it, and each quiet step and each pass on the kept set read it
     /// anew from the face's facts, stepping input the link holds and turning whole a face that
     /// owes a write or waits for a buffer (`Self::quiet_step`, `Self::pass_on_kept`). Judged
@@ -5021,7 +5023,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             (face.end.over(), NotQuiet::Over),
             (slot.router().due_ms() != u64::MAX, NotQuiet::ChainStaged),
             (!slot.established(), NotQuiet::NotEstablished),
-            (core.transport.links.ports_to_ask(), NotQuiet::PortsToAsk),
             (core.ledger.owed(), NotQuiet::LedgerOwed),
             (now_us >= core.ledger.next_due_us(), NotQuiet::LedgerDue),
             (core.ledger.counts_moved(core.seen()), NotQuiet::CountsMoved),
