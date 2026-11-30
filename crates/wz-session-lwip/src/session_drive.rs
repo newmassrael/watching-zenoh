@@ -7,12 +7,11 @@
 //! the network stack. This module is lwIP's side of that seam:
 //! [`LwipSessionLink`] implements `SessionDatagramLink` (pump lwIP's input
 //! path; take the peer's next datagram from the [`LwipUdpDriver`](crate::driver::LwipUdpDriver)),
-//! and `run_session` / `session_task` / `spawn_session`
-//! keep the lwIP-typed signatures every existing caller writes, building the
-//! link and handing it to the shared loop.
+//! and `run_session` keeps the lwIP-typed signature its callers write, handing the link to the
+//! shared loop. A session spawned as a task runs over a link of [`crate::LwipLinks`], which its
+//! sink owns: `session_actions` builds its actions over the link and `spawn_session` hosts its
+//! pump (`wz_runtime_coop::owned_session`); neither is on the `session-slot` profile.
 
-#[cfg(not(feature = "session-slot"))]
-use alloc::rc::Rc;
 use core::ops::Deref;
 
 use wz_link_lwip::LwipLink;
@@ -22,21 +21,33 @@ pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 // `session-slot` with `reassembly`, and with it every one of these.
 #[cfg(feature = "alloc")]
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::session_drive::OpenedLink;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::sync::Shared;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 #[cfg(feature = "alloc")]
 use wz_session_core::link::RxFrame;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::{BoxedLinkDriver, HeapRefused};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::session_init_params::SessionInitParams;
 
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 use crate::driver::DriverHandle;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::links::{LwipLinkParts, LwipPump};
 
 /// lwIP's [`SessionDatagramLink`]: the `NO_SYS` stack is pumped from the
 /// loop's own thread, and inbound datagrams come off the session socket the
@@ -171,38 +182,32 @@ where
     coop_drive::run_session(runtime, link, actions, entropy, clock, config, on_event)
 }
 
-/// The MCU session AS A TASK over lwIP — the shared `session_task` over
-/// [`LwipSessionLink`]. Takes `Rc<LwipLink>` where [`run_session`] takes
-/// `&LwipLink`: a spawned task outlives the call that created it, so it must
-/// own its share of the link.
-///
-/// Absent under `session-slot`, whose pump lives in a cell of a table and whose
-/// task is `wz_runtime_coop::session_drive::pump_task`: the link of a pump there is
-/// a reference to the node's, not a share of it.
-#[cfg(not(feature = "session-slot"))]
-pub async fn session_task<C, F>(
-    runtime: CoopRuntime<C>,
-    link: LwipSessionLink<Rc<LwipLink>>,
-    actions: SessionHandle<C>,
-    entropy: SessionEntropy,
+/// The actions of a session over `opened`, a link of [`crate::LwipLinks`] its sink owns, opened
+/// with `params` on `clock`, and what the session's task keeps of the link ([`LwipLinkParts`]):
+/// `wz_runtime_coop::owned_session::owned_actions` over lwIP's open set. The actions send through
+/// a gate kept beside them, so a send made after the session's task let the link go finds no link.
+/// [`HeapRefused`] when the heap has no room for them, the link let go of.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub fn session_actions<C>(
+    opened: OpenedLink<LwipPump>,
+    params: SessionInitParams,
     clock: CoopTime<C>,
-    config: SessionDriveConfig,
-    on_event: F,
-) -> DriverOutcome
+) -> Result<(SessionHandle<C>, LwipLinkParts), HeapRefused>
 where
-    C: ClockSource,
-    F: FnMut(IterationEvent<'_, '_>),
+    C: ClockSource + 'static,
 {
-    coop_drive::session_task(runtime, link, actions, entropy, clock, config, on_event).await
+    owned_actions::<C, dyn BoxedLinkDriver, Shared, LwipPump>(opened, params, clock)
 }
 
-/// Spawn one MCU session over lwIP onto `local` and return its join handle —
-/// the shared `spawn_session` over [`LwipSessionLink`]. Absent under
-/// `session-slot`, for the reason [`session_task`] is.
-#[cfg(not(feature = "session-slot"))]
+/// Spawn one MCU session over lwIP onto `local` and return its join handle: the session over
+/// `link`, the parts [`session_actions`] made with `actions`, whose task lets the link go as it
+/// ends, after the session's pump (`wz_runtime_coop::owned_session::spawn_owned_session`).
+/// Absent under `session-slot`, whose pump lives in a cell of a table and whose task is
+/// `wz_runtime_coop::session_drive::pump_task`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub fn spawn_session<C, F>(
     local: &CoopLocalSet<C>,
-    link: LwipSessionLink<Rc<LwipLink>>,
+    link: LwipLinkParts,
     actions: SessionHandle<C>,
     entropy: SessionEntropy,
     clock: CoopTime<C>,
@@ -213,12 +218,12 @@ where
     C: ClockSource + 'static,
     F: FnMut(IterationEvent<'_, '_>) + 'static,
 {
-    coop_drive::spawn_session(local, link, actions, entropy, clock, config, on_event)
+    spawn_owned_session(local, link, actions, entropy, clock, config, on_event)
 }
 
 // The tests build sessions with `Rc` handles and sockets, the form every profile
 // but `session-slot` has; the slot profile's own are in `tests/`.
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 mod tests {
     use super::*;
     use alloc::rc::Rc;
@@ -469,6 +474,7 @@ mod tests {
     #[test]
     fn mcu_session_runs_as_a_task_on_the_cooperative_executor() {
         use core::cell::Cell;
+        use wz_runtime_coop::session_drive::SessionLinks;
         use wz_runtime_coop::CoopLocalSet;
         use wz_runtime_core::Runtime;
 
@@ -514,7 +520,17 @@ mod tests {
             )
         };
 
-        let (runtime, clock, driver, actions) = make_session(7453);
+        // The task's session runs over a link of the open set, which its sink owns.
+        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, parts) = session_actions(
+            crate::links::test_links(link.clone())
+                .open_acceptor(7453)
+                .expect("bind the session's port"),
+            test_params(),
+            clock.clone(),
+        )
+        .expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // Assertion 5's probe: an ordinary `Send` task on the shared pool,
@@ -533,7 +549,7 @@ mod tests {
 
         let handle = spawn_session(
             &local,
-            LwipSessionLink::new(link.clone(), driver.clone()),
+            parts,
             actions,
             SessionEntropy::try_new(Dry).expect("the heap has room"),
             clock,

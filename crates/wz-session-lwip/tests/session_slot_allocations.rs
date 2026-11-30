@@ -85,8 +85,14 @@ use wz_link_lwip::rx_sockets::bind_session_rx;
 #[cfg(feature = "static-link-storage")]
 use wz_link_lwip::test_bind::session_rx as bind_session_rx;
 use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
-use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionPump, SessionRole};
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::owned_session::OwnedPump;
+#[cfg(feature = "session-slot")]
+use wz_runtime_coop::session_drive::SessionPump;
+use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+#[cfg(not(feature = "session-slot"))]
+use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
@@ -97,11 +103,16 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
+use wz_session_lwip::app_layer;
 use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
-use wz_session_lwip::{app_layer, LwipSessionLink};
+#[cfg(not(feature = "session-slot"))]
+use wz_session_lwip::LwipPump;
+#[cfg(feature = "session-slot")]
+use wz_session_lwip::LwipSessionLink;
 
 /// The driver of one end over `socket`: a link to `peer` when the end dials it, an
 /// accepting link (bound by the first `InitSyn` it takes) when `peer` is `None`.
+#[cfg(feature = "session-slot")]
 fn driver_over(socket: SessionRxSocket, peer: Option<([u8; 4], u16)>) -> LwipUdpDriver {
     let socket = share_socket(socket);
     match peer {
@@ -302,7 +313,11 @@ type Driver = LwipUdpDriver;
 type Driver = dyn wz_session_core::link::BoxedLinkDriver;
 
 type Rt = CoopRuntime<Frozen, Driver>;
+#[cfg(feature = "session-slot")]
 type Pump = SessionPump<Frozen, LwipSessionLink<Rc<LwipLink>>, Driver>;
+/// The heap profile's pump owns its end's link and lets it go after itself.
+#[cfg(not(feature = "session-slot"))]
+type Pump = OwnedPump<Frozen, Driver, Shared, LwipPump>;
 /// The handle to a session: an `Rc` of the bundle, or under `session-slot` a
 /// counted reference to the slot that holds it.
 type Handle = SessionHandle<Frozen, Driver>;
@@ -390,43 +405,54 @@ use placing_on_the_heap as placing;
 #[cfg(not(feature = "session-slot"))]
 mod placing_on_the_heap {
     use super::*;
-    use wz_runtime_coop::session_runtime::new_session_actions;
-    use wz_session_core::link::BoxedLinkDriver;
-    use wz_session_core::session_actions::SessionLinkActions;
+    use core::mem::MaybeUninit;
+    use wz_runtime_coop::ip_link::owned_behind_tables;
+    use wz_session_lwip::owned_links::LwipOwnedLink;
+    use wz_session_lwip::{session_actions, LwipLinkParts};
 
-    /// One end's state, as every profile but the slot makes it: a driver in an
-    /// `Rc`, an `Rc` of each of the kernel, the link state and the bundle, a boxed
-    /// entropy source, vectors for the parameters.
+    /// The driver of one end over `socket`, written in `place`, where its link keeps it: a link
+    /// to `peer` when the end dials it, an accepting link when `peer` is `None`.
+    fn driver_in(
+        place: &mut MaybeUninit<LwipUdpDriver>,
+        socket: SessionRxSocket,
+        peer: Option<([u8; 4], u16)>,
+    ) -> &mut LwipUdpDriver {
+        let socket = share_socket(socket);
+        match peer {
+            Some((addr, port)) => {
+                LwipUdpDriver::new_in(place, socket, ipv4_addr_from_octets(addr), port)
+            }
+            None => LwipUdpDriver::accepting_in(place, socket),
+        }
+    }
+
+    /// One end's state, as every profile but the slot makes it: the link in a cell of the heap,
+    /// the driver beside the lwIP link it pumps, owned by the session's sink; the bundle in a
+    /// cell with the gate it sends through and each of its halves in one; a boxed entropy
+    /// source, vectors for the parameters.
     ///
-    /// The acceptor's goes through the construction seam that installs the entropy
-    /// source and the initiator's through the bare constructor, as each is made
-    /// everywhere else.
+    /// In number these are the cells the counted form made: the link's cell where the driver's
+    /// was, the bundle's cell with its gate where the bundle's handle was, the same two halves
+    /// and the same entropy source. The creation window, which this profile holds only to be
+    /// above zero, counts as many allocations as before.
     pub fn create(
         link: &Rc<LwipLink>,
         runtime: &Rt,
         socket: SessionRxSocket,
         peer: Option<([u8; 4], u16)>,
         zid: u8,
-    ) -> (Handle, SessionEntropy, LwipSessionLink<Rc<LwipLink>>) {
-        let driver = wz_runtime_coop::link_cells::CellRc::try_boxed(driver_over(socket, peer))
+    ) -> (Handle, SessionEntropy, LwipLinkParts) {
+        let whole = LwipOwnedLink::made(link.clone(), |place| driver_in(place, socket, peer))
             .expect("the heap has room");
-        let sink: wz_runtime_coop::link_cells::CellRc<dyn BoxedLinkDriver> =
-            driver.clone().into_sink();
-        let actions = if zid == 0xa1 {
-            new_session_actions(sink, params(zid), CoopTime::new(runtime))
-                .expect("the heap has room")
-        } else {
-            SessionLinkActions::<Rt, CoopTime<Frozen>>::new_generic(
-                sink,
-                params(zid),
-                CoopTime::new(runtime),
-            )
-            .expect("the heap has room")
+        let Ok(opened) = owned_behind_tables(whole) else {
+            panic!("a link made just now is its owner's alone");
         };
+        let (actions, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
+            .expect("the heap has room");
         (
             actions,
             SessionEntropy::try_new(Counting(zid)).expect("the heap has room"),
-            LwipSessionLink::new(link.clone(), driver),
+            parts,
         )
     }
 
@@ -588,7 +614,7 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
     let (on_acceptor, acceptor_seen) = application(&acceptor_actions);
     let (on_initiator, initiator_seen) = application(&initiator_actions);
     let mut acceptor = End {
-        pump: SessionPump::try_new(
+        pump: Pump::try_new(
             runtime.clone(),
             acceptor_link,
             acceptor_actions.clone(),
@@ -602,7 +628,7 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
         seen: acceptor_seen,
     };
     let mut initiator = End {
-        pump: SessionPump::try_new(
+        pump: Pump::try_new(
             runtime.clone(),
             initiator_link,
             initiator_actions.clone(),

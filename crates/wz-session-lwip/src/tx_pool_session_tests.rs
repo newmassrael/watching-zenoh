@@ -27,17 +27,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use wz_link_lwip::tx_pool::{self, TxPoolStats, TxPoolStorage};
-use wz_runtime_coop::session_drive::{
-    spawn_session, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
-};
-use wz_runtime_coop::session_runtime::new_session_actions;
+use wz_runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::action_trace::ActionTrace;
-use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 use crate::links::test_links;
+use crate::session_drive::{session_actions, spawn_session};
 
 /// A clock the test moves; both sessions read the one runtime clock.
 #[derive(Clone, Default)]
@@ -135,12 +132,16 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
     let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
     let pool = InstalledPool::install();
 
-    let OpenedLink { sink, pump } = links.open_acceptor(7561).expect("bind acceptor");
-    let acceptor = new_session_actions(sink, params(0xa1), CoopTime::new(&runtime))
-        .expect("the heap has room");
+    // Each session owns its link, which its task lets go as it ends.
+    let (acceptor, acceptor_link) = session_actions(
+        links.open_acceptor(7561).expect("bind acceptor"),
+        params(0xa1),
+        CoopTime::new(&runtime),
+    )
+    .expect("the heap has room");
     let _acceptor_task = spawn_session(
         &local,
-        pump,
+        acceptor_link,
         acceptor.clone(),
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
@@ -152,21 +153,20 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
         },
         |_| {},
     );
-    let OpenedLink { sink, pump } = links
-        .open_initiator(Locator::udp(core::net::SocketAddr::from((
-            [127, 0, 0, 1],
-            7561,
-        ))))
-        .expect("open initiator");
-    let initiator = SessionLinkActions::<CoopRuntime<StepClock>, CoopTime<StepClock>>::new_generic(
-        sink,
+    let (initiator, initiator_link) = session_actions(
+        links
+            .open_initiator(Locator::udp(core::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                7561,
+            ))))
+            .expect("open initiator"),
         params(0xb1),
         CoopTime::new(&runtime),
     )
     .expect("the heap has room");
     let initiator_task = spawn_session(
         &local,
-        pump,
+        initiator_link,
         initiator.clone(),
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
             .expect("the heap has room"),

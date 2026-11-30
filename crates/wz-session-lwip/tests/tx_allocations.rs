@@ -62,18 +62,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_link_lwip::LwipLink;
 use wz_runtime_coop::session_drive::{Locator, SessionDatagramLink, SessionLinks};
-use wz_runtime_coop::session_runtime::new_session_actions;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::ext_chain_role::ExtChainRole;
 use wz_session_core::handshake_encode::{encode_close, encode_keep_alive};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
-use wz_session_core::session_actions::{SessionActionsBinding, SessionLinkActions};
+use wz_session_core::session_actions::SessionActionsBinding;
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastActions;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::{LwipLinks, LwipSessionLink};
+use wz_session_lwip::{session_actions, LwipLinkParts, LwipLinks};
 
 /// Counts the allocations of the measurement the allocating thread works for.
 struct CountingAllocator;
@@ -218,24 +217,30 @@ fn params(zid: u8) -> SessionInitParams {
     }
 }
 
-type Actions = SessionLinkActions<CoopRuntime<Frozen>, CoopTime<Frozen>>;
 type Binding = SessionActionsBinding<CoopRuntime<Frozen>, CoopTime<Frozen>>;
 
-/// One end of a session: its actions bundle, the socket driver those send
-/// through, and the pump that reads what the other end sent.
+/// One end of a session: its actions bundle, and its link, which it owns: the pump that reads
+/// what the other end sent and the hold that keeps the socket driver the actions send through.
 struct Side {
     actions: wz_runtime_coop::session_runtime::SessionHandle<Frozen>,
-    /// The socket driver the actions send through, which the refusal tests take
-    /// every slot from.
-    #[cfg(feature = "tx-lend-only")]
-    sink: wz_runtime_coop::link_cells::CellRc<dyn wz_session_core::link::BoxedLinkDriver>,
-    pump: LwipSessionLink<Rc<LwipLink>>,
+    link: LwipLinkParts,
     /// The session's entropy, which the handshake binding this end's machine is driven
     /// through draws from.
     entropy: wz_runtime_coop::session_runtime::SessionEntropy,
 }
 
 impl Side {
+    /// The socket driver the actions send through, which the refusal tests take every slot from:
+    /// reached through the actions' gate, as each of their sends reaches it.
+    #[cfg(feature = "tx-lend-only")]
+    fn sink(&self) -> &dyn wz_session_core::link::BoxedLinkDriver {
+        self.actions
+            .link
+            .tx
+            .hold()
+            .expect("the side holds its link")
+    }
+
     /// The FSM's own action methods over this end's bundle, which is how a
     /// handshake message is sent.
     fn fsm(&self) -> Binding {
@@ -245,9 +250,10 @@ impl Side {
     /// Every datagram that has reached this end, in order. Pumps lwIP's input
     /// path first, as the drive loop does each turn.
     fn received(&self) -> Vec<Vec<u8>> {
-        self.pump.service();
+        let pump = self.link.pump();
+        pump.service();
         let mut out = Vec::new();
-        while let Some(frame) = self.pump.try_recv() {
+        while let Some(frame) = pump.try_recv() {
             out.push(frame.bytes.as_slice().to_vec());
         }
         out
@@ -281,29 +287,34 @@ fn pair(link: &Rc<LwipLink>, port: u16) -> (Side, Side) {
     let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
     let links = new_links(link.clone());
 
-    let opened = links.open_acceptor(port).expect("bind the acceptor");
+    // Each side owns its link; no window below opens one, so how a link is held moves no count.
+    let (actions, link) = session_actions(
+        links.open_acceptor(port).expect("bind the acceptor"),
+        params(0xa1),
+        CoopTime::new(&runtime),
+    )
+    .expect("the heap has room");
     let acceptor = Side {
-        actions: new_session_actions(opened.sink.clone(), params(0xa1), CoopTime::new(&runtime))
-            .expect("the heap has room"),
-        #[cfg(feature = "tx-lend-only")]
-        sink: opened.sink,
-        pump: opened.pump,
+        actions,
+        link,
         entropy: wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
     };
 
-    let opened = links
-        .open_initiator(Locator::udp(std::net::SocketAddr::from((
-            [127, 0, 0, 1],
-            port,
-        ))))
-        .expect("open the initiator");
+    let (actions, link) = session_actions(
+        links
+            .open_initiator(Locator::udp(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                port,
+            ))))
+            .expect("open the initiator"),
+        params(0xb1),
+        CoopTime::new(&runtime),
+    )
+    .expect("the heap has room");
     let initiator = Side {
-        actions: Actions::new_generic(opened.sink.clone(), params(0xb1), CoopTime::new(&runtime))
-            .expect("the heap has room"),
-        #[cfg(feature = "tx-lend-only")]
-        sink: opened.sink,
-        pump: opened.pump,
+        actions,
+        link,
         entropy: wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(2))
             .expect("the heap has room"),
     };
@@ -759,7 +770,7 @@ mod refusal {
     /// exhaustion case R5 (the refusals counted below are its N+1).
     fn hold_every_slot(side: &Side) -> Vec<wz_session_core::link::TxSlotGrant> {
         let mut held = Vec::new();
-        while let Some(grant) = side.sink.tx_slot_acquire(8, Priority::DEFAULT) {
+        while let Some(grant) = side.sink().tx_slot_acquire(8, Priority::DEFAULT) {
             held.push(grant);
             assert!(
                 held.len() <= wz_session_lwip::driver::LENT_MAX,
@@ -818,7 +829,7 @@ mod refusal {
         );
 
         for grant in held {
-            initiator.sink.tx_slot_abort(grant.slot);
+            initiator.sink().tx_slot_abort(grant.slot);
         }
         let (sent, n) = m.count(|| initiator.actions.send_push_literal(KEY, b"leaves", true));
         sent.expect("with the slots given back the next Put leaves");
@@ -871,7 +882,7 @@ mod refusal {
             "the refused send left every slot the driver has"
         );
         for grant in held {
-            initiator.sink.tx_slot_abort(grant.slot);
+            initiator.sink().tx_slot_abort(grant.slot);
         }
         initiator
             .actions
