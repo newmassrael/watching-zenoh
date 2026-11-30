@@ -429,6 +429,32 @@ the face table's row already is (`DirectFace::site`, the record's `link`), so K4
 not on K3b. This lane stops at K3a for the main session's word on the split: it is the step whose
 lock question the design did not settle.
 
+**K3a as built.** The split was accepted, K3b merged into S1. The session half of a face is one
+type of the session core, `wz_session_core::face_row::FaceRow<P, R>` (`id`, `life`, `peer`,
+`replies`, `retracting`), with its methods and its description; the engine names it at its policy
+(`registry::FaceRow`), and its record holds it as `RowHold` (the row inline where the tables are
+lent or taken on use, a pointer to the region's row otherwise). A row is written where it lies in
+two parts: its set columns by the storage form (`write_set_over_zero` and `lend_set_at`, or
+`count_set_at`), then its number and life by the record as the face is made (`write_face`). The
+region's row has its set columns at the open and its face only when the dial role's record is
+built, so until then only its peer's tables are reached, through the row's place (`peer_at`). The
+told mark (`untold`, `departed`) stays in the record: the decision named the id, the life and the
+set's columns.
+
+- Removed: `registry::FaceTables` with `write_unpeered`, `rowless_in`, `rowless_over_zero`,
+  `give_back`, `answer_unresolved_with`, `read_shared_key_ids`, `hold_member_aliases`;
+  `described`'s `FaceTables::places`, `FaceTables::LINES`, `FaceTables::lend`,
+  `FACE_TABLE_LINES`; `sets`'s `FaceTables::count_rows`; `registry::Peer`; the record's own
+  `id` and `life` fields and their writes in `Face::build_in`. Bytes: to be read at the step's
+  SHA against section 5's -3,000 to -5,000, which counted K3b's atomics too.
+- Added: `face_row::FaceRow` (`write_face`, `write_set_over_zero`, `peer_at`, `lend_set_at`,
+  `count_set_at`, `give_back`, `answer_unresolved_with`, `read_shared_key_ids`,
+  `hold_aliases_for`, `places`, `FACE_ROW_LINES`); `described::row_places`, `ROW_LINES`;
+  `RowHold::row_at`. The life is dropped beside the peer's give-back where a lent face goes
+  (`let_go_set`), as the record's drop dropped it before.
+- Not yet: the chain of a face's legs (section 3.2), a column of this row; recorded with its own
+  step below.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |

@@ -2654,7 +2654,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             dial: shape.dial_role(),
         };
         // Each face's set is a column of its record in the face table, which the face table's rows
-        // carry (`engine::registry::FaceSet`): no table of sets or of marks is laid out apart. What
+        // carry (`engine::registry::RowHold`): no table of sets or of marks is laid out apart. What
         // each set's tables hold is the span of its place (`PeerTables`, `PendingGets`).
         // What the face holding each set names for a wait for its room, a place for each set
         // (`crate::engine::LinkRooms`); a build of the region's form holds its one set's place in

@@ -6,7 +6,9 @@
 //! the two, the rows of the application's tables, of the one face's set and of the legs of the
 //! session's gets, each table placed over its rows by the region's one walk (`place_region`). A
 //! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
-//! out at the open), so the region holds one set, which the dial role's face's record holds from the open on (`FaceSet::placed`).
+//! out at the open), so the region holds one face's row, whose set columns are written and placed
+//! at the open and which the dial role's face's record holds from the open on (`RowHold::placed`),
+//! writing the face's number and life into it.
 //!
 //! Each of the two lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
@@ -23,7 +25,7 @@ use wz_session_core::slot_observer::ObserverRegionRows;
 #[cfg(feature = "query")]
 use super::described::LegRows;
 use super::described::{
-    AppRowsAt, FaceTableRows, RegistryRowsAt, APP_LINES, FACE_TABLE_LINES, REGISTRY_LINES,
+    row_places, AppRowsAt, FaceRowRows, RegistryRowsAt, APP_LINES, REGISTRY_LINES,
 };
 #[cfg(any(
     feature = "remote-declaration-watch",
@@ -32,22 +34,23 @@ use super::described::{
 use super::DeclWatches;
 #[cfg(feature = "query")]
 use super::Legs;
-use super::{AppHold, CoopSinks, FaceTables, Registry, FACE_SETS};
+use super::{AppHold, CoopSinks, FaceRow, Registry, FACE_SETS};
 use crate::engine::{CoopRows, RoundDelivery};
 use crate::region::RegionField;
+use wz_session_core::face_row::FACE_ROW_LINES;
 
 // SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
-unsafe impl ZeroEmpty for FaceTableRows {}
+unsafe impl ZeroEmpty for FaceRowRows {}
 
 /// The rows of the registry: the application's watchers' and tables', the one set's and its
 /// tables', and the legs of the session's gets.
 struct RegistryRows {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
-    /// The sets, written field by field where they lie before the region is placed, then held by
-    /// their faces' records (`Self::dial_set`).
-    sets: [MaybeUninit<FaceTables>; FACE_SETS],
-    set_rows: [FaceTableRows; FACE_SETS],
+    /// The faces' rows, their set columns written where they lie before the region is placed,
+    /// then held by their faces' records (`Self::dial_set`), which write the rest.
+    sets: [MaybeUninit<FaceRow>; FACE_SETS],
+    set_rows: [FaceRowRows; FACE_SETS],
     #[cfg(feature = "query")]
     legs: LegRows,
 }
@@ -70,7 +73,7 @@ unsafe impl ZeroEmpty for RegistryRegion {}
 /// The lines of a [`RegistryRegion`]'s description, at most: the application's half's, the
 /// registry's own, and each set's.
 pub(crate) const REGISTRY_REGION_LINES: usize =
-    APP_LINES + REGISTRY_LINES + FACE_SETS * FACE_TABLE_LINES;
+    APP_LINES + REGISTRY_LINES + FACE_SETS * FACE_ROW_LINES;
 
 impl RegistryRegion {
     /// The description of a registry region at `at` in a region: the application's half's and the
@@ -105,9 +108,9 @@ impl RegistryRegion {
         let mut set = 0;
         while set < FACE_SETS {
             lines = lines.with(
-                &FaceTables::places(
-                    sets.wrapping_add(set.wrapping_mul(size_of::<FaceTables>())),
-                    set_rows.wrapping_add(set.wrapping_mul(size_of::<FaceTableRows>())),
+                &row_places(
+                    sets.wrapping_add(set.wrapping_mul(size_of::<FaceRow>())),
+                    set_rows.wrapping_add(set.wrapping_mul(size_of::<FaceRowRows>())),
                 ),
                 0,
             );
@@ -117,8 +120,9 @@ impl RegistryRegion {
     }
 
     /// Write, where they lie, the parts of the zeroed registry region at `at` whose empty value is
-    /// not all zero bytes: each set (its peer's tables held to `limits`, the read of its peer's
-    /// Responses), the legs of the session's gets and the read of its own queryables' replies.
+    /// not all zero bytes: each row's set columns (its peer's tables held to `limits`, the read of
+    /// its peer's Responses), the legs of the session's gets and the read of its own queryables'
+    /// replies. A row's number and life are written by the record that holds it.
     /// Asked before the region is placed, which then hands each of them its rows and its key arena
     /// over what is written here.
     ///
@@ -128,14 +132,12 @@ impl RegistryRegion {
         let at = at.as_ptr();
         let mut set = 0;
         while set < FACE_SETS {
-            // SAFETY: the caller's contract; the row is one of the sets' rows in the region, a
-            // `MaybeUninit` of all zero bytes reached by this one reference alone, which
-            // `rowless_over_zero` makes a whole set, its peer's tables left as those bytes.
+            // SAFETY: the caller's contract; the row is one of the rows in the region, of all zero
+            // bytes and reached by nothing else, whose set columns `write_set_over_zero` writes,
+            // its peer's tables left as those bytes.
             unsafe {
-                let place = &mut *addr_of_mut!((*at).rows.sets)
-                    .cast::<MaybeUninit<FaceTables>>()
-                    .add(set);
-                FaceTables::rowless_over_zero(place, limits);
+                let row = addr_of_mut!((*at).rows.sets).cast::<FaceRow>().add(set);
+                FaceRow::write_set_over_zero(row, limits);
             }
             set = set.wrapping_add(1);
         }
@@ -210,18 +212,17 @@ impl RegistryRegion {
 }
 
 impl RegistryRegion {
-    /// The one face's set of the registry region at `at`: the dial role's face's, which its record
-    /// holds from the open on (`FaceSet::placed`).
+    /// The one face's row of the registry region at `at`: the dial role's face's, which its record
+    /// holds from the open on (`RowHold::placed`). Its set columns are written; its number and
+    /// life are once the record is made.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion`, which [`Self::write_parts`] wrote and the region's walk
     /// then placed.
-    pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceTables> {
+    pub(in crate::engine) unsafe fn dial_set(at: NonNull<Self>) -> NonNull<FaceRow> {
         // SAFETY: the caller's contract; a field of a value at a pointer that is not null is not
         // null either, and the set is the first of the sets' rows.
-        unsafe {
-            NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FaceTables>())
-        }
+        unsafe { NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets).cast::<FaceRow>()) }
     }
 }
 
@@ -276,26 +277,44 @@ mod tests {
             // A build whose limits keep the build's value alone states no other quota.
             return;
         }
-        let layout = std::alloc::Layout::new::<FaceTables>();
+        let layout = std::alloc::Layout::new::<FaceRow>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
-        let place = NonNull::new(block.cast::<MaybeUninit<FaceTables>>())
-            .expect("the test allocator answers");
-        // SAFETY: the block holds all zero bytes, aligned for a set, and is reached by this one
-        // reference alone until it is given back.
-        let set = unsafe { FaceTables::rowless_over_zero(&mut *place.as_ptr(), &limits) };
+        let row = NonNull::new(block.cast::<FaceRow>())
+            .expect("the test allocator answers")
+            .as_ptr();
+        // SAFETY: the block holds all zero bytes, aligned for a row, and is reached by this test
+        // alone until it is given back; only the peer's tables are referenced before the face is
+        // written, as the region's row is until its record is made.
+        let peer = unsafe {
+            FaceRow::write_set_over_zero(row, &limits);
+            FaceRow::peer_at(row)
+        };
         assert_eq!(
-            set.peer.subscribers.alias_quota().get(),
+            peer.subscribers.alias_quota().get(),
             Quota::at_most(2),
             "the peer's tables are held to the session's limits"
         );
-        assert_eq!(set.peer.subscribers.alias_count(), 0);
-        assert_eq!(set.peer.remote_subscribers.declared_count(), 0);
-        assert_eq!(set.peer.finals.owed(), 0);
-        // SAFETY: the set was made whole and is dropped once, in place; then the block goes back
-        // with the layout it was given with.
+        assert_eq!(peer.subscribers.alias_count(), 0);
+        assert_eq!(peer.remote_subscribers.declared_count(), 0);
+        assert_eq!(peer.finals.owed(), 0);
+        let times = wz_session_core::link_life::LinkTimes {
+            open_timeout_ms: 1_000,
+            redial_ms: None,
+            dial_look_ms: 10,
+            accept_timeout_ms: 1_000,
+        };
+        // SAFETY: the row's face is written once, which makes it whole; it is dropped once, in
+        // place, and the block goes back with the layout it was given with.
         unsafe {
-            core::ptr::drop_in_place(place.as_ptr().cast::<FaceTables>());
+            FaceRow::write_face(
+                row,
+                super::super::DIAL_FACE,
+                times,
+                wz_session_core::link_life::LinkRole::Dial,
+                1,
+            );
+            core::ptr::drop_in_place(row);
             std::alloc::dealloc(block, layout);
         }
     }
@@ -331,11 +350,14 @@ mod tests {
             wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
         assert!(tables.subscribers().is_empty());
-        // SAFETY: the set's row, written by `write_parts` and placed, read and not written.
-        let set = unsafe { RegistryRegion::dial_set(StateRegion::registry_at(block.0)).as_ref() };
-        assert_eq!(set.peer.finals.owed(), 0);
+        // SAFETY: the row's set columns, written by `write_parts` and placed, read through the
+        // row's place and not written; no record wrote its face, so nothing else of it is read.
+        let peer = unsafe {
+            FaceRow::peer_at(RegistryRegion::dial_set(StateRegion::registry_at(block.0)).as_ptr())
+        };
+        assert_eq!(peer.finals.owed(), 0);
         assert_eq!(
-            set.peer.finals.has_room(),
+            peer.finals.has_room(),
             cfg!(feature = "queryable"),
             "the Finals are laid out rows only where the build answers queries"
         );

@@ -51,7 +51,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let now_us = self.clock.now_us();
         if let Some(face) = self.transport.links.face_mut(at) {
             // A taken link's handshake asks for nothing of the session.
-            let _ = face.life.input(LinkInput::Taken, now_us);
+            let _ = face.row.life.input(LinkInput::Taken, now_us);
         }
     }
 
@@ -90,7 +90,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .links
             .faces()
             .filter(|face| {
-                face.id != DIAL_FACE && matches!(face.life.phase(), LinkPhase::Handshaking { .. })
+                face.row.id != DIAL_FACE
+                    && matches!(face.row.life.phase(), LinkPhase::Handshaking { .. })
             })
             .count();
         pending < self.config.accept_pending && !self.faces_full()
@@ -224,8 +225,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.direct.hold_face(at, true);
             let now_us = core.now_us();
             if let Some(face) = core.transport.links.face_mut(at) {
-                let _ = face.life.input(LinkInput::Open, now_us);
-                let _ = face.life.input(LinkInput::DialPending, now_us);
+                let _ = face.row.life.input(LinkInput::Open, now_us);
+                let _ = face.row.life.input(LinkInput::DialPending, now_us);
             }
         }
         Ok(id)

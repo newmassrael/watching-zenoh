@@ -832,6 +832,12 @@ pub mod pending_get;
 /// table.
 pub mod get_legs;
 
+/// The session half of a face's row: its number, the life of its link and the columns of what its
+/// peer wrote and what the session asked of it, written where the row lies. Gated as the peer's
+/// tables ([`peer_tables`]) and the life ([`link_life`]) are.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod face_row;
+
 /// The session's round of deliveries: what the session hands its callbacks under its lock, held
 /// until the lock is let go and handed to them after it, with the calls it owes and the kinds of
 /// record it keeps named by the engine. Its rows are shared with the deliveries across threads,

@@ -2058,7 +2058,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
     fn face_id(&self, core: &Core<L, C>) -> Option<FaceId> {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            core.transport.links.face(self.at()).map(|face| face.id)
+            core.transport.links.face(self.at()).map(|face| face.row.id)
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
@@ -2066,7 +2066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
                 core.transport
                     .links
                     .face(0)
-                    .is_some_and(|face| face.id == DIAL_FACE),
+                    .is_some_and(|face| face.row.id == DIAL_FACE),
                 "the dial role's face keeps its row and its id"
             );
             Some(DIAL_FACE)
@@ -2085,7 +2085,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
         let read = core.transport.links.face(self.at()).and_then(|face| {
             let wire = face.link.wire()?;
             Some(
-                face.life
+                face.row
+                    .life
                     .read_link(now_us, || wire.established(), || end.over()),
             )
         });
@@ -2137,7 +2138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
             .transport
             .links
             .face(at)
-            .map(|face| (face.id, face.life.phase()))
+            .map(|face| (face.row.id, face.row.life.phase()))
         else {
             return input;
         };
@@ -2944,7 +2945,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
             .transport
             .links
             .face_mut(self.slot.at())
-            .map(|record| &mut record.life)
+            .map(|record| &mut record.row.life)
     }
 
     fn now_us(&mut self) -> u64 {
@@ -4508,7 +4509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     && slot.opened.is_none()
                     && slot.router.due_ms() == u64::MAX
                     && record.is_none_or(|row| {
-                        matches!(row.life.phase(), LinkPhase::Idle | LinkPhase::Closed)
+                        matches!(row.row.life.phase(), LinkPhase::Idle | LinkPhase::Closed)
                             && !matches!(row.link, Link::Dialing(_))
                     }),
                 Ordering::Release,
@@ -4570,7 +4571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return None;
         }
         let lone_link = core.transport.links.face(slot.at()).is_some_and(|row| {
-            matches!(row.life.phase(), LinkPhase::Up)
+            matches!(row.row.life.phase(), LinkPhase::Up)
                 && row.link.wire().is_some_and(|wire| {
                     wire.look() == WireLook::Quiet && wire.input_wait().is_some()
                 })
@@ -4725,7 +4726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         // A close is told to the life by the slot alone, which lets go of what it holds itself
         // (`DirectSlot::let_go`): no input told here asks for that.
-        let effects = record.life.input(input, now_us);
+        let effects = record.row.life.input(input, now_us);
         let mut io = DirectLinkIo {
             engine: self,
             face,
@@ -4897,7 +4898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .transport
             .links
             .face(slot.at())
-            .map_or(0, |record| record.life.endpoint_row());
+            .map_or(0, |record| record.row.life.endpoint_row());
         let endpoint = DialEndpoint::of(row, named);
         match self.place_link_session(
             face,
@@ -5156,6 +5157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // A taken link's handshake asks for nothing of the session: its answer is
                     // when the life is next to be looked at.
                     slot.life_due_us = record
+                        .row
                         .life
                         .input(LinkInput::Taken, now_us)
                         .wake_at()
