@@ -298,14 +298,14 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
     });
 }
 
-/// Every kind of record lent to the rows after the lock is read under one lookup of its face
-/// (`Dispatch::lent_face`), in the one take of the session its hand-off makes, and handed: a Push
-/// to its subscriber and a peer's reply to its get, each taking the session once, a peer's query
-/// to its queryable, and a peer's token to the liveliness subscriber, whose Declare takes the
-/// session a second time, after the lend, to pin the liveliness subscribers the token reaches
-/// (`CoopEngine::hand_peer_token`). The CONTROL is the count of the records of each kind handed.
-/// Turned red by a lend that takes the session again for a kind (a lookup and a read each under a
-/// take of its own), or that reads a kind as nothing.
+/// Every kind of record lent to the rows after the lock is read under one take of the session by
+/// its kind's entry (`DirectSink::entry_of`) and handed: a Push to its subscriber and a peer's
+/// reply to its get, each taking the session once, a peer's query to its queryable, and a peer's
+/// token to the liveliness subscriber, whose Declare takes the session a second time, after its
+/// read, to pin the liveliness subscribers the token reaches (`CoopEngine::hand_peer_token`). The
+/// CONTROL is the count of the records of each kind handed. Turned red by an entry that takes the
+/// session again for a kind (a lookup and a read each under a take of its own), or that reads a
+/// kind as nothing.
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -313,7 +313,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
     not(wz_round)
 ))]
 #[test]
-fn every_lent_kind_is_read_in_the_one_take_of_its_hand_off() {
+fn every_lent_kind_is_read_under_one_take_of_the_session() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     use wz_session_core::driver_loop::RecordKind;
@@ -428,15 +428,15 @@ fn every_lent_kind_is_read_in_the_one_take_of_its_hand_off() {
     });
 }
 
-/// One hand-off hands the records of one frame in the frame's order whatever their kinds: a Push,
-/// a Request and a Push carried by one frame reach the subscriber, the queryable and the subscriber
-/// again in that order, each callback with the session free. The CONTROL is that one frame carried
-/// the three (the Pushes' run is drained within it before the Request). Turned red by a hand-off
-/// that hands a Push's sample after a later record of its frame, or that holds the session across
-/// a callback.
+/// The records of one frame are handed in the frame's order whatever their kinds, each by its
+/// kind's entry (`DirectSink::entry_of`): a Push, a Request and a Push carried by one frame reach
+/// the subscriber, the queryable and the subscriber again in that order, each callback with the
+/// session free. The CONTROL is that one frame carried the three (the Pushes' run is drained within
+/// it before the Request). Turned red by an entry that hands a Push's sample after a later record
+/// of its frame, or that holds the session across a callback.
 #[cfg(all(feature = "queryable", feature = "std", not(wz_round)))]
 #[test]
-fn one_hand_off_hands_a_frames_records_in_its_order() {
+fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
     use wz_capi_port::QueryableSink;
 
     each_seed(|seed| {

@@ -727,7 +727,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// and one no plane reads at all is dropped unread (`Self::drop_record`).
     fn entry_of(kind: RecordKind) -> KindHand<'a, L, C> {
         match kind {
-            RecordKind::Push => Self::hand_lent,
+            RecordKind::Push => Self::hand_push,
             RecordKind::Request => Self::REQUEST,
             RecordKind::Response => Self::RESPONSE,
             RecordKind::ResponseFinal => Self::RESPONSE_FINAL,
@@ -739,11 +739,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     }
 
     #[cfg(feature = "queryable")]
-    const REQUEST: KindHand<'a, L, C> = Self::hand_lent;
+    const REQUEST: KindHand<'a, L, C> = Self::hand_request;
     #[cfg(not(feature = "queryable"))]
     const REQUEST: KindHand<'a, L, C> = Self::hand_control;
     #[cfg(feature = "query")]
-    const RESPONSE: KindHand<'a, L, C> = Self::hand_lent;
+    const RESPONSE: KindHand<'a, L, C> = Self::hand_response;
     #[cfg(not(feature = "query"))]
     const RESPONSE: KindHand<'a, L, C> = Self::hand_control;
     #[cfg(feature = "query")]
@@ -751,165 +751,89 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     #[cfg(not(feature = "query"))]
     const RESPONSE_FINAL: KindHand<'a, L, C> = Self::hand_control;
     #[cfg(feature = "liveliness")]
-    const DECLARE: KindHand<'a, L, C> = Self::hand_lent;
+    const DECLARE: KindHand<'a, L, C> = Self::hand_declare;
     #[cfg(not(feature = "liveliness"))]
     const DECLARE: KindHand<'a, L, C> = Self::hand_control;
 
-    /// A record handed to the rows its kind reaches, the one hand-off of every kind lent past the
-    /// lock: its face looked up once under one take of the session's lock (`Dispatch::lent_face`),
-    /// the record read as its kind there, into a room of this frame, and handed with the lock let go
-    /// of. A Push to its subscribers one row at a time (`pinned`), none of it into the round, what
-    /// its callbacks left handed out with the drains of its run (`Self::drain_pushes`), once for the
-    /// run rather than once a Push. A Request's query to each queryable it reaches, its Final owed
-    /// after (`queries`); one no queryable is handed sends what its dispatch owes. A Response's
-    /// reply to the get it answers (`replies`). A Declare's alive token answering a pending
-    /// liveliness get to that get as a reply is, and any other declaration dispatched under the lock
-    /// and its peer token handed to each liveliness subscriber it reaches after it (`tokens`). One
-    /// the lent form does not represent is handed by its owned projection; a closed session hands
-    /// nothing. Each kind's room lies in its own arm, so the frame holds one of them at a time.
-    fn hand_lent(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
-        use wz_session_core::driver_loop::OwedToProjection;
-        let kind = record.kind();
+    /// A Push: handed to its subscribers one row at a time (`pinned`), none of it into the round.
+    /// What its callbacks left to hand out is handed out with the drains of its run
+    /// (`Self::drain_pushes`), once for the run rather than once a Push.
+    fn hand_push(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        self.engine.hand_lent_push(self.records.face, record);
+        *self.records.after_pushes = true;
+        RecordHanded::Done
+    }
+
+    /// A Request: its query read under the session's lock and handed to each queryable it reaches
+    /// with the lock let go of, its Final owed after (`queries`), none of it into the round. A
+    /// Request no queryable is handed sends what its dispatch owes; one the lent form does not
+    /// represent is handed by its owned projection.
+    #[cfg(feature = "queryable")]
+    fn hand_request(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
         let face = self.records.face;
-        let push = kind == RecordKind::Push;
-        let handed = if push {
-            *self.records.after_pushes = true;
-            RecordHanded::Done
-        } else {
-            RecordHanded::Deliver
-        };
+        let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
         let Some(mut held) = self.engine.live() else {
-            return handed;
+            return RecordHanded::Deliver;
         };
-        // A query by an id of the shared dictionary is kept before any queryable is handed it, so
-        // its replies mirror its key form.
-        #[cfg(feature = "queryable")]
-        if kind == RecordKind::Request {
-            super::queries::QueryFace::keep_query_keys(
-                &self.records,
-                &IterationEvent::InPlace(*record),
-            );
-        }
-        #[cfg(all(test, feature = "std"))]
-        let looked = held.0.session.registry.lookups();
+        // A query by an id of the shared dictionary is kept before any queryable is handed it,
+        // so its replies mirror its key form.
+        super::queries::QueryFace::keep_query_keys(
+            &self.records,
+            &IterationEvent::InPlace(*record),
+        );
         let mut hand = held.0.hand();
-        let lent = hand.lent_face(face, kind == RecordKind::Declare);
-        if push {
-            let mut room = super::registry::PeerRoom::default();
-            let read = match lent {
-                Some(lent) => lent.push(record, &mut room),
-                None => Ok(None),
-            };
-            let read = match read {
-                // SAFETY: what the sample borrows outlives the walk, which holds it no longer than
-                // the call below: the frame is lent by the pump the read holds through it, `room`
-                // stays in this frame, and the face's peer and its buffer are neither written nor
-                // let go of while it runs (`pinned`).
-                Ok(Some(sample)) => Ok(Some(unsafe {
-                    super::pinned::past_the_lock(sample, record)
-                })),
-                Ok(None) => Ok(None),
-                Err(OwedToProjection) => Err(OwedToProjection),
-            };
-            self.engine.hand_lent_push(
-                held,
-                face,
-                record,
-                read,
-                #[cfg(all(test, feature = "std"))]
-                looked,
-            );
-            return handed;
+        let pinned = hand.pin_request(face, record, &mut room);
+        match pinned {
+            // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
+            // call: the frame is lent by the pump the read holds through it, `room` stays in this
+            // frame, and the face's peer and its buffer are neither written nor let go of while it
+            // runs (`queries`).
+            Ok(Some(query)) => {
+                let mut query = unsafe { super::queries::past_the_lock(query, record) };
+                self.engine.hand_query(held, &self.records, &mut query);
+            }
+            Ok(None) => {
+                let core = &mut held.0;
+                self.records
+                    .owe_finals(&mut core.session.registry, &mut core.transport.links);
+            }
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                self.engine
+                    .hand_projected_query(held, &self.records, record);
+            }
         }
-        #[cfg(any(feature = "queryable", feature = "query", feature = "liveliness"))]
-        match kind {
-            #[cfg(feature = "queryable")]
-            RecordKind::Request => {
-                let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
-                let pinned = match lent {
-                    Some(lent) => lent.query(record, &mut room),
-                    None => Ok(None),
-                };
-                match pinned {
-                    // SAFETY: what the query borrows outlives the walk, which holds it no longer
-                    // than this call: the frame is lent by the pump the read holds through it,
-                    // `room` stays in this frame, and the face's peer and its buffer are neither
-                    // written nor let go of while it runs (`queries`).
-                    Ok(Some(query)) => {
-                        let mut query = unsafe { super::queries::past_the_lock(query, record) };
-                        self.engine.hand_query(held, &self.records, &mut query);
-                    }
-                    // No queryable is handed it, or its face is gone: what it owes is sent.
-                    Ok(None) => {
-                        let core = &mut held.0;
-                        self.records
-                            .owe_finals(&mut core.session.registry, &mut core.transport.links);
-                    }
-                    Err(OwedToProjection) => {
-                        self.engine
-                            .hand_projected_query(held, &self.records, record);
-                    }
+        RecordHanded::Deliver
+    }
+
+    /// A Response: its reply read under the session's lock and handed to the get it answers with
+    /// the lock let go of (`replies`), none of it into the round; one the lent form does not
+    /// represent is handed by its owned projection.
+    #[cfg(feature = "query")]
+    fn hand_response(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        let face = self.records.face;
+        let mut room = wz_session_core::reply::ReplyRoom::default();
+        let Some(mut held) = self.engine.live() else {
+            return RecordHanded::Deliver;
+        };
+        let mut hand = held.0.hand();
+        let lent = hand.lend_reply(face, record, &mut room);
+        match lent {
+            // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
+            // the pump the read holds through it, `room` stays in this frame, and the face's peer
+            // is neither written nor let go of while it runs (`replies`).
+            Ok(Some(reply)) => {
+                let reply = unsafe { super::reply_past_the_read(reply, record) };
+                self.engine.hand_reply(held, face, &reply);
+            }
+            Ok(None) => {}
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                let projected = held.0.hand().project_reply(face, record);
+                if let Some(reply) = projected {
+                    self.engine.hand_reply(held, face, &reply);
                 }
             }
-            #[cfg(feature = "query")]
-            RecordKind::Response => {
-                let mut room = wz_session_core::reply::ReplyRoom::default();
-                let lent = match lent {
-                    Some(lent) => lent.reply(record, &mut room),
-                    None => Ok(None),
-                };
-                match lent {
-                    // SAFETY: what the reply borrows outlives its delivery below: the frame is lent
-                    // by the pump the read holds through it, `room` stays in this frame, and the
-                    // face's peer is neither written nor let go of while it runs (`replies`).
-                    Ok(Some(reply)) => {
-                        let reply = unsafe { super::reply_past_the_read(reply, record) };
-                        self.engine.hand_reply(held, face, &reply);
-                    }
-                    Ok(None) => {}
-                    Err(OwedToProjection) => {
-                        let projected = held.0.hand().project_reply(face, record);
-                        if let Some(reply) = projected {
-                            self.engine.hand_reply(held, face, &reply);
-                        }
-                    }
-                }
-            }
-            #[cfg(feature = "liveliness")]
-            RecordKind::Declare => {
-                use super::registry::TokenLent;
-                #[cfg(feature = "liveliness-get")]
-                let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
-                let mut news =
-                    wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-                let token = match lent {
-                    Some(lent) => lent.token(
-                        record,
-                        #[cfg(feature = "liveliness-get")]
-                        &mut key,
-                        &mut news,
-                    ),
-                    None => TokenLent::Nothing,
-                };
-                match token {
-                    #[cfg(feature = "liveliness-get")]
-                    TokenLent::Token(interest_id) => {
-                        let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&key);
-                        self.engine.hand_token(held, face, interest_id, key);
-                    }
-                    TokenLent::News => {
-                        self.engine
-                            .tell_declaration(held, &self.records, record, Some(&news));
-                    }
-                    TokenLent::Nothing => {
-                        self.engine
-                            .tell_declaration(held, &self.records, record, None);
-                    }
-                }
-            }
-            _ => {}
         }
-        handed
+        RecordHanded::Deliver
     }
 
     /// A ResponseFinal, read by the pending gets alone. The leg it ends is the session's own ask
@@ -923,6 +847,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             self.engine.note_ended_gets(&held.0);
         }
         RecordHanded::Done
+    }
+
+    /// A Declare: an alive token answering a pending liveliness get is handed to that get as a
+    /// reply is (`replies`); otherwise the declaration is dispatched under the session's lock and
+    /// its peer token handed to each liveliness subscriber it reaches after it (`tokens`).
+    #[cfg(feature = "liveliness")]
+    fn hand_declare(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        use super::registry::TokenLent;
+        let face = self.records.face;
+        #[cfg(feature = "liveliness-get")]
+        let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
+        let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+        let Some(mut held) = self.engine.live() else {
+            return RecordHanded::Deliver;
+        };
+        let lent = held.0.hand().lend_token(
+            face,
+            record,
+            #[cfg(feature = "liveliness-get")]
+            &mut key,
+            &mut news,
+        );
+        match lent {
+            #[cfg(feature = "liveliness-get")]
+            TokenLent::Token(interest_id) => {
+                let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&key);
+                self.engine.hand_token(held, face, interest_id, key);
+            }
+            TokenLent::News => {
+                self.engine
+                    .tell_declaration(held, &self.records, record, Some(&news));
+            }
+            TokenLent::Nothing => {
+                self.engine
+                    .tell_declaration(held, &self.records, record, None);
+            }
+        }
+        RecordHanded::Deliver
     }
 
     /// An Interest: dropped unread, with the session not taken, by a face that answers none
