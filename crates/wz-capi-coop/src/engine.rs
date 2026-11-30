@@ -6142,6 +6142,9 @@ impl RuntimeTables {
 /// are told of a link, the gates it puts the link behind, and what the link's task hands its reads
 /// to.
 struct LinkMaking<'a> {
+    /// The session's state, which a link's dispatch reads its plane from (`queryable`), its shared
+    /// key ids from and its round's lane from: none of them read in a build without them.
+    #[cfg(any(feature = "queryable", feature = "shared-key-ids", wz_round))]
     session: &'a mut SessionState,
     /// The face whose link is made, by its place and id: what the link's records are dispatched
     /// to, its set found in its record by the face table.

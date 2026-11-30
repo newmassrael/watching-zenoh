@@ -4946,6 +4946,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The link's session is made under the session's lock, its pump in the slot's place, which
         // the read that makes it holds.
         let mut calls = LinkMaking {
+            #[cfg(any(feature = "queryable", feature = "shared-key-ids", wz_round))]
             session: &mut core.session,
             face: held,
             #[cfg(feature = "shared-key-ids")]
