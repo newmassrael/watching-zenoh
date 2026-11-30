@@ -1183,13 +1183,15 @@ where
     })
 }
 
+/// A link of an open set one owner holds, as it is opened ([`owned_behind_tables`]): the owner
+/// sink behind the driver's table and the reference pump behind the session link's.
+pub type OwnedOpenLink<N> = OpenedLink<OwnedLink<dyn SessionDatagramLink, N>, N>;
+
 /// The two handles a session holds a link of an open set by whose links are owned, `whole` the one
 /// handle on it, made just now: the sink, which owns the link and sends through it behind the
 /// driver's table, and the pump, a reference that counts nothing, read behind the table of
 /// [`SessionDatagramLink`]. `whole` handed back when it is not the one handle on its link.
-pub fn owned_behind_tables<E, N>(
-    whole: CellRc<E, N>,
-) -> Result<OpenedLink<OwnedLink<dyn SessionDatagramLink, N>, N>, CellRc<E, N>>
+pub fn owned_behind_tables<E, N>(whole: CellRc<E, N>) -> Result<OwnedOpenLink<N>, CellRc<E, N>>
 where
     E: SessionDatagramLink + BoxedLinkDriver + 'static,
     N: CountKind,

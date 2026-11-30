@@ -110,6 +110,10 @@ impl<D: BoxedLinkDriver + 'static, K: LockKind, L> OwnedLinkParts<D, K, L> {
     }
 }
 
+/// A session whose link one owner holds, as [`owned_actions`] makes it: its actions, and what its
+/// task keeps of the link.
+pub type OwnedSession<C, D, K, P> = (SessionHandle<C, D, K>, OwnedLinkParts<D, K, P>);
+
 /// The actions of a session over `opened`, a link of a closed set its sink owns (sent through as
 /// `D`, read through the pump `P`), opened with `params` on `clock`, built in one cell of the
 /// heap with the gate they send through, and what the session's task keeps of the link
@@ -119,7 +123,7 @@ pub fn owned_actions<C, D, K, P>(
     opened: OpenedLink<P, K::LinkCount>,
     params: SessionInitParams,
     clock: CoopTime<C>,
-) -> Result<(SessionHandle<C, D, K>, OwnedLinkParts<D, K, P>), HeapRefused>
+) -> Result<OwnedSession<C, D, K, P>, HeapRefused>
 where
     C: ClockSource + 'static,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,

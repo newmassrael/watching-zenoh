@@ -105,7 +105,7 @@ mod heap {
     use wz_session_core::session_timeouts::SessionTimeouts;
     use wz_session_core::sn::sn_resolution_admitted;
 
-    use super::{bundle_refused, dial_failed, parse_locator_for, DialRefused, McuActions};
+    use super::{bundle_refused, dial_failed, parse_locator_for, DialRefused};
     use crate::connect_manager::{DialFailed, Dialer, Ended};
     use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
     use wz_session_core::locator_directory::DirectoryZid;
@@ -158,7 +158,7 @@ mod heap {
     /// for a session this dialer did not start (the node's acceptor).
     #[cfg(feature = "adminspace-core")]
     pub fn admin_session_of<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static>(
-        actions: &McuActions<C, D>,
+        actions: &super::McuActions<C, D>,
     ) -> Option<wz_admin::adminspace::AdminSession> {
         use wz_admin::adminspace::SessionAdminRow;
 
