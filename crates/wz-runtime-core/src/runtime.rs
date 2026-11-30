@@ -191,15 +191,6 @@ pub trait Runtime: Send + Sync + 'static {
     where
         T: Send + 'static;
 
-    /// Told at every take of a transport's conduit, before it is made
-    /// (`wz_session_core::transport_tx`'s `TxConduits`): a runtime whose conduits are each taken
-    /// under the send place of the face whose session they are checks there, in a debug build,
-    /// that the calling thread holds such a place, so a take that does not is named by the test
-    /// that makes it. Every other runtime checks nothing.
-    #[inline(always)]
-    #[track_caller]
-    fn conduit_taken() {}
-
     /// [`Self::new_mutex`] for a lock that is HELD ACROSS A WAIT FOR AN EVENT: a sender's
     /// conduit, which a blocking sender keeps while it waits for room on its link (up to that
     /// link's `wait_before_close`), so that the fragments of a chain keep their sequence numbers.

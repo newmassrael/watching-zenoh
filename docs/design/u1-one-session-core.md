@@ -789,6 +789,22 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   form's keeping its mutex, the direct form's a cell whose every take C2's check proved under the
   place: one lock fewer on every send, and a droppable send's try of a conduit, which another send
   of the face can no longer hold, becomes its try of the place, which `LinkRooms` already answers.
+- **TL4's conduits, read by C2: they keep their lock.** C2's check (`c27998ce91`, reverted) named
+  the takes of a conduit made outside the face's send place: the pump step's keep-alive
+  (`FaceRx::serve` to `drive::judge_keepalive` to the session's send) and every write of a
+  group's (its step's JOIN through `GroupTxStage`, its program's sends). A group has no other hold
+  than its conduits' locks: its senders on any thread and its step meet there, which is why its
+  limits drop a message behind a held conduit at once (`GroupTxCore::new`). A face's step could
+  take the place for its keep-alive only by waiting on it, and a sender holds the place across its
+  wait for room on the link: the read would then stop reading for as long as a send waits for the
+  peer to read, and two peers sending into full buffers would wait on each other until
+  `wait_before_close`. zenoh-pico's reader never takes its transmit lock (its keep-alive is its
+  lease task's); the direct read is both, so its step must not wait on the place. A conduit is
+  therefore written under two holds, the place's sends and the read's step, and by TL4's own rule
+  it stays a lock: an uncontended one on a send, since the place already orders a face's sends,
+  contended only by the step's keep-alive and flush. C3 is not made. C1's funnel
+  (`TxConduits::with_conduit`, `try_with_conduit`) stays: the one place the conduit's lock is
+  named.
 
 The commits still to write, in this order:
 

@@ -960,13 +960,6 @@ impl<C: ClockSource, D: ?Sized + 'static, K: LockKind> Runtime for CoopRuntime<C
         K::with(mutex, f)
     }
 
-    // What a conduit's take is checked against is the kind's (`LockKind::conduit_taken`).
-    #[inline(always)]
-    #[track_caller]
-    fn conduit_taken() {
-        K::conduit_taken();
-    }
-
     // The non-waiting twin. On a host (`host-lock`) a held value answers `None`, as the tokio
     // runtime's lock does, so a sender that may not wait behind another (a droppable message
     // behind a blocking one waiting for its link's room) is told so; under a critical section or
