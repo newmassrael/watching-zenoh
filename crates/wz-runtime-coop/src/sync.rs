@@ -128,6 +128,14 @@ pub trait LockKind: 'static {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U>;
 
+    /// Told at every take of a transport's conduit before it is made (`Runtime::conduit_taken`):
+    /// a kind under which each face's session is sent on with the face's place lent
+    /// ([`ManyThreads`], the direct read's with threads) checks in a debug build that the calling
+    /// thread is inside a lend of a face's place ([`FacePlace`]); every other kind checks nothing.
+    #[inline(always)]
+    #[track_caller]
+    fn conduit_taken() {}
+
     /// Whether [`Self::with`] can wait for a hold another thread has: a lock of the value's own
     /// can, a kind whose values one engine's lock keeps to one thread ([`Confined`]) never does.
     /// A face's place asks it before a lend that waits ([`FacePlace::lend`]).
@@ -400,6 +408,23 @@ impl LockKind for ManyThreads {
     where
         T: Send + 'static;
 
+    // Each face's session is sent on with the face's place lent, so its conduits are taken there.
+    #[inline]
+    #[track_caller]
+    fn conduit_taken() {
+        #[cfg(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys"),
+            feature = "session-unicast",
+            any(feature = "alloc", feature = "session-slot")
+        ))]
+        assert!(
+            place_lent_here(),
+            "a conduit is taken outside a lend of its face's place"
+        );
+    }
+
     #[inline]
     fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
         crate::cs::HostMutex::new(value)
@@ -490,6 +515,12 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
     where
         T: Send + 'static;
 
+    #[inline(always)]
+    #[track_caller]
+    fn conduit_taken() {
+        K::conduit_taken();
+    }
+
     #[inline]
     fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
         K::wrap(value)
@@ -573,6 +604,12 @@ impl<K: LockKind> LockKind for LinksLent<K> {
         = K::Mutex<T>
     where
         T: Send + 'static;
+
+    #[inline(always)]
+    #[track_caller]
+    fn conduit_taken() {
+        K::conduit_taken();
+    }
 
     #[inline]
     fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
@@ -881,9 +918,18 @@ struct LentMark<'a>(Option<&'a core::sync::atomic::AtomicBool>);
     any(feature = "alloc", feature = "session-slot")
 ))]
 impl<'a> LentMark<'a> {
-    /// Mark `lent`, a place's, for a lend of kind `K`.
+    /// Mark `lent`, a place's, for a lend of kind `K`, and, in a debug build, the calling thread
+    /// as inside a lend of a face's place ([`place_lent_here`]).
     #[inline(always)]
     fn enter<K: LockKind>(lent: &'a core::sync::atomic::AtomicBool) -> Self {
+        #[cfg(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys"),
+            feature = "session-unicast",
+            any(feature = "alloc", feature = "session-slot")
+        ))]
+        place_lent::DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
         if K::WAITS {
             return Self(None);
         }
@@ -900,10 +946,48 @@ impl<'a> LentMark<'a> {
 impl Drop for LentMark<'_> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys"),
+            feature = "session-unicast",
+            any(feature = "alloc", feature = "session-slot")
+        ))]
+        place_lent::DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
         if let Some(lent) = self.0 {
             lent.store(false, core::sync::atomic::Ordering::Relaxed);
         }
     }
+}
+
+/// How many lends of a face's place the calling thread is inside ([`LentMark`]), counted in a
+/// debug build with host locks: what a conduit's take is checked against
+/// ([`LockKind::conduit_taken`]).
+#[cfg(all(
+    debug_assertions,
+    feature = "host-lock",
+    not(feature = "host-lock-sys"),
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+mod place_lent {
+    extern crate std;
+
+    std::thread_local! {
+        pub(super) static DEPTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+}
+
+/// Whether the calling thread is inside a lend of a face's place, as the marks say.
+#[cfg(all(
+    debug_assertions,
+    feature = "host-lock",
+    not(feature = "host-lock-sys"),
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+fn place_lent_here() -> bool {
+    place_lent::DEPTH.with(|depth| depth.get() != 0)
 }
 
 /// A hold of a [`FacePlace`]'s values as a value of its own ([`FacePlace::hold_lent`]): the

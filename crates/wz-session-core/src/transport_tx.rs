@@ -4529,11 +4529,13 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// the face that holds the session, `docs/design/u1-one-session-core.md` TL4) is chosen here
     /// alone. See [`Self::conduit_of`] for which conduit that is.
     #[inline(always)]
+    #[track_caller]
     pub(crate) fn with_conduit<U>(
         &self,
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> U {
+        R::conduit_taken();
         R::with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
     }
 
@@ -4553,11 +4555,13 @@ impl<R: SessionRuntime> TxConduits<R> {
         feature = "liveliness-token",
     ))]
     #[inline(always)]
+    #[track_caller]
     pub(crate) fn try_with_conduit<U>(
         &self,
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> Option<U> {
+        R::conduit_taken();
         R::try_with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
     }
 
