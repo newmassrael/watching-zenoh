@@ -726,6 +726,26 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   read; then the quiet pass's one take. `pump_wait` answers a `ControlFlow`: `Break` with the read's
   answer, `Continue` with what the wait leaves the turn. Removed: `read_pass` and `KeptPass`. `KeptWaits` stays as
   the pump's state across its passes.
+- **S1g-4a, the slot keeps no pointer into its row.** `DirectSlot` held two pointers into the face
+  whose slot it is (`read`, the read half, and `row_due`, the row's due word), so its methods could
+  write the row's words without the row. They are gone: every method that writes the row's words
+  takes the row (`DirectFace`), whose fields a holder of the slot reaches as it reaches the slot
+  (`drop_pump`, `drop_link`, `let_go`, `let_go_receive`, `owes_placing`, `clear`, `seat_group`,
+  `next_input`, `wait_due`, `group_turn`). The slot's own drop drops the pump alone
+  (`drop_receive`): the row, dropped with it, ends what its words held. Next, S1g-4b: the slot's
+  columns move into the row's read column type, one per lock (TL4 below), and `DirectSlot` goes.
+- **TL4 in S1g-4, by the hold that writes each field.** With `threads` a face is reached under two
+  holds: its read slot (the pump's step: receipts, the lease, keep-alives) and its send place (every
+  send: sequence numbers, lent slots). One hold for both would put the send place around the pump's
+  step, and a step hands records out to callbacks that send (`DirectSink::drain_pushes`), which
+  would then wait on the place their own read holds. So the halves are split by the hold that
+  writes each field: `LinkState::tx` (`transport_tx::LinkTx`, the transmit half) is written only
+  under the send place, and a write the pump owes it (a keep-alive, an acknowledgement) takes the
+  place for that write alone, after its records, as a send does; the stamps and the due
+  (`StampWords`, `DueWord`) are already words, written by the read and read by anyone. Before the
+  locks inside `LinkTx` come out, each field the step writes is listed against its hold, and the
+  session's kernel likewise; a field both holds write stays a word. Without `threads` both holds
+  are the confined form's cells already.
 
 The commits still to write, in this order:
 
