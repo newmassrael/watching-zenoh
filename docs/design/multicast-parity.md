@@ -49,7 +49,7 @@ every Ir figure below is re-based on it; the columns here start from the fourth 
 | D. the walk and the JOIN codec | \`multicast_rx\` 2,881, \`codecs::join\` 252, \`multicast_join\` 231, \`transport_join\` 214, \`join_decode\` 192, \`rejoin_fragment\` 11 | 3,781 | \`rx.c\` less its JOIN arm, \`read.c\` | about 3,300 |
 | E. the send: a stage of lanes and records | \`multicast_tx\` 1,690, \`group_drive::tx_state\` 1,577, \`stage\` 900, \`shared\` 348, \`driver\` 220 | 4,735 | none in the job: \`_z_send_n_msg\` and \`_z_transport_tx_send_t_msg\` are the unicast ones | 0 |
 | F. a member's asks and the group's own declarations | \`multicast_reply_sink\` 1,499, \`wz_capi_port::group\` 307 | 1,806 | the session's one Interest answer (\`src/session/interest.c\`, TABLES) | 0 |
-| G. D3, a member's declarations kept apart | \`multicast_member_scope\` 1,500 | 1,500 | none: zenoh-pico keeps no member's declarations apart | 0 |
+| G. D3, a member's declarations kept apart | \`multicast_member_scope\` 1,500 | 1,500 | the same fact in the session's shared tables: a declaration's id with its peer (\`_z_declare_data_t\`'s \`_peer\`, the write filter's \`_z_filter_target_t\` \`{decl_id, peer}\`, a peer's \`_remote_resources\` freed with it in \`peer.c\`) | 0 in the job |
 | | | **55,697** | | **10,598** |
 
 ### 1.2 By body
@@ -171,11 +171,17 @@ where \`transport-qos\` builds priorities whose order the lanes keep; the twin b
 | the link: open from the plan, receive, send | 3,000 to 3,500 | 4,079 |
 | the walk, the peer rows, JOIN, Close, KeepAlive, the lease | 4,500 to 5,500 | about 5,100 |
 | the group's own send: the frame header, its SNs, the JOIN and KeepAlive writes | 500 to 800 | in \`lease.c\` and \`tx.c\` |
-| **sum** | **8,600 to 10,800** | **10,598** |
+| D3's fact: a peer column of the remote rows, the departure's walk | 200 to 400 | in the shared tables |
+| **sum** | **8,800 to 11,200** | **10,598** |
 
-D3 (class G, 1,500 B) is a behaviour zenoh-pico does not have. It is at or under zenoh-pico's bytes
-only where D3 is off in the pico preset: an owner's decision (MP11), since the scope was kept by the
-owner (\`u456\` 2.1).
+D3 (class G, 1,500 B) is behaviour the owner keeps, and zenoh-pico keeps the same fact: a
+declaration's id together with the peer that declared it. Today wz keeps it beside the session's
+tables, a tag per member written into the high half of every id the member declares and a vector of
+the ids it holds, both in the member table. In the end state it is that fact in the member row: the
+session's remote declaration rows keyed by face, peer row and id, the member's row their peer; a
+member's departure retracts the rows its peer chain holds, as a lost face's are (MP11). Its cost is a
+peer column and the departure's walk, shared with a link's peer, as zenoh-pico's is in its shared
+tables; the sum above holds it.
 
 ### 3.6 Instructions of the end state
 
@@ -205,7 +211,7 @@ excess are rows of their own (marked "theirs") and are not written here.
 | **MP8** | the link opened from one plan (U5-4): the locator parsed once at the config, the interfaces and the two sockets laid by the plan | \`open_group\`'s locator and interface lines, \`Plan::fill_unspecified\` 819, \`ipv6_groups\`, \`parse_multicast_locator\`, \`unicast_addresses_of_multicast_interfaces\` | -5,500 to -6,300 | 0 / 0 | U3 TL3, group-face G5 |
 | **MP9** | a member's asks answered by the session's one Interest answer, the group's declarations the face row's told column (U5-2, U5-3) | class F: \`GroupKeyexprAnswers\`, \`answer_asks\`, \`ask_liveliness\`, \`GroupDeclarations::key\`, \`::retraction_key\` | -1,500 to -1,800 | 0 / 0 | group-face G3, entity-machine E1 |
 | **MP10** | the JOIN read by one reader and written by one writer (U5-5) | \`JoinIn::read_into\`, \`TransportJoinView::decode\`, \`decode_join_patch\`, the last \`write_join\` | -300 to -500 | 0 / 0 | codec-forge F1 |
-| **MP11** | D3 off in the pico preset (an owner's decision; on elsewhere, unchanged) | class G in the twin | 0 or -1,500 | 0 / 0 | the owner's ruling |
+| **MP11** | D3 as zenoh-pico's fact in the member row: a member's subscriber, queryable, token and keyexpr declarations are the session's remote declaration rows keyed by face, peer row and id; one member's id never retracts another's, and a departed member's rows are retracted by its peer chain, as a lost face's are (U6-4). No tag in the high half of an id, no per-member vector, no \`departed\` list | \`MemberTags\`, \`MemberDeclarations\` (\`scope\`, \`scope_lent\`, \`retracted\`, \`MemberKeyexprs\`), \`MulticastDispatcher::member_scope\` 347, \`take_member_retractions\`, \`retire_member\`, the \`departed\` vector, \`multicast_rx::retract_departed\`, D3's 481 B in \`GroupStep::{closure#3}\`; kept: a peer column of the remote rows (the face row's peer already keys a link's) | -1,100 to -1,500 | 0 / 0 (a member's declare is no longer rewritten: tens of Ir a declaration, none a sample) | MP3 (a member is a peer row), U1 K3a (the face row's peer heads), U6-4 (a peer's declarations are rows of its remote declarations, a lost face's read off its peer rows) |
 
 Ir after each step, in the order below. Receive: 4,808 at MP0; MP4 4,510 to 4,660; MP5 2,410
 to 2,860; MP2 2,370 to 2,850 (0.67 to 0.81 of 3,531.9). Put: 2,450 to 2,700 at MP0; G2 2,350 to
@@ -213,15 +219,15 @@ to 2,860; MP2 2,370 to 2,850 (0.67 to 0.81 of 3,531.9). Put: 2,450 to 2,700 at M
 2,100 to 2,350, is the end of it). The put's upper end is at zenoh-pico's only if MP0 finds less of
 the lane's rows in the tree than its tests say.
 
-Sum of MP1 to MP11 with the rows marked theirs: -34,100 to -45,500 against the 45,099 needed;
-the lower end leaves the twin's GROUP job at about 21,600, the upper at zenoh-pico's. What decides
+Sum of MP1 to MP11 with the rows marked theirs: -35,200 to -45,500 against the 45,099 needed;
+the lower end leaves the twin's GROUP job at about 20,500, the upper at zenoh-pico's. What decides
 the range is MP1 (how much of the 10,104 B of walk copies leaves with the cursor) and class A (how
 much of the second table's lines group-face's G steps take). MP1 is read by main before the rest
 are ordered.
 
 Order: MP1 now. G1 to G5 and U1 S2 as group-face orders them; MP3 after G1; MP4 and MP5 with U1 S1;
 MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2 at the SCE pin that compiles the chart;
-MP9 after G3; MP10 with codec-forge F1; MP11 when the owner rules.
+MP9 after G3; MP10 with codec-forge F1; MP11 after MP3 and U6-4.
 
 ### 4.1 Tests that pin the behaviour
 
@@ -254,6 +260,7 @@ Each step adds:
 | MP8 | the plan of an endpoint with no interface joins on each interface the host names and sends on one | the plan's interfaces differ from the host's |
 | MP9 | U5-2's and U5-3's (\`u456\` 2.3) | as there |
 | MP10 | a JOIN with a patch is read to the same member by every arm | the patch reader and the decoder disagree |
+| MP11 | two members declare a subscriber under one id: two remote rows, one per peer row; one member's undeclaration leaves the other's; a member's departure retracts its rows once (\`two_members_one_id_stay_two_declarations\`, \`a_departed_member_retracts_kind_by_kind_in_id_order\`, \`a_departed_member_retracts_its_keyexprs_under_its_tag\` moved onto the rows) | the rows are keyed by id alone, or a departure leaves a row or retracts one twice |
 
 ## 5. Interlocks
 
@@ -272,5 +279,5 @@ Each step adds:
   figure is the fourth reading's attribution or an estimate from it, to be re-based by MP0.
 - That MP1's range holds: the cursor's callers keep their own mapping of a row to a member, and how
   much of the 10,104 B of walk lines that mapping is decides it.
-- That the end state is at zenoh-pico's bytes with D3 kept on in the pico preset: it is not, by
-  1,500 B, unless the owner turns it off there.
+- That the end state is under zenoh-pico's bytes at every point of its range: its upper end, 11,200,
+  is above by 600, and the range is decided by MP1, class A and MP8, which main reads in turn.
