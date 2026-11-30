@@ -549,6 +549,45 @@ shape for every engine):
 The steps K4a to K4e above stand, in that order, one commit each, each deleting the `link_driver`
 calls it moves.
 
+**K4a as built**, in two commits. The link's facts are the transmit half's own from the link's
+placement on (`wz_session_core::link_facts`): `LinkFacts::of` copies them from the driver once,
+`PlacedFacts` holds them in `LinkTx`, `SessionLinkActions::place_link_facts` writes the next link's
+over them (the tokio reconnect calls it after its swap). The scalars (MTU and length prefix per
+class, receive capacity, wire reports, carriage apart per class, proven zid, the subject's kind)
+are words a send reads with a load; the ends (`HeldLinkEnds`, owned text) and, with `alloc`, the
+subject are under a lock of the runtime's and lent to a reader for the read.
+
+- Removed: the bundle's reads of `link_mtu_for`, `link_rx_capacity`, `batch_length_prefixed_for`,
+  `peer_credential_zid`, `link_subject`, `link_ends` through `link_driver`, and the wire-report
+  reads in `emit_on_link` and `keepalive_deadlines`; `SessionLinkActions::link_subject` and
+  `link_ends` (borrowed from the driver), `InterceptorContext::link_subject`.
+- Added: `link_facts` (`LinkFacts`, `FactWords`, `PlacedFacts`, `HeldLinkEnds`), `LinkTx::facts`,
+  `placed`, `place_facts`; `SessionLinkActions::place_link_facts`, `with_link_subject`,
+  `with_link_ends`, `link_kind`; `InterceptorContext::with_link_subject`.
+- Cost to read: every `LinkTx` (a group's too) holds seven words, the ends and the subject's lock;
+  a subject-narrowed rule takes that lock per message where it borrowed the driver's field before.
+
+**K4b as built.** The two link actions record an intent (`wz_session_core::link_intent`) in their
+link's `LinkState::intents` and do no I/O; `drive::step_session` raises the event and then carries
+the intents out (`SessionLinkActions::carry_link_intents`, the open before the close). Every step
+of a session's machine outside the tests goes through it: `drive.rs` (14), `transport_timers`,
+the tokio open loops and armed wake (8), the cooperative pump's activation (2). The carry still
+reaches the driver through the bundle's sink; K4c hands it the resolved link.
+
+**Where K4c stops.** K4c's two rules need two answers the decisions above do not give yet:
+
+1. *A send that is not a step's.* An application's put reaches the bundle from the caller's
+   thread, not from a step a holder drains after; as an intent it would wait for the next step of
+   the link's machine, and as a call that takes the link it needs the link from a caller that holds
+   no row. Which of the two each public send becomes (or a third: the bundle holds a handle that
+   resolves per send, `R::LinkPlace` beside `R::Driver`, and a stale one answers `WriterGone` to
+   the send's own disposal, which already closes the send gate) decides every send's signature.
+2. *Reclaiming a retired link under concurrent senders.* `RowLink::drop_retired` asks its caller
+   to exclude every resolve of the row. The cooperative engine's senders resolve under the face's
+   slot and the send place; the tokio engine's senders resolve from any task with no common hold,
+   so a one-row `RowLink` there needs a hold every resolve takes (the work `SwappableLink`'s mutex
+   and its clone of the sink per send do today), or a link kept until the session ends.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
