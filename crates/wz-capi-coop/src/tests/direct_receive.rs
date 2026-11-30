@@ -299,11 +299,13 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 }
 
 /// Every kind of record lent to the rows after the lock is read under one lookup of its face
-/// (`Dispatch::lend_record`) and handed with one take of the session: a Push to its subscriber, a
-/// peer's reply to its get and a peer's token to the liveliness subscriber, each kind's record
-/// taking the session once, and a peer's query to its queryable. The CONTROL is the count of the
-/// records of each kind handed. Turned red by a lend that takes the session again for a kind
-/// (a lookup and a read each under a take of its own), or that reads a kind as nothing.
+/// (`Dispatch::lent_face`), in the one take of the session its hand-off makes, and handed: a Push
+/// to its subscriber and a peer's reply to its get, each taking the session once, a peer's query
+/// to its queryable, and a peer's token to the liveliness subscriber, whose Declare takes the
+/// session a second time, after the lend, to pin the liveliness subscribers the token reaches
+/// (`CoopEngine::hand_peer_token`). The CONTROL is the count of the records of each kind handed.
+/// Turned red by a lend that takes the session again for a kind (a lookup and a read each under a
+/// take of its own), or that reads a kind as nothing.
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -311,7 +313,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
     not(wz_round)
 ))]
 #[test]
-fn every_lent_kind_is_read_by_one_lend_and_takes_the_session_once() {
+fn every_lent_kind_is_read_in_the_one_take_of_its_hand_off() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     use wz_session_core::driver_loop::RecordKind;
@@ -415,9 +417,14 @@ fn every_lent_kind_is_read_by_one_lend_and_takes_the_session_once() {
         {
             assert!(hands(kind) > before[at], "CONTROL: no {kind:?} was handed");
         }
-        for kind in [RecordKind::Push, RecordKind::Response, RecordKind::Declare] {
+        for kind in [RecordKind::Push, RecordKind::Response] {
             assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
         }
+        assert_eq!(
+            holds(RecordKind::Declare),
+            2,
+            "a token's Declare took the session other than for its lend and its subscribers' pin"
+        );
     });
 }
 

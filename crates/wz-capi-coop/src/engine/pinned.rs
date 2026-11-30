@@ -33,7 +33,7 @@ use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// Hand the Push `record` of face `face`, read under `held` as `read` (`Dispatch::lend_record`,
+    /// Hand the Push `record` of face `face`, read under `held` as `read` (`LentFace::push`,
     /// its sample past the lock), to each subscriber its key reaches, one call at a time with the
     /// session let go of: the sample over the frame, or, for a Push the lent form does not
     /// represent, its owned projection, read here under `held`. `looked` is where the tests count
