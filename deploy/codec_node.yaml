@@ -30,9 +30,11 @@ codecs:
   ext_zbuf:
     capacity:
       value: 32
+  query_value:
+    capacity:
+      payload: 32
   query_value_zbuf:
     capacity:
-      value: 32
       slices: 4
   query:
     capacity:

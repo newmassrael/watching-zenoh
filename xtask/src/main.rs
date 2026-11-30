@@ -133,7 +133,9 @@ const CODECS: &[&str] = &[
     "wireexpr",
     // R3044 -- the Query's own extension entry and the ZBuf body it hands the
     // marker to, ahead of `query`, which imports the entry.
+    "query_value",
     "query_value_zbuf",
+    "query_ext_body",
     "query_ext_entry",
     "query",
     "request",
@@ -378,7 +380,9 @@ const CODEC_GATES: &[(&str, &str)] = &[
     ("scouting_hello", "codec-hello"),
     ("push", "codec-push"),
     ("response_final", "codec-response-final"),
+    ("query_value", "codec-request"),
     ("query_value_zbuf", "codec-request"),
+    ("query_ext_body", "codec-request"),
     ("query_ext_entry", "codec-request"),
     ("query", "codec-request"),
     ("request", "codec-request"),

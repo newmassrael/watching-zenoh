@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The value a Query carries in its body extension (id 3, a ZBuf) when no
+     shared-memory marker came before it: an encoding, then the payload, which is
+     the rest of the extension's body.
+
+     Upstream writes the value as the encoding followed by the payload inside the
+     ZBuf's length (`commons/zenoh-codec/src/zenoh/query.rs` @
+     `QueryBodyType`, read in `commons/zenoh-codec/src/zenoh/mod.rs`), and
+     zenoh-pico likewise (`src/protocol/codec/message.c` @ `_z_query_encode`:
+     `_z_encoding_len`, `_z_encoding_encode`, then the payload's bytes). The
+     length in front of it is the parent's (`query_value_zbuf.scxml`, derived from
+     what this body encodes to), so the payload is every byte left in the window
+     the parent gives this body.
+
+     Wire shape:
+       byte 0+ : encoding (the encoding codec)
+       byte ?+ : payload  (the rest of the window, max 4294967295)
+
+     The payload's bound is the u32 length upstream reads a ZBuf extension body
+     with (`commons/zenoh-codec/src/common/extension.rs` @
+     `let bodec = Zenoh080Bounded::<u32>::new();`). -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="query_value">
+  <sce:import src="encoding.scxml" kind="codec" as="codec_zenoh_encoding"/>
+  <datamodel>
+    <sce:embed id="encoding" type="codec_zenoh_encoding" sce:byte="0"/>
+    <sce:field id="payload" sce:type="bytes" sce:byte="1" sce:bit-size="tail"
+               sce:max-size="4294967295"/>
+  </datamodel>
+</scxml>

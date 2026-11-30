@@ -280,3 +280,14 @@ red.)
   short slice is answered with a datagram); `encode_join_into_writes_the_datagram_encode_join_writes`,
   `a_join_of_no_zid_is_refused_where_its_params_are_made`, `it_zenoh_pico_sys` `layer3_join`
   and `layer3_join_qos` hold the bytes.
+- **C13, documents (needs a regeneration, then C13's consumers).** The Query's chain entry
+  (`sources/codecs/query_ext_entry.scxml`) chooses its body by the entry's identity, SCE ADR 0100
+  section 1.1 (`tag="header" tag-except="header.Z"`): the value (0x43) is `query_value_zbuf`, every
+  other identity `query_ext_body` (new: a unit, a z64 or a plain ZBuf by `header.enc`, section
+  1.2). The value's body without a marker is `query_value` (new: an encoding, then the payload as
+  the rest of the window) embedded with `sce:length-from="value_len"`; the marker's layout is as
+  before. `deploy/codec_node.yaml` holds the payload's capacity where the value's was. The
+  attachment and the source info no longer take the value's marker rule, as upstream reads them.
+  The consumers (`lent_request`'s hand-laid encoding head, the readers in `ext_view`,
+  `query`, `query/in_place`, `request_build`, `ext_admit`, `dissect`) follow the
+  regenerated tree in the next commit.
