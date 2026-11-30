@@ -674,6 +674,23 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   value and attachment are handed on as ranges of it (`query/in_place.rs` @ `fn in_frame`), as the
   owned projection hands them. Tokio's face pump dispatches its `RxFrame` so; the pin is
   `wz-runtime-tokio` `files::query_reply_e2e::a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame`.
+- **S1d, the walk** (`1051427537`, on the merge of `l3-parity-1130`, `843c2c1965`). The walk is
+  `wz_session_core::face_read`'s: `ReadInput` (`Batch`, `Resume`, `Due`), `Walked` (`Done`,
+  `Owed`, `Ended`), `RecordHand` (`record`, `event`, `fragment`, `end_records`,
+  `takes_another`, `reads_on`, `owes`), `FaceRx` (the face's receive as the walk drives it) and
+  `FaceRead::walk`, whose body is the step the cooperative read made: the bookkeeping where the face
+  is due, the run of the units an established link holds, the bookkeeping again where the run took
+  none. A hand that owes stops the walk after its record (`Walked::Owed`), its sink refusing the
+  frame's next record (`HandSink::takes_another`). The cooperative pump is a `FaceRx` (`PumpRx`:
+  the slot's Router lent for each unit) and `DirectSink` the hand, H1's `entry_of` reached from
+  `RecordHand::record`; a group's step hands its records to the same hand through `HandSink`.
+  `SessionPump::walk_datagram` walks a datagram its owner read (`Batch`). Removed: `DirectSink`'s
+  `EventSink` impl, `step_pump`, `take_held_input`; the slot's lend of the pump's parts to the walk
+  is `CoopEngine::walk_pump` until S1e moves the parts into the row. No cooperative read hands a
+  `Batch` or owes yet: `Owed` and the `Resume` after it are D1's, at S1g. The table's "coop override
+  of `walk_lent`" does not exist on this base (`DirectSink` took the trait's default), so nothing of
+  it was removed. `FaceRead` borrows its receive here; S1e makes it own the row's `transport`
+  column, the receive written in place at placement.
 
 The commits still to write, in this order:
 
