@@ -564,6 +564,18 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// Drop the parts the place holds where they lie, as the face's link goes, waiting for whatever
+    /// holds the place now: no value of the whole parts moves out to be dropped. The drop runs as
+    /// a lend of the place ([`FacePlace::with_place_lent`]), so a part whose drop tried the place
+    /// would find it held rather than reach the parts it is a part of. The facts of the link go
+    /// with it.
+    pub fn drop_parts(&self) {
+        self.place.with_place_lent(|place| {
+            self.facts.clear();
+            *place = None;
+        });
+    }
+
     /// [`Self::hold`] that waits for nothing: the parts the place held, or `parts` handed back
     /// while another thread holds the place or the calling thread is inside a hold of it
     /// ([`FacePlace::try_with_place`]). A holder of the session's lock changes a face's link
@@ -5481,6 +5493,93 @@ mod tests {
             first.load(Ordering::SeqCst),
             1,
             "and the last ones not again"
+        );
+    }
+
+    /// What a part's drop found when it tried the place it lay in.
+    const FOUND_HELD: u32 = 1;
+    const FOUND_EMPTY: u32 = 2;
+    const FOUND_LENT: u32 = 3;
+
+    /// The site of the test below, whose parts try it.
+    type TryingSite = FaceSite<crate::sync::Confined<TestOwner>, TryingParts>;
+
+    /// Parts whose drop tries the place they lay in and records what it found: a re-entry of the
+    /// place from inside the drop of its own parts.
+    struct TryingParts {
+        site: *const TryingSite,
+        found: Ended,
+    }
+
+    impl Drop for TryingParts {
+        fn drop(&mut self) {
+            // SAFETY: the site outlives its parts, in the test's frame.
+            let site = unsafe { &*self.site };
+            let found = match site.try_lend(|_| ()) {
+                Lend::Held => FOUND_HELD,
+                Lend::Empty => FOUND_EMPTY,
+                Lend::Lent(()) => FOUND_LENT,
+            };
+            self.found.store(found, Ordering::SeqCst);
+        }
+    }
+
+    // SAFETY: the parts hold a pointer to a site of the test's one thread and an atomic count.
+    unsafe impl FaceParts for TryingParts {}
+
+    impl WireParts for TryingParts {
+        type Wire = ApartWire;
+
+        #[cfg(feature = "resource-snapshot")]
+        type Count = Ended;
+
+        fn wire(&self) -> Option<&ApartWire> {
+            None
+        }
+
+        fn pay(&mut self, _owed: u32) {}
+    }
+
+    /// Parts dropped where they lie find their place held if their drop tries it: the drop is a
+    /// lend of the place, so a part that reached the place from its own drop is refused rather
+    /// than handed the parts being dropped. The place is empty after, and its facts gone.
+    /// CONTROL: parts taken out of the place and dropped after find it empty, as the drop of a
+    /// value moved out does. Turned red by `FaceSite::drop_parts` dropping the parts under an
+    /// unmarked hold of the place (the try lent the parts it is dropping) or leaving them.
+    #[test]
+    fn parts_dropped_in_place_find_their_place_held() {
+        let site = TryingSite::empty();
+        let trying = |found: &Ended| {
+            let parts = TryingParts {
+                site: &site,
+                found: Ended::clone(found),
+            };
+            // SAFETY: the parts hold no handle on a cell of a link.
+            unsafe { FaceHeld::gathered(parts) }
+        };
+
+        let in_place = Ended::default();
+        assert!(site.hold(trying(&in_place)).is_none());
+        site.facts().tell_node(&SessionZid::from_array([4; 16]));
+        site.drop_parts();
+        assert_eq!(
+            in_place.load(Ordering::SeqCst),
+            FOUND_HELD,
+            "the drop found it held"
+        );
+        assert!(site.take().is_none(), "the place is empty after");
+        assert!(
+            site.facts().node().is_none(),
+            "the link's facts went with it"
+        );
+
+        let moved = Ended::default();
+        assert!(site.hold(trying(&moved)).is_none());
+        drop(site.take());
+        assert_eq!(
+            moved.load(Ordering::SeqCst),
+            FOUND_EMPTY,
+            "CONTROL: parts moved out and dropped after find the place empty"
         );
     }
 

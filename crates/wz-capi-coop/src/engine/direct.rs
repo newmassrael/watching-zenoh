@@ -2344,11 +2344,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         self.empty_site(&face.site);
     }
 
-    /// Empty `site`, the face's send place, of the parts it holds, under the session's lock.
+    /// Empty `site`, the face's send place, of the parts it holds, under the session's lock: the
+    /// parts dropped where they lie (`FaceSite::drop_parts`), not moved out to be dropped. No
+    /// part's drop reaches the place: the wire's session, the actions in the row and the link's
+    /// cell hold no handle on it (the face's record holds the one, `FaceAt`); their drops end the
+    /// session's machine, give a lent slot back through the row's gate, retire that gate and let
+    /// the link go. A drop that tried the place would find it held, as the drop is a lend of it.
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
     fn empty_site(&mut self, site: &DirectSite<L, C>) {
-        drop(site.take());
+        site.drop_parts();
     }
 
     /// Put the parts `make` makes in `site`, the face's send place, under the session's lock:
