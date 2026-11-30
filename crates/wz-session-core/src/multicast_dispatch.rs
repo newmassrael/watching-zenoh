@@ -609,7 +609,7 @@ struct PeerSlot<W: WordCell> {
     /// as `namespace_ingress` documents — the faithful adaptation keys it per
     /// peer here.
     #[cfg(feature = "multicast-declarations")]
-    keyexpr_table: hashbrown::HashMap<u64, alloc::string::String>,
+    keyexpr_table: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
     /// §5.21 router-multicast-faces (sub plane, S1) — this peer's
     /// `sub-id -> literal keyexpr` remote-subscription table, populated from the
     /// `DeclareSubscriber` / `UndeclareSubscriber` declarations it sends over the
@@ -628,7 +628,7 @@ struct PeerSlot<W: WordCell> {
     /// recycled slot never inherits a dead peer's subscriptions — wz reclaims where
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
-    remote_subs: hashbrown::HashMap<u64, alloc::string::String>,
+    remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
     /// The member's place in the order of the dispatcher's admissions, which its members are read
     /// in ([`MulticastDispatcher::members_in_arrival`]); a gone member's row keeps it.
     admitted: u32,
@@ -714,9 +714,11 @@ impl<W: WordCell> PeerSlot<W> {
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace_ingress).write(core::cell::RefCell::new(None));
             #[cfg(feature = "multicast-declarations")]
-            addr_of_mut!((*at).keyexpr_table).write(hashbrown::HashMap::new());
+            addr_of_mut!((*at).keyexpr_table)
+                .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
             #[cfg(feature = "multicast-declarations")]
-            addr_of_mut!((*at).remote_subs).write(hashbrown::HashMap::new());
+            addr_of_mut!((*at).remote_subs)
+                .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
             addr_of_mut!((*at).admitted).write(0);
             #[cfg(all(
                 feature = "face-departures",
@@ -924,13 +926,13 @@ impl<W: WordCell> PeerSlot<W> {
         // mcast_faces shell).
         #[cfg(feature = "multicast-declarations")]
         {
-            self.keyexpr_table.clear();
+            self.keyexpr_table.get_mut().clear();
             // §5.21 router-multicast-faces (sub plane) — drop this peer's declared
             // subscriptions with the slot so a recycled index can never advertise a
             // dead peer's interest into the mesh, and the next `group_sub_keyexprs`
             // union no longer counts them (the derive-not-store withdraw path — the
             // forwarder union-refcount then withdraws a keyexpr no live peer holds).
-            self.remote_subs.clear();
+            self.remote_subs.get_mut().clear();
         }
         owed
     }
@@ -2033,6 +2035,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         else {
             return;
         };
+        let aliases = slot.keyexpr_table.get_mut();
         for msg in messages.iter_mut() {
             match msg {
                 NetworkMessage::Declare(declare) => {
@@ -2041,19 +2044,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     // exhaustion). Reject ONLY new growth past the cap — a removal
                     // (UndeclKexpr) or a re-declare of a known id never grows the
                     // table, so it always flows (a full table must stay drainable).
-                    let grows_past_cap = slot.keyexpr_table.len() >= MAX_ALIASES_PER_PEER
+                    let grows_past_cap = aliases.len() >= MAX_ALIASES_PER_PEER
                         && matches!(
                             &declare.body,
                             wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclKexpr(d)
-                                if !slot
-                                    .keyexpr_table
-                                    .contains_key(&crate::wire_id::declared_peer_key(d.id))
+                                if !aliases.contains_key(&crate::wire_id::declared_peer_key(d.id))
                         );
                     if !grows_past_cap {
-                        crate::wireexpr_resolve::absorb_keyexpr_into(
-                            &mut slot.keyexpr_table,
-                            declare,
-                        );
+                        crate::wireexpr_resolve::absorb_keyexpr_into(aliases, declare);
                     }
                     // Open-debt item 913 — an entity this member declares on a key it named
                     // by its own declaration reaches the session as the literal, as its Push
@@ -2062,7 +2060,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     // number their keyexprs from the same counter). Upstream's own
                     // `z_test_peer_multicast.c` at `Z_FEATURE_MULTICAST_DECLARATIONS=1` found
                     // it: each member's queryable and publisher keys are its own `2:`.
-                    let table = &slot.keyexpr_table;
+                    let table = &*aliases;
                     let named = match &mut declare.body {
                         wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                             Some((&mut d.keyexpr, &mut d.header))
@@ -2088,20 +2086,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 // A member's query and its reply name the key as its Push does.
                 #[cfg(feature = "codec-request")]
                 NetworkMessage::Request(request) => {
-                    if let Some(literal) = crate::wireexpr_resolve::resolve_wireexpr(
-                        &request.keyexpr.body,
-                        &slot.keyexpr_table,
-                    ) {
+                    if let Some(literal) =
+                        crate::wireexpr_resolve::resolve_wireexpr(&request.keyexpr.body, &*aliases)
+                    {
                         let _ =
                             crate::request_build::set_request_keyexpr_literal(request, &literal);
                     }
                 }
                 #[cfg(feature = "codec-response")]
                 NetworkMessage::Response(response) => {
-                    if let Some(literal) = crate::wireexpr_resolve::resolve_wireexpr(
-                        &response.keyexpr.body,
-                        &slot.keyexpr_table,
-                    ) {
+                    if let Some(literal) =
+                        crate::wireexpr_resolve::resolve_wireexpr(&response.keyexpr.body, &*aliases)
+                    {
                         let _ =
                             crate::response_build::set_response_keyexpr_literal(response, &literal);
                     }
@@ -2112,10 +2108,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                         crate::interest_build::interest_body_mut(&mut interest.header_c_or_f)
                     {
                         if let Some(keyexpr) = body.keyexpr.as_mut() {
-                            if let Some(literal) = crate::wireexpr_resolve::resolve_wireexpr(
-                                &keyexpr.body,
-                                &slot.keyexpr_table,
-                            ) {
+                            if let Some(literal) =
+                                crate::wireexpr_resolve::resolve_wireexpr(&keyexpr.body, &*aliases)
+                            {
                                 let _ = crate::wireexpr_build::set_literal_keyexpr_fields(
                                     keyexpr,
                                     &mut body.header,
@@ -2126,10 +2121,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     }
                 }
                 NetworkMessage::Push(push) => {
-                    if let Some(literal) = crate::wireexpr_resolve::resolve_wireexpr(
-                        &push.keyexpr.body,
-                        &slot.keyexpr_table,
-                    ) {
+                    if let Some(literal) =
+                        crate::wireexpr_resolve::resolve_wireexpr(&push.keyexpr.body, &*aliases)
+                    {
                         // Re-literalize the keyexpr AND the header's N
                         // (suffix-present, 0x20) bit IN SYNC. A pure-aliased Push
                         // carried the N bit CLEAR; rewriting only `keyexpr` to a
@@ -2197,6 +2191,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         else {
             return;
         };
+        let (aliases, subs) = (slot.keyexpr_table.get_mut(), slot.remote_subs.get_mut());
         for msg in messages.iter() {
             let NetworkMessage::Declare(declare) = msg else {
                 continue;
@@ -2207,10 +2202,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     // alias table. An id-only alias the peer never declared resolves
                     // to `None` -> DROP (an unresolvable keyexpr can never be
                     // matched; storing it would advertise garbage into the mesh).
-                    let Some(literal) = crate::wireexpr_resolve::resolve_wireexpr(
-                        &d.keyexpr.body,
-                        &slot.keyexpr_table,
-                    ) else {
+                    let Some(literal) =
+                        crate::wireexpr_resolve::resolve_wireexpr(&d.keyexpr.body, aliases)
+                    else {
                         continue;
                     };
                     // Bound the per-peer sub table against an unauthenticated peer
@@ -2218,17 +2212,84 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     // past the cap; a re-declare of a known id (overwrite) or a
                     // removal never grows it, so a full table stays drainable (the
                     // `MAX_ALIASES_PER_PEER` idiom).
-                    let grows_past_cap = slot.remote_subs.len() >= MAX_SUBS_PER_PEER
-                        && !slot.remote_subs.contains_key(&d.id);
+                    let grows_past_cap =
+                        subs.len() >= MAX_SUBS_PER_PEER && !subs.contains_key(&d.id);
                     if !grows_past_cap {
-                        slot.remote_subs.insert(d.id, literal);
+                        subs.insert(d.id, literal);
                     }
                 }
                 wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => {
-                    slot.remote_subs.remove(&u.id);
+                    subs.remove(&u.id);
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The lent twin of [`Self::apply_declared_aliases`]'s absorb and of
+    /// [`Self::apply_declared_subscriptions`]: one declaration the member at `src` sent, read
+    /// where its frame lies, absorbed into that member's alias table and subscription table by the
+    /// same rules and bounds, through the table held shared while the walk hands records out (each
+    /// is a cell of the member's row). A keyexpr that does not fit a composed row
+    /// (`MAX_KEYEXPR_BYTES`) is not absorbed, as the session's own lent tables keep none. A `src`
+    /// no member holds absorbs nothing.
+    #[cfg(feature = "multicast-declarations")]
+    pub fn absorb_declared_view(
+        &self,
+        src: SocketAddr,
+        body: &wz_codecs::declare::DeclareViewVariant<'_>,
+    ) {
+        use crate::wireexpr_resolve::{KeyexprRow, MappingSpaces, OwnSpace};
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
+            return;
+        };
+        match body {
+            V::CodecZenohDeclKexpr(d) => {
+                let key = crate::wire_id::declared_peer_key(d.id);
+                let mut aliases = slot.keyexpr_table.borrow_mut();
+                if aliases.len() >= MAX_ALIASES_PER_PEER && !aliases.contains_key(&key) {
+                    return;
+                }
+                let mut composed = KeyexprRow::new_static();
+                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
+                    &d.keyexpr.body,
+                    MappingSpaces::peer_only(&aliases),
+                    None::<OwnSpace<'_, crate::bounded::Heap>>,
+                    &mut composed,
+                ) {
+                    Ok(Some(literal)) => alloc::string::String::from(literal),
+                    Ok(None) | Err(_) => return,
+                };
+                aliases.insert(key, literal);
+            }
+            V::CodecZenohUndeclKexpr(u) => {
+                slot.keyexpr_table
+                    .borrow_mut()
+                    .remove(&crate::wire_id::declared_peer_key(u.id));
+            }
+            V::CodecZenohDeclSubscriber(d) => {
+                let literal = {
+                    let aliases = slot.keyexpr_table.borrow();
+                    let mut composed = KeyexprRow::new_static();
+                    match crate::wireexpr_resolve::resolve_wireexpr_viewed(
+                        &d.keyexpr.body,
+                        MappingSpaces::peer_only(&aliases),
+                        &mut composed,
+                    ) {
+                        Ok(Some(literal)) => alloc::string::String::from(literal),
+                        Ok(None) | Err(_) => return,
+                    }
+                };
+                let mut subs = slot.remote_subs.borrow_mut();
+                if !(subs.len() >= MAX_SUBS_PER_PEER && !subs.contains_key(&d.id)) {
+                    subs.insert(d.id, literal);
+                }
+            }
+            V::CodecZenohUndeclSubscriber(u) => {
+                slot.remote_subs.borrow_mut().remove(&u.id);
+            }
+            _ => {}
         }
     }
 
@@ -2367,7 +2428,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             if !p.stands() {
                 continue;
             }
-            for ke in p.remote_subs.values() {
+            for ke in p.remote_subs.borrow().values() {
                 set.insert(ke.clone());
             }
         }
@@ -2555,8 +2616,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // predates S2 — the I3a R311y196 in-place gap — surfaced with remote_subs).
             #[cfg(feature = "multicast-declarations")]
             if !peer.matches_zid(&zid) {
-                peer.keyexpr_table.clear();
-                peer.remote_subs.clear();
+                peer.keyexpr_table.get_mut().clear();
+                peer.remote_subs.get_mut().clear();
             }
             // The zid and role from this JOIN: a same-slot zid reuse is a different peer, and
             // both the member view and the DR candidate set (§5.21 I3b) must see its role.
@@ -6599,6 +6660,104 @@ mod tests {
     }
 
     // ---- §5.21 router-multicast-faces (sub plane, S1) — per-peer sub ingest ----
+
+    /// A member's declarations absorbed where they lie (`MulticastDispatcher::absorb_declared_view`)
+    /// leave its tables as the owned batch of the same bytes does: an alias, a subscription
+    /// named through it, and that subscription's retraction. Turned red by a lent absorb that
+    /// resolves by another rule, skips the alias, or keeps a retracted subscription.
+    #[cfg(feature = "multicast-declarations")]
+    #[test]
+    fn a_members_declarations_absorbed_lent_leave_its_tables_as_the_owned_batch_does() {
+        use crate::driver_loop::DriverLoopOutcome;
+        use alloc::string::ToString;
+        use wz_codecs::lent::{
+            DeclKexpr, DeclSubscriber, Declare, DeclareVariant, UndeclSubscriber, Wireexpr,
+            WireexprLocal, WireexprVariant,
+        };
+        use wz_codecs_test_support::TestWire as _;
+
+        let key = |id, suffix: &'static str| Wireexpr {
+            body: WireexprVariant::WireexprLocal(WireexprLocal {
+                id,
+                suffix_len: Some(suffix.len() as _),
+                suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+            }),
+        };
+        let alias = Declare {
+            body: DeclareVariant::CodecZenohDeclKexpr(DeclKexpr {
+                id: 5,
+                keyexpr: key(0, "grp/k"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let subscribe = Declare {
+            body: DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriber {
+                id: 9,
+                keyexpr: key(5, "/a"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let retract = Declare {
+            body: DeclareVariant::CodecZenohUndeclSubscriber(UndeclSubscriber {
+                id: 9,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+
+        let mut owned = running_dispatcher::<4>(5_000);
+        let mut lent = running_dispatcher::<4>(5_000);
+        assert_eq!(
+            owned.ingest_join(ZID_A, SRC_A, sn0(), 0),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(
+            lent.ingest_join(ZID_A, SRC_A, sn0(), 0),
+            JoinOutcome::Admitted
+        );
+        let read_owned = |d: &mut MulticastDispatcher<4>, wire: &[u8]| {
+            let mut outcome = DriverLoopOutcome::FramePayload {
+                priority: crate::qos::Priority::DEFAULT,
+                reliable: true,
+                sn: 0,
+                messages: crate::network_message::parse_frame_payload(wire).expect("it decodes"),
+                has_ext: false,
+                extensions: alloc::vec![],
+            };
+            d.apply_declared_aliases(SRC_A, &mut outcome);
+            d.apply_declared_subscriptions(SRC_A, &outcome);
+        };
+        let read_lent = |d: &MulticastDispatcher<4>, wire: &[u8]| {
+            let view = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(wire),
+            )
+            .expect("it decodes");
+            d.absorb_declared_view(SRC_A, &view.body);
+        };
+
+        for wire in [&alias, &subscribe] {
+            read_owned(&mut owned, wire);
+            read_lent(&lent, wire);
+        }
+        assert_eq!(
+            owned.group_sub_keyexprs(),
+            ["grp/k/a".to_string()],
+            "CONTROL: the owned batch resolves the subscription through the alias"
+        );
+        assert_eq!(lent.group_sub_keyexprs(), owned.group_sub_keyexprs());
+        read_owned(&mut owned, &retract);
+        read_lent(&lent, &retract);
+        assert!(owned.group_sub_keyexprs().is_empty(), "CONTROL: retracted");
+        assert!(
+            lent.group_sub_keyexprs().is_empty(),
+            "retracted where it lies too"
+        );
+    }
 
     /// A JOIN baseline carrying an explicit `whatami` (the sub-plane tests need a
     /// Client-role peer to prove the sub union is whatami-agnostic, and the
