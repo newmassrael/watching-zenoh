@@ -763,7 +763,13 @@ impl NamespaceIngress {
             let Some(tail) = strip_nonwild_prefix(&combined, self.namespace.as_nonwild()) else {
                 return false;
             };
-            let Some(at) = (combined.len() - tail.len()).checked_sub(head.len()) else {
+            // Where the relative part begins in the suffix: past the namespace in the combined key,
+            // less the parked head; one that begins inside the head is no range of the suffix.
+            let Some(at) = combined
+                .len()
+                .checked_sub(tail.len())
+                .and_then(|stripped| stripped.checked_sub(head.len()))
+            else {
                 return false;
             };
             return match suffix.get(at..) {
