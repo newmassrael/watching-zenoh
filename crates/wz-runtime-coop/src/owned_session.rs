@@ -25,7 +25,7 @@ use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 
 use crate::ip_link::OwnedLink;
-use crate::link_cells::{CellRc, HeapCells};
+use crate::link_cells::{CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
     OpenedLink, OwnedHandles, SessionDatagramLink, SessionDriveConfig, SessionPump,
 };
@@ -67,7 +67,10 @@ where
     C: ClockSource + 'static,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
-    CoopRuntime<C, D, K>: ShareValues,
+    // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
+    // a bound on the runtime would stand for its `SessionRuntime` impl too and leave the
+    // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
+    K::Halves: HeapHalves,
 {
     let OpenedLink { sink, pump } = opened;
     let claim =
