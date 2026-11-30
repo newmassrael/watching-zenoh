@@ -5249,9 +5249,7 @@ mod group_tx_tests {
 
     /// A group of [`limits`] numbered from 7.
     fn group() -> (GroupTx<PlainRuntime>, Arc<Socket>) {
-        let socket = Arc::new(Socket::default());
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
-        (GroupTx::new(sink, 7, limits()), socket)
+        group_of(limits())
     }
 
     /// A reliable message that waits for room, of two bytes.
