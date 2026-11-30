@@ -57,6 +57,7 @@ use crate::RowPolicy;
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(wz_lent)]
 use wz_session_core::key_arena::{lend_region, KeySpace};
+#[cfg(wz_lent)]
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_lent)]
 use wz_session_core::peer_tables::lend_peer_pools;
@@ -94,7 +95,9 @@ use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
 use crate::prelude::*;
-use core::mem::{ManuallyDrop, MaybeUninit};
+use core::mem::ManuallyDrop;
+#[cfg(any(wz_lent, wz_on_use))]
+use core::mem::MaybeUninit;
 #[cfg(not(wz_on_use))]
 use core::ptr;
 #[cfg(wz_lent)]
