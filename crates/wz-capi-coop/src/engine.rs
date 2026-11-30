@@ -170,7 +170,8 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
 use wz_runtime_coop::session_drive::StackWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
+    Counted, DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole,
+    SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -3286,7 +3287,9 @@ impl<T> OnThisThread<T> {
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
 /// choice of lock reaches every stack the engine is built over. In a build that joins groups a
 /// stack also holds a group's driver as one of its links (`CoopLinks::hold_group`).
-pub trait CoopLinks: SessionLinks<LinkCount> {
+pub trait CoopLinks:
+    SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = Counted>>
+{
     /// `driver`, a group's, held as a link of these links in a cell of the heap: the sink of the
     /// type the links' sessions send through, which the group's stage sends through, and the driver
     /// as the stage reads it, on the one cell. `None` when the heap refuses the cell.
@@ -3297,12 +3300,16 @@ pub trait CoopLinks: SessionLinks<LinkCount> {
 }
 
 #[cfg(not(feature = "group"))]
-impl<L: SessionLinks<LinkCount> + ?Sized> CoopLinks for L {}
+impl<L: SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = Counted>> + ?Sized> CoopLinks
+    for L
+{
+}
 
 /// A stack whose sink holds a group's driver beside its links: a closed set over the driver as the
 /// kind it adds (`ComposedLinks::Closed`), or the driver's table where the set is open.
 #[cfg(feature = "group")]
-impl<L: SessionLinks<LinkCount> + ?Sized> CoopLinks for L
+impl<L: SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = Counted>> + ?Sized> CoopLinks
+    for L
 where
     SinkOf<L>: HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>,
 {

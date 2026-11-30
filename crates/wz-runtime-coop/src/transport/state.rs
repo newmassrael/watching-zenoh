@@ -53,9 +53,9 @@ use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_session_with_router, LinkOpenError, LinkWait, OpenedLink,
-    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
-    SharedPump, WaitOn,
+    place_session_with_router, spawn_session_with_router, HandleKind, LinkOpenError, LinkWait,
+    OpenedLink, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump,
+    SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{
     CoopActions, CoopPlace, EntropyCount, RowCell, SessionEntropy, SessionHandle,
@@ -146,9 +146,15 @@ pub type StackLinkOf<T> =
         CountOf<T>,
     >>::Link;
 
-/// The shared handle on the link a session over the transport of `T` reads by, counted as the
-/// link's parts are: what the pump of a link no gate holds back reads.
-pub type LinkOf<T> = CellRc<StackLinkOf<T>, CountOf<T>>;
+/// The shared handle on the link a session over the transport of `T` reads by, made as the
+/// stack's handles are: what the pump of a link no gate holds back reads.
+pub type LinkOf<T> = HandleOn<T, StackLinkOf<T>>;
+
+/// How the handles on a link over the transport of `T` are made (`SharedPump::Handles`).
+pub type HandlesOf<T> = <PumpOf<T> as SharedPump<CountOf<T>>>::Handles;
+
+/// A handle on a link over the transport of `T` read as `X`, made as the stack's handles are.
+pub type HandleOn<T, X> = <HandlesOf<T> as HandleKind>::Of<X, CountOf<T>>;
 
 /// What a session's transport is made of: the session's clock, the network its links are opened
 /// on, and the engine's records of the session's half of a link, of a face and of a group it
@@ -430,11 +436,11 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
 pub struct PlacedWire<
     'p,
     T: TransportFaces,
-    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
+    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>,
     E,
 > {
     /// The wire the face keeps.
-    pub wire: Wire<K::Session, E, CountOf<T>>,
+    pub wire: Wire<K::Session, E, CountOf<T>, HandlesOf<T>>,
     /// What the owner hands each step of the pump.
     pub dispatch: K::Dispatch,
     /// The pump, in its place.
@@ -451,11 +457,14 @@ pub type HeldOf<T> = RowCell<SinkOf<T>, CountOf<T>, DueWordOf<T>>;
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
 /// type the gates read it as (`LinkCalls::Link`).
-struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>> {
-    fields: LinkFields<T, CellRc<K::Link, CountOf<T>>>,
+struct WireBuilt<
+    T: TransportFaces,
+    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>,
+> {
+    fields: LinkFields<T, HandleOn<T, K::Link>>,
     dispatch: K::Dispatch,
     session: K::Session,
-    link: CellRc<K::Link, CountOf<T>>,
+    link: HandleOn<T, K::Link>,
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
     held: Option<HeldOf<T>>,
@@ -887,7 +896,7 @@ impl<T: TransportFaces> TransportState<T> {
     // Always inlined: its one caller is never inlined, so what is built here lies in that frame,
     // which has returned before the link's task first runs.
     #[inline(always)]
-    pub fn make_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
+    pub fn make_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>>(
         &self,
         calls: &mut K,
         face: FaceId,
@@ -895,7 +904,7 @@ impl<T: TransportFaces> TransportState<T> {
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-    ) -> Result<Wire<K::Session, TaskEnd, CountOf<T>>, TransportRefusal>
+    ) -> Result<Wire<K::Session, TaskEnd, CountOf<T>, HandlesOf<T>>, TransportRefusal>
     where
         K::Dispatch: EventSink + 'static,
     {
@@ -914,7 +923,7 @@ impl<T: TransportFaces> TransportState<T> {
             &mut RowWritten(None),
         )?;
         let task = self.spawn_link(local, built.fields, built.dispatch)?;
-        Ok(Wire::new(
+        Ok(Wire::over::<K::Link>(
             built.session,
             task,
             built.link,
@@ -938,7 +947,14 @@ impl<T: TransportFaces> TransportState<T> {
         place: PumpPlace<'p, T, E>,
     ) -> Result<PlacedWire<'p, T, K, E>, TransportRefusal>
     where
-        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
+        K: LinkCalls<
+            T::Clock,
+            T::Lock,
+            StackLinkOf<T>,
+            SinkOf<T>,
+            HandlesOf<T>,
+            Link = StackLinkOf<T>,
+        >,
     {
         let runtime = making.local.runtime().retyped();
         let PumpPlace {
@@ -961,7 +977,7 @@ impl<T: TransportFaces> TransportState<T> {
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         written.keep();
         Ok(PlacedWire {
-            wire: Wire::new(
+            wire: Wire::over::<K::Link>(
                 built.session,
                 end,
                 built.link,
@@ -978,7 +994,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// halves placed in their cell, the session's tables told of the link, its pump behind the
     /// gates, placed in theirs, and the parts the session's pump is built of.
     #[inline(always)]
-    fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
+    fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>>(
         &self,
         calls: &mut K,
         opened: OpenedOf<T>,

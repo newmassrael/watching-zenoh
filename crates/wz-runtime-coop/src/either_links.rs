@@ -17,7 +17,7 @@ use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRc, CountKind};
 use crate::session_drive::{
-    Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
+    Counted, Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
     OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake, WaitOn,
 };
 
@@ -68,7 +68,11 @@ pub enum EitherListener<A, B> {
 }
 
 /// `opened`, a link of the first stack, sent through behind the table as either stack's is.
-fn left_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
+fn left_link<
+    P: SharedPump<N, Handles = Counted>,
+    Q: SharedPump<N, Handles = Counted>,
+    N: CountKind,
+>(
     opened: OpenedLink<P, N>,
 ) -> OpenedLink<EitherPump<P, Q>, N> {
     OpenedLink {
@@ -78,7 +82,11 @@ fn left_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
 }
 
 /// `opened`, a link of the second stack, sent through behind the table as either stack's is.
-fn right_link<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind>(
+fn right_link<
+    P: SharedPump<N, Handles = Counted>,
+    Q: SharedPump<N, Handles = Counted>,
+    N: CountKind,
+>(
     opened: OpenedLink<Q, N>,
 ) -> OpenedLink<EitherPump<P, Q>, N> {
     OpenedLink {
@@ -171,9 +179,12 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
 /// A link of either stack is shared as its own stack shares it, and read and sent through behind
 /// the tables of its traits: the two stacks' links are of two types.
-impl<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind> SharedPump<N> for EitherPump<P, Q> {
+impl<P: SharedPump<N, Handles = Counted>, Q: SharedPump<N, Handles = Counted>, N: CountKind>
+    SharedPump<N> for EitherPump<P, Q>
+{
     type Link = dyn SessionDatagramLink;
     type Sink = dyn BoxedLinkDriver;
+    type Handles = Counted;
 
     fn share(self) -> Option<CellRc<dyn SessionDatagramLink, N>> {
         match self {
@@ -186,8 +197,8 @@ impl<P: SharedPump<N>, Q: SharedPump<N>, N: CountKind> SharedPump<N> for EitherP
 impl<P, Q, N, D, E> PendingDial<EitherPump<P, Q>, N>
     for EitherDial<D, E, Dialled<EitherPump<P, Q>, N>>
 where
-    P: SharedPump<N>,
-    Q: SharedPump<N>,
+    P: SharedPump<N, Handles = Counted>,
+    Q: SharedPump<N, Handles = Counted>,
     N: CountKind,
     D: PendingDial<P, N>,
     E: PendingDial<Q, N>,
@@ -202,7 +213,7 @@ where
 }
 
 /// A link made at once is a dial answered already.
-impl<D, E, P: SharedPump<N>, N: CountKind> From<OpenedLink<P, N>>
+impl<D, E, P: SharedPump<N, Handles = Counted>, N: CountKind> From<OpenedLink<P, N>>
     for EitherDial<D, E, Dialled<P, N>>
 {
     fn from(opened: OpenedLink<P, N>) -> Self {
@@ -230,8 +241,8 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
 
 impl<P, Q, N, A, B> LinkListener<EitherPump<P, Q>, N> for EitherListener<A, B>
 where
-    P: SharedPump<N>,
-    Q: SharedPump<N>,
+    P: SharedPump<N, Handles = Counted>,
+    Q: SharedPump<N, Handles = Counted>,
     N: CountKind,
     A: LinkListener<P, N>,
     B: LinkListener<Q, N>,
@@ -257,7 +268,12 @@ where
 }
 
 /// Either side serves the sessions whose handles are counted as `N` counts them, when both do.
-impl<N: CountKind, A: SessionLinks<N>, B: SessionLinks<N>> SessionLinks<N> for EitherLinks<A, B> {
+impl<N, A, B> SessionLinks<N> for EitherLinks<A, B>
+where
+    N: CountKind,
+    A: SessionLinks<N, Pump: SharedPump<N, Handles = Counted>>,
+    B: SessionLinks<N, Pump: SharedPump<N, Handles = Counted>>,
+{
     type Pump = EitherPump<A::Pump, B::Pump>;
 
     type Dial = EitherDial<A::Dial, B::Dial, Dialled<Self::Pump, N>>;
@@ -407,6 +423,7 @@ mod tests {
     impl<N: CountKind> crate::session_drive::SharedPump<N> for Tagged {
         type Link = Self;
         type Sink = dyn BoxedLinkDriver;
+        type Handles = crate::session_drive::Counted;
         fn share(self) -> Option<CellRc<Self, N>> {
             CellRc::try_on_heap(self)
         }
