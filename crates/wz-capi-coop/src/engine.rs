@@ -3540,7 +3540,7 @@ fn cancel_next_get(
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
         tables_mut(hand.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    hand.registry.forget_get(handle);
+    hand.registry.forget_get(handle, hand.faces);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -5258,7 +5258,7 @@ impl LegRid {
 /// last, which then ends the get; any other leaves the asker's own leg keeping the get standing.
 #[cfg(feature = "query")]
 fn forget_unsent_leg(hand: Dispatch<'_>, face: FaceId, get: PendingGetHandle) {
-    let forgot = hand.registry.legs.queries.forget_on(face, get) > 0;
+    let forgot = hand.registry.legs.forget_query_on(hand.faces, face, get) > 0;
     if forgot {
         let _ = tables_mut(hand.app).end_leg(get);
     }
@@ -10583,7 +10583,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.unreleased() else {
                 break;
             };
-            let Core { session, .. } = &mut core.0;
+            let Core {
+                session, transport, ..
+            } = &mut core.0;
             let registry = &mut session.registry;
             let tables = tables_mut(&mut session.app);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
@@ -10621,7 +10623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
             // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                registry.forget_get(handle);
+                registry.forget_get(handle, &mut transport.links);
             }
             drop(core);
             current = None;
@@ -13237,8 +13239,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 // One DeclFinal: the face's peer's. Held before the Interest goes out, so no
                 // answer can arrive before its leg.
-                let held = Registry::asks(&core.transport.links, face)
-                    && registry.legs.snapshots.hold(face, leg_id, snapshot);
+                let held =
+                    registry
+                        .legs
+                        .hold_snapshot(&mut core.transport.links, face, leg_id, snapshot);
                 if !held {
                     let _ = tables_mut(app).end_leg(snapshot);
                     return LegTurn::Skipped;
@@ -13258,13 +13262,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if !sent {
                     // Nothing went out: the leg goes, and with it its count on the snapshot's row.
                     let app = &mut core.session.app;
-                    let forgot = core
-                        .session
-                        .registry
-                        .legs
-                        .snapshots
-                        .forget_on(face, snapshot)
-                        > 0;
+                    let forgot = core.session.registry.legs.forget_snapshot_on(
+                        &mut core.transport.links,
+                        face,
+                        snapshot,
+                    ) > 0;
                     if forgot {
                         let _ = tables_mut(app).end_leg(snapshot);
                     }
@@ -13381,12 +13383,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return LegHeld::NoRoom;
         }
         let rid = rid.of(get);
-        let held = Registry::asks(&*hand.faces, face)
-            && hand
-                .registry
-                .legs
-                .queries
-                .hold_owing(face, rid, get, finals);
+        let held = hand
+            .registry
+            .legs
+            .hold_query(&mut *hand.faces, face, rid, get, finals);
         if !held {
             // A leg counted beside the asker's goes with it; the asker's own leg, still the
             // asker's, keeps the get standing.

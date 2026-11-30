@@ -3024,9 +3024,11 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         .handle;
     let interest_id: u64 = 9;
     let mut legs: crate::get_legs::GetLegs<u8, PendingGetHandle> = Default::default();
+    let mut chain = crate::get_legs::LegChain::default();
     assert!(tables.add_legs(snapshot, 1), "the face's leg is counted");
     assert!(
         legs.hold(
+            &mut chain,
             1,
             crate::wire_id::interest_id_as_read(interest_id),
             snapshot
@@ -3043,7 +3045,7 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         "CONTROL: the snapshot stands for its face's Final"
     );
     let ended = legs
-        .end_leg(1, crate::wire_id::interest_id_as_read(interest_id))
+        .end_leg(&mut chain, crate::wire_id::interest_id_as_read(interest_id))
         .expect("the face's one Final ends its leg");
     assert_eq!(ended, snapshot);
     assert!(legs.is_empty());

@@ -455,6 +455,25 @@ set's columns.
 - Not yet: the chain of a face's legs (section 3.2), a column of this row; recorded with its own
   step below.
 
+**K3a, the legs chained by face.** A leg's row never moves while it is held: a row a leg left goes
+on a list of free rows the next leg takes before the relation grows, and each leg names the row of
+the next leg of its face. The face's row holds the head of each chain (`FaceRow::legs`, the
+engine's `FaceLegs`: its queries' and, with `liveliness-get`, its snapshots'); the session's own
+queryables' chain is the legs' own (`Legs::local`). A Final, an answer and a face's loss walk that
+face's chain; a get retired walks every leg and takes each out of its face's chain, found by
+`LegChains`; a face that goes or departs lets its legs go by a walk of every leg, its chain going
+with its row or emptied by its give-back.
+
+- Removed: `GetLegs`'s walks by face over every row (`row_of` and the face column read by
+  `get_of`, `end_leg`, `forget_on`, `end_every_leg_of`), its removal and retain of rows;
+  `SnapshotAsks`'s face key; the engine's look up of a face's legs by its id
+  (`legs.queries.end_leg(face.id, ..)` and the six reads like it).
+- Added: `get_legs::LegChain`, `LegChains`; `GetLegs`'s free rows, `find`, `link`, `unlink`,
+  `release`; `Legs::hold_query`, `forget_query_on`, `hold_snapshot`, `forget_snapshot_on`,
+  `local_get_of`, `end_local_leg`; the engine's `FaceLegs`, `face_legs`, `ChainsOf`.
+- Bytes: to be read at the step's SHA; the walks read a face's legs alone, and the relation's code
+  gains the free list and the unlink.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |

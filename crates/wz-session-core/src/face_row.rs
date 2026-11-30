@@ -4,7 +4,8 @@
 //! The session half of a face's row: what the session keeps of one face under its one lock. The
 //! face's number, the life of its link ([`UnicastLink`]), and the columns of what the face's peer
 //! wrote and what the session asked of it: the peer's tables, how the face reads its peer's
-//! Responses, and whether the tokens its peer declared are still to be retracted. The read half of
+//! Responses, whether the tokens its peer declared are still to be retracted, and the heads of the
+//! chains of the session's get legs on the face ([`crate::get_legs::LegChain`]). The read half of
 //! a face (the walk of a batch, the pump's due time, whether the face rests) is held under the
 //! face's own read slot, apart from the session's lock, and is not here.
 //!
@@ -30,9 +31,10 @@ use crate::peer_tables::{PeerTables, PEER_TABLE_LINES};
 /// peer's queries.
 pub const FACE_ROW_LINES: usize = PEER_TABLE_LINES + 1;
 
-/// The session half of one face's row, its peer's tables of the storage policy `P` and its read
-/// of its peer's Responses `R` (`()` in a session that asks no get). See the module.
-pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
+/// The session half of one face's row, its peer's tables of the storage policy `P`, its read of
+/// its peer's Responses `R` and the heads of its chains of legs `G` (each `()` in a session that
+/// asks no get). See the module.
+pub struct FaceRow<P: Storage = crate::bounded::Profile, R = (), G = ()> {
     /// The face's number, for as long as the session holds the face.
     pub id: u64,
     /// Where the face's link stands: the one state of it the session keeps.
@@ -45,11 +47,15 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// liveliness subscribers: they stay in `peer` until each `Delete` is taken, or until the
     /// face goes.
     pub retracting: bool,
+    /// The heads of the chains of the session's get legs on the face, one for each relation of
+    /// legs the session keeps.
+    pub legs: G,
 }
 
-impl<P: Storage, R: Default> FaceRow<P, R> {
+impl<P: Storage, R: Default, G: Default> FaceRow<P, R, G> {
     /// Write the set columns of the row at `at` but its peer's tables, each once, through a
-    /// pointer to it: the read of its peer's Responses at its empty value, nothing being retracted.
+    /// pointer to it: the read of its peer's Responses at its empty value, nothing being retracted,
+    /// no leg in any chain.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
@@ -64,12 +70,14 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
                 peer: _,
                 replies: _,
                 retracting: _,
+                legs: _,
             } = row;
         };
         // SAFETY: the caller's contract; each column is written once through a pointer to it.
         unsafe {
             addr_of_mut!((*at).replies).write(R::default());
             addr_of_mut!((*at).retracting).write(false);
+            addr_of_mut!((*at).legs).write(G::default());
         }
     }
 
@@ -95,7 +103,21 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
     }
 }
 
-impl<P: Storage, R> FaceRow<P, R> {
+impl<P: Storage, R: Default, G: Default> FaceRow<P, R, G> {
+    /// Give back what the row's peer wrote, in place: each table drops its rows back to the
+    /// session's pools and keeps the rows it was lent, nothing is left to retract, and no leg is
+    /// chained to the face, whose legs the session's relations let go of. What a face whose
+    /// departure is still to be told keeps of its row while its record keeps the place, and where
+    /// an arena lends the rows of faces that come and go, the release of a face's tables.
+    #[inline(never)]
+    pub fn give_back(&mut self) {
+        self.peer.forget_peer();
+        self.retracting = false;
+        self.legs = G::default();
+    }
+}
+
+impl<P: Storage, R, G> FaceRow<P, R, G> {
     /// The peer's tables of the row at `at`, whose set columns are written though its number and
     /// life may not be: what a maker of the set and a region's walk reach before the face is made.
     ///
@@ -134,16 +156,6 @@ impl<P: Storage, R> FaceRow<P, R> {
         }
     }
 
-    /// Give back what the row's peer wrote, in place: each table drops its rows back to the
-    /// session's pools and keeps the rows it was lent, and nothing is left to retract. What a face
-    /// whose departure is still to be told keeps of its row while its record keeps the place, and
-    /// where an arena lends the rows of faces that come and go, the release of a face's tables.
-    #[inline(never)]
-    pub fn give_back(&mut self) {
-        self.peer.forget_peer();
-        self.retracting = false;
-    }
-
     /// The answer the face's session gives a query of its peer whose key its tables cannot
     /// resolve: the session's policy, held by the face from its link on.
     pub fn answer_unresolved_with(&mut self, value: crate::policy::QueryUnanswerableFinal) {
@@ -172,7 +184,7 @@ impl<P: Storage, R> FaceRow<P, R> {
     }
 }
 
-impl<P: LaidOut, R> FaceRow<P, R> {
+impl<P: LaidOut, R, G> FaceRow<P, R, G> {
     /// The description of a row at `at`: its peer's tables' lines over their rows at `peer_rows`
     /// (a [`PeerTableRows`](crate::peer_tables::PeerTableRows) in a region) and, where the session
     /// answers its peer's queries, the line of their Finals over `finals_rows` (a
@@ -192,7 +204,7 @@ impl<P: LaidOut, R> FaceRow<P, R> {
     }
 }
 
-impl<R> FaceRow<crate::bounded::Lent, R> {
+impl<R, G> FaceRow<crate::bounded::Lent, R, G> {
     /// Lend the peer's tables of the row at `at`, written over zero bytes
     /// ([`Self::write_set_over_zero`]), their rows where they lie, from `arena`, by one walk of
     /// `lines`, the row's description ([`Self::places`] at `0`): `peer` rows of each, each
@@ -227,7 +239,7 @@ impl<R> FaceRow<crate::bounded::Lent, R> {
 }
 
 #[cfg(feature = "alloc")]
-impl<R: Default> FaceRow<crate::bounded::OnUse, R> {
+impl<R: Default, G: Default> FaceRow<crate::bounded::OnUse, R, G> {
     /// Write the set columns of the row at `at`, its peer's tables built where they lie and
     /// counted `peer` rows, each taking its memory at its first row, every key counted against
     /// `keys`, the session's key budget, held to `limits`.

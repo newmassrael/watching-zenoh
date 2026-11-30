@@ -86,7 +86,7 @@ use super::{RoundDelivery, SubscriberRow};
 #[cfg(wz_lent)]
 use crate::arena::{FacePeers, GetTables};
 #[cfg(feature = "query")]
-use wz_session_core::get_legs::GetLegs;
+use wz_session_core::get_legs::{GetLegs, LegChain, LegChains};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 
@@ -141,13 +141,14 @@ const SNAPSHOT_LEGS: usize =
     wz_session_core::caps::MAX_PENDING_LIVELINESS_GETS.saturating_mul(LEG_FACES);
 
 /// The legs of the session's gets, one relation for the session, each leg keyed by the face it was
-/// asked of ([`GetLegs`]): the legs a face's peer answers, each naming its get's row in the
-/// session's tables, and those of the session's own queryables under `LOCAL_FACE`; with
-/// `liveliness-get`, the legs of its snapshots, answered under the Interest each asked. What a get
-/// is (its gate, consolidation, deadline, callback and the Finals it is owed) is its row's; the
-/// engine hands every reply and Final of a face to these legs itself, in both forms, so the
-/// observer's fan carries none. A face keeps no table of legs: its loss ends the legs on it here,
-/// and the face that takes its place after finds none.
+/// asked of ([`GetLegs`]) and chained by it from the face's row (`FaceLegs`): the legs a face's
+/// peer answers, each naming its get's row in the session's tables, and those of the session's own
+/// queryables under `LOCAL_FACE`, chained here; with `liveliness-get`, the legs of its snapshots,
+/// answered under the Interest each asked. What a get is (its gate, consolidation, deadline,
+/// callback and the Finals it is owed) is its row's; the engine hands every reply and Final of a
+/// face to these legs itself, in both forms, so the observer's fan carries none. A face keeps no
+/// table of legs: its loss ends the legs of its chain here, and the face that takes its place after
+/// chains none.
 #[cfg(feature = "query")]
 #[derive(Default)]
 pub(super) struct Legs {
@@ -156,36 +157,191 @@ pub(super) struct Legs {
     /// The legs of the session's liveliness snapshots, under their Interest ids.
     #[cfg(feature = "liveliness-get")]
     pub(super) snapshots: GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>,
+    /// The chain of the query legs on the session's own queryables, which no face's row holds.
+    #[cfg(feature = "local-queryable")]
+    local: LegChain,
+}
+
+/// The heads of the chains of face `face`'s legs, in its row in the face table: `None` for a face
+/// the table does not hold.
+#[cfg(feature = "query")]
+fn face_legs(faces: &mut dyn FaceSets, face: FaceId) -> Option<&mut FaceLegs> {
+    let held = faces.held(face);
+    faces.set_mut(held).map(|row| &mut row.legs)
+}
+
+/// The chain of a face's query legs in its column of heads.
+#[cfg(feature = "query")]
+fn query_chain(legs: &mut FaceLegs) -> &mut LegChain {
+    &mut legs.queries
+}
+
+/// The chain of a face's snapshot legs in its column of heads.
+#[cfg(feature = "liveliness-get")]
+fn snapshot_chain(legs: &mut FaceLegs) -> &mut LegChain {
+    &mut legs.snapshots
+}
+
+/// Where a walk of every leg of one relation (a get retired) finds the chain of a leg's face: in
+/// the face's row (`pick` naming the relation's head among its heads), or, for the session's own
+/// queryables, the chain the legs keep (`local`).
+#[cfg(feature = "query")]
+struct ChainsOf<'f> {
+    faces: &'f mut dyn FaceSets,
+    pick: fn(&mut FaceLegs) -> &mut LegChain,
+    #[cfg(feature = "local-queryable")]
+    local: Option<&'f mut LegChain>,
+}
+
+#[cfg(feature = "query")]
+impl LegChains<FaceId> for ChainsOf<'_> {
+    fn chain_of(&mut self, face: FaceId) -> Option<&mut LegChain> {
+        #[cfg(feature = "local-queryable")]
+        if face == LOCAL_FACE {
+            return self.local.as_deref_mut();
+        }
+        let pick = self.pick;
+        face_legs(&mut *self.faces, face).map(pick)
+    }
 }
 
 #[cfg(feature = "query")]
 impl Legs {
-    /// Forget every leg of `get`, which its row retired: no Final it is still owed is waited on.
-    pub(super) fn forget(&mut self, get: PendingGetHandle) {
-        self.queries.forget(get);
+    /// Forget every leg of `get`, which its row retired, each taken out of its face's chain, the
+    /// face found in `faces`: no Final it is still owed is waited on.
+    pub(super) fn forget(&mut self, get: PendingGetHandle, faces: &mut dyn FaceSets) {
+        self.queries.forget(
+            get,
+            &mut ChainsOf {
+                faces: &mut *faces,
+                pick: query_chain,
+                #[cfg(feature = "local-queryable")]
+                local: Some(&mut self.local),
+            },
+        );
         #[cfg(feature = "liveliness-get")]
-        self.snapshots.forget(get);
+        self.snapshots.forget(
+            get,
+            &mut ChainsOf {
+                faces,
+                pick: snapshot_chain,
+                #[cfg(feature = "local-queryable")]
+                local: None,
+            },
+        );
     }
 
-    /// The face `face` was lost: every leg on it ends, each get handed to `ended` once for each
-    /// leg it had there, for the caller to end that leg on the get's row.
+    /// The face whose heads are `legs` was lost: every leg of its chains ends, each get handed to
+    /// `ended` once for each leg it had there, for the caller to end that leg on the get's row,
+    /// and its chains are left empty.
     pub(super) fn end_every_leg_of(
         &mut self,
-        face: FaceId,
+        legs: &mut FaceLegs,
         mut ended: impl FnMut(PendingGetHandle),
     ) {
-        self.queries.end_every_leg_of(face, &mut ended);
+        self.queries.end_every_leg_of(&mut legs.queries, &mut ended);
         #[cfg(feature = "liveliness-get")]
-        self.snapshots.end_every_leg_of(face, &mut ended);
+        self.snapshots
+            .end_every_leg_of(&mut legs.snapshots, &mut ended);
     }
 
-    /// Let go of the legs on every face `gone` answers `true` of, which went with their tables:
-    /// their loss ended them on their gets' rows already.
+    /// Let go of the legs on every face `gone` answers `true` of, which went with their rows and
+    /// their chains: their loss ended them on their gets' rows already.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn let_go_of(&mut self, mut gone: impl FnMut(FaceId) -> bool) {
         self.queries.let_go_of(&mut gone);
         #[cfg(feature = "liveliness-get")]
         self.snapshots.let_go_of(&mut gone);
+    }
+
+    /// Hold a leg of the query `get` on `face`, found in `faces` (or the session's own queryables
+    /// for `LOCAL_FACE`), under `rid`, owing `finals` Finals: whether it was held, `false` for a
+    /// face the table does not hold and where no row is free.
+    pub(super) fn hold_query(
+        &mut self,
+        faces: &mut dyn FaceSets,
+        face: FaceId,
+        rid: wz_session_core::wire_id::RequestId,
+        get: PendingGetHandle,
+        finals: u32,
+    ) -> bool {
+        #[cfg(feature = "local-queryable")]
+        if face == LOCAL_FACE {
+            return self
+                .queries
+                .hold_owing(&mut self.local, face, rid, get, finals);
+        }
+        match face_legs(faces, face) {
+            Some(legs) => self
+                .queries
+                .hold_owing(&mut legs.queries, face, rid, get, finals),
+            None => false,
+        }
+    }
+
+    /// Let go of the leg of the query `get` on `face` alone, found as [`Self::hold_query`] finds
+    /// it, whose request did not go out: how many there were, at most one.
+    pub(super) fn forget_query_on(
+        &mut self,
+        faces: &mut dyn FaceSets,
+        face: FaceId,
+        get: PendingGetHandle,
+    ) -> usize {
+        #[cfg(feature = "local-queryable")]
+        if face == LOCAL_FACE {
+            return self.queries.forget_on(&mut self.local, get);
+        }
+        match face_legs(faces, face) {
+            Some(legs) => self.queries.forget_on(&mut legs.queries, get),
+            None => 0,
+        }
+    }
+
+    /// The get the reply of the session's own queryables carrying `rid` is for.
+    #[cfg(feature = "local-queryable")]
+    fn local_get_of(&self, rid: wz_session_core::wire_id::RequestId) -> Option<PendingGetHandle> {
+        self.queries.get_of(&self.local, rid)
+    }
+
+    /// The session's own queryables owe the leg `rid` names its last Final: it ends, its get
+    /// handed back.
+    #[cfg(feature = "local-queryable")]
+    fn end_local_leg(
+        &mut self,
+        rid: wz_session_core::wire_id::RequestId,
+    ) -> Option<PendingGetHandle> {
+        self.queries.end_leg(&mut self.local, rid)
+    }
+
+    /// Hold the leg of the snapshot `get` on `face`, found in `faces`, under the Interest `id`
+    /// names, owing the face's one DeclFinal: whether it was held.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn hold_snapshot(
+        &mut self,
+        faces: &mut dyn FaceSets,
+        face: FaceId,
+        id: wz_session_core::wire_id::RequestId,
+        get: PendingGetHandle,
+    ) -> bool {
+        match face_legs(faces, face) {
+            Some(legs) => self.snapshots.hold(&mut legs.snapshots, face, id, get),
+            None => false,
+        }
+    }
+
+    /// Let go of the leg of the snapshot `get` on `face` alone, whose Interest did not go out:
+    /// how many there were, at most one.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn forget_snapshot_on(
+        &mut self,
+        faces: &mut dyn FaceSets,
+        face: FaceId,
+        get: PendingGetHandle,
+    ) -> usize {
+        match face_legs(faces, face) {
+            Some(legs) => self.snapshots.forget_on(&mut legs.snapshots, get),
+            None => 0,
+        }
     }
 }
 
@@ -200,6 +356,8 @@ impl Legs {
             queries: GetLegs::counted(rows.queries),
             #[cfg(feature = "liveliness-get")]
             snapshots: GetLegs::counted(rows.liveliness_gets),
+            #[cfg(feature = "local-queryable")]
+            local: LegChain::default(),
         }
     }
 }
@@ -238,16 +396,16 @@ pub(super) const fn snapshot_leg(interest_id: u64) -> wz_session_core::wire_id::
 #[cfg(feature = "liveliness-get")]
 pub(super) struct SnapshotAsks<'a> {
     snapshots: &'a GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>,
-    face: FaceId,
+    chain: LegChain,
 }
 
 #[cfg(feature = "liveliness-get")]
 impl<'a> SnapshotAsks<'a> {
-    /// The snapshots of `legs` pending on face `face`.
-    fn of(legs: &'a Legs, face: FaceId) -> Self {
+    /// The snapshots of `legs` pending on the face whose chain of them is `chain`.
+    fn of(legs: &'a Legs, chain: LegChain) -> Self {
         Self {
             snapshots: &legs.snapshots,
-            face,
+            chain,
         }
     }
 }
@@ -256,7 +414,7 @@ impl<'a> SnapshotAsks<'a> {
 impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks<'_> {
     fn claims(&self, interest_id: u64) -> bool {
         self.snapshots
-            .get_of(self.face, snapshot_leg(interest_id))
+            .get_of(&self.chain, snapshot_leg(interest_id))
             .is_some()
     }
 
@@ -402,7 +560,21 @@ pub(super) type Replies = ();
 /// ([`wz_session_core::face_row::FaceRow`]) of the build's storage policy, its number, the life of
 /// its link and the columns of what its peer wrote and what the session asked of it. Written where
 /// its record holds it and never moved: a row can be many kilobytes.
-pub(super) type FaceRow = wz_session_core::face_row::FaceRow<RowPolicy, Replies>;
+pub(super) type FaceRow = wz_session_core::face_row::FaceRow<RowPolicy, Replies, FaceLegs>;
+
+/// The heads of a face's chains of the session's get legs, a column of its row: one for its queries'
+/// legs and, with `liveliness-get`, one for its snapshots'.
+#[cfg(feature = "query")]
+#[derive(Default)]
+pub(super) struct FaceLegs {
+    pub(super) queries: LegChain,
+    #[cfg(feature = "liveliness-get")]
+    pub(super) snapshots: LegChain,
+}
+
+/// See the form of a build that asks gets: a face of a build that asks none chains no leg.
+#[cfg(not(feature = "query"))]
+pub(super) type FaceLegs = ();
 
 /// A face's row as its record holds it: a column of the face table. Where the session's tables are
 /// lent or take their memory on use it is the row itself, its set columns written where the record
@@ -1459,12 +1631,12 @@ impl Registry {
         faces.set_mut(face)
     }
 
-    /// Forget the legs of `get` on every face and on the session's own queryables: its row was
-    /// retired (handed out, cancelled, or closed with the session), so no reply or Final of a leg
-    /// of it finds it again.
+    /// Forget the legs of `get` on every face `faces` holds and on the session's own queryables:
+    /// its row was retired (handed out, cancelled, or closed with the session), so no reply or
+    /// Final of a leg of it finds it again.
     #[cfg(feature = "query")]
-    pub(super) fn forget_get(&mut self, get: PendingGetHandle) {
-        self.legs.forget(get);
+    pub(super) fn forget_get(&mut self, get: PendingGetHandle, faces: &mut dyn FaceSets) {
+        self.legs.forget(get, faces);
     }
 
     /// Whether a leg of a get may be held on the face `id` names: a face `faces` holds, or the
@@ -1749,11 +1921,11 @@ impl Dispatch<'_> {
             registry,
             faces,
         } = self;
-        #[cfg(feature = "liveliness-get")]
-        let mut asks = SnapshotAsks::of(&registry.legs, face.id);
-        #[cfg(not(feature = "liveliness-get"))]
-        let mut asks = NoRequesters;
         faces.split_with(face, &mut |set, others| {
+            #[cfg(feature = "liveliness-get")]
+            let mut asks = SnapshotAsks::of(&registry.legs, set.legs.snapshots);
+            #[cfg(not(feature = "liveliness-get"))]
+            let mut asks = NoRequesters;
             with(app, &mut registry.delivery, set, &mut asks, others)
         })
     }
@@ -1766,9 +1938,9 @@ impl Dispatch<'_> {
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
         #[cfg(feature = "query")]
-        {
+        if let Some(legs) = face_legs(&mut *self.faces, id) {
             let tables = &mut self.app.tables;
-            self.registry.legs.end_every_leg_of(id, |get| {
+            self.registry.legs.end_every_leg_of(legs, |get| {
                 // A get already ended or retired has no leg to end: nothing to say.
                 let _ = tables.end_leg(get);
             });
@@ -2126,10 +2298,15 @@ impl Dispatch<'_> {
     /// delivery after the hold hands out.
     #[cfg(feature = "query")]
     fn end_get_leg(&mut self, face: HeldFace, rid: wz_session_core::wire_id::RequestId) {
-        if self.registry.face_set(self.faces, face, false).is_none() {
+        let Some(set) = self.registry.face_set(self.faces, face, false) else {
             return;
-        }
-        if let Some(get) = self.registry.legs.queries.end_leg(face.id, rid) {
+        };
+        if let Some(get) = self
+            .registry
+            .legs
+            .queries
+            .end_leg(&mut set.legs.queries, rid)
+        {
             // A get already ended or retired has no leg left to end: nothing to say.
             let _ = self.app.tables.end_leg(get);
         }
@@ -2139,11 +2316,16 @@ impl Dispatch<'_> {
     /// as a query's leg ends at its Final ([`Self::end_get_leg`]).
     #[cfg(feature = "liveliness-get")]
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
-        if self.registry.face_set(self.faces, face, false).is_none() {
+        let Some(set) = self.registry.face_set(self.faces, face, false) else {
             return;
-        }
+        };
         let leg = snapshot_leg(interest_id);
-        if let Some(get) = self.registry.legs.snapshots.end_leg(face.id, leg) {
+        if let Some(get) = self
+            .registry
+            .legs
+            .snapshots
+            .end_leg(&mut set.legs.snapshots, leg)
+        {
             // A snapshot already ended or retired has no leg left to end: nothing to say.
             let _ = self.app.tables.end_leg(get);
         }
@@ -2239,9 +2421,6 @@ impl Dispatch<'_> {
             RecordKind::Request => self.registry.face_set(self.faces, face, false),
             _ => None,
         };
-        // The face's snapshots are the session's legs on it, read by its id.
-        #[cfg(feature = "liveliness-get")]
-        let asked = face.id;
         let app = &*self.app;
         let Some(face) = looked else {
             #[cfg(feature = "queryable")]
@@ -2308,7 +2487,9 @@ impl Dispatch<'_> {
                 #[cfg(feature = "liveliness-get")]
                 {
                     let snapshots = &self.registry.legs.snapshots;
-                    let pending = |id| snapshots.get_of(asked, snapshot_leg(id)).is_some();
+                    // The face's snapshots are the session's legs chained from its row.
+                    let asked = face.legs.snapshots;
+                    let pending = |id| snapshots.get_of(&asked, snapshot_leg(id)).is_some();
                     *room = RecordRoom::Token(
                         wz_session_core::wireexpr_resolve::KeyexprRow::new_static(),
                     );
@@ -2488,7 +2669,7 @@ impl Dispatch<'_> {
         if !self.registry.local_replies.admits_key(reply) {
             return None;
         }
-        let get = self.registry.legs.queries.get_of(LOCAL_FACE, reply.rid())?;
+        let get = self.registry.legs.local_get_of(reply.rid())?;
         admit_to(&mut self.app.tables, get, GetKind::Query, reply)
     }
 
@@ -2496,7 +2677,7 @@ impl Dispatch<'_> {
     /// of its get's row, the last ending the get answered.
     #[cfg(feature = "local-queryable")]
     pub(super) fn end_local_leg(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        if let Some(get) = self.registry.legs.queries.end_leg(LOCAL_FACE, rid) {
+        if let Some(get) = self.registry.legs.end_local_leg(rid) {
             // A get already ended or retired has no leg left to end: nothing to say.
             let _ = self.app.tables.end_leg(get);
         }
@@ -2516,13 +2697,14 @@ impl Dispatch<'_> {
     ) -> Option<u64> {
         let set = self.registry.face_set(self.faces, face, false)?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.app.tables);
+        let chain = set.legs.snapshots;
         let spaces = set.peer.subscribers.mapping_spaces_over(own);
         let snapshots = &self.registry.legs.snapshots;
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         wz_session_core::declare::liveliness_get::claim_answering_token(
             declare,
-            |id| snapshots.get_of(face.id, snapshot_leg(id)).is_some(),
+            |id| snapshots.get_of(&chain, snapshot_leg(id)).is_some(),
             spaces,
             room,
             &mut oversize,
@@ -2540,6 +2722,7 @@ impl Dispatch<'_> {
     ) -> Option<u64> {
         let declare = record.declare()?;
         let set = self.registry.face_set(self.faces, face, false)?;
+        let chain = set.legs.snapshots;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.app.tables);
         let spaces = set
             .peer
@@ -2551,7 +2734,7 @@ impl Dispatch<'_> {
         let mut oversize = 0;
         wz_session_core::declare::liveliness_get::claim_answering_token_view(
             declare,
-            |id| snapshots.get_of(face.id, snapshot_leg(id)).is_some(),
+            |id| snapshots.get_of(&chain, snapshot_leg(id)).is_some(),
             spaces,
             room,
             &mut oversize,
@@ -2590,12 +2773,16 @@ impl Dispatch<'_> {
         interest_id: u64,
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
-        self.registry.face_set(self.faces, face, false)?;
+        let chain = self
+            .registry
+            .face_set(self.faces, face, false)?
+            .legs
+            .snapshots;
         let get = self
             .registry
             .legs
             .snapshots
-            .get_of(face.id, snapshot_leg(interest_id))?;
+            .get_of(&chain, snapshot_leg(interest_id))?;
         admit_to(&mut self.app.tables, get, GetKind::Snapshot, reply)
     }
 
@@ -2767,7 +2954,7 @@ impl Dispatch<'_> {
             self.registry
                 .legs
                 .snapshots
-                .get_of(face.id, snapshot_leg(id))
+                .get_of(&set.legs.snapshots, snapshot_leg(id))
                 .is_some()
         }) {
             return false;
@@ -3173,34 +3360,64 @@ mod leg_tests {
         }
     }
 
-    /// The loss of a face ends the legs on it alone, each get handed back once for each leg it had
-    /// there, and a get its row retired is forgotten on every face. Turned red by a loss that ends
-    /// another face's legs or leaves one of its own, or by a forget that keeps a face's leg.
+    /// The chains of the query legs of three faces, as their rows hold them: the dial role's, 5
+    /// and 6; no other face holds one.
+    #[derive(Default)]
+    struct Chains {
+        dial: FaceLegs,
+        five: FaceLegs,
+        six: FaceLegs,
+    }
+
+    impl LegChains<FaceId> for Chains {
+        fn chain_of(&mut self, face: FaceId) -> Option<&mut LegChain> {
+            match face {
+                DIAL_FACE => Some(&mut self.dial.queries),
+                5 => Some(&mut self.five.queries),
+                6 => Some(&mut self.six.queries),
+                _ => None,
+            }
+        }
+    }
+
+    /// The loss of a face ends the legs of its chain alone, each get handed back once for each leg
+    /// it had there, and leaves its chain empty; a get its row retired is forgotten on every face,
+    /// out of each face's chain. Turned red by a loss that ends another face's legs or leaves one of
+    /// its own, or by a forget that keeps a face's leg or leaves it in the face's chain.
     #[test]
     fn a_lost_face_ends_its_own_legs_and_a_retired_get_leaves_every_face() {
         let legs = held_legs();
+        let mut faces = Chains::default();
         let id = wz_session_core::wire_id::request_id_at(1, 0);
-        assert!(legs.queries.hold(DIAL_FACE, id, get(1)));
-        assert!(legs.queries.hold(5, id, get(1)));
-        assert!(legs.queries.hold(5, id, get(2)));
+        let other = wz_session_core::wire_id::request_id_at(1, 1);
+        assert!(legs
+            .queries
+            .hold(&mut faces.dial.queries, DIAL_FACE, id, get(1)));
+        assert!(legs.queries.hold(&mut faces.five.queries, 5, id, get(1)));
+        assert!(legs.queries.hold(&mut faces.five.queries, 5, other, get(2)));
         let mut ended: [Option<PendingGetHandle>; 2] = [None; 2];
         let mut count = 0;
-        legs.end_every_leg_of(5, |handed| {
+        legs.end_every_leg_of(&mut faces.five, |handed| {
             if let Some(slot) = ended.get_mut(count) {
                 *slot = Some(handed);
             }
             count += 1;
         });
         assert_eq!(count, 2, "face 5's two legs, each once");
-        assert_eq!(ended, [Some(get(1)), Some(get(2))]);
+        assert!(ended.contains(&Some(get(1))) && ended.contains(&Some(get(2))));
+        assert!(
+            faces.five.queries.is_empty(),
+            "the lost face's chain is empty"
+        );
         assert_eq!(
-            legs.queries.get_of(DIAL_FACE, id),
+            legs.queries.get_of(&faces.dial.queries, id),
             Some(get(1)),
             "CONTROL: the dial role's face keeps its leg"
         );
-        assert!(legs.queries.hold(6, id, get(1)));
-        legs.forget(get(1));
+        assert!(legs.queries.hold(&mut faces.six.queries, 6, id, get(1)));
+        assert_eq!(legs.queries.forget(get(1), &mut faces), 2);
         assert!(legs.queries.is_empty(), "the retired get has no leg left");
+        assert!(faces.dial.queries.is_empty() && faces.six.queries.is_empty());
     }
 
     /// The legs on faces that went are let go of with no end handed back, and the faces kept keep
@@ -3209,24 +3426,43 @@ mod leg_tests {
     #[test]
     fn the_legs_of_faces_that_went_are_let_go_of() {
         let legs = held_legs();
+        let mut faces = Chains::default();
         let id = wz_session_core::wire_id::request_id_at(1, 0);
-        assert!(legs.queries.hold(DIAL_FACE, id, get(1)));
-        assert!(legs.queries.hold(5, id, get(1)));
+        assert!(legs
+            .queries
+            .hold(&mut faces.dial.queries, DIAL_FACE, id, get(1)));
+        assert!(legs.queries.hold(&mut faces.five.queries, 5, id, get(1)));
         legs.let_go_of(|face| face != DIAL_FACE);
         assert_eq!(legs.queries.len(), 1);
-        assert_eq!(legs.queries.get_of(DIAL_FACE, id), Some(get(1)));
+        assert_eq!(legs.queries.get_of(&faces.dial.queries, id), Some(get(1)));
     }
 
     /// A leg is asked only of a face the face table holds, or of the session's own queryables,
-    /// which no face is. Turned red by `Registry::asks` answering a face the table does not hold.
+    /// which no face is, and is held only there: a leg of the session's own queryables lies in the
+    /// chain the legs keep, found and ended by its id. Turned red by `Registry::asks` or a hold
+    /// answering a face the table does not hold, or by a leg of the session's own that its reply or
+    /// its Final does not find.
     #[test]
     fn a_leg_is_asked_only_of_a_face_held() {
         assert!(!Registry::asks(&NoFaces, DIAL_FACE), "no face is held");
-        #[cfg(feature = "local-queryable")]
+        let legs = held_legs();
+        let id = wz_session_core::wire_id::request_id_at(1, 0);
         assert!(
-            Registry::asks(&NoFaces, LOCAL_FACE),
-            "the session's own queryables are always asked"
+            !legs.hold_query(&mut NoFaces, DIAL_FACE, id, get(1), 1),
+            "no row holds the face's chain"
         );
+        assert!(legs.queries.is_empty());
+        #[cfg(feature = "local-queryable")]
+        {
+            assert!(
+                Registry::asks(&NoFaces, LOCAL_FACE),
+                "the session's own queryables are always asked"
+            );
+            assert!(legs.hold_query(&mut NoFaces, LOCAL_FACE, id, get(1), 1));
+            assert_eq!(legs.local_get_of(id), Some(get(1)));
+            assert_eq!(legs.end_local_leg(id), Some(get(1)));
+            assert_eq!(legs.local_get_of(id), None, "its one Final ended it");
+        }
     }
 }
 

@@ -69,6 +69,32 @@ fn a_row_is_whole_once_its_set_and_its_face_are_written() {
     unsafe { core::ptr::drop_in_place(block.at) };
 }
 
+/// A new row chains no leg, and a row given back chains none, whatever its face held: the legs of a
+/// face that departs are let go of by the session's relations, and its row keeps no head into them.
+/// Turned red by set columns that leave the heads unwritten, or a give-back that keeps them.
+#[test]
+fn a_row_given_back_chains_no_leg() {
+    use crate::get_legs::{GetLegs, LegChain};
+    let block = Zeroed::<FaceRow<Region, (), LegChain>>::new();
+    // SAFETY: as above.
+    let row = unsafe {
+        FaceRow::write_set_over_zero(block.at, &SessionLimits::BUILD);
+        FaceRow::<Region, (), LegChain>::write_face(block.at, 2, TIMES, LinkRole::Taken, 0);
+        &mut *block.at
+    };
+    assert!(row.legs.is_empty(), "a new row chains no leg");
+    let mut legs = GetLegs::<u64, u8>::default();
+    assert!(legs.hold(&mut row.legs, 2, crate::wire_id::request_id_at(1, 0), 9));
+    assert!(
+        !row.legs.is_empty(),
+        "CONTROL: the leg is chained to the row"
+    );
+    row.give_back();
+    assert!(row.legs.is_empty(), "a row given back chains no leg");
+    // SAFETY: the row was made whole above and is dropped once, in place.
+    unsafe { core::ptr::drop_in_place(block.at) };
+}
+
 /// The peer's tables of a row are reached through its place before its face is written, and a
 /// quota stated there holds once the row is whole. Turned red by a `write_set_over_zero` that does
 /// not hold the peer's tables to the session's limits.
