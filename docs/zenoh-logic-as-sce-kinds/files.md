@@ -243,6 +243,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/one_face.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/one_thread.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_turn.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/owed_placement.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
@@ -866,6 +867,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extshm.rs` | S1 | |
 | `crates/wz-session-core/src/face.rs` | S1 | |
 | `crates/wz-session-core/src/face_plane.rs` | S2 | |
+| `crates/wz-session-core/src/face_read.rs` | S1 | |
+| `crates/wz-session-core/src/face_read/walk.rs` | S1 | |
+| `crates/wz-session-core/src/face_row.rs` | S1 | |
+| `crates/wz-session-core/src/face_row/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/face_send.rs` | S1 | |
 | `crates/wz-session-core/src/facilities.rs` | S3 | |
 | `crates/wz-session-core/src/feature_bits_generated.rs` | S3 | |
@@ -922,6 +927,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/limits_generated.rs` | S10 | |
 | `crates/wz-session-core/src/link.rs` | S1 | |
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
+| `crates/wz-session-core/src/link_facts.rs` | S1 | |
+| `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
 | `crates/wz-session-core/src/link_restriction.rs` | S1 | |
 | `crates/wz-session-core/src/linkstate_oam.rs` | S10 | |
@@ -956,6 +963,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/on_use.rs` | S3 | |
 | `crates/wz-session-core/src/once_built.rs` | S3 | |
 | `crates/wz-session-core/src/owed_replies.rs` | S3 | |
+| `crates/wz-session-core/src/owned_row.rs` | S1 | |
 | `crates/wz-session-core/src/owned_send.rs` | S1 | |
 | `crates/wz-session-core/src/parse_error.rs` | S3 | |
 | `crates/wz-session-core/src/passive.rs` | S3 | |
@@ -1024,6 +1032,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/round/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/routed_push.rs` | S2 | |
 | `crates/wz-session-core/src/row_callback.rs` | S2 | |
+| `crates/wz-session-core/src/row_link.rs` | S1 | |
 | `crates/wz-session-core/src/row_pool.rs` | S3 | |
 | `crates/wz-session-core/src/runtime_cell.rs` | S3 | |
 | `crates/wz-session-core/src/rx_profile.rs` | S3 | |
