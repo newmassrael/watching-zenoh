@@ -274,6 +274,32 @@ fn what_is_done_while_opening_is_declared_once_or_refused_and_counted() {
     });
 }
 
+/// A step's report tells when the session is next due, how many links are up and the writes
+/// refused since the last report: with the link up and at rest, the next due is a time the lease
+/// bounds (its keep-alive or its lease check), never nothing; the writes refused while opening are
+/// reported once. The CONTROL is the first report, taken before the link is up. Turned red by a due
+/// read apart from the wait (none, or past the lease), and by a count that is not taken.
+#[test]
+fn a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    assert!(engine.write_unlinked(), "a write with no link up");
+    let first = engine
+        .step_reported(0)
+        .expect("a session without its read task steps");
+    assert_eq!(first.writes_not_sent, 1, "the refused write is reported");
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    let report = engine.step_reported(0).expect("steps");
+    assert_eq!(report.faces_up, 1);
+    assert_eq!(report.writes_not_sent, 0, "reported once");
+    assert!(
+        report.next_due_ms > 0 && report.next_due_ms <= 10_000,
+        "the next due is the lease's, not nothing: {report:?}"
+    );
+}
+
 /// A step is refused while the read task runs, and steps again once it is stopped; a step of a
 /// closed session is refused as closed. The CONTROL is the step before the task starts.
 #[cfg(feature = "threads")]

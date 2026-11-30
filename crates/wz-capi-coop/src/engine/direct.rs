@@ -5129,6 +5129,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .unwrap_or(u64::MAX)
     }
 
+    /// [`StepReport::next_due_ms`] as a read's wait reads it (`Self::link_wait`): 0 with input held,
+    /// else the earliest of the faces' dues and the session's own, the faces' read as the next
+    /// read would gather them.
+    pub(super) fn next_due_ms(&self) -> u32 {
+        if self.holds_input() {
+            return 0;
+        }
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due_us = self.faces_due_us();
+        // A slot another thread's read holds is that read's to serve: nothing more is due here.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let due_us = {
+            let face = self.direct.dial();
+            self.try_read_slot(face)
+                .map_or(u64::MAX, |_held| self.wait_due(face))
+        };
+        let Some(mut held) = self.live() else {
+            return u32::MAX;
+        };
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due_us = if <LinkWord as RowWordRead>::UNLOCKED {
+            due_us
+        } else {
+            self.direct
+                .walked()
+                .map(|face| face.word_due_us(self.direct.epoch_us))
+                .fold(due_us, u64::min)
+        };
+        held.0.left_ms(due_us)
+    }
+
     /// What a read waits for: nothing while a link holds input it already took from its stack,
     /// else, worked out under the session's lock, the links' input, or the earliest of the faces'
     /// deadline `due_us` and the session's, for at most `most_ms` milliseconds. `None` once the
