@@ -519,7 +519,7 @@ use {
 };
 
 // Subscribers whose callbacks share one machine, held as a column of their row.
-#[cfg(feature = "columns")]
+#[cfg(feature = "advanced")]
 mod column;
 #[cfg(feature = "query")]
 mod get;
@@ -4832,10 +4832,10 @@ impl<S> LatchedRow<S> {
 
 // What a subscriber's callback is shown beside what it is handed: whether it sees each sample's
 // timestamp, and, where the build holds columns, the machine its callbacks share.
-#[cfg(feature = "columns")]
+#[cfg(feature = "advanced")]
 use column::SubscriberShown;
 /// Whether a subscriber's callback sees each sample's timestamp.
-#[cfg(not(feature = "columns"))]
+#[cfg(not(feature = "advanced"))]
 type SubscriberShown = bool;
 
 /// One of the session's own subscribers: its callback, and what the callback is shown.
@@ -4847,9 +4847,9 @@ impl SubscriberRow {
     // Out of line: measured smaller apart from the declaration that builds the row.
     #[inline(never)]
     pub(crate) fn new(anchor: KeyAnchor, sink: SubscriberSink, expose: bool) -> Self {
-        #[cfg(feature = "columns")]
+        #[cfg(feature = "advanced")]
         let shown = SubscriberShown::new(expose);
-        #[cfg(not(feature = "columns"))]
+        #[cfg(not(feature = "advanced"))]
         let shown = expose;
         Self {
             _anchor: anchor,
@@ -4861,11 +4861,11 @@ impl SubscriberRow {
 
     /// Whether the callback sees each sample's timestamp.
     fn exposes(&self) -> bool {
-        #[cfg(feature = "columns")]
+        #[cfg(feature = "advanced")]
         {
             self.shown.exposes()
         }
-        #[cfg(not(feature = "columns"))]
+        #[cfg(not(feature = "advanced"))]
         {
             self.shown
         }
@@ -4878,7 +4878,7 @@ impl SubscriberRow {
     fn hand(&self, sample: &SampleRef<'_>) {
         // A row whose callbacks share a machine is handed its samples by the machine's walk alone,
         // which the column hands on itself.
-        #[cfg(feature = "columns")]
+        #[cfg(feature = "advanced")]
         if let Some(column) = self.column() {
             // SAFETY: no lock of the session is held as a call is made, the column stays attached
             // while its row stands, and the sample is the one the walk handed.
@@ -4983,7 +4983,7 @@ impl SubscriberCall {
 
     /// Hand on what the machine the row holds as its column staged, unless the subscriber was
     /// undeclared since the call was begun, as a sample is ([`Self::hand`]).
-    #[cfg(all(feature = "columns", wz_round))]
+    #[cfg(all(feature = "advanced", wz_round))]
     pub(crate) fn hand_out(&self, out: &wz_capi_port::column::ColumnOut) {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a row's column after it is attached, before any record is staged.
@@ -4998,12 +4998,13 @@ impl SubscriberCall {
         }
     }
 
-    /// The row's column, where its callbacks share a machine: a pinned call of such a row is
-    /// walked through it, not handed the sample.
-    #[cfg(all(feature = "columns", not(wz_round)))]
-    pub(crate) fn column(&self) -> Option<wz_capi_port::column::Column> {
-        // SAFETY: as `Self::hand_out`'s.
-        unsafe { self.call.0.as_ref() }.column()
+    /// The row the call was begun on, which stands until the call ends: a pinned call of a row
+    /// whose callbacks share a machine is walked through the row's column, not handed the sample.
+    #[cfg(all(feature = "advanced", not(wz_round)))]
+    pub(crate) fn row(&self) -> &SubscriberRow {
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not.
+        unsafe { self.call.0.as_ref() }
     }
 
     /// End the call: `true` when it was the last call of an undeclared subscriber, whose row the
@@ -5081,7 +5082,7 @@ impl SampleDelivery<SubscriberRow, SubscriberHandle> for RoundDelivery {
         // A row whose callbacks share a machine is walked through it here, under the lock, and
         // what the walk hands on is held as calls of the row; what the round has no room for is
         // the machine's to keep, and the round is owed it.
-        #[cfg(feature = "columns")]
+        #[cfg(feature = "advanced")]
         if let Some(machine) = row.row().column() {
             // A later row of the fan-out writes the sample's record itself, whatever the walk
             // hands of it.
@@ -8601,7 +8602,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// as the round takes it now, in the order each staged it, and tell the round whether any is
     /// still owed: while one is, no link is read, so what a machine hands on keeps its order with
     /// what the links bring after it.
-    #[cfg(all(feature = "columns", wz_round))]
+    #[cfg(all(feature = "advanced", wz_round))]
     fn move_columns_owed(&mut self) {
         let round = self.session.delivery.round.clone();
         let mut owed = false;
@@ -11395,7 +11396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // What the subscribers' machines kept of walks the round had no room for, moved into it
         // now the round is handed out, each round sealed as the session is let go of and handed out
         // in turn.
-        #[cfg(all(feature = "columns", wz_round))]
+        #[cfg(all(feature = "advanced", wz_round))]
         while self.samples.owes() {
             let Some(mut core) = self.live() else {
                 break;
@@ -13593,17 +13594,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Walk `column` with `entry` under the session's lock where the build keeps no round, and hand
-    /// on what the machine kept of the walk as the lock is let go of, `lent` handed where the walk
-    /// staged its entry: the walks run on the one thread the build has, so what one walk kept is
-    /// handed before another is made.
-    #[cfg(all(feature = "columns", not(wz_round)))]
+    /// Walk the column of `row` with `entry` under the session's lock where the build keeps no
+    /// round, and hand on what the machine kept of the walk as the lock is let go of, `lent` handed
+    /// where the walk staged its entry. One thread at a time hands a column's outs, each walk's in
+    /// its turn: so what one walk kept is handed before the next walk's.
+    #[cfg(all(feature = "advanced", not(wz_round)))]
     pub(super) fn walk_kept(
         &self,
-        machine: wz_capi_port::column::Column,
+        row: &SubscriberRow,
         entry: wz_capi_port::column::Entry<'_>,
         lent: Option<&SampleRef<'_>>,
     ) {
+        let Some(machine) = row.column() else {
+            return;
+        };
+        #[cfg(feature = "threads")]
+        let _handing = row.shown.handing();
         {
             let Some(_held) = self.live() else {
                 return;
@@ -14473,7 +14479,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.retract_owed();
         }
         // So does what the subscribers' machines kept of walks the round had no room for.
-        #[cfg(feature = "columns")]
+        #[cfg(feature = "advanced")]
         if self.samples.owes() {
             core.move_columns_owed();
         }
@@ -15884,8 +15890,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     // The column is written into the subscriber's row under the session's lock, where the dispatch
-    // reads it; a build of several threads with no round keeps no column.
-    #[cfg(all(feature = "columns", any(wz_round, not(feature = "threads"))))]
+    // reads it.
+    #[cfg(feature = "advanced")]
     fn attach_column(
         &self,
         row: EntityRow,
@@ -15909,7 +15915,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
 
     // Walked under the session's lock, what the walk hands on held in the round or kept by the
     // machine, and the round handed out as the lock is let go of.
-    #[cfg(all(feature = "columns", wz_round))]
+    #[cfg(all(feature = "advanced", wz_round))]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         let Some(handle) =
             DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
@@ -15943,16 +15949,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.deliver();
     }
 
-    // Walked on the build's one thread, what the machine kept of the walk handed as the lock is
-    // let go of.
-    #[cfg(all(feature = "columns", not(wz_round), not(feature = "threads")))]
+    // Walked under the session's lock, what the machine kept of the walk handed as the lock is
+    // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
+    #[cfg(all(feature = "advanced", not(wz_round)))]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         let Some(handle) =
             DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
         else {
             return;
         };
-        let machine = {
+        let call = {
             let Some(core) = self.live() else {
                 return;
             };
@@ -15960,10 +15966,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 .subscribers()
                 .get(handle)
                 .and_then(|entity| entity.callback().samples())
-                .and_then(SubscriberRow::column)
+                .and_then(RowCallback::begin)
+                .map(SubscriberCall::new)
         };
-        if let Some(machine) = machine {
-            self.walk_kept(machine, entry, None);
+        let Some(call) = call else {
+            return;
+        };
+        self.walk_kept(call.row(), entry, None);
+        // A row undeclared while the walk held it is let go of by the call that ends last.
+        if call.end() {
+            self.let_go_of_drained_rows(DeclaredTable::Subscribers);
         }
     }
 

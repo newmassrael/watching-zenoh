@@ -7,10 +7,17 @@
 //! What a walk hands on is held in the round as calls of the row, so it keeps one order with the
 //! round's samples, and handed with no lock held by the column itself. What the round has no room
 //! for is kept by the machine, the round told it is owed, and walked again before a link is read
-//! (`Owing::Columns`). A build without the round runs its walks on one thread: what the machine
-//! keeps of a walk is handed by the walk's caller as it lets go of the lock.
+//! (`Owing::Columns`). A build without the round has what the machine keeps of a walk handed by
+//! the walk's caller as it lets go of the lock, one thread at a time where calls run on several.
 
 use core::cell::UnsafeCell;
+#[cfg(all(not(wz_round), feature = "threads"))]
+use core::sync::atomic::Ordering;
+
+#[cfg(all(not(wz_round), feature = "threads"))]
+use portable_atomic::AtomicUsize;
+#[cfg(all(not(wz_round), feature = "threads"))]
+use wz_capi_port::os;
 
 use wz_capi_port::column::{Ask, Column, Staged};
 #[cfg(wz_round)]
@@ -32,6 +39,11 @@ use crate::round::Round;
 pub(crate) struct SubscriberShown {
     expose: bool,
     column: UnsafeCell<Option<Column>>,
+    /// The word of the thread that hands on what the column's walks kept, or 0: where calls run
+    /// on several threads and no round orders them, the column's outs are handed by one thread at a
+    /// time, each walk's in its turn.
+    #[cfg(all(not(wz_round), feature = "threads"))]
+    handing: AtomicUsize,
 }
 
 // SAFETY: the column is written once, under the session's lock, before any record of it is staged
@@ -45,7 +57,28 @@ impl SubscriberShown {
         Self {
             expose,
             column: UnsafeCell::new(None),
+            #[cfg(all(not(wz_round), feature = "threads"))]
+            handing: AtomicUsize::new(0),
         }
+    }
+
+    /// Hand on the column's outs alone: wait while another thread hands them, and take nothing
+    /// where this thread hands them already, its walk made from inside one of its own hand-outs,
+    /// whose outs then follow in the order they were kept.
+    #[cfg(all(not(wz_round), feature = "threads"))]
+    pub(crate) fn handing(&self) -> Option<Handing<'_>> {
+        let me = os::current_word();
+        if self.handing.load(Ordering::Acquire) == me {
+            return None;
+        }
+        while self
+            .handing
+            .compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            os::sleep_ms(1);
+        }
+        Some(Handing(&self.handing))
     }
 
     /// Whether the callback sees each sample's timestamp.
@@ -65,10 +98,20 @@ impl SubscriberRow {
     ///
     /// # Safety
     /// Under the session's lock, before any record of the column is staged.
-    #[cfg(any(wz_round, not(feature = "threads")))]
     pub(crate) unsafe fn attach(&self, column: Column) {
         // SAFETY: the caller's: no call reads the column yet, and the lock is held.
         unsafe { *self.shown.column.get() = Some(column) };
+    }
+}
+
+/// A thread's turn at handing on a column's outs ([`SubscriberShown::handing`]), ended as it drops.
+#[cfg(all(not(wz_round), feature = "threads"))]
+pub(crate) struct Handing<'a>(&'a AtomicUsize);
+
+#[cfg(all(not(wz_round), feature = "threads"))]
+impl Drop for Handing<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
     }
 }
 
@@ -135,8 +178,9 @@ impl Staged for RoundStaged<'_, '_> {
             return false;
         };
         // SAFETY: as `Self::offer`'s; the entry is the first and only record of its own fan-out
-        // this walk writes, so it is written whole.
-        unsafe { self.round.offer_sample_ref(call, sample, true) };
+        // this walk writes, so it is written whole. Held in the round even while the session's own
+        // put captures, behind what this walk held before it.
+        unsafe { self.round.offer_sample_held(call, sample, true) };
         true
     }
 

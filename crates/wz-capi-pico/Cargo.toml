@@ -377,7 +377,6 @@ advanced = [
     "wz-ext-pubsub/pubsub-attachment",
     "wz-capi-core?/advanced",
     "wz-capi-coop?/ticker",
-    "wz-capi-coop?/columns",
     # The advanced publishers and subscribers lie in places of the session's arena on the
     # cooperative engine, and their caches keep their samples in the session's ring.
     "wz-capi-coop?/advanced",

@@ -92,9 +92,9 @@ impl RoundCalls for CoopCalls {
         wz_round
     )))]
     type Watches = wz_session_core::session_tables::Absent;
-    #[cfg(feature = "columns")]
+    #[cfg(feature = "advanced")]
     type Columns = wz_session_core::session_tables::Present;
-    #[cfg(not(feature = "columns"))]
+    #[cfg(not(feature = "advanced"))]
     type Columns = wz_session_core::session_tables::Absent;
     #[cfg(feature = "local-subscriber")]
     type Capture = wz_session_core::session_tables::Present;
@@ -151,7 +151,7 @@ impl SampleCall for SubscriberCall {
         SubscriberCall::hand(self, sample);
     }
 
-    #[cfg(all(feature = "columns", wz_round))]
+    #[cfg(all(feature = "advanced", wz_round))]
     fn hand_out(&self, out: &wz_capi_port::column::ColumnOut) {
         SubscriberCall::hand_out(self, out);
     }

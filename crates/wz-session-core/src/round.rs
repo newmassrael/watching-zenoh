@@ -1818,11 +1818,44 @@ impl<C: RoundCalls> Round<C> {
         sample: &SampleRef<'_>,
         first: bool,
     ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.offer_sample_in(call, sample, first, true) };
+    }
+
+    /// [`Self::offer_sample_ref`] held in the round even while the session's own put captures the
+    /// calls ([`Self::capture`]): what a subscriber's machine hands of a sample, which keeps its
+    /// order with the records the same walk held before it ([`Self::offer_column`]).
+    ///
+    /// # Safety
+    /// As [`Self::offer_sample_ref`]'s.
+    pub unsafe fn offer_sample_held(
+        &self,
+        call: C::Subscriber,
+        sample: &SampleRef<'_>,
+        first: bool,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.offer_sample_in(call, sample, first, false) };
+    }
+
+    /// [`Self::offer_sample_ref`], the call handed to the session's own put instead when it
+    /// captures and `captures` says so.
+    ///
+    /// # Safety
+    /// As [`Self::offer_sample_ref`]'s.
+    unsafe fn offer_sample_in(
+        &self,
+        call: C::Subscriber,
+        sample: &SampleRef<'_>,
+        first: bool,
+        captures: bool,
+    ) {
         // The session's own put is handed the calls and holds nothing.
         // SAFETY: the caller's contract: written under the session's lock, which is held.
         let capturing = unsafe { &mut *self.capturing.get() };
         if let Some(found) = <C::Capture as Presence>::get_mut::<Option<Captured<C>>>(capturing)
             .and_then(Option::as_mut)
+            .filter(|_| captures)
         {
             let kept = match found.push(call) {
                 Ok(()) => true,

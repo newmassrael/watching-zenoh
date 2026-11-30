@@ -821,6 +821,41 @@ fn a_columns_record_is_handed_in_the_rounds_order_with_its_samples() {
     assert_eq!(log.ended(), 6);
 }
 
+/// While the session's own put captures the calls, what a subscriber's machine hands of the put's
+/// sample is held in the round behind the records the same walk held before it, and handed out in
+/// that order; the put is handed no call of it. The CONTROL is a plain row of the same put, which
+/// the put is handed. Turned red by a machine's sample handed through the capture
+/// (`Round::offer_sample_held` capturing), which reaches the program before the records staged
+/// ahead of it.
+#[test]
+fn a_machines_sample_keeps_its_order_while_the_put_captures() {
+    let log = Arc::new(Log::default());
+    let call = |row| Call {
+        row,
+        log: log.clone(),
+    };
+    let kept = round_of::<Kept>(4, 8);
+    // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
+    let captured = unsafe {
+        kept.capture();
+        kept.offer_sample(call(2), &Sample("k/a"), true);
+        let held = kept.offer_column(call(1), ColumnOut::Held(3));
+        kept.offer_sample_held(call(1), &SampleRef::of(&Sample("k/a")), true);
+        let captured = kept.captured();
+        kept.seal();
+        assert!(held);
+        captured
+    };
+    assert_eq!(
+        captured.len(),
+        1,
+        "CONTROL: the plain row's call is the put's"
+    );
+    assert!(kept.deliver());
+    assert_eq!(log.handed(), ["1 held 3", "1 sample k/a"]);
+    drop(captured);
+}
+
 /// A query is held for its queryable and answered through what the round was told answers it
 /// where the round keeps queries; where it keeps none it is refused and its call ended.
 #[test]
