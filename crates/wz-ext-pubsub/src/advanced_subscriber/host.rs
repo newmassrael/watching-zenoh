@@ -69,7 +69,7 @@ use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::SampleRef;
+use wz_session_core::sink::{SampleRef, SampleView as _};
 use wz_session_core::text_out::FixedText;
 
 use super::options::AdvancedSubscriberOptions;
@@ -1493,23 +1493,22 @@ unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
         }
         // An engine with no round hands what its walk kept here, its walks and hand-outs of the
         // column made one at a time, so the machine is this hand-out's alone.
-        Handed::Kept(_) => loop {
+        Handed::Kept(_) => {
             // SAFETY: as above.
-            let Some(out) = (unsafe { (*shared.state.get()).take_kept() }) else {
-                break;
-            };
-            // SAFETY: the caller's.
-            if unsafe { hand_out_one(&shared, &out) } {
-                if let ColumnOut::Held(at)
-                | ColumnOut::Ask(Ask {
-                    on: AskOn::Key(at), ..
-                }) = out
-                {
-                    // SAFETY: as above.
-                    unsafe { (*shared.state.get()).let_go_record(at) };
+            while let Some(out) = unsafe { (*shared.state.get()).take_kept() } {
+                // SAFETY: the caller's.
+                if unsafe { hand_out_one(&shared, &out) } {
+                    if let ColumnOut::Held(at)
+                    | ColumnOut::Ask(Ask {
+                        on: AskOn::Key(at), ..
+                    }) = out
+                    {
+                        // SAFETY: as above.
+                        unsafe { (*shared.state.get()).let_go_record(at) };
+                    }
                 }
             }
-        },
+        }
     }
 }
 

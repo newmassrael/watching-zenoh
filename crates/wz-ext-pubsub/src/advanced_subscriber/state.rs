@@ -1013,6 +1013,12 @@ impl Report for Stage<'_> {
     }
 }
 
+/// What a drain asks of each held record's key and timestamp, the hole listeners at hand: whether
+/// the record goes on (`Outlet::drain`).
+#[cfg(feature = "advanced-recovery")]
+type Goes<'g> =
+    dyn FnMut(u64, Option<&wz_session_core::sample::TimestampHint>, &mut dyn Report) -> bool + 'g;
+
 /// What a source's samples go on through: the ring that holds them back, the sample callback and
 /// the miss listeners, or, where the machine's host walks it, the engine's staging.
 struct Outlet<'a> {
@@ -1122,16 +1128,7 @@ impl Outlet<'_> {
     // Out of line, over a callback of one type: every flush of either arm is this one body.
     #[cfg(feature = "advanced-recovery")]
     #[inline(never)]
-    fn drain(
-        &mut self,
-        chain: &mut Chain,
-        order: Order,
-        goes: &mut dyn FnMut(
-            u64,
-            Option<&wz_session_core::sample::TimestampHint>,
-            &mut dyn Report,
-        ) -> bool,
-    ) {
+    fn drain(&mut self, chain: &mut Chain, order: Order, goes: &mut Goes<'_>) {
         let Some(ring) = self.ring.as_mut() else {
             return;
         };
@@ -1474,6 +1471,14 @@ impl State {
         };
         // SAFETY: every field was written above.
         unsafe { place.assume_init_mut() }
+    }
+
+    /// Whether `address` lies in the bytes the sources hold samples back in: the span the state
+    /// made or its host lent, apart from the state's own place.
+    #[cfg(feature = "advanced-recovery")]
+    pub fn holds_at(&self, address: usize) -> bool {
+        let start = self.pending.cast::<u8>().as_ptr() as usize;
+        (start..start.saturating_add(self.pending.len())).contains(&address)
     }
 
     /// The listener registry, for declaring and retracting a listener.

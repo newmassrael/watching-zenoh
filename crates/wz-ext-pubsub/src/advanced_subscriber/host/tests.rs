@@ -2321,14 +2321,16 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
 
     let before = allocations();
     // SAFETY: `seen` outlives the machine, and every call is made on this thread.
-    let mut state = unsafe {
-        State::delivering_to(
+    let (on_sample, misses) = unsafe {
+        (
             OnSample::lent(seen_sample, context, Some(seen_drop)),
             MissHandlers::lent(seen_miss, context, Some(seen_drop)),
         )
     };
     let during = allocations() - before;
     assert_eq!(during, 0, "lent callbacks allocate nothing");
+    // The machine's own span is its box, not the callbacks'.
+    let mut state = State::delivering_to(on_sample, misses);
 
     let r = Arc::clone(&registered);
     let second = state.miss_handlers().register(Box::new(move |miss: Miss| {

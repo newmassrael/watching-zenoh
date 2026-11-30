@@ -163,8 +163,6 @@ fn newer_samples_of_a_known_timestamped_source_allocate_nothing() {
 fn a_sample_the_machine_buffers_is_copied_into_its_own_bytes() {
     let heard: Heard = Arc::new(Mutex::new(Vec::with_capacity(4)));
     let mut state = recording_machine(&heard);
-    let machine_at = core::ptr::addr_of!(state) as usize;
-    let machine = machine_at..machine_at + core::mem::size_of::<State>();
     let (first, filler, after_gap) = (
         sequenced(0),
         sequenced_carrying(1, 0xA1),
@@ -207,7 +205,7 @@ fn a_sample_the_machine_buffers_is_copied_into_its_own_bytes() {
         "the held sample is not read in the caller's bytes"
     );
     assert!(
-        machine.contains(&held_at),
+        state.holds_at(held_at),
         "the held sample is read in the machine's own bytes"
     );
 }
