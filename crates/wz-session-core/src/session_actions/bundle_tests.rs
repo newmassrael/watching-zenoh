@@ -2272,7 +2272,7 @@ mod lent_frame_refusal {
     /// A put its link has no room for is dropped before its frame asks for a slot or takes an SN:
     /// nothing reaches the link, and the next frame carries the SN the dropped one left untaken.
     /// Turned red by `write_n_msg` lending its frame before it asks for room
-    /// (`congested_within` after `lease_on`), whose dropped put asks for a slot and takes SN 0,
+    /// (`room_within` after `lease_on`), whose dropped put asks for a slot and takes SN 0,
     /// or by the room not asked at all, whose put is sent while the link is full.
     #[test]
     fn a_put_its_link_has_no_room_for_asks_no_slot_and_takes_no_sequence_number() {

@@ -1781,11 +1781,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         })
     }
 
-    /// Whether the link a frame of `reliability` and `priority` leaves by stayed full for what is
-    /// left of `deadline`, which the ask spends. A sender that holds the room (`reserved`, see
-    /// `DispatchStage::Reserved`) asks nothing: asking would count its own promise against the
-    /// lane and find it full when it is exactly full enough. One body for every ask a send makes
-    /// before its frame takes an SN.
+    /// The room the link a frame of `reliability` and `priority` leaves by has within what is
+    /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
+    /// retired under the half. A sender that holds the room (`reserved`, see
+    /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
+    /// promise against the lane and find it full when it is exactly full enough. One body for every
+    /// ask a send makes before its frame takes an SN.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -1798,15 +1799,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         feature = "declare-interest",
         feature = "liveliness-token",
     ))]
-    pub(crate) fn congested_within(
+    pub(crate) fn room_within(
         &self,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         reserved: bool,
         deadline: &mut crate::tx_deadline::PushDeadline,
-    ) -> bool {
+    ) -> crate::link::LinkRoom {
         if reserved {
-            return false;
+            return crate::link::LinkRoom::Free;
         }
         // The room of the queue this message's class leaves by: a best-effort message on a link
         // that carries it apart never waits for its streams' room.
@@ -1823,7 +1824,33 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             }
         });
         deadline.spend(answer.waited_us);
-        answer.room == crate::link::LinkRoom::Congested
+        answer.room
+    }
+
+    /// The answer of a send whose link is gone ([`Self::room_within`]): nothing is written and
+    /// no SN minted, and the link's send gate is closed, as a write its writer refused closes it
+    /// (`TransportTx::emit_on_link`), so the next send is refused before its room is asked.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    fn writer_gone(
+        &self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> crate::send_wire_error::SendWireError {
+        self.with_conduit_link(reliability, priority, |link| {
+            link.transport_available.close();
+        });
+        crate::send_wire_error::SendWireError::TransportUnavailable
     }
 
     /// One message pushed on its conduit, from the take of the conduit's lock to the end of its
@@ -1898,15 +1925,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
                 let mut spent = left.get();
-                let full = self.congested_within(
-                    crate::reliability::Reliability::from_reliable_bool(emit.reliable),
-                    on.priority,
-                    false,
-                    &mut spent,
-                );
+                let reliability =
+                    crate::reliability::Reliability::from_reliable_bool(emit.reliable);
+                let room = self.room_within(reliability, on.priority, false, &mut spent);
                 left.set(spent);
-                if full {
-                    return Pushed::Written(Ok(UnicastPush::Congested));
+                match room {
+                    crate::link::LinkRoom::Free => {}
+                    crate::link::LinkRoom::Congested => {
+                        return Pushed::Written(Ok(UnicastPush::Congested));
+                    }
+                    crate::link::LinkRoom::Gone => {
+                        return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
+                    }
                 }
                 core::hint::spin_loop();
                 continue;
@@ -2110,8 +2140,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             stage.count = 0;
             self.send_wire(&prev, open_channel, priority);
         }
-        if self.congested_within(reliability, priority, reserved, &mut emit.deadline) {
-            return Ok(UnicastPush::Congested);
+        match self.room_within(reliability, priority, reserved, &mut emit.deadline) {
+            crate::link::LinkRoom::Free => {}
+            crate::link::LinkRoom::Congested => return Ok(UnicastPush::Congested),
+            // A retired link takes no frame: the send is refused before an SN is minted for it,
+            // rather than written for no link and answered as sent.
+            crate::link::LinkRoom::Gone => return Err(self.writer_gone(reliability, priority)),
         }
         // A build without batching opens no window, and has no open frame to join.
         #[cfg(not(feature = "transport-batching"))]
