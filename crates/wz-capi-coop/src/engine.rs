@@ -6531,6 +6531,7 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         CellRc::<_, LinkCount>::in_cells_of(cells, gate)
             .ok()
             .and_then(LinkHandles::keep::<LinkGate<C, D>, LinkCount>)
+            .map(|kept| (kept.keeper, kept.handle))
     }
 
     // The gates' cell, read as the link it gates.

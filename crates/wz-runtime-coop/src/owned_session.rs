@@ -571,11 +571,13 @@ mod tests {
     /// Turned red by a keeper that drops the value early, or keeps one two handles share.
     #[test]
     fn a_placed_cell_is_kept_as_each_kind_keeps_a_link() {
-        use crate::session_drive::{CountedHandles, HandleKind};
+        use crate::session_drive::{CountedHandles, HandleKind, Kept};
 
         let drops = Rc::new(Cell::new(0));
         let only = CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
-        let ((), counted) = CountedHandles::keep(only).expect("counted handles keep any cell");
+        let counted = CountedHandles::keep(only)
+            .expect("counted handles keep any cell")
+            .handle;
         assert!(CountedHandles::into_dyn(counted.clone())
             .try_recv()
             .is_none());
@@ -599,7 +601,10 @@ mod tests {
         assert_eq!(drops.get(), 2);
 
         let only = CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
-        let (owner, reference) = OwnedHandles::keep(only).expect("the one handle is its owner's");
+        let Kept {
+            keeper: owner,
+            handle: reference,
+        } = OwnedHandles::keep(only).expect("the one handle is its owner's");
         assert!(OwnedHandles::into_dyn(reference).try_recv().is_none());
         assert_eq!(
             drops.get(),

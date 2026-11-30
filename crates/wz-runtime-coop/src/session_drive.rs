@@ -1324,7 +1324,7 @@ pub trait HandleKind: 'static {
     /// on it; `None`, the value let go of, where `only` is not the one handle.
     fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
         only: crate::link_cells::CellRc<T, N>,
-    ) -> Option<(Self::Keeper<T, N>, Self::Of<T, N>)>;
+    ) -> Option<KeptOf<Self, T, N>>;
 
     /// A handle on a link's facts alone, read behind the table of [`LinkReadiness`].
     type Facts<N: crate::link_cells::CountKind>: core::ops::Deref<Target = dyn LinkReadiness>
@@ -1348,6 +1348,20 @@ pub trait HandleKind: 'static {
     ) -> Option<crate::link_cells::CellRc<T, N>>;
 }
 
+/// A value placed in a cell and kept as a kind of handles keeps it ([`HandleKind::keep`]): what
+/// keeps the value, which lets it go, and a handle on it, read while the keeper lives.
+#[cfg(not(feature = "session-slot"))]
+pub struct Kept<K, H> {
+    /// What keeps the value: its owner, or nothing where the handles are counted.
+    pub keeper: K,
+    /// A handle on the value.
+    pub handle: H,
+}
+
+/// [`Kept`] of a value read as `T`, counted as `N` counts, by the handles of the kind `H`.
+#[cfg(not(feature = "session-slot"))]
+pub type KeptOf<H, T, N> = Kept<<H as HandleKind>::Keeper<T, N>, <H as HandleKind>::Of<T, N>>;
+
 /// Handles counted on the cell a link lies in: the last of them to go gives the cell back.
 #[cfg(not(feature = "session-slot"))]
 pub enum CountedHandles {}
@@ -1368,8 +1382,11 @@ impl HandleKind for CountedHandles {
 
     fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
         only: crate::link_cells::CellRc<T, N>,
-    ) -> Option<((), crate::link_cells::CellRc<T, N>)> {
-        Some(((), only))
+    ) -> Option<KeptOf<Self, T, N>> {
+        Some(Kept {
+            keeper: (),
+            handle: only,
+        })
     }
 
     fn into_facts<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
@@ -1412,13 +1429,10 @@ impl HandleKind for OwnedHandles {
 
     fn keep<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
         only: crate::link_cells::CellRc<T, N>,
-    ) -> Option<(
-        crate::link_cells::CellOwner<T, N>,
-        crate::link_cells::CellRef<T, N>,
-    )> {
-        let owner = crate::link_cells::CellOwner::of_only(only).ok()?;
-        let reference = owner.reference();
-        Some((owner, reference))
+    ) -> Option<KeptOf<Self, T, N>> {
+        let keeper = crate::link_cells::CellOwner::of_only(only).ok()?;
+        let handle = keeper.reference();
+        Some(Kept { keeper, handle })
     }
 
     fn into_facts<T: ?Sized + DynLink, N: crate::link_cells::CountKind>(
