@@ -3827,6 +3827,12 @@ mod wake_budget_tests {
         }
     }
 
+    /// The hold on a session's sink the tests' sessions send through ([`held`]).
+    type HeldNull = crate::owned_session::OwnedLinkHold<
+        dyn wz_session_core::link::BoxedLinkDriver,
+        crate::sync::Shared,
+    >;
+
     /// The actions of a session that sends through `driver`, opened with the tests' parameters on
     /// `clock`, and the hold that owns the driver, which the test keeps for as long as it sends.
     fn held<C: ClockSource + 'static, X: wz_session_core::link::BoxedLinkDriver + 'static>(
@@ -3985,10 +3991,7 @@ mod wake_budget_tests {
         SessionPump<Stopped, Rc<Recording>>,
         SessionHandle<Stopped>,
         u64,
-        crate::owned_session::OwnedLinkHold<
-            dyn wz_session_core::link::BoxedLinkDriver,
-            crate::sync::Shared,
-        >,
+        HeldNull,
     ) {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
@@ -4482,7 +4485,7 @@ mod wake_budget_tests {
         runtime.seal();
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold) = held(Null, clock.clone());
+        let (actions, hold) = held(Null, clock.clone());
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let task = spawn_session_with_router(
             &local,
@@ -4506,7 +4509,9 @@ mod wake_budget_tests {
         .expect("the cell reserved for the session");
         local.run_until_idle();
         assert!(!task.is_finished(), "the session runs");
-        drop(task);
+        // The link's hold keeps the cell the session's actions lie in, whose clock holds the
+        // runtime: it goes with the task, as the task that owns its link's hold lets it go.
+        drop((task, hold));
         drop(runtime);
         assert_eq!(
             RELEASED.load(Ordering::SeqCst),
@@ -4601,14 +4606,7 @@ mod wake_budget_tests {
 
     /// An acceptor's pump over the test's link, the session's clock reading when it was made, and
     /// the hold that owns the session's sink, kept for as long as the pump steps.
-    fn acceptor() -> (
-        SessionPump<Stopped, Rc<Recording>>,
-        u64,
-        crate::owned_session::OwnedLinkHold<
-            dyn wz_session_core::link::BoxedLinkDriver,
-            crate::sync::Shared,
-        >,
-    ) {
+    fn acceptor() -> (SessionPump<Stopped, Rc<Recording>>, u64, HeldNull) {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold) = held(Null, clock.clone());

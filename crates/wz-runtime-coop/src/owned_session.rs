@@ -138,14 +138,12 @@ where
 /// through, read as its own type: what a holder that makes a transmit half over a link it holds
 /// beside a stack's (a group's driver) keeps as its typed handle on the link. Its drop retires the
 /// link's row and lets the link go.
-pub struct TypedHold<X: ?Sized + 'static, D: ?Sized + DynSink, K: LockKind> {
+pub struct TypedHold<X: ?Sized, D: ?Sized + DynSink, K: LockKind> {
     typed: CellRef<X, K::LinkCount>,
     _hold: OwnedLinkHold<D, K>,
 }
 
-impl<X: ?Sized + 'static, D: ?Sized + DynSink, K: LockKind> core::ops::Deref
-    for TypedHold<X, D, K>
-{
+impl<X: ?Sized, D: ?Sized + DynSink, K: LockKind> core::ops::Deref for TypedHold<X, D, K> {
     type Target = X;
 
     fn deref(&self) -> &X {
@@ -164,7 +162,7 @@ pub type PlacedTyped<X, D, K> = (RowPlace<D, <K as LockKind>::Word>, TypedHold<X
 /// when the heap has no room for the row's gate.
 pub fn place_held<X, D, K>(held: HeldLink<D, X, K::LinkCount>) -> Option<PlacedTyped<X, D, K>>
 where
-    X: ?Sized + 'static,
+    X: ?Sized,
     D: ?Sized + DynSink,
     K: LockKind,
 {
