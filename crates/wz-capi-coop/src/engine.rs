@@ -3828,7 +3828,9 @@ fn cancel_next_get(
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
         tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    hand.state.gets.forget(handle, &mut hand.state.faces);
+    hand.state
+        .gets
+        .forget(handle, &mut hand.state.faces as &mut dyn FaceSets);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -3838,7 +3840,9 @@ fn cancel_next_get(
 #[cfg(feature = "query")]
 fn cancel_get_in(hand: Dispatch<'_>, get: PendingGetHandle) -> Option<Removal<ReplyRow>> {
     let retired = tables_mut(&mut hand.state.app).cancel_get(get, ReplyRow::cancel)?;
-    hand.state.gets.forget(get, &mut hand.state.faces);
+    hand.state
+        .gets
+        .forget(get, &mut hand.state.faces as &mut dyn FaceSets);
     Some(retired.map(CoopGet::into_callback))
 }
 
@@ -5671,11 +5675,11 @@ impl LegRid {
 /// asker's own leg keeping the get standing.
 #[cfg(feature = "query")]
 fn forget_unsent_leg(hand: Dispatch<'_>, kind: GetKind, face: FaceId, get: PendingGetHandle) {
-    let forgot = hand
-        .state
-        .gets
-        .forget_on(kind, &mut hand.state.faces, face, get)
-        > 0;
+    let forgot =
+        hand.state
+            .gets
+            .forget_on(kind, &mut hand.state.faces as &mut dyn FaceSets, face, get)
+            > 0;
     if forgot {
         let _ = tables_mut(&mut hand.state.app).end_leg(get);
     }
@@ -7274,7 +7278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// node shares, which its tables read from then on. Before the link carries anything.
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
-        if let Some(set) = self.transport.links.set_mut(face) {
+        if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
@@ -11549,7 +11553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
             // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                gets.forget(handle, faces);
+                gets.forget(handle, faces as &mut dyn FaceSets);
             }
             drop(core);
             current = None;
@@ -14215,10 +14219,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return LegHeld::NoRoom;
         }
         let rid = rid.of(get);
-        let held = hand
-            .state
-            .gets
-            .hold(ask.kind, &mut hand.state.faces, face, rid, get, finals);
+        let held = hand.state.gets.hold(
+            ask.kind,
+            &mut hand.state.faces as &mut dyn FaceSets,
+            face,
+            rid,
+            get,
+            finals,
+        );
         if !held {
             // A leg counted beside the asker's goes with it; the asker's own leg, still the
             // asker's, keeps the get standing.
