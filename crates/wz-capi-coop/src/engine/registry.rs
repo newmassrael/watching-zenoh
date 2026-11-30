@@ -86,7 +86,7 @@ use super::{RoundDelivery, SubscriberRow};
 use crate::arena::{FacePeers, GetTables};
 #[cfg(feature = "query")]
 use wz_session_core::get_legs::{GetLegs, LegChain, LegChains};
-use wz_session_core::session_state::{SessionParts, SessionState};
+use wz_session_core::session_state::SessionState;
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 
@@ -921,38 +921,17 @@ impl Drop for AppHold {
 /// What a dispatch of a face is handed: the session's state, whose application's half, registry,
 /// declaration watches and delivery it reaches, and the face table whose records hold each face's
 /// set, each borrowed for the dispatch: two borrows, however many of the state's parts it reads.
-pub(super) struct Dispatch<'a, P: DispatchParts = super::CoopSession> {
+/// One type, the engine's own state's, so its methods are compiled once, in this crate.
+pub(super) struct Dispatch<'a> {
     /// The session's state.
-    pub(super) state: &'a mut SessionState<P>,
+    pub(super) state: &'a mut super::SessionState,
     /// The face table, its type erased so a dispatch names no type of the engine's links.
     pub(super) faces: &'a mut dyn FaceSets,
 }
 
-/// The parts of a session's state a dispatch reaches, as this engine keeps them: its own session's
-/// (`CoopSession`), and a registry test's, which keeps no plane, round or watcher of the faces.
-pub(super) trait DispatchParts:
-    SessionParts<
-    App = super::AppStore,
-    Registry = super::RegistryHold,
-    DeclWatches = super::DeclWatchesOf,
-    Delivery = RoundDelivery,
->
-{
-}
-
-impl<P> DispatchParts for P where
-    P: SessionParts<
-        App = super::AppStore,
-        Registry = super::RegistryHold,
-        DeclWatches = super::DeclWatchesOf,
-        Delivery = RoundDelivery,
-    >
-{
-}
-
-impl<'a, P: DispatchParts> Dispatch<'a, P> {
+impl<'a> Dispatch<'a> {
     /// The dispatch of the session's state `state` and of the face table `faces`.
-    pub(super) fn over(state: &'a mut SessionState<P>, faces: &'a mut dyn FaceSets) -> Self {
+    pub(super) fn over(state: &'a mut super::SessionState, faces: &'a mut dyn FaceSets) -> Self {
         Self { state, faces }
     }
 }
@@ -1722,7 +1701,7 @@ impl Registry {
 type WithFace<'w> =
     dyn FnMut(&mut App, &mut RoundDelivery, &mut FaceRow, &mut FaceAsks<'_>, &dyn OtherSets) + 'w;
 
-impl<P: DispatchParts> Dispatch<'_, P> {
+impl Dispatch<'_> {
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
     /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
     /// and that what they are told next is a group's until a link's frame says otherwise, so a
@@ -2963,53 +2942,10 @@ pub(super) mod test_faces {
         crate::engine::NoDeclWatches
     }
 
-    /// The parts of a test's session: this engine's application's half, registry, declaration
-    /// watches and delivery, and no plane, round, watcher of the faces or shared key id.
-    #[cfg(any(
-        wz_lent,
-        all(
-            feature = "std",
-            feature = "liveliness",
-            any(feature = "listen", feature = "group")
-        )
-    ))]
-    pub(in crate::engine) enum TestParts {}
-
-    #[cfg(any(
-        wz_lent,
-        all(
-            feature = "std",
-            feature = "liveliness",
-            any(feature = "listen", feature = "group")
-        )
-    ))]
-    impl SessionParts for TestParts {
-        type App = super::super::AppStore;
-        type Registry = super::super::RegistryHold;
-        type Callbacks = super::super::CoopRows;
-        type Storage = super::super::RowPolicy;
-        type Keys = super::super::KeyStore;
-        type Watchers = ();
-        type DeclWatches = super::super::DeclWatchesOf;
-        type Delivery = RoundDelivery;
-        type Entities = ();
-        type Queryables = ();
-        type Gets = ();
-        type Lane = ();
-        type KeyIds = ();
-        type LocalRequests = ();
-
-        fn tables(app: &super::super::AppStore) -> &super::super::CoopTables {
-            super::super::tables(app)
-        }
-
-        fn tables_mut(app: &mut super::super::AppStore) -> &mut super::super::CoopTables {
-            super::super::tables_mut(app)
-        }
-    }
-
-    /// A test's session's state of `app`, `registry`, the key store `keys` and `delivery`,
-    /// with the declaration watches of the build beside them, what a test hands a dispatch.
+    /// A session's state of `app`, `registry` and the key store `keys`, as the engine's state is
+    /// made: its round and its queryables' plane, and a delivery of the two before them, the
+    /// declaration watches of the build, and a plane of watchers of the faces with none, each the
+    /// state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
         wz_lent,
         all(
@@ -3022,22 +2958,69 @@ pub(super) mod test_faces {
         app: super::super::AppStore,
         registry: super::super::RegistryHold,
         keys: super::super::KeyStore,
-        delivery: RoundDelivery,
-    ) -> SessionState<TestParts> {
+    ) -> super::super::SessionState {
+        // SAFETY: the leaked owner is never dropped, so the state's is the round's one owner.
+        #[cfg(wz_round)]
+        let lane = unsafe { core::ptr::read(crate::round::leaked_placed(4)) };
+        #[cfg(feature = "queryable")]
+        let plane = {
+            let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(
+                super::super::query::leaked_plane(1),
+            ));
+            // SAFETY: the plane lies whole in a box that is leaked, unmoved, and this owner is its
+            // one owner.
+            unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
+        };
+        let delivery = RoundDelivery {
+            // SAFETY: the state holds the delivery in a field before the round's, so it goes first.
+            #[cfg(wz_round)]
+            round: unsafe { lane.share() },
+            // SAFETY: as the round's, the plane's field being after the delivery's too.
+            #[cfg(feature = "queryable")]
+            plane: unsafe { plane.share() },
+        };
+        #[cfg(feature = "connectivity")]
+        let watchers = {
+            let mut place = alloc::boxed::Box::<super::super::FacePlane>::new_uninit();
+            // SAFETY: the box's place is valid for writes of a plane, which stays there.
+            unsafe {
+                super::super::FacePlane::init_at(core::ptr::NonNull::from(&mut *place).cast())
+            };
+            let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))
+                .cast::<super::super::FacePlane>();
+            // SAFETY: `init_at` wrote a whole plane, in a box that is leaked, unmoved, and this
+            // owner is its one owner.
+            unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
+        };
         SessionState {
             decl_watches: watches_beside(&delivery),
             app,
             registry,
+            #[cfg(feature = "connectivity")]
+            watchers,
+            #[cfg(not(feature = "connectivity"))]
             watchers: (),
             delivery,
             entities: (),
             keys,
+            #[cfg(feature = "shared-key-ids")]
+            key_ids: None,
+            #[cfg(not(feature = "shared-key-ids"))]
             key_ids: (),
+            #[cfg(feature = "local-queryable")]
+            local_requests: wz_session_core::session_state::LocalRequests::default(),
+            #[cfg(not(feature = "local-queryable"))]
             local_requests: (),
             matching: wz_session_core::session_state::MatchingRead::default(),
             replay_pacing: None,
+            #[cfg(feature = "queryable")]
+            plane,
+            #[cfg(not(feature = "queryable"))]
             plane: (),
             gets: (),
+            #[cfg(wz_round)]
+            lane,
+            #[cfg(not(wz_round))]
             lane: (),
         }
     }
@@ -3467,7 +3450,7 @@ mod tests {
     /// and its keys kept in the key arena lent from it, and that arena: the state first, so its
     /// tables go before the memory they lie in, its application's half before its registry.
     struct Held {
-        state: SessionState<super::test_faces::TestParts>,
+        state: super::super::SessionState,
         arena: SessionArena,
     }
 
@@ -3510,14 +3493,6 @@ mod tests {
             .arena_mut()
             .lend_keys(4096, SessionLimits::defaults().max_keyexpr_bytes_held())
             .expect("the arena holds the key arena");
-        let delivery = RoundDelivery {
-            #[cfg(wz_round)]
-            round: crate::round::leaked(4),
-            #[cfg(feature = "queryable")]
-            plane: wz_session_core::placed::PlacedRef::of_static(alloc::boxed::Box::leak(
-                super::super::query::leaked_plane(1),
-            )),
-        };
         let (app, registry) = Registry::new(
             &SessionLimits::defaults(),
             arena.arena_mut(),
@@ -3527,7 +3502,7 @@ mod tests {
             test_peers(faces, pools, dial),
         )?;
         Ok(Held {
-            state: super::test_faces::state_of(app, registry, keys, delivery),
+            state: super::test_faces::state_of(app, registry, keys),
             arena,
         })
     }
