@@ -55,10 +55,10 @@
 //!
 //! The `next_tx` pull-seam drains application outbound items each iteration and
 //! sends them through the group's transmit state (`GroupTransmit`, or the stage its
-//! holder's producers share): Push (`z_put`), the queryable reply chain (`Response`
-//! + `ResponseFinal`) and the liveliness `DeclareReply` are numbered and framed by
-//! the walk a unicast session writes with, each gated by its TX body codec (the
-//! loop's TX gate is their union).
+//! holder's producers share): Push (`z_put`), the queryable reply chain
+//! (`Response` and `ResponseFinal`) and the liveliness `DeclareReply` are numbered
+//! and framed by the walk a unicast session writes with, each gated by its TX body
+//! codec (the loop's TX gate is their union).
 //!
 //! ## Observer staging (R311ma liveliness; R311mb queryable; R311md shared SSOT)
 //!
@@ -1093,12 +1093,23 @@ impl ExecutorPass {
     }
 }
 
+/// How a pump keeps its own transmit state: on the heap form in memory of the heap, where
+/// `GroupTransmit::new` puts its driver, so that a pump sending through its holder's stage
+/// instead (as every pump of the C ABI's group does) carries a pointer, not the whole state.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+type OwnTransmit<C> = alloc::boxed::Box<GroupTransmit<C>>;
+
+/// See the heap form: the fixed-memory profile has no heap and no shared stage, so the pump keeps
+/// its own state by value.
+#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+type OwnTransmit<C> = GroupTransmit<C>;
+
 /// The transmit state a pump sends through: its own, or the one its holder's producers share.
 /// Either is the group's `GroupTx`; the pump frames nothing itself.
 enum PumpTx<C: ClockSource> {
-    /// The pump's own, kept by value, the pump's transport lent to its driver for each call that
-    /// sends.
-    Own(GroupTransmit<C>),
+    /// The pump's own (`OwnTransmit`), the pump's transport lent to its driver for each call
+    /// that sends.
+    Own(OwnTransmit<C>),
     /// The stage the holder's producers send through too (`GroupTxStage::answers`), whose driver
     /// reaches the transport the group's face shares. The holder places the stage where it keeps
     /// the group's row, for as long as the program runs it, so the pump borrows nothing of it.
@@ -1117,8 +1128,12 @@ impl<C: ClockSource> PumpTx<C> {
     /// The pump's own transmit state, framed by the datagram of `transport`.
     #[cfg(not(feature = "session-slot"))]
     fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
-        GroupTransmit::new(params, transport.frame_budget(), &params.limits)
-            .map_or(Self::Unmade, Self::Own)
+        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits);
+        // The state goes on the heap its driver went to; a heap that refuses it leaves none, as
+        // one that refuses the driver does.
+        #[cfg(feature = "alloc")]
+        let own = own.and_then(|own| wz_runtime_coop::kept::try_box(own).ok());
+        own.map_or(Self::Unmade, Self::Own)
     }
 
     /// [`Self::own`] with its driver in `place`.

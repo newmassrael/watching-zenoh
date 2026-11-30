@@ -22,7 +22,7 @@ const MOST_HOLDERS: usize = isize::MAX as usize;
 
 /// `value` in memory of the heap, or `value` handed back when the heap refuses it: a `Box` whose
 /// making a full heap does not end the program.
-pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, T> {
+pub fn try_box<T>(value: T) -> Result<Box<T>, T> {
     let layout = Layout::new::<T>();
     if layout.size() == 0 {
         return Ok(Box::new(value));
