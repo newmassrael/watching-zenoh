@@ -1239,7 +1239,7 @@ mod part_count_tests {
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_capi_port::lodge::{Lodging, Strong};
+    use wz_capi_port::lodge::{ByFns, Lodging, Strong};
 
     use super::{CountIn, OpenClosures, PART_COUNTS};
 
@@ -1273,7 +1273,7 @@ mod part_count_tests {
         let count =
             unsafe { CountIn::new(&open, NonNull::from(&given).cast::<c_void>(), given_back) };
         let counted = core::ptr::from_ref(&count).cast_mut().cast::<c_void>();
-        let mut place = Lodging::<Part<'_>>::vacant();
+        let mut place = Lodging::<Part<'_>, ByFns>::vacant();
         // SAFETY: the place and the count are this frame's and outlive every count and keep; the
         // part is written whole.
         let first = unsafe {
@@ -1330,7 +1330,7 @@ mod part_count_tests {
         let count =
             unsafe { CountIn::new(&open, NonNull::from(&given).cast::<c_void>(), given_back) };
         let counted = core::ptr::from_ref(&count).cast_mut().cast::<c_void>();
-        let mut place = Lodging::<Part<'_>>::vacant();
+        let mut place = Lodging::<Part<'_>, ByFns>::vacant();
         // SAFETY: as above.
         let only = unsafe {
             Strong::lodge_counted_in(

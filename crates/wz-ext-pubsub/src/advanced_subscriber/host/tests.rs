@@ -39,7 +39,7 @@ use super::{
     RecoveryGet, Shared, SubscriberCore, TakenRow,
 };
 use crate::test_alloc::allocations;
-use wz_capi_port::lodge::{Lodging, Strong};
+use wz_capi_port::lodge::{ByFns, Lodging, Strong};
 
 /// The zid the scripted session has, as the port hands it: padded to 16 bytes.
 const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
@@ -682,7 +682,7 @@ fn returns(call: impl FnOnce() + Send + 'static) -> bool {
 }
 
 /// What a test keeps of a subscriber it does not hold: its shared part, to read its gets.
-type Part = Strong<Shared<Arc<dyn SessionEngine>>>;
+type Part = Strong<Shared<Arc<dyn SessionEngine>>, ByFns>;
 
 /// A recovering subscriber whose own sample callback undeclares it, handing it to `teardown`
 /// inside the delivery of the sample whose payload is `at`; with what it delivered and its
@@ -1464,7 +1464,7 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
     let held = Arc::new(());
     let in_callback = Arc::clone(&held);
     let shared = core::alloc::Layout::new::<
-        core::mem::MaybeUninit<Lodging<super::Shared<Arc<dyn SessionEngine>>>>,
+        core::mem::MaybeUninit<Lodging<super::Shared<Arc<dyn SessionEngine>>, ByFns>>,
     >();
     let refused = crate::test_alloc::refusing(shared, || {
         EngineSubscriber::declare(
@@ -1496,7 +1496,7 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
 fn shared_on(
     script: &Arc<Script>,
     delivered: &Arc<Mutex<Vec<u8>>>,
-) -> Strong<super::Shared<Arc<dyn SessionEngine>>> {
+) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
     shared_on_key(script, delivered, "demo/data")
 }
 
@@ -1505,7 +1505,7 @@ fn shared_on_key(
     script: &Arc<Script>,
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
-) -> Strong<super::Shared<Arc<dyn SessionEngine>>> {
+) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
     shared_on_rows(script, delivered, base, TestRows::leaked().rows())
 }
 
@@ -1609,7 +1609,7 @@ fn shared_on_rows(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
     rows: GetRows<Arc<dyn SessionEngine>>,
-) -> Strong<super::Shared<Arc<dyn SessionEngine>>> {
+) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
         d.lock().unwrap().push(s.view().payload()[0])
@@ -1642,7 +1642,7 @@ fn shared_on_rows(
         }
     };
     // SAFETY: `make` makes the whole shared part in the place it is handed.
-    unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
+    unsafe { Strong::try_boxed_own_in(make) }.expect("the test's heap")
 }
 
 /// A get's record lies in a row its host lends from its issue until the get is over: one row is

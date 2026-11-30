@@ -84,7 +84,7 @@ use super::state::{
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
-use wz_capi_port::lodge::{Lodging, NoPlace, Strong, WeakRef};
+use wz_capi_port::lodge::{ByFns, Lodging, NoPlace, Strong, WeakRef};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -445,7 +445,7 @@ unsafe fn give_back_boxed(_context: *const c_void, row: NonNull<c_void>) {
 unsafe fn owner_of<'a, E: EngineHolder>(record: NonNull<RecoveryGet>) -> &'a Shared<E> {
     // SAFETY: the caller's: `owner` was written before the get's callback was made, and the
     // subscriber stands while the get does.
-    unsafe { Strong::<Shared<E>>::value_of((*record.as_ptr()).owner) }
+    unsafe { Strong::<Shared<E>, ByFns>::value_of((*record.as_ptr()).owner) }
 }
 
 /// The get's one callback over its record, holding the get and a count of the subscriber until
@@ -454,7 +454,7 @@ unsafe fn owner_of<'a, E: EngineHolder>(record: NonNull<RecoveryGet>) -> &'a Sha
 /// # Safety
 /// `record` lies in a row taken for a get of `owner`, and its callback is made once.
 unsafe fn get_callback<E: EngineHolder>(
-    owner: &Strong<Shared<E>>,
+    owner: &Strong<Shared<E>, ByFns>,
     record: NonNull<RecoveryGet>,
 ) -> ReplyCallback {
     // The count of the subscriber the callback holds, let go of by `end_get`.
@@ -546,14 +546,14 @@ unsafe fn end_get<E: EngineHolder>(context: *mut c_void) {
         if other_done(record) {
             give_back_row::<E>(record);
         }
-        drop(Strong::<Shared<E>>::from_raw(owner.cast_mut()));
+        drop(Strong::<Shared<E>, ByFns>::from_raw(owner.cast_mut()));
     }
 }
 
 /// A subscription callback of the subscriber's own, in the engine's raw form over a count of the
 /// subscriber, which the engine lets go of with the callback: no memory is taken for it.
 fn own_sink<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
 ) -> SubscriberSink {
     let context = Strong::into_raw(shared.clone());
@@ -566,7 +566,7 @@ fn own_sink<E: EngineHolder>(
 ///
 /// # Safety
 /// `context` is a count of a subscriber ([`own_sink`]) not yet let go of.
-unsafe fn held<E: EngineHolder>(context: *mut c_void) -> ManuallyDrop<Strong<Shared<E>>> {
+unsafe fn held<E: EngineHolder>(context: *mut c_void) -> ManuallyDrop<Strong<Shared<E>, ByFns>> {
     // SAFETY: the caller's; the count is not let go of here, as the value is never dropped.
     ManuallyDrop::new(unsafe { Strong::from_raw(context) })
 }
@@ -650,7 +650,7 @@ unsafe fn on_late_publisher<E: EngineHolder>(context: *mut c_void, sample: Livel
 /// `context` is a weak count of a subscriber ([`WeakRef::into_raw`]) not yet let go of.
 unsafe fn unregister_miss<E: EngineHolder>(context: *mut c_void, id: usize) {
     // SAFETY: the caller's; the count is not let go of here.
-    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
     if let Some(shared) = weak.upgrade() {
         shared.lock().miss_handlers().unregister(id);
     }
@@ -662,7 +662,7 @@ unsafe fn unregister_miss<E: EngineHolder>(context: *mut c_void, id: usize) {
 /// As [`unregister_miss`]'s, called once, last.
 unsafe fn let_go_weak<E: EngineHolder>(context: *mut c_void) {
     // SAFETY: the caller's.
-    drop(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    drop(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
 }
 
 /// What a subscriber declared on its engine, as the rows of the engine's tables it took and the
@@ -745,7 +745,7 @@ impl<E: EngineHolder> Drop for Rows<E> {
 /// The teardown of the gets in flight. Armed until the subscriber goes to the background, which
 /// leaves them running to their Final.
 struct GetCancel<E: EngineHolder> {
-    shared: Strong<Shared<E>>,
+    shared: Strong<Shared<E>, ByFns>,
     armed: bool,
 }
 
@@ -771,7 +771,7 @@ impl<E: EngineHolder> Drop for GetCancel<E> {
 /// its objects in places of its own lends [`EngineSubscriber::declare_in`]: sized for it, and
 /// holding nothing until a declaration lodges the part there.
 #[repr(transparent)]
-pub struct SubscriberCore<E: EngineHolder>(MaybeUninit<Lodging<Shared<E>>>);
+pub struct SubscriberCore<E: EngineHolder>(MaybeUninit<Lodging<Shared<E>, ByFns>>);
 
 impl<E: EngineHolder> SubscriberCore<E> {
     /// A place holding no subscriber's part.
@@ -869,7 +869,7 @@ pub struct Callbacks {
 pub struct EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>> {
     // Retracted before the shared part is let go of, as the field order drops them.
     rows: Rows<E>,
-    shared: Strong<Shared<E>>,
+    shared: Strong<Shared<E>, ByFns>,
     id: EntityGlobalId,
 }
 
@@ -1010,7 +1010,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         };
         // SAFETY: `make` makes the whole shared part in the place it is handed. Refused, `make` is
         // dropped uncalled, and the callbacks with it.
-        let shared = unsafe { Strong::try_boxed_in(make) }.map_err(|NoPlace| HostError::NoRoom)?;
+        let shared =
+            unsafe { Strong::try_boxed_own_in(make) }.map_err(|NoPlace| HostError::NoRoom)?;
         let mut place = MaybeUninit::uninit();
         Self::declare_over(&mut place, engine, shared, &options, &Literal)?;
         // SAFETY: `declare_over` answered `Ok`, which it does with every field written.
@@ -1056,17 +1057,17 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             // moved while it is counted.
             unsafe { write_shared_part(place, engine, rows, base_keyexpr, options, callbacks) }
         };
-        let place = core.core.cast::<MaybeUninit<Lodging<Shared<E>>>>();
+        let lodging = core.core.cast::<MaybeUninit<Lodging<Shared<E>, ByFns>>>();
         // SAFETY: `LentCore::new`'s or `LentCore::counted_by`'s; a `SubscriberCore` is the place
         // of its lodging (`repr(transparent)`); `make` makes the whole shared part in the place it
         // is handed.
         let shared = unsafe {
             match core.counted {
                 CoreCounted::Own { give_back, context } => {
-                    Strong::lodge_in(place, make, give_back, context)
+                    Strong::lodge_own_in(lodging, make, give_back, context)
                 }
                 CoreCounted::Lender { counts, counted } => {
-                    Strong::lodge_counted_in(place, make, counts, counted)
+                    Strong::lodge_counted_in(lodging, make, counts, counted)
                 }
             }
         };
@@ -1080,7 +1081,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     fn declare_over<'p, D: Declarer<E>>(
         place: &'p mut MaybeUninit<Self>,
         engine: &E,
-        shared: Strong<Shared<E>>,
+        shared: Strong<Shared<E>, ByFns>,
         options: &AdvancedSubscriberOptions,
         declarer: &D,
     ) -> Result<&'p mut Self, HostError> {
@@ -1405,7 +1406,7 @@ fn get_options<'a, E: EngineHolder>(
 /// issued for. The row goes back once the get is over and this issue has returned, whichever
 /// comes last, so the fan the engine is handed stands for the whole call.
 fn issue_get<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     keyexpr: &str,
     opts: &QueryOptionsOf<'_>,
     finish: Finish,
@@ -1529,7 +1530,7 @@ enum GetOn<'a> {
 // Out of line: the recovery, the history and the late publishers' gets call this one body.
 #[inline(never)]
 fn ask<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     on: GetOn<'_>,
     parameters: &GetParameters,
     finish: Finish,
@@ -1555,7 +1556,10 @@ fn ask<E: EngineHolder>(
 
 /// Issue a `_sn` recovery get against the gapped source's `@adv` cache: the open range from the
 /// next sequence number, or the bounded one a heartbeat asks for.
-fn issue_recovery_query<E: EngineHolder>(shared: &Strong<Shared<E>>, request: RecoveryRequest) {
+fn issue_recovery_query<E: EngineHolder>(
+    shared: &Strong<Shared<E>, ByFns>,
+    request: RecoveryRequest,
+) {
     ask(
         shared,
         GetOn::Source(request.source.zid(), request.source.eid()),
@@ -1567,7 +1571,7 @@ fn issue_recovery_query<E: EngineHolder>(shared: &Strong<Shared<E>>, request: Re
 /// The late-publisher liveliness callback: on a `Put`, open a slot for the detected publisher and
 /// issue its history get (outside the lock); on a `Delete`, only mark it gone.
 fn on_late_publisher_detected<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     kind: LivelinessSampleKind,
     token_keyexpr: &str,
     depth: Option<usize>,
@@ -1651,7 +1655,7 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 /// job takes no memory, and its run moves nothing: the count is the job's context.
 fn start_job<E: EngineHolder>(
     engine: &E,
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     period: core::time::Duration,
     run: unsafe fn(context: *mut c_void) -> bool,
 ) -> Result<TickerId, HostError> {
@@ -1670,9 +1674,11 @@ fn start_job<E: EngineHolder>(
 ///
 /// # Safety
 /// `context` is a weak count of a subscriber ([`start_job`]) not yet let go of.
-unsafe fn job_subscriber<E: EngineHolder>(context: *mut c_void) -> Option<Strong<Shared<E>>> {
+unsafe fn job_subscriber<E: EngineHolder>(
+    context: *mut c_void,
+) -> Option<Strong<Shared<E>, ByFns>> {
     // SAFETY: the caller's; the count is not let go of here.
-    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
     weak.upgrade().filter(|shared| !shared.is_closing())
 }
 
@@ -1708,7 +1714,7 @@ unsafe fn periodic_job<E: EngineHolder>(context: *mut c_void) -> bool {
 
 /// One periodic recovery tick: collect each source's `_sn=last+1..` request under the state lock,
 /// then issue the gets with it released.
-fn run_periodic_tick<E: EngineHolder>(shared: &Strong<Shared<E>>) {
+fn run_periodic_tick<E: EngineHolder>(shared: &Strong<Shared<E>, ByFns>) {
     let requests = shared.lock().periodic_requests();
     for request in requests {
         issue_recovery_query(shared, request);
