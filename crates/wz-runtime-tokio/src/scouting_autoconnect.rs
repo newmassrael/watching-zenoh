@@ -64,17 +64,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_routing_graph::{AutoConnect, Zid};
 
 use wz_runtime_core::TimeSource;
 
 use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentSender};
 use crate::scouting_glue::{
-    drive_scouting_until_resolved, ScoutActionsBinding, ScoutOutcome, ScoutedHello, ScoutingActions,
+    drive_scouting_until_resolved, ScoutOutcome, ScoutedHello, ScoutingActions,
 };
 use crate::LinkDriver;
-use wz_session_core::scouting::ScoutingPolicy;
 
 /// What the policy decided about one decoded Hello.
 ///

@@ -63,8 +63,6 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
-
 #[cfg(test)]
 use wz_codecs::wire_const;
 use wz_session_core::link::{LinkEvent, TxFrame};
@@ -94,7 +92,6 @@ pub use wz_session_core::scout_params::ScoutParams;
 // tokio link driver and a tokio timer.
 #[cfg(test)]
 use wz_codecs::{scout::Scout, whatami::WhatAmI};
-use wz_session_core::scouting::ScoutingPolicy;
 #[cfg(test)]
 use wz_session_core::scouting::{
     ScoutingEvent, ScoutingHelloReceivedRef, ScoutingInject, ScoutingState,
@@ -118,8 +115,9 @@ pub type ScoutingActions<R = TokioRuntime> = wz_session_core::scouting_host::Sco
 pub type ScoutActionsBinding<R = TokioRuntime> =
     wz_session_core::scouting_host::ScoutActionsBinding<Arc<ScoutingActions<R>>>;
 
-/// Build a production scouting engine: an [`Engine`] over the generated engine-free
-/// [`ScoutingPolicy`], parameterised over a [`ScoutActionsBinding`] wrapping a clone of `actions`.
+/// Build a production scouting engine: the compiled scouting machine
+/// ([`wz_session_core::scouting_host::ScoutEngine`]) over the generated policy, parameterised
+/// over a [`ScoutActionsBinding`] wrapping a clone of `actions`.
 /// The caller retains `actions` and drives the engine with [`drive_scouting_until_resolved`].
 pub fn new_scouting_engine(
     actions: &Arc<ScoutingActions>,
