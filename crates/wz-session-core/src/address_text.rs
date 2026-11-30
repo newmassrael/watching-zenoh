@@ -8,8 +8,28 @@
 //! (`scouting_host::parse_multicast_locator`) and a group's `#iface=` read through it, so none
 //! links `core::net`'s reader, which is one parser for both families and every radix, and no
 //! two of them hold a copy of the grammar.
+//!
+//! An address itself (the text between the brackets, or before a port) is read by the host's C
+//! library where the build names `host-address-text` (`inet_pton`, Winsock's on Windows), as
+//! zenoh-pico reads one, and by the core's own reader otherwise; the brackets, the scope and the
+//! port are read here in either build. The library's writer, `inet_ntop`, is the one
+//! [`crate::text_out::TextOut::push_ip`] calls in that build. The two forms are held to one
+//! corpus (`corpus`, in the tests).
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+
+#[cfg(all(feature = "host-address-text", not(any(unix, windows))))]
+compile_error!(
+    "wz-session-core: `host-address-text` reads and writes an address's text with the host C \
+     library's `inet_pton` and `inet_ntop`, which only a POSIX host or Windows has. A build \
+     with no C library leaves the feature off and keeps the core's own reader and writer."
+);
+
+// The address reader the build links: the host library's, or the core's own.
+#[cfg(not(feature = "host-address-text"))]
+use self::{own_ipv4_addr as ipv4_of, own_ipv6_addr as ipv6_of};
+#[cfg(feature = "host-address-text")]
+use host::{read_ipv4 as ipv4_of, read_ipv6 as ipv6_of};
 
 /// A socket address's text read by its family's reader: IPv6's when it opens with a bracket and
 /// IPv4's otherwise, as `SocketAddr`'s own reader tells them apart. `None` for anything else.
@@ -41,79 +61,230 @@ pub fn read_port(text: &[u8]) -> Option<u16> {
 // Out of line for the reason `read_socket_addr` is.
 #[inline(never)]
 pub fn read_ip_addr(text: &[u8]) -> Option<IpAddr> {
-    read_ipv4_addr(text)
+    ipv4_of(text)
         .map(IpAddr::V4)
-        .or_else(|| read_ipv6_addr(text).map(IpAddr::V6))
+        .or_else(|| ipv6_of(text).map(IpAddr::V6))
 }
 
-/// The whole of `text` as an IPv4 address, as `Ipv4Addr`'s `FromStr` reads it (`ipv4_address`).
+/// The whole of `text` as an IPv4 address, as `Ipv4Addr`'s `FromStr` reads it: four decimal
+/// octets of one to three digits, none above 255 and none written with a leading zero (an octet
+/// `010` is octal to C's `inet_aton`, so it is one text two readers would take for different
+/// addresses).
 // Out of line for the reason `read_socket_addr` is.
 #[inline(never)]
 pub fn read_ipv4_addr(text: &[u8]) -> Option<Ipv4Addr> {
-    let mut text = Text(text);
-    let octets = ipv4_address(&mut text)?;
-    text.0.is_empty().then_some(Ipv4Addr::from(octets))
+    ipv4_of(text)
 }
 
 /// The whole of `text` as an IPv6 address, as `Ipv6Addr`'s `FromStr` reads it: no brackets and
-/// no scope (`ipv6_address`).
+/// no scope.
 // Out of line for the reason `read_socket_addr` is.
 #[inline(never)]
 pub fn read_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
-    let mut text = Text(text);
-    let groups = ipv6_address(&mut text)?;
-    text.0.is_empty().then_some(Ipv6Addr::from(groups))
+    ipv6_of(text)
 }
 
-/// `a.b.c.d:port` read as `SocketAddrV4`'s `FromStr` reads it, in one pass over the bytes: four
-/// decimal octets of one to three digits, none above 255 and none written with a leading zero (an
-/// octet `010` is octal to C's `inet_aton`, so it is one text two readers would take for different
-/// addresses), then `:` and a port of decimal digits, leading zeros taken, none above 65535.
-/// `None` for anything else.
+/// `a.b.c.d:port` read as `SocketAddrV4`'s `FromStr` reads it: the address before the first `:`
+/// (as [`read_ipv4_addr`] reads one, so no address's text holds a colon), then a port of decimal
+/// digits, leading zeros taken, none above 65535. `None` for anything else.
 ///
 /// Written here rather than taken from `core::net`, whose reader is one parser for both families
 /// and every radix, some 1.5 KB of an image's text; a stack without IPv6 needs this grammar alone.
 /// `the_ipv4_reader_reads_what_core_reads` holds the two to the same answer for every text.
 pub fn read_socket_addr_v4(text: &[u8]) -> Option<SocketAddrV4> {
-    let mut text = Text(text);
-    let octets = ipv4_address(&mut text)?;
-    if !text.eat(b':') {
-        return None;
-    }
-    Some(SocketAddrV4::new(Ipv4Addr::from(octets), text.port()?))
+    let colon = text.iter().position(|&byte| byte == b':')?;
+    let (address, port) = (text.get(..colon)?, text.get(colon.wrapping_add(1)..)?);
+    Some(SocketAddrV4::new(ipv4_of(address)?, read_port(port)?))
 }
 
 /// `[address%scope]:port` read as `SocketAddrV6`'s `FromStr` reads it: an IPv6 address in
-/// brackets (`ipv6_address`), a scope of decimal digits after `%` inside them (leading zeros
-/// taken, none above `u32::MAX`), then `:` and a port as the IPv4 reader reads one. `None` for
-/// anything else.
+/// brackets (as [`read_ipv6_addr`] reads one), a scope of decimal digits after `%` inside them
+/// (leading zeros taken, none above `u32::MAX`), then `:` and a port as the IPv4 reader reads
+/// one. `None` for anything else.
 ///
 /// Written here for the reason [`read_socket_addr_v4`] is: `core::net`'s reader of this text brings
 /// its reader of every family and radix (some 3 KB of an image's text).
 /// `the_ipv6_reader_reads_what_core_reads` holds the two to the same answer for every text.
 pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
-    let mut text = Text(text);
-    if !text.eat(b'[') {
+    let [b'[', inside @ ..] = text else {
         return None;
-    }
-    let groups = ipv6_address(&mut text)?;
-    let mut scope = 0;
-    if text.eat(b'%') {
-        let (digits, value) = text.number(10);
-        if digits == 0 {
-            return None;
+    };
+    let close = inside.iter().position(|&byte| byte == b']')?;
+    let (inside, after) = (inside.get(..close)?, inside.get(close.wrapping_add(1)..)?);
+    let [b':', port @ ..] = after else {
+        return None;
+    };
+    let (address, scope) = match inside.iter().position(|&byte| byte == b'%') {
+        Some(percent) => {
+            let scope = Text(inside.get(percent.wrapping_add(1)..)?).decimal()?;
+            (inside.get(..percent)?, u32::try_from(scope).ok()?)
         }
-        scope = u32::try_from(value).ok()?;
-    }
-    if !(text.eat(b']') && text.eat(b':')) {
-        return None;
-    }
+        None => (inside, 0),
+    };
     Some(SocketAddrV6::new(
-        Ipv6Addr::from(groups),
-        text.port()?,
+        ipv6_of(address)?,
+        read_port(port)?,
         0,
         scope,
     ))
+}
+
+/// The whole of `text` as an IPv4 address, read by the core's own reader (`ipv4_address`).
+#[cfg(any(test, not(feature = "host-address-text")))]
+fn own_ipv4_addr(text: &[u8]) -> Option<Ipv4Addr> {
+    let mut text = Text(text);
+    let octets = ipv4_address(&mut text)?;
+    text.0.is_empty().then_some(Ipv4Addr::from(octets))
+}
+
+/// The whole of `text` as an IPv6 address, read by the core's own reader (`ipv6_address`).
+#[cfg(any(test, not(feature = "host-address-text")))]
+fn own_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
+    let mut text = Text(text);
+    let groups = ipv6_address(&mut text)?;
+    text.0.is_empty().then_some(Ipv6Addr::from(groups))
+}
+
+/// The host C library's text of an address, and its reading of one (`inet_ntop`, `inet_pton`;
+/// on Windows Winsock's two of those names, in `ws2_32.dll`), as zenoh-pico's links write and
+/// read theirs (`link/transport/common/address.c`, `udp_multicast_posix.c`). The library is one
+/// the host build links already (its heap, its sockets), so the calls add none.
+#[cfg(feature = "host-address-text")]
+pub(crate) mod host {
+    use core::ffi::{c_char, c_int, c_void};
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    use crate::text_out::IP_TEXT_ROOM;
+
+    #[cfg(unix)]
+    const AF_INET: c_int = libc::AF_INET;
+    #[cfg(unix)]
+    const AF_INET6: c_int = libc::AF_INET6;
+    // Winsock's family numbers (`ws2def.h`), the same on every Windows.
+    #[cfg(windows)]
+    const AF_INET: c_int = 2;
+    #[cfg(windows)]
+    const AF_INET6: c_int = 23;
+
+    /// The length type `inet_ntop` takes its buffer's size in.
+    #[cfg(unix)]
+    type TextSize = libc::socklen_t;
+    #[cfg(windows)]
+    type TextSize = usize;
+
+    #[cfg(unix)]
+    extern "C" {
+        fn inet_ntop(
+            af: c_int,
+            src: *const c_void,
+            dst: *mut c_char,
+            size: TextSize,
+        ) -> *const c_char;
+        fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
+    }
+
+    // Imported by DLL name, as the host layer imports the C runtime's heap
+    // (`wz-capi-pico/src/os/windows.rs`), so the link needs no import library. x86 decorates a
+    // `system` name that the DLL's export has not, so the loader is told the bare name there.
+    #[cfg(windows)]
+    #[cfg_attr(
+        target_arch = "x86",
+        link(
+            name = "ws2_32.dll",
+            kind = "raw-dylib",
+            modifiers = "+verbatim",
+            import_name_type = "undecorated"
+        )
+    )]
+    #[cfg_attr(
+        not(target_arch = "x86"),
+        link(name = "ws2_32.dll", kind = "raw-dylib", modifiers = "+verbatim")
+    )]
+    extern "system" {
+        fn inet_ntop(
+            af: c_int,
+            src: *const c_void,
+            dst: *mut c_char,
+            size: TextSize,
+        ) -> *const c_char;
+        fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
+    }
+
+    /// `ip` as the library writes it, at the front of `text`: the text. Empty only if the
+    /// library refused, which a buffer of `INET6_ADDRSTRLEN` bytes never makes it do.
+    #[inline(never)]
+    pub(crate) fn write_ip(ip: IpAddr, text: &mut [u8; IP_TEXT_ROOM]) -> &str {
+        let written = match ip {
+            IpAddr::V4(ip) => write(AF_INET, &ip.octets(), text),
+            IpAddr::V6(ip) => write(AF_INET6, &ip.octets(), text),
+        };
+        let len = if written {
+            text.iter().position(|&byte| byte == 0).unwrap_or(0)
+        } else {
+            0
+        };
+        core::str::from_utf8(text.get(..len).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// `IP_TEXT_ROOM` in the type `inet_ntop` takes a buffer's size in.
+    const TEXT_ROOM: TextSize = 46;
+    const _: () = assert!(IP_TEXT_ROOM == 46);
+
+    /// `address`, the bytes of an address of `family` in network order, written by `inet_ntop`
+    /// into `text` and ended with a NUL; `false` if the library refused.
+    fn write(family: c_int, address: &[u8], text: &mut [u8; IP_TEXT_ROOM]) -> bool {
+        // SAFETY: `address` holds the 4 or 16 bytes of an address of `family` for the call;
+        // `text` is writable for `TEXT_ROOM` bytes. The call writes a NUL-ended text into it or
+        // answers NULL, and keeps no pointer.
+        let written = unsafe {
+            inet_ntop(
+                family,
+                address.as_ptr().cast(),
+                text.as_mut_ptr().cast(),
+                TEXT_ROOM,
+            )
+        };
+        !written.is_null()
+    }
+
+    /// The whole of `text` as an IPv4 address, as the library reads one.
+    pub(super) fn read_ipv4(text: &[u8]) -> Option<Ipv4Addr> {
+        let mut octets = [0u8; 4];
+        if read(AF_INET, text, octets.as_mut_ptr().cast()) {
+            Some(Ipv4Addr::from(octets))
+        } else {
+            None
+        }
+    }
+
+    /// The whole of `text` as an IPv6 address, as the library reads one.
+    pub(super) fn read_ipv6(text: &[u8]) -> Option<Ipv6Addr> {
+        let mut octets = [0u8; 16];
+        if read(AF_INET6, text, octets.as_mut_ptr().cast()) {
+            Some(Ipv6Addr::from(octets))
+        } else {
+            None
+        }
+    }
+
+    /// `text` read by `inet_pton` into `address`, which holds an address of `family`. A text
+    /// with a NUL in it, which the library would read short, and one longer than any address's
+    /// text are refused before it is handed over.
+    #[inline(never)]
+    fn read(family: c_int, text: &[u8], address: *mut c_void) -> bool {
+        let mut ended = [0u8; IP_TEXT_ROOM];
+        if text.len() >= ended.len() || text.contains(&0) {
+            return false;
+        }
+        let Some(held) = ended.get_mut(..text.len()) else {
+            return false;
+        };
+        held.copy_from_slice(text);
+        // SAFETY: `ended` holds `text` and a NUL after it within its length; `address` is
+        // writable for an address of `family`, which each caller passes with its own. The call
+        // reads the text up to the NUL and keeps no pointer.
+        unsafe { inet_pton(family, ended.as_ptr().cast(), address) == 1 }
+    }
 }
 
 /// The IPv6 address at the front of `text` as `core::net` reads one, taken from it: up to eight
@@ -123,6 +294,7 @@ pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
 /// Each rule of the grammar is out of line, as [`Text::number`] is: a reader inlined at each of
 /// its callers, a socket address's, a bare address's or an `#iface=`'s, was a copy of the rule
 /// there, and a link's `#iface=` reader beside the dialler's carried the grammar twice.
+#[cfg(any(test, not(feature = "host-address-text")))]
 #[inline(never)]
 fn ipv6_address(text: &mut Text<'_>) -> Option<[u16; 8]> {
     let mut head = [0u16; 8];
@@ -153,6 +325,7 @@ fn ipv6_address(text: &mut Text<'_>) -> Option<[u16; 8]> {
 /// last two of which may be written as an IPv4 address. Answers how many groups it read and
 /// whether an IPv4 address closed them; a separator that no group follows is not taken. Out of
 /// line: [`ipv6_address`] reads the groups before `::` and after it.
+#[cfg(any(test, not(feature = "host-address-text")))]
 #[inline(never)]
 fn ipv6_groups(text: &mut Text<'_>, groups: &mut [u16]) -> (usize, bool) {
     let limit = groups.len();
@@ -191,6 +364,7 @@ fn ipv6_groups(text: &mut Text<'_>, groups: &mut [u16]) -> (usize, bool) {
 /// fourth octet, which no address's text has in either family. [`read_socket_addr_v4`] reads one
 /// before its port and [`ipv6_groups`] one as an IPv6 address's last two groups, so it is out of
 /// line.
+#[cfg(any(test, not(feature = "host-address-text")))]
 #[inline(never)]
 fn ipv4_address(text: &mut Text<'_>) -> Option<[u8; 4]> {
     let mut octets = [0u8; 4];
@@ -222,6 +396,7 @@ struct Text<'a>(&'a [u8]);
 
 impl Text<'_> {
     /// Take `byte` when the text begins with it.
+    #[cfg(any(test, not(feature = "host-address-text")))]
     fn eat(&mut self, byte: u8) -> bool {
         match self.0 {
             [first, rest @ ..] if *first == byte => {
@@ -257,12 +432,17 @@ impl Text<'_> {
     /// The whole of the rest as a port: decimal digits only, leading zeros taken, none above
     /// 65535. Inlined across crates for [`read_port`]; the digits are read by [`Self::number`].
     #[inline]
-    fn port(mut self) -> Option<u16> {
+    fn port(self) -> Option<u16> {
+        u16::try_from(self.decimal()?).ok()
+    }
+
+    /// The whole of the rest as a decimal number, as a port or a scope is written: digits only,
+    /// leading zeros taken, held at `u64::MAX` once it passes it. `None` for no digits, or for a
+    /// byte after them.
+    #[inline]
+    fn decimal(mut self) -> Option<u64> {
         let (digits, value) = self.number(10);
-        if digits == 0 || !self.0.is_empty() {
-            return None;
-        }
-        u16::try_from(value).ok()
+        (digits > 0 && self.0.is_empty()).then_some(value)
     }
 }
 
@@ -278,10 +458,226 @@ fn digit_of(byte: u8, radix: u8) -> Option<u8> {
     (value < radix).then_some(value)
 }
 
+/// The addresses every form of address text is held to, each with its text: the text the host C
+/// library writes (read on the GNU C library), which the core's own writer writes too, and which
+/// every reader reads back as the address. Every IPv4 class, every zero-run case of RFC 5952 (a
+/// run first, last, two of equal length, a longer one later, a lone zero group), the IPv4-mapped
+/// and -translated forms, a scope and the widest port.
+#[cfg(test)]
+pub(crate) mod corpus {
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+
+    const fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+    }
+
+    const fn v6(g: [u16; 8]) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::new(
+            g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7],
+        ))
+    }
+
+    const WIDEST: [u16; 8] = [0xffff; 8];
+
+    pub(crate) const ADDRESSES: &[(IpAddr, &str)] = &[
+        (v4(0, 0, 0, 0), "0.0.0.0"),
+        (v4(10, 0, 0, 1), "10.0.0.1"),
+        (v4(127, 0, 0, 1), "127.0.0.1"),
+        (v4(169, 254, 0, 1), "169.254.0.1"),
+        (v4(172, 16, 0, 1), "172.16.0.1"),
+        (v4(192, 168, 1, 50), "192.168.1.50"),
+        (v4(224, 0, 0, 224), "224.0.0.224"),
+        (v4(240, 0, 0, 1), "240.0.0.1"),
+        (v4(255, 255, 255, 255), "255.255.255.255"),
+        (v6([0, 0, 0, 0, 0, 0, 0, 0]), "::"),
+        (v6([0, 0, 0, 0, 0, 0, 0, 1]), "::1"),
+        (v6([0xff02, 0, 0, 0, 0, 0, 0, 1]), "ff02::1"),
+        (
+            v6([0xfe80, 0, 0, 0, 0x0211, 0x22ff, 0xfe33, 0x4455]),
+            "fe80::211:22ff:fe33:4455",
+        ),
+        (v6([0x2001, 0xdb8, 0, 1, 0, 0, 0, 1]), "2001:db8:0:1::1"),
+        (v6([0x2001, 0xdb8, 0, 0, 1, 0, 0, 1]), "2001:db8::1:0:0:1"),
+        (v6([1, 0, 0, 0, 0, 0, 0, 0]), "1::"),
+        (v6([1, 2, 3, 4, 5, 6, 0, 0]), "1:2:3:4:5:6::"),
+        (v6([0, 0, 1, 2, 3, 4, 5, 6]), "::1:2:3:4:5:6"),
+        (v6([0, 0, 0, 0, 0, 1, 0, 0]), "::1:0:0"),
+        (v6([1, 0, 2, 3, 4, 5, 6, 7]), "1:0:2:3:4:5:6:7"),
+        (v6([1, 0, 0, 2, 0, 0, 3, 4]), "1::2:0:0:3:4"),
+        (v6([1, 0, 0, 2, 0, 0, 0, 3]), "1:0:0:2::3"),
+        (
+            v6([0, 0, 0, 0, 0, 0xffff, 0xc000, 0x0280]),
+            "::ffff:192.0.2.128",
+        ),
+        (v6([0, 0, 0, 0, 0, 0xffff, 0, 0]), "::ffff:0.0.0.0"),
+        (
+            v6([0, 0, 0, 0, 0xffff, 0, 0xc000, 0x0280]),
+            "::ffff:0:c000:280",
+        ),
+        (v6(WIDEST), "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ];
+
+    pub(crate) const SOCKET_ADDRESSES: &[(SocketAddr, &str)] = &[
+        (
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), 0)),
+            "0.0.0.0:0",
+        ),
+        (
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 50), 7447)),
+            "192.168.1.50:7447",
+        ),
+        (
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(255, 255, 255, 255), 65535)),
+            "255.255.255.255:65535",
+        ),
+        (
+            SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 7447, 0, 0)),
+            "[::1]:7447",
+        ),
+        (
+            SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+                7446,
+                0,
+                3,
+            )),
+            "[fe80::1%3]:7446",
+        ),
+        (
+            SocketAddr::V6(SocketAddrV6::new(
+                Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped(),
+                7447,
+                0,
+                0,
+            )),
+            "[::ffff:10.0.0.1]:7447",
+        ),
+        (
+            SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::new(
+                    0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+                ),
+                65535,
+                0,
+                u32::MAX,
+            )),
+            "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535",
+        ),
+    ];
+
+    /// Other spellings of an address that every reader takes, each with the address.
+    pub(crate) const SPELLINGS: &[(&str, IpAddr)] = &[
+        ("0:0:0:0:0:0:0:1", v6([0, 0, 0, 0, 0, 0, 0, 1])),
+        ("0000::", v6([0, 0, 0, 0, 0, 0, 0, 0])),
+        ("FF02::1", v6([0xff02, 0, 0, 0, 0, 0, 0, 1])),
+        ("2001:DB8::0001", v6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1])),
+        ("::192.0.2.128", v6([0, 0, 0, 0, 0, 0, 0xc000, 0x0280])),
+        ("::c000:280", v6([0, 0, 0, 0, 0, 0, 0xc000, 0x0280])),
+        (
+            "::ffff:c000:280",
+            v6([0, 0, 0, 0, 0, 0xffff, 0xc000, 0x0280]),
+        ),
+        (
+            "1:2:3:4:5:6:1.2.3.4",
+            v6([1, 2, 3, 4, 5, 6, 0x0102, 0x0304]),
+        ),
+        ("1:2:3:4:5:6:7::", v6([1, 2, 3, 4, 5, 6, 7, 0])),
+        ("::1:2:3:4:5:6:7", v6([0, 1, 2, 3, 4, 5, 6, 7])),
+    ];
+
+    /// Texts no reader takes as an address of either family.
+    pub(crate) const MALFORMED: &[&str] = &[
+        "",
+        "01.2.3.4",
+        "001.2.3.4",
+        "1.2.3",
+        "1.2.3.4.5",
+        "1.2.3.4.",
+        "256.1.1.1",
+        "1.2.3.04",
+        "0x1.2.3.4",
+        " 1.2.3.4",
+        "1.2.3.4 ",
+        "+1.2.3.4",
+        "\u{0661}.2.3.4",
+        "1.2.3.4\0",
+        "::1\0::2",
+        "1:2:3:4:5:6:7",
+        "1:2:3:4:5:6:7:8:9",
+        "1:2:3:4:5:6:7:8::",
+        "1::2::3",
+        ":::",
+        "1:::2",
+        ":1::",
+        "1:",
+        "::1:",
+        "00000::",
+        "g::1",
+        "::ffff:01.2.3.4",
+        "::ffff:1.2.3.4.5",
+        "1:2:3:4:5:6:7:1.2.3.4",
+        "1.2.3.4::",
+        "::1.2.3",
+        "[::1]",
+        "::1%3",
+        "0000:0000:0000:0000:0000:0000:0000:0000:0000:0000",
+    ];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::str::FromStr;
+
+    /// A reader of an address of either family.
+    type Reader = fn(&[u8]) -> Option<IpAddr>;
+
+    /// The core's own reader, of either family, as `read_ip_addr` reads in a build without
+    /// `host-address-text`.
+    fn own_ip_addr(text: &[u8]) -> Option<IpAddr> {
+        own_ipv4_addr(text)
+            .map(IpAddr::V4)
+            .or_else(|| own_ipv6_addr(text).map(IpAddr::V6))
+    }
+
+    /// The host library's reader, of either family.
+    #[cfg(feature = "host-address-text")]
+    fn host_ip_addr(text: &[u8]) -> Option<IpAddr> {
+        host::read_ipv4(text)
+            .map(IpAddr::V4)
+            .or_else(|| host::read_ipv6(text).map(IpAddr::V6))
+    }
+
+    /// `read` takes every text of the corpus as its address and refuses every malformed text,
+    /// as `core::net` does.
+    fn reads_the_corpus(form: &str, read: Reader) {
+        for &(ip, text) in corpus::ADDRESSES {
+            assert_eq!(read(text.as_bytes()), Some(ip), "{form}: {text:?}");
+        }
+        for &(text, ip) in corpus::SPELLINGS {
+            assert_eq!(read(text.as_bytes()), Some(ip), "{form}: {text:?}");
+            assert_eq!(IpAddr::from_str(text).ok(), Some(ip), "core::net: {text:?}");
+        }
+        for text in corpus::MALFORMED {
+            assert_eq!(read(text.as_bytes()), None, "{form}: {text:?}");
+            assert_eq!(IpAddr::from_str(text).ok(), None, "core::net: {text:?}");
+        }
+    }
+
+    /// Every reader a build has reads the corpus as the corpus says: the one it links, the
+    /// core's own and, where the build names `host-address-text`, the host library's. Turned red
+    /// by a host reader handed the text without its NUL or past a NUL inside it, by one handed
+    /// the wrong family, and by a core reader that takes an octet with a leading zero.
+    #[test]
+    fn every_reader_reads_the_corpus_as_the_corpus_says() {
+        reads_the_corpus("linked", read_ip_addr);
+        reads_the_corpus("own", own_ip_addr);
+        #[cfg(feature = "host-address-text")]
+        reads_the_corpus("host", host_ip_addr);
+        for &(at, text) in corpus::SOCKET_ADDRESSES {
+            assert_eq!(read_socket_addr(text.as_bytes()), Some(at), "{text:?}");
+        }
+    }
 
     /// A socket address of either family, a port and a bare address read as `core::net` reads
     /// them, the family told by the bracket. Turned red by a reader that takes a bare IPv6 address

@@ -1143,6 +1143,16 @@ engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
     # the default build runs, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|host-sys|tests::face_order::"
     "wz-capi-coop|lane|host-sys|"
+    # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
+    # second take on its holder failing a debug build, a condition variable no notification
+    # reaches and whose timed wait sleeps out its deadline, and a spawn refused. Every such test
+    # says `one_thread`, which is the filter; the tests that start threads are left out of the build.
+    "wz-host-sync|hook|one-thread|one_thread"
+    # The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
+    # the feature reaches the host's locks, so a thread the library would start is refused. One
+    # test, so the build's one-thread locks are never shared by the harness's threads. Scope
+    # `lane`: its seconds are not measured on a build host yet.
+    "wz-capi-pico|lane|-default,os-host,link-udp,single-thread|os::tests::the_single_threaded_arm_starts_no_thread_of_the_host"
     # What a hosted OS tells a node about its network, and the multicast sockets built from it,
     # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and
     # v6 interface selectors and the tests that read them off the loopback) is compiled only with
@@ -2308,6 +2318,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # MEASURED.
     "wz-session-core|hook|sha256-compact|signing_key::tests::"
     "wz-session-core|hook|sha256-compact|credential_identity::tests::"
+    # An address's text through the host C library (`host-address-text`, which the pico ABI's
+    # `os-host` selects): its writer and reader held to the corpus the core's own are held to, and
+    # the one address the two forms write apart. Its tests are gated on the feature, so no default
+    # build reaches them; the two rows share one feature set and so one build, each filter its
+    # module's path. NOT YET MEASURED.
+    "wz-session-core|hook|host-address-text|address_text::tests::"
+    "wz-session-core|hook|host-address-text|text_out::tests::"
     # Open-debt item 900 — `session-unicast-open` and `session-unicast-accept`
     # join. 88fe33b9 added both features and the four `two_session_tests::`
     # (gated on them with `transport-multicast` and `codec-push`) and widened

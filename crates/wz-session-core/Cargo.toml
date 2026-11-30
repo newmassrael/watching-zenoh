@@ -643,6 +643,14 @@ initial-sn-compact = []
 # form too, so only a final build that hashes nothing else per sample selects it (`wz-capi-pico`'s
 # `os-host`).
 sha256-compact = ["sha2/force-soft-compact"]
+# The text of an address written and read by the host's C library (`inet_ntop`, `inet_pton`;
+# Winsock's two of those names on Windows), as zenoh-pico's links write and read theirs, in place
+# of the core's own writer and reader (`text_out`, `address_text`). A host preset's
+# (`wz-capi-pico`'s `os-host`, whose library links that C library already); a build with no C
+# library (an MCU's) keeps the core's, and so does a build whose links name their ends as zenoh's
+# `Display` does.
+# `libc` names a POSIX host's family numbers, which differ by host.
+host-address-text = ["dep:libc"]
 codec-keep-alive = ["wz-codecs/codec-keep-alive"]
 codec-close = ["wz-codecs/codec-close"]
 # R311kt — codec-join forwards the wz-codecs JOIN body codec. Gates the
@@ -1689,6 +1697,11 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 # `wz-runtime-coop`'s.
 [target.'cfg(not(target_has_atomic = "64"))'.dependencies]
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
+
+# The family numbers of a POSIX host's address calls (`host-address-text`), which differ by host.
+# Optional, and pulled by that feature alone; already in the graph (the pico ABI's host layer).
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false, optional = true }
 
 [dev-dependencies]
 # Round 3170 follow-up — this crate's own unit tests drive the lending form of

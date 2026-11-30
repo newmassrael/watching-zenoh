@@ -28,6 +28,10 @@ fn the_multicast_locator_grammar_is_exact() {
         Some((IpAddr::from([0xff02, 0, 0, 0, 0, 0, 0, 1]), 7446))
     );
     assert!(parse_multicast_locator("udp/224.0.0.224:7446#iface=lo").is_none());
+    // An empty tail, metadata and a scheme that only opens with `udp` refuse it too.
+    assert!(parse_multicast_locator("udp/224.0.0.224:7446#").is_none());
+    assert!(parse_multicast_locator("udp/224.0.0.224:7446?rel=1").is_none());
+    assert!(parse_multicast_locator("udpx/224.0.0.224:7446").is_none());
     assert!(parse_multicast_locator("udp/224.0.0.010:7446").is_none());
 }
 

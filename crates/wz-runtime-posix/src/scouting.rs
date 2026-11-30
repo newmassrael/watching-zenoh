@@ -611,11 +611,13 @@ mod tests {
     #[test]
     fn a_window_opened_on_the_host_asks_the_group() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78));
-        let locals = crate::interfaces::multicast_interface_addresses().unwrap_or_default();
-        let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_478, locals.iter().copied());
+        let mut held = [crate::interfaces::MulticastInterface::EMPTY; MAX_SCOUT_INTERFACES];
+        let kept = crate::interfaces::multicast_interface_addresses(&mut held).unwrap_or_default();
+        let locals = held.iter().take(kept.len).map(|interface| interface.ipv4);
+        let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_478, locals);
         for member in members.members.iter() {
             assert_eq!(member.peer, SocketAddr::new(group, 47_478));
         }
-        assert!(members.askers() <= locals.len().max(1));
+        assert!(members.askers() <= kept.len.max(1));
     }
 }

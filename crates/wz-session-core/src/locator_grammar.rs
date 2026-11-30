@@ -87,34 +87,71 @@ pub fn endpoint_config(endpoint: &str) -> &str {
     split_once_byte(endpoint, LOCATOR_CONFIG_SEPARATOR).map_or("", |(_, config)| config)
 }
 
-/// An endpoint's locator, `<protocol>/<address>` up to its first `?` or `#`, and its config, all
-/// after its first `#` ([`endpoint_config`]), as zenoh-pico's link reads them: the text before the
-/// first cut is scanned once for both separators, and only the metadata a `?` opens is scanned
-/// again for the `#` after it. Out of line: the door's check and the engine's reading of an
-/// endpoint each call it, and in line each would carry the scan of its own.
+/// An endpoint's text cut into the parts of zenoh's grammar,
+/// `<scheme>/<address>[?<metadata>][#<config>]` (`zenoh-protocol/src/core/endpoint.rs:460`), as
+/// views into the text. The one reader of an endpoint every reader of one goes through: the pico
+/// doors' reading of a link's config keys, the cooperative runtime's readers of a dial and of an
+/// address, and the scout's reading of its group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointParts<'a> {
+    /// `<scheme>/<address>`, the text before its first `?` or `#`, as zenoh-pico's link names
+    /// the locator it opens.
+    pub locator: &'a str,
+    /// The locator before its first `/`; empty when it names none.
+    pub scheme: &'a str,
+    /// The locator after its first `/`; the whole locator when it names no scheme.
+    pub address: &'a str,
+    /// Between a `?` that comes before every `#` and the first `#` — zenoh `metadata()`
+    /// (endpoint.rs:39-47); empty without one.
+    pub metadata: &'a str,
+    /// Everything after the first `#` — zenoh `config()` (endpoint.rs:49-54); empty without one.
+    pub config: &'a str,
+    /// Whether the text goes on past its locator, a `?` or a `#` part, empty or not.
+    pub tail: bool,
+}
+
+/// `endpoint` cut into its parts ([`EndpointParts`]): the text is scanned once for the first
+/// separator, and only the metadata a `?` opens is scanned again for the `#` after it. Out of
+/// line: every reader of an endpoint calls it, and in line each would carry the scan of its own.
 #[inline(never)]
-pub fn split_locator_and_config(endpoint: &str) -> (&str, &str) {
-    let Some(at) = endpoint
+pub fn read_endpoint(endpoint: &str) -> EndpointParts<'_> {
+    let (locator, metadata, config, tail) = split_tail(endpoint);
+    let (scheme, address) = split_once_byte(locator, b'/').unwrap_or(("", locator));
+    EndpointParts {
+        locator,
+        scheme,
+        address,
+        metadata,
+        config,
+        tail,
+    }
+}
+
+/// `text` before its first `?` or `#`, the metadata a `?` before every `#` opens up to the first
+/// `#`, the config after the first `#`, and whether either separator was met: the one cut of an
+/// endpoint's tail, for an endpoint's text and a locator's body alike.
+fn split_tail(text: &str) -> (&str, &str, &str, bool) {
+    let Some(at) = text
         .bytes()
         .position(|byte| byte == LOCATOR_METADATA_SEPARATOR || byte == LOCATOR_CONFIG_SEPARATOR)
     else {
-        return (endpoint, "");
+        return (text, "", "", false);
     };
     // SAFETY: the byte at `at` is an ASCII separator, a whole character, so `at` lies on a
-    // character boundary of `endpoint`, and so does the end of that byte, at most its end.
-    let (locator, separator, after) = unsafe {
+    // character boundary of `text`, and so does the end of that byte, at most its end.
+    let (head, separator, after) = unsafe {
         (
-            endpoint.get_unchecked(..at),
-            *endpoint.as_bytes().get_unchecked(at),
-            endpoint.get_unchecked(at.wrapping_add(1)..),
+            text.get_unchecked(..at),
+            *text.as_bytes().get_unchecked(at),
+            text.get_unchecked(at.wrapping_add(1)..),
         )
     };
-    let config = if separator == LOCATOR_CONFIG_SEPARATOR {
-        after
-    } else {
-        endpoint_config(after)
-    };
-    (locator, config)
+    if separator == LOCATOR_CONFIG_SEPARATOR {
+        return (head, "", after, true);
+    }
+    let (metadata, config) =
+        split_once_byte(after, LOCATOR_CONFIG_SEPARATOR).unwrap_or((after, ""));
+    (head, metadata, config, true)
 }
 
 /// R311y469 — the three spans of a locator BODY (everything after the
@@ -152,28 +189,9 @@ pub(crate) struct LocatorParts<'a> {
 /// which agrees with zenoh byte-for-byte on every string zenoh accepts and
 /// keeps `address` / `config` equal to its accessors on the rest.
 pub(crate) fn split_locator_parts(body: &str) -> LocatorParts<'_> {
-    let midx = find_byte(body, LOCATOR_METADATA_SEPARATOR);
-    let cidx = find_byte(body, LOCATOR_CONFIG_SEPARATOR);
-    let address_end = match (midx, cidx) {
-        (Some(m), Some(c)) => m.min(c),
-        (Some(m), None) => m,
-        (None, Some(c)) => c,
-        (None, None) => body.len(),
-    };
-    // Each separator is one ASCII byte, so a cut past it or before it is a
-    // char boundary; a cut `get` refuses is no part.
-    let after = |at: usize| at.saturating_add(1);
-    let metadata = match (midx, cidx) {
-        (Some(m), Some(c)) if m < c => body.get(after(m)..c).unwrap_or(""),
-        (Some(m), None) => body.get(after(m)..).unwrap_or(""),
-        _ => "",
-    };
-    let config = match cidx {
-        Some(c) => body.get(after(c)..).unwrap_or(""),
-        None => "",
-    };
+    let (address, metadata, config, _) = split_tail(body);
     LocatorParts {
-        address: body.get(..address_end).unwrap_or(body),
+        address,
         metadata,
         config,
     }
@@ -631,9 +649,85 @@ mod tests {
         ] {
             let (head, config) = text.split_once('#').unwrap_or((text, ""));
             let locator = head.split_once('?').map_or(head, |(bare, _)| bare);
+            let read = super::read_endpoint(text);
+            assert_eq!((read.locator, read.config), (locator, config), "{text:?}");
+            assert_eq!(read.tail, locator.len() != text.len(), "{text:?}");
+        }
+    }
+
+    /// The parts of an endpoint every reader of one reads: the scheme before the locator's first
+    /// `/`, the address after it, the metadata a `?` before every `#` opens, the config after the
+    /// first `#`, and whether a tail, even an empty one, follows the locator; a locator's body is
+    /// cut by the same tail. Turned red by a scheme read past a separator, an address that keeps a
+    /// tail, metadata read out of the config, or an empty tail read as none.
+    #[test]
+    fn an_endpoint_is_read_into_the_parts_of_zenohs_grammar() {
+        use super::{read_endpoint, split_locator_parts, EndpointParts};
+        let parts = |locator, scheme, address, metadata, config, tail| EndpointParts {
+            locator,
+            scheme,
+            address,
+            metadata,
+            config,
+            tail,
+        };
+        for (text, expected) in [
+            (
+                "tcp/127.0.0.1:7447",
+                parts("tcp/127.0.0.1:7447", "tcp", "127.0.0.1:7447", "", "", false),
+            ),
+            (
+                "udp/[fe80::1%3]:7447?rel=1#iface=lo;tout=",
+                parts(
+                    "udp/[fe80::1%3]:7447",
+                    "udp",
+                    "[fe80::1%3]:7447",
+                    "rel=1",
+                    "iface=lo;tout=",
+                    true,
+                ),
+            ),
+            (
+                "tls/host.example:7447#",
+                parts(
+                    "tls/host.example:7447",
+                    "tls",
+                    "host.example:7447",
+                    "",
+                    "",
+                    true,
+                ),
+            ),
+            (
+                "ws/10.0.0.1#tout=5?x=1",
+                parts("ws/10.0.0.1", "ws", "10.0.0.1", "", "tout=5?x=1", true),
+            ),
+            (
+                "serial//dev/ttyS0#baudrate=9600",
+                parts(
+                    "serial//dev/ttyS0",
+                    "serial",
+                    "/dev/ttyS0",
+                    "",
+                    "baudrate=9600",
+                    true,
+                ),
+            ),
+            (
+                "unixpipe//tmp/p?",
+                parts("unixpipe//tmp/p", "unixpipe", "/tmp/p", "", "", true),
+            ),
+            (
+                "no-scheme",
+                parts("no-scheme", "", "no-scheme", "", "", false),
+            ),
+            ("", parts("", "", "", "", "", false)),
+        ] {
+            assert_eq!(read_endpoint(text), expected, "{text:?}");
+            let body = split_locator_parts(text);
             assert_eq!(
-                super::split_locator_and_config(text),
-                (locator, config),
+                (body.address, body.metadata, body.config),
+                (expected.locator, expected.metadata, expected.config),
                 "{text:?}"
             );
         }
