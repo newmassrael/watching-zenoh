@@ -62,28 +62,8 @@ pub enum Entry<'a> {
     Tick(Job),
 }
 
-/// Where a get the machine asks is asked.
-#[derive(Clone, Copy)]
-pub enum AskOn {
-    /// The subscriber's history: every cache of its key.
-    History,
-    /// One source's cache.
-    Source(EntityGlobalId),
-    /// The key of the entry walked, a token's own: asked before the entry ends.
-    Entry,
-}
-
-/// A get the machine asks, issued after the lock: where, the range of sequence numbers it asks
-/// for (none for a history get), and the tag the get's replies and its end are walked with.
-#[derive(Clone, Copy)]
-pub struct Ask {
-    /// The tag the get's replies and its end carry back ([`Entry::Reply`], [`Entry::GetEnd`]).
-    pub tag: u64,
-    /// Where it is asked.
-    pub on: AskOn,
-    /// The first sequence number asked for, and the last when bounded; `None` for a history get.
-    pub range: Option<(u32, Option<u32>)>,
-}
+// What a walk asks and where, shared with the round that holds it for a later hand-out.
+pub use wz_session_core::column_out::{Ask, AskOn};
 
 /// What a walk stages for the engine to make after its lock, in the order staged.
 pub trait Staged {

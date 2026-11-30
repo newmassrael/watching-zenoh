@@ -92,6 +92,10 @@ impl RoundCalls for CoopCalls {
         wz_round
     )))]
     type Watches = wz_session_core::session_tables::Absent;
+    #[cfg(feature = "columns")]
+    type Columns = wz_session_core::session_tables::Present;
+    #[cfg(not(feature = "columns"))]
+    type Columns = wz_session_core::session_tables::Absent;
     #[cfg(feature = "local-subscriber")]
     type Capture = wz_session_core::session_tables::Present;
     #[cfg(not(feature = "local-subscriber"))]

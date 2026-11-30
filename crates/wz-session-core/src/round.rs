@@ -64,6 +64,7 @@ use crate::bounded::{
 };
 use crate::byte_cells::{ByteBuf, KeptBytes};
 use crate::caps;
+use crate::column_out::ColumnOut;
 use crate::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use crate::key_arena::{KeyRef, KeySpace, KeysLocked};
 use crate::placed::Placed;
@@ -90,6 +91,12 @@ pub trait RoundCall: Sized {
 pub trait SampleCall: RoundCall {
     /// Hand `sample` to the row's callback.
     fn hand(&self, sample: &SampleRef<'_>);
+
+    /// Hand on what the machine the row holds as its column staged ([`Round::offer_column`]). A
+    /// call of a row that holds no column is offered none: the provided answer hands nothing.
+    fn hand_out(&self, out: &ColumnOut) {
+        let _ = out;
+    }
 }
 
 /// A call of a liveliness subscriber's callback, which a token's appearance or retraction is
@@ -172,6 +179,9 @@ pub trait RoundCalls: 'static {
     type Queries: Presence;
     /// Whether the round holds what the peers declare and retract, for the declaration watches.
     type Watches: Presence;
+    /// Whether the round holds what a subscriber's machine hands on after the lock
+    /// ([`ColumnOut`]).
+    type Columns: Presence;
     /// Whether the session's own put is handed the calls of the subscribers it reaches
     /// ([`Round::capture`]).
     type Capture: Presence;
@@ -450,6 +460,9 @@ pub enum Owing {
     Retractions = 1,
     /// A declaration watch's catch-up, which a round of one thread takes a record at a time.
     CatchUp = 2,
+    /// What a subscriber's machine staged outside a dispatch, moved into the next round before
+    /// a link is read.
+    Columns = 4,
 }
 
 /// What a round did not hand a callback, by why.
@@ -609,6 +622,8 @@ enum Held<C: RoundCalls> {
     Query(<C::Queries as Presence>::Record<HeldQuery>),
     /// What a peer declared or retracted, for the sinks of the declaration watches it reached.
     DeclWatch(<C::Watches as Presence>::Record<HeldWatch>),
+    /// What a subscriber's machine hands on, for the call of its row: no bytes of the table.
+    Column(<C::Columns as Presence>::Record<ColumnOut>),
 }
 
 /// What a peer declared or retracted as a record of the round holds it: where the key of a
@@ -1196,6 +1211,8 @@ impl<C: RoundCalls> Table<C> {
                     Held::DeclWatch(watch) => {
                         <C::Watches as Presence>::read::<HeldWatch>(watch).key
                     }
+                    // What a machine hands on holds no key.
+                    Held::Column(_) => continue,
                 };
                 if key.place == Place::Held {
                     // SAFETY: the record took one count of the block when it was written
@@ -2244,6 +2261,41 @@ impl<C: RoundCalls> Round<C> {
         unsafe { self.filled(table) };
     }
 
+    /// Hold `out`, what a subscriber's machine staged, for `call`, begun on the subscriber's row:
+    /// a record of no bytes, handed out in the round's order with the samples beside it
+    /// ([`SampleCall::hand_out`]). `false`, the call ended, when the round keeps no such record
+    /// or has no room for it, which the caller keeps `out` for and offers again in a later round.
+    ///
+    /// # Safety
+    /// The caller holds the session's lock.
+    pub unsafe fn offer_column(&self, call: C::Subscriber, out: ColumnOut) -> bool {
+        // SAFETY: the caller's contract.
+        let table = unsafe { self.writable() };
+        let record = <C::Columns as Presence>::record(out);
+        let (Some(table), Some(record)) = (table, record) else {
+            self.released.end(call);
+            return false;
+        };
+        if !Self::takes(table, 1) || !Self::take_rows(table) {
+            self.released.end(call);
+            return false;
+        }
+        let first = table.callbacks.len();
+        let kept = match table
+            .entries
+            .push(Entry::owing_one(Held::Column(record), first))
+        {
+            Ok(()) => self.owe_call(table, call),
+            Err(_) => {
+                self.released.end(call);
+                false
+            }
+        };
+        // SAFETY: the caller's contract: the session's lock is held.
+        unsafe { self.filled(table) };
+        kept
+    }
+
     /// `view` placed in `table`; `None` when a part finds no room.
     fn place_reply(
         table: &mut Table<C>,
@@ -2778,6 +2830,12 @@ impl<C: RoundCalls> Round<C> {
                     };
                     for call in owed.iter().filter_map(Owed::watch) {
                         call.hand(event);
+                    }
+                }
+                Held::Column(out) => {
+                    let out = <C::Columns as Presence>::read::<ColumnOut>(out);
+                    for call in owed.iter().filter_map(Owed::subscriber) {
+                        call.hand_out(out);
                     }
                 }
             }

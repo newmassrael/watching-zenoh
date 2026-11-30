@@ -66,6 +66,7 @@ impl RoundCalls for Local {
     type Replies = Absent;
     type Queries = Absent;
     type Watches = Absent;
+    type Columns = Absent;
     type Capture = Absent;
     type Group = Absent;
     type Locks = StdLocks;
@@ -92,6 +93,7 @@ impl RoundCalls for Linked {
     type Replies = Absent;
     type Queries = Absent;
     type Watches = Absent;
+    type Columns = Absent;
     type Capture = Absent;
     type Group = Absent;
     type Locks = StdLocks;
@@ -118,6 +120,7 @@ impl RoundCalls for LinkedOnUse {
     type Replies = Absent;
     type Queries = Absent;
     type Watches = Absent;
+    type Columns = Absent;
     type Capture = Absent;
     type Group = Absent;
     type Locks = StdLocks;

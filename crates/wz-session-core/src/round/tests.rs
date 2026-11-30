@@ -56,6 +56,15 @@ impl SampleCall for Call {
         self.log
             .note(format!("{} sample {}", self.row, sample.keyexpr));
     }
+
+    fn hand_out(&self, out: &ColumnOut) {
+        let out = match out {
+            ColumnOut::Held(at) => format!("held {at}"),
+            ColumnOut::Miss { nb, .. } => format!("miss {nb}"),
+            ColumnOut::Ask(ask) => format!("ask {}", ask.tag),
+        };
+        self.log.note(format!("{} {out}", self.row));
+    }
 }
 
 impl ReplyCall for Call {
@@ -117,6 +126,7 @@ impl RoundCalls for Kept {
     type Replies = Present;
     type Queries = Present;
     type Watches = Present;
+    type Columns = Present;
     type Capture = Present;
     type Group = Present;
     type Locks = StdLocks;
@@ -138,6 +148,7 @@ impl RoundCalls for Lean {
     type Replies = Absent;
     type Queries = Absent;
     type Watches = Absent;
+    type Columns = Absent;
     type Capture = Absent;
     type Group = Absent;
     type Locks = StdLocks;
@@ -159,6 +170,7 @@ impl RoundCalls for Single {
     type Replies = Absent;
     type Queries = Absent;
     type Watches = Absent;
+    type Columns = Absent;
     type Capture = Absent;
     type Group = Absent;
     type Locks = StdLocks;
@@ -180,6 +192,7 @@ impl RoundCalls for KeptSingle {
     type Replies = Present;
     type Queries = Present;
     type Watches = Present;
+    type Columns = Absent;
     type Capture = Present;
     type Group = Present;
     type Locks = StdLocks;
@@ -201,6 +214,7 @@ impl RoundCalls for KeptOnUse {
     type Replies = Present;
     type Queries = Present;
     type Watches = Present;
+    type Columns = Absent;
     type Capture = Present;
     type Group = Present;
     type Locks = StdLocks;
@@ -754,6 +768,57 @@ fn a_reply_is_held_where_replies_are_kept_and_refused_where_they_are_not() {
     assert_eq!(log.handed(), ["4 reply r/1"]);
     assert_eq!(log.ended(), 2, "the refused call is ended at once");
     assert_eq!(lean.counts().held_over, 1);
+}
+
+/// What a subscriber's machine staged is held as a record of no bytes for the call of its row, and
+/// handed out in the round's order with the samples beside it, each call ended once; where the
+/// round keeps no such record the offer is refused, the call ended at once and the machine told so.
+/// Turned red by a machine's record handed apart from the samples' order, or a refusal that leaves
+/// its call unended.
+#[test]
+fn a_columns_record_is_handed_in_the_rounds_order_with_its_samples() {
+    let log = Arc::new(Log::default());
+    let call = |row| Call {
+        row,
+        log: log.clone(),
+    };
+    let source = crate::sample::EntityGlobalId::new(&[2], 7).expect("a zid of one byte");
+    let kept = round_of::<Kept>(4, 8);
+    // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
+    let offered = unsafe {
+        fan_out(&kept, &[1], &Sample("k/a"), &log);
+        let held = kept.offer_column(call(1), ColumnOut::Held(3));
+        let missed = kept.offer_column(call(1), ColumnOut::Miss { source, nb: 2 });
+        fan_out(&kept, &[1], &Sample("k/b"), &log);
+        kept.seal();
+        (held, missed)
+    };
+    assert_eq!(offered, (true, true));
+    assert!(kept.deliver());
+    assert_eq!(
+        log.handed(),
+        ["1 sample k/a", "1 held 3", "1 miss 2", "1 sample k/b"]
+    );
+    assert_eq!(log.ended(), 4, "each call is ended once handed");
+
+    let lean = round::<Lean>();
+    // SAFETY: as above.
+    let refused = unsafe { lean.offer_column(call(1), ColumnOut::Held(0)) };
+    assert!(!refused, "a round that keeps no column record refuses it");
+    assert_eq!(log.ended(), 5, "the refused call is ended at once");
+
+    let sealed = round::<Kept>();
+    // SAFETY: as above.
+    let late = unsafe {
+        fan_out(&sealed, &[2], &Sample("k/c"), &log);
+        sealed.seal();
+        sealed.offer_column(call(1), ColumnOut::Held(0))
+    };
+    assert!(
+        !late,
+        "a sealed round takes no record, which the machine keeps for the next"
+    );
+    assert_eq!(log.ended(), 6);
 }
 
 /// A query is held for its queryable and answered through what the round was told answers it
@@ -1459,6 +1524,7 @@ impl RoundCalls for Grouped {
     type Replies = Absent;
     type Queries = Absent;
     type Watches = Absent;
+    type Columns = Absent;
     type Capture = Absent;
     type Group = Present;
     type Locks = StdLocks;

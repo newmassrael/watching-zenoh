@@ -850,6 +850,9 @@ pub mod face_row;
 // the session's form (arena spans, a region's array, allocations made on use).
 pub mod face_table;
 
+// What a subscriber's machine, walked as a column of its row, hands on after the session's lock.
+pub mod column_out;
+
 // The session's round of deliveries: what the session hands its callbacks under its lock, held
 // until the lock is let go and handed to them after it, with the calls it owes and the kinds of
 // record it keeps named by the engine. Its rows are shared with the deliveries across threads,

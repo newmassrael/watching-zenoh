@@ -177,6 +177,11 @@ host-sys = ["wz-capi-port/os-sys", "wz-runtime-coop/host-lock-sys"]
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).
 ticker = []
+# Subscribers whose callbacks share one machine, held as a column of the subscriber's row
+# (`SessionEngine::attach_column`): an advanced subscriber's ordering of its sources, walked under
+# the session's lock, what it hands on held in the round beside the samples. A build without it
+# keeps no column record in the round and refuses a column.
+columns = []
 # The ring the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
 # span of the session's arena, reserved and zeroed at its open, lent under a lock of its own
 # (`wz_capi_port::CacheBytes`), so a cache's put copies its sample into the session's memory. A
