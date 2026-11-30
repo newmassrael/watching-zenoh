@@ -2418,7 +2418,7 @@ mod tests {
         static THEN_AT: AtomicUsize = AtomicUsize::new(0);
         unsafe fn marshal(call: CCall, context: *mut core::ffi::c_void, matching: bool) {
             assert_eq!(
-                call as usize, program as usize,
+                call as *const () as usize, program as *const () as usize,
                 "the program's own function"
             );
             assert_eq!(context as usize, 0x6d, "its own context");
