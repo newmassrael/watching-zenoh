@@ -233,9 +233,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         while {
             let mut guard = self.core.lock();
             let core = &mut guard.0;
-            core.session
-                .registry
-                .take_lost_token(&mut core.transport.links, &mut news)
+            core.session.registry.take_lost_token(
+                &mut core.session.departed,
+                &mut core.transport.links,
+                &mut news,
+            )
         } {
             self.hand_peer_token(&news, true);
         }

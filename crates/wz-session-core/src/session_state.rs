@@ -40,6 +40,10 @@ pub trait SessionParts {
     /// deliveries go, what builds each face's set, what the faces that went still owe. It is the
     /// session's, so it outlives each link: a new link is dispatched to the same registry.
     type Registry;
+    /// What the faces that went still owe the program, kept apart from the faces' records: the
+    /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
+    /// faces went.
+    type Departed;
     /// The callbacks the rows of the session's tables hold.
     type Callbacks: RowCallbacks;
     /// Where the session's tables keep their rows.
@@ -116,6 +120,8 @@ pub struct SessionState<P: SessionParts> {
     pub app: P::App,
     /// What the session keeps of its faces beside their records.
     pub registry: P::Registry,
+    /// What the faces that went still owe the program ([`SessionParts::Departed`]).
+    pub departed: P::Departed,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
     /// The program's watches of what the peers declare.
@@ -265,6 +271,7 @@ mod tests {
                 type Keys = KeySpace;
                 type Watchers = $watchers;
                 type DeclWatches = ();
+                type Departed = ();
                 type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
@@ -359,6 +366,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Registry = (),
+            Departed = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -380,6 +388,7 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Registry = (),
+            Departed = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -394,6 +403,7 @@ mod tests {
         SessionState {
             app: Tables::default(),
             registry: (),
+            departed: (),
             watchers: Default::default(),
             decl_watches: (),
             delivery: (),

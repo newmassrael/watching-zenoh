@@ -5127,7 +5127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         *turn = LinkTurn {
             #[cfg(feature = "liveliness")]
-            retracts: core.session.registry.retracting(&core.transport.links),
+            retracts: core.session.departed.retracting(&core.transport.links),
             now_us,
             now_ms,
             jobs_due_ms,
@@ -5169,7 +5169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<u64, NotQuiet> {
         settled?;
         #[cfg(feature = "liveliness")]
-        let retracting = core.session.registry.retracting(&core.transport.links);
+        let retracting = core.session.departed.retracting(&core.transport.links);
         #[cfg(not(feature = "liveliness"))]
         let retracting = false;
         let lone_link = core.transport.links.face(slot.at()).is_some_and(|row| {

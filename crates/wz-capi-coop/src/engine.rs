@@ -990,6 +990,8 @@ struct SessionLent {
     /// Before the registry, as the session's state lets them go.
     app: AppStore,
     registry: RegistryHold,
+    /// What the faces that went owe, which the session's state keeps beside its registry.
+    departed: registry::Departed,
     /// The program's watches of what the peers declare, which the session's state keeps beside its
     /// watchers.
     decl_watches: DeclWatchesOf,
@@ -1448,10 +1450,13 @@ fn lend_session(
     #[cfg(wz_lent)]
     let registered = unsafe {
         Registry::init_at(
-            NonNull::new_unchecked(addr_of_mut!((*at).app)),
-            NonNull::new_unchecked(addr_of_mut!((*at).registry)),
-            #[cfg(feature = "query")]
-            NonNull::new_unchecked(addr_of_mut!((*at).gets)),
+            registry::PartsAt {
+                app: NonNull::new_unchecked(addr_of_mut!((*at).app)),
+                registry: NonNull::new_unchecked(addr_of_mut!((*at).registry)),
+                #[cfg(feature = "query")]
+                gets: NonNull::new_unchecked(addr_of_mut!((*at).gets)),
+                departed: NonNull::new_unchecked(addr_of_mut!((*at).departed)),
+            },
             resolve_limits(config),
             arena.arena_mut(),
             keys,
@@ -1485,6 +1490,10 @@ fn lend_session(
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
     #[cfg(wz_on_use)]
     let registry = Registry::counted(resolve_limits(config), keys, plan.peers());
+    #[cfg(wz_on_use)]
+    let departed = registry::Departed::counted(&plan.peers(), resolve_limits(config));
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    let departed = registry::Departed::none();
     // The legs of the session's gets, each relation taking its memory at its first leg.
     #[cfg(all(feature = "query", wz_on_use))]
     let gets = registry::Legs::counted(plan.gets().legs());
@@ -1504,6 +1513,8 @@ fn lend_session(
         addr_of_mut!((*at).app).write(app);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).registry).write(registry);
+        #[cfg(not(wz_lent))]
+        addr_of_mut!((*at).departed).write(departed);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
         addr_of_mut!((*at).delivery).write(delivery);
         // Where the open lends the legs of the gets, the registry's maker wrote them where the lend
@@ -1550,6 +1561,7 @@ fn lend_session(
             keys: _,
             app: _,
             registry: _,
+            departed: _,
             decl_watches: _,
             delivery: _,
             gets: _,
@@ -4132,6 +4144,7 @@ enum CoopSession {}
 impl SessionParts for CoopSession {
     type App = AppStore;
     type Registry = RegistryHold;
+    type Departed = registry::Departed;
     type Callbacks = CoopRows;
     type Storage = RowPolicy;
     type Keys = KeyStore;
@@ -7793,7 +7806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // A face whose tokens would find no row to be owed in as it goes is refused before
             // anything is built for it, as one past the session's faces is.
             #[cfg(feature = "liveliness")]
-            if !self.session.registry.admits_face(&self.transport.links) {
+            if !self.session.departed.admits_face(&self.transport.links) {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
             // The group's place is the face table's first free one (the registry's places size
@@ -7846,6 +7859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     self.session.registry.remove_face(
                         #[cfg(feature = "query")]
                         &mut self.session.gets,
+                        &mut self.session.departed,
                         &mut self.transport.links,
                         held,
                     );
@@ -8305,6 +8319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.session.registry.remove_face(
                 #[cfg(feature = "query")]
                 &mut self.session.gets,
+                &mut self.session.departed,
                 &mut self.transport.links,
                 HeldFace::new(at, id),
             );
@@ -8485,7 +8500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             || self.ledger.counts_moved(self.seen())
             || self.transport.links.ports_to_ask();
         #[cfg(feature = "liveliness")]
-        let owed = owed || self.session.registry.retracting(&self.transport.links);
+        let owed = owed || self.session.departed.retracting(&self.transport.links);
         if owed {
             return DUE_READ_ANEW;
         }
@@ -8521,7 +8536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "ticker")]
             tickers: self.tickers.moves(),
             #[cfg(feature = "liveliness")]
-            retractions: self.session.registry.retractions_moved(),
+            retractions: self.session.departed.retractions_moved(),
         }
     }
 
@@ -8733,6 +8748,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session.registry.faces_ended(
             #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
             &mut self.session.gets,
+            #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
+            &mut self.session.departed,
         );
         // Each link's task sees its end. The one link a read steps itself is no task: its session
         // goes with the face that holds it (`direct`).
@@ -9505,6 +9522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let session = addr_of_mut!((*at).session);
             addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
             addr_of_mut!((*session).registry).write(core::ptr::read(&lent.registry));
+            addr_of_mut!((*session).departed).write(core::ptr::read(&lent.departed));
             addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
             addr_of_mut!((*session).delivery).write(core::ptr::read(&lent.delivery));
             #[cfg(feature = "connectivity")]
@@ -9639,6 +9657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     SessionState {
                         app: _,
                         registry: _,
+                        departed: _,
                         watchers: _,
                         decl_watches: _,
                         delivery: _,
@@ -9772,6 +9791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 keys: _,
                 app: _,
                 registry: _,
+                departed: _,
                 decl_watches: _,
                 delivery: _,
                 gets: _,

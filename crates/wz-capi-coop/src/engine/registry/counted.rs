@@ -44,16 +44,7 @@ impl Registry {
         let sets = super::sets::SetSource::counted(keys, &peers, *limits);
         Self {
             sets,
-            #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-            owed: super::owed::Owed::counted(&peers, limits),
             faces_written: 0,
-            #[cfg(all(
-                feature = "liveliness",
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
-            retractions_moved: 0,
             #[cfg(all(test, feature = "std"))]
             face_lookups: 0,
             #[cfg(test)]
@@ -147,17 +138,17 @@ mod tests {
         drop(registry);
     }
 
-    /// The application's half and the registry of a session that adds faces beside its dial
-    /// role's, its faces' sets counted for `faces` faces, the first the dial face's when `dial`,
-    /// every table of one row, and a row for a liveliness subscriber, which the tests of
-    /// retractions declare.
+    /// The application's half, the registry and what the faces that went owe of a session that adds
+    /// faces beside its dial role's, its faces' sets counted for `faces` faces, the first the dial
+    /// face's when `dial`, every table of one row, and a row for a liveliness subscriber, which the
+    /// tests of retractions declare.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn many(
         limits: &SessionLimits,
         keys: BudgetKeys,
         faces: usize,
         dial: bool,
-    ) -> (AppHold, Registry) {
+    ) -> (AppHold, Registry, super::super::Departed) {
         let peers = FacePeers {
             rows: PeerRows {
                 pending_declares: 1,
@@ -178,8 +169,9 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
+        let departed = super::super::Departed::counted(&peers, limits);
         let registry = Registry::counted(limits, keys, peers);
-        (app, registry)
+        (app, registry, departed)
     }
 
     /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
@@ -212,7 +204,7 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry) = many(&limits, keys, 3, true);
+        let (mut app, mut registry, mut departed) = many(&limits, keys, 3, true);
         assert_eq!(registry.face_places(), 3);
         let mut faces = TestFaces::with_dial(&mut registry);
         let face = faces.add(&mut registry, 5).expect("a place is free");
@@ -227,7 +219,7 @@ mod tests {
             block_bytes(key.len()).expect("a short key"),
             "its peer's key counted against the session's budget"
         );
-        faces.remove(&mut registry, face);
+        faces.remove(&mut registry, &mut departed, face);
         assert_eq!(budget.counts().used, 0, "its key went with its record");
         let next = faces
             .add(&mut registry, 6)
@@ -261,7 +253,7 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (app, mut registry) = many(&limits, keys, 2, true);
+        let (app, mut registry, mut departed) = many(&limits, keys, 2, true);
         let mut faces = TestFaces::with_dial(&mut registry);
         let face = faces.add(&mut registry, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers.alias_rows();
@@ -276,7 +268,7 @@ mod tests {
             held >= GROUP_FACE_ALIASES,
             "the group's face has a row for every member's aliases"
         );
-        faces.remove(&mut registry, face);
+        faces.remove(&mut registry, &mut departed, face);
         faces
             .add(&mut registry, 6)
             .expect("the place is free again");
@@ -301,7 +293,7 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry) = many(&limits, keys, 1, false);
+        let (mut app, mut registry, _departed) = many(&limits, keys, 1, false);
         assert_eq!(
             registry.face_places(),
             2,
@@ -350,7 +342,7 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (app, registry) = many(&limits, keys, 3, true);
+        let (app, registry, departed) = many(&limits, keys, 3, true);
         // The legs of the session's gets, counted apart from the registry, as the open counts them.
         #[cfg(feature = "query")]
         let gets = super::super::Legs::counted(RequesterRows {
@@ -359,7 +351,7 @@ mod tests {
         });
         #[cfg(not(feature = "query"))]
         let gets = crate::engine::NoGets;
-        let mut state = super::super::test_faces::state_of(app, registry, keys, gets);
+        let mut state = super::super::test_faces::state_of(app, registry, departed, keys, gets);
         let mut faces = TestFaces::with_dial(&mut state.registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
@@ -386,7 +378,7 @@ mod tests {
         let subscribed = budget.counts().used;
         for id in [5, 6] {
             assert!(
-                state.registry.admits_face(&faces),
+                state.departed.admits_face(&faces),
                 "CONTROL: nothing is owed, so the face is admitted"
             );
             faces.add(&mut state.registry, id).expect("a free place");
@@ -416,12 +408,12 @@ mod tests {
         }
         let held_keys = budget.counts().used;
         for id in [5, 6] {
-            state.registry.lose_tokens(&mut faces, id);
+            state.departed.lose_tokens(&mut faces, id);
             let face = faces.held(id);
-            faces.remove(&mut state.registry, face);
+            faces.remove(&mut state.registry, &mut state.departed, face);
         }
         assert_eq!(
-            state.registry.owed.len(),
+            state.departed.owed.len(),
             4,
             "each token owed as a row of its own"
         );
@@ -431,7 +423,7 @@ mod tests {
             "the keys of the tokens owed stay counted"
         );
         assert!(
-            !state.registry.admits_face(&faces),
+            !state.departed.admits_face(&faces),
             "the tokens owed hold the rows a new face would need"
         );
         #[cfg(wz_round)]
@@ -449,7 +441,10 @@ mod tests {
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while state.registry.take_lost_token(&mut faces, &mut news) {
+            while state
+                .registry
+                .take_lost_token(&mut state.departed, &mut faces, &mut news)
+            {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,
@@ -460,7 +455,7 @@ mod tests {
                     .unwrap()
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
-            assert!(!state.registry.retracting(&faces), "every token retracted");
+            assert!(!state.departed.retracting(&faces), "every token retracted");
         }
         assert_eq!(
             *heard.lock().unwrap(),
@@ -472,14 +467,14 @@ mod tests {
             ],
             "in the order the faces went, each face's in ascending id"
         );
-        assert!(state.registry.owed.is_empty(), "nothing is owed any more");
+        assert!(state.departed.owed.is_empty(), "nothing is owed any more");
         assert_eq!(
             budget.counts().used,
             subscribed,
             "every owed key's bytes back with its row"
         );
         assert!(
-            state.registry.admits_face(&faces),
+            state.departed.admits_face(&faces),
             "with nothing owed, a face is admitted again"
         );
         drop(faces);

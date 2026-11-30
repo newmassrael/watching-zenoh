@@ -22,7 +22,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{SessionRows, TableRows};
 use wz_session_core::slot_observer::ObserverRegionRows;
 
-use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES, REGISTRY_LINES};
+use super::described::{row_places, AppRowsAt, FaceRowRows, APP_LINES};
 #[cfg(feature = "query")]
 use super::described::{LegRows, LEG_LINES};
 #[cfg(feature = "query")]
@@ -71,10 +71,9 @@ const GETS_LINES: usize = LEG_LINES;
 #[cfg(not(feature = "query"))]
 const GETS_LINES: usize = 0;
 
-/// The lines of a [`RegistryRegion`]'s description, at most: the application's half's, the
-/// registry's own, the legs', and each set's.
-pub(crate) const REGISTRY_REGION_LINES: usize =
-    APP_LINES + REGISTRY_LINES + GETS_LINES + FACE_SETS * FACE_ROW_LINES;
+/// The lines of a [`RegistryRegion`]'s description, at most: the application's half's, the legs',
+/// and each set's. The registry describes no table of its own.
+pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES + GETS_LINES + FACE_SETS * FACE_ROW_LINES;
 
 impl RegistryRegion {
     /// The description of a registry region at `at` in a region: the application's half's and the
@@ -85,21 +84,16 @@ impl RegistryRegion {
         let rows = at.wrapping_add(offset_of!(Self, rows));
         let sets = rows.wrapping_add(offset_of!(RegistryRows, sets));
         let set_rows = rows.wrapping_add(offset_of!(RegistryRows, set_rows));
-        let lines = RegionLines::EMPTY
-            .with(
-                &AppHold::places(
-                    at.wrapping_add(offset_of!(Self, app)),
-                    AppRowsAt {
-                        app: rows.wrapping_add(offset_of!(RegistryRows, app)),
-                        tables: rows.wrapping_add(offset_of!(RegistryRows, tables)),
-                    },
-                ),
-                0,
-            )
-            .with(
-                &Registry::places(at.wrapping_add(offset_of!(Self, registry))),
-                0,
-            );
+        let lines = RegionLines::EMPTY.with(
+            &AppHold::places(
+                at.wrapping_add(offset_of!(Self, app)),
+                AppRowsAt {
+                    app: rows.wrapping_add(offset_of!(RegistryRows, app)),
+                    tables: rows.wrapping_add(offset_of!(RegistryRows, tables)),
+                },
+            ),
+            0,
+        );
         #[cfg(feature = "query")]
         let lines = lines.with(
             &Legs::places(

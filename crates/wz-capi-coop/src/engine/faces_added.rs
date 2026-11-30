@@ -117,7 +117,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session refuses as a face past `max_faces`.
     fn place_for(&mut self, id: FaceId) -> Option<HeldFace> {
         #[cfg(feature = "liveliness")]
-        if !self.session.registry.admits_face(&self.transport.links) {
+        if !self.session.departed.admits_face(&self.transport.links) {
             return None;
         }
         let at = self.transport.links.free_place()?;
