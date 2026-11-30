@@ -213,24 +213,6 @@ impl LegFaces<FaceId> for dyn FaceSets + '_ {
     }
 }
 
-/// The session's table of faces as the session core's legs reach it, as any face table does.
-#[cfg(feature = "query")]
-impl LegFaces<FaceId> for FaceTable {
-    type Heads = FaceLegs;
-
-    fn heads_of(&mut self, face: FaceId) -> Option<&mut FaceLegs> {
-        face_legs(self, face)
-    }
-
-    fn holds(&self, face: FaceId) -> bool {
-        self.set(FaceSets::held(self, face)).is_some()
-    }
-
-    fn is_own(face: FaceId) -> bool {
-        <dyn FaceSets as LegFaces<FaceId>>::is_own(face)
-    }
-}
-
 /// The legs of a session whose tables take their memory on use: no leg held, the queries' legs
 /// at most `rows.queries` and, with `liveliness-get`, the snapshots' at most
 /// `rows.liveliness_gets`, each taking its memory at its first leg. A leg keeps no key and states
@@ -3174,7 +3156,6 @@ pub(super) mod test_faces {
             decl_watches: watches_beside(&delivery),
             app,
             departed,
-            sets,
             #[cfg(feature = "connectivity")]
             watchers,
             #[cfg(not(feature = "connectivity"))]
@@ -3278,6 +3259,7 @@ pub(super) mod test_faces {
     }
 
     /// The row of face `id`, which `faces` holds.
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(in crate::engine) fn row_in(faces: &mut FaceTable, id: FaceId) -> &mut FaceRow {
         let held = faces.held(id);
         faces.set_mut(held).expect("the table holds the face")
@@ -3747,7 +3729,9 @@ mod leg_tests {
 mod tests {
     //! Each face's set is lent its rows from its place's span of the session's arena as the face is
     //! made: the session takes no memory but its arena.
-    use super::test_faces::TestFaces;
+    #[cfg(any(feature = "listen", feature = "group"))]
+    use super::test_faces::{add_in, remove_in, row_in};
+    use super::test_faces::{put_in, TestFaces};
     use super::*;
     use crate::arena::{AllocatorMemory, SessionArena};
     use wz_session_core::bounded::{seq_rows, BoundedVec, RowCounts, SeqPlace};
