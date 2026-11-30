@@ -12318,12 +12318,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if let Some(held) = unwatched.held {
                     core.let_go_of_keyexpr(held, tx);
                 }
-                // A listener's own filter asked no group; a filter's Interest, read off its row,
-                // ends on each group it asked.
+                // A listener's own filter asked no group; a filter's Interest on each group it
+                // asked ends by the id its row spent, which the groups were asked by whether or not
+                // the links were asked an Interest by it.
                 #[cfg(feature = "group")]
-                if let (WatchedRow::Filter(_), Some(interest)) = (what, unwatched.interest_final) {
+                if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
                     for group in core.transport.groups() {
-                        group.end_filter(u64::from(interest));
+                        group.end_filter(u64::from(spent));
                     }
                 }
                 unwatched.row

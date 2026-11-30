@@ -1140,6 +1140,30 @@ struct HeldInterest {
     suffix: Option<(u16, u16)>,
 }
 
+/// What names a write filter on the wire, kept in its row ([`FilterNumber`] at its declaration):
+/// the id a filter spent is the one the session's groups are asked by, so its row keeps it until
+/// the filter goes, whether or not the peers were asked an Interest by it.
+#[derive(Clone, Copy, Debug)]
+enum FilterName {
+    /// The Interest it asks the peers, numbered by the id it spent.
+    Asks(HeldInterest),
+    /// No Interest, and the id it spent all the same.
+    Spent(EntityId),
+    /// No Interest and no id.
+    Quiet,
+}
+
+impl FilterName {
+    /// The id the filter spent, `None` for one that spent none.
+    fn spent(self) -> Option<EntityId> {
+        match self {
+            Self::Asks(held) => Some(held.id),
+            Self::Spent(id) => Some(id),
+            Self::Quiet => None,
+        }
+    }
+}
+
 /// The Interest a write filter holds open, read off its row ([`WriteFilterRow::interest`]): what
 /// a link is asked, borrowed from the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1227,8 +1251,9 @@ struct KeptName {
 #[derive(Debug)]
 pub struct WriteFilterRow<Key> {
     plane: Plane,
-    /// The Interest it holds, `None` for a filter that asks the peers nothing.
-    interest: Option<HeldInterest>,
+    /// What names it on the wire: the Interest it holds, or the id it spent asking the peers
+    /// nothing, or nothing.
+    named: FilterName,
     key: Key,
     /// The declaration the entity's key is named by, which the row holds as an entity's row holds
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
@@ -1352,7 +1377,9 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 
     /// The Interest it holds, `None` when it asks the peers nothing.
     pub fn interest(&self) -> Option<FilterInterest<'_>> {
-        let held = self.interest?;
+        let FilterName::Asks(held) = self.named else {
+            return None;
+        };
         let key = self.key.as_str();
         Some(FilterInterest {
             id: held.id,
@@ -2298,6 +2325,9 @@ pub struct OpenedInterest {
 pub struct FilterUnwatched {
     /// The id of the Interest it held last, whose Final goes on the wire.
     pub interest_final: Option<EntityId>,
+    /// The id it spent, which the session's groups were asked by: its Interest's where it held
+    /// one; `None` for a filter nothing named on the wire.
+    pub spent: Option<EntityId>,
     /// The declaration the row held that the entity's key is named by ([`WriteFilterRow::own`]),
     /// `None` for none: the row's hold of it is the caller's from here on, given back as any
     /// holder's is ([`SessionTables::undeclare_keyexpr`]), so a key's last hold is let go of, and
@@ -2312,6 +2342,9 @@ pub struct Unwatched<R> {
     pub row: Option<R>,
     /// The id of the Interest it held last, whose Final goes on the wire.
     pub interest_final: Option<EntityId>,
+    /// The id the filter that went spent, which the session's groups were asked by
+    /// ([`FilterUnwatched::spent`]); `None` where no filter went or it spent none.
+    pub spent: Option<EntityId>,
     /// The declaration the row held that the entity's key is named by ([`WriteFilterRow::own`]),
     /// `None` for none: the row's hold of it is the caller's from here on, given back as any
     /// holder's is ([`SessionTables::undeclare_keyexpr`]), so a key's last hold is let go of, and
@@ -3965,6 +3998,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             Some(filters) if !filters.is_full() && self.plane_has_room(filters, plane, owner) => {}
             _ => return Err(RegisterError::TableFull),
         }
+        // A filter that asks nothing spends an id all the same unless it is quiet, and its row
+        // keeps it.
+        let spends = !matches!(number, FilterNumber::Quiet);
         // The Interest's name is read off the key before the admission, which takes the id last.
         let name = match number {
             FilterNumber::Asks(name) => {
@@ -3986,17 +4022,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
-            next_entity: (!matches!(number, FilterNumber::Quiet)).then_some(&mut self.next_entity),
+            next_entity: spends.then_some(&mut self.next_entity),
         }
         .admit(filters, key, form)?;
         Ok(place.put(|id, key| WriteFilterRow {
             plane,
-            interest: name.map(|name| HeldInterest {
-                id,
-                mapping_id: name.mapping_id,
-                aggregate: name.aggregate,
-                suffix: name.suffix,
-            }),
+            named: match name {
+                Some(name) => FilterName::Asks(HeldInterest {
+                    id,
+                    mapping_id: name.mapping_id,
+                    aggregate: name.aggregate,
+                    suffix: name.suffix,
+                }),
+                None if spends => FilterName::Spent(id),
+                None => FilterName::Quiet,
+            },
             key: key.key,
             own: key.prefix,
             count_local,
@@ -4021,9 +4061,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
         mut each: impl FnMut(MatchingListenerHandle, Removal<Matching<F>>),
     ) -> Option<FilterUnwatched> {
-        let (interest_final, own) = {
+        let (interest_final, spent, own) = {
             let row = self.kept_write_filters()?.get(handle)?;
-            (row.interest.map(|held| held.id), row.own)
+            let interest_final = match row.named {
+                FilterName::Asks(held) => Some(held.id),
+                FilterName::Spent(_) | FilterName::Quiet => None,
+            };
+            (interest_final, row.named.spent(), row.own)
         };
         let mut cursor = 0usize;
         while let Some((listener, owned)) = self
@@ -4042,6 +4086,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.kept_write_filters_mut()?.discard(handle)?;
         Some(FilterUnwatched {
             interest_final,
+            spent,
             held: own,
         })
     }
@@ -4191,6 +4236,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .map(|gone| Unwatched {
                         row: None,
                         interest_final: gone.interest_final,
+                        spent: gone.spent,
                         held: gone.held,
                     })
             }
@@ -4211,16 +4257,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             (row.filter, row.owns_filter())
         };
         let removal = self.retire_matching_listener(handle)?;
-        let interest_final = if owns_filter {
+        let gone = if owns_filter {
             self.undeclare_write_filter_quietly(filter)
-                .and_then(|gone| gone.interest_final)
         } else {
             None
         };
         // A filter declared on a key holds no declaration of it.
         Some(Unwatched {
             row: removal.taken(),
-            interest_final,
+            interest_final: gone.and_then(|gone| gone.interest_final),
+            spent: gone.and_then(|gone| gone.spent),
             held: None,
         })
     }
