@@ -322,8 +322,6 @@ pub enum ArenaPart {
     PendingGetPlaces,
     PendingLivelinessGetPlaceFlags,
     PendingLivelinessGetPlaces,
-    MatchingListenerPlaceFlags,
-    MatchingListenerPlaces,
     DeclWatchPlaceFlags,
     DeclWatchPlaces,
     TransportEventsListenerPlaceFlags,
@@ -430,10 +428,6 @@ impl ArenaPart {
                 "pending liveliness get places",
                 "MAX_PENDING_LIVELINESS_GETS",
             ),
-            Self::MatchingListenerPlaceFlags => {
-                ("matching listener place flags", "MAX_MATCHING_LISTENERS")
-            }
-            Self::MatchingListenerPlaces => ("matching listener places", "MAX_MATCHING_LISTENERS"),
             Self::DeclWatchPlaceFlags => ("declaration watch place flags", "MAX_DECL_WATCHES"),
             Self::DeclWatchPlaces => ("declaration watch places", "MAX_DECL_WATCHES"),
             Self::TransportEventsListenerPlaceFlags => (
@@ -662,17 +656,14 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         EntityKind::Subscriber
         | EntityKind::Queryable
         | EntityKind::Token
-        | EntityKind::LivelinessSubscriber => return None,
+        | EntityKind::LivelinessSubscriber
+        | EntityKind::MatchingListener => return None,
         EntityKind::Publisher => [ArenaPart::PublisherPlaceFlags, ArenaPart::PublisherPlaces],
         EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
         EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
         EntityKind::PendingLivelinessGet => [
             ArenaPart::PendingLivelinessGetPlaceFlags,
             ArenaPart::PendingLivelinessGetPlaces,
-        ],
-        EntityKind::MatchingListener => [
-            ArenaPart::MatchingListenerPlaceFlags,
-            ArenaPart::MatchingListenerPlaces,
         ],
         EntityKind::DeclWatch => [ArenaPart::DeclWatchPlaceFlags, ArenaPart::DeclWatchPlaces],
         EntityKind::TransportEventsListener => [
@@ -5004,7 +4995,7 @@ mod tests {
             Some("querier places"),
             Some("pending get places"),
             Some("pending liveliness get places"),
-            Some("matching listener places"),
+            None,
             Some("declaration watch places"),
             Some("transport events listener places"),
             Some("advanced publisher places"),

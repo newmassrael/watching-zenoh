@@ -67,12 +67,17 @@ impl EntityKind {
     ];
 
     /// Whether an ABI keeps a place of its own beside the kind's rows. A subscriber, a queryable, a
-    /// token and a liveliness subscriber keep none: their C handle is their engine and their row,
-    /// and what an ABI lends of them (a key's loan) lies in the row's own words.
+    /// token, a liveliness subscriber and a matching listener keep none: their C handle is their
+    /// engine and their row, the row holds their callback, and what an ABI lends of them (a key's
+    /// loan) lies in the row's own words.
     pub const fn keeps_place(self) -> bool {
         !matches!(
             self,
-            Self::Subscriber | Self::Queryable | Self::Token | Self::LivelinessSubscriber
+            Self::Subscriber
+                | Self::Queryable
+                | Self::Token
+                | Self::LivelinessSubscriber
+                | Self::MatchingListener
         )
     }
 }
