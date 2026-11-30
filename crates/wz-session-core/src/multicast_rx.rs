@@ -41,6 +41,7 @@
 use core::net::SocketAddr;
 
 use crate::driver_loop::IterationEvent;
+use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
 #[cfg(feature = "reassembly")]
@@ -51,8 +52,8 @@ use crate::multicast_dispatch::{
     FrameIngest, JoinOutcome, MulticastDispatcher, TableGrowth, TableRef,
 };
 #[cfg(feature = "transport-qos")]
-use crate::multicast_join::decode_join_qos;
-use crate::multicast_join::{decode_join_named, judge_join, JoinMismatch};
+use crate::multicast_join::join_qos;
+use crate::multicast_join::{judge_join, JoinMismatch};
 use crate::multicast_params::{GroupJoinRule, MulticastParams};
 use crate::multicast_peer_arrived::MulticastPeerArrived;
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
@@ -471,8 +472,15 @@ where
         Some(wire_const::T_MID_JOIN) => {
             // A JOIN announces its zid; validate (§3.2 rejection rules), then
             // admit / refresh the peer at this address. Filter our own zid: a
-            // node is not its own peer.
-            if let Some((join, zid)) = decode_join_named(bytes) {
+            // node is not its own peer. The beacon is read once: its body, and its
+            // QoS SNs and patch level off the extension chain of the same view.
+            let read = read_join(bytes).and_then(|(view, _)| {
+                let named = named_body(&view)?;
+                Some((view, named))
+            });
+            if let Some((view, (join, zid))) = read {
+                #[cfg(not(any(feature = "transport-qos", feature = "reassembly")))]
+                let _ = &view;
                 // R2848 — counted before the own-zid filter, as upstream counts
                 // what its link hands over. Every group link of wz's stacks (host
                 // sockets, Zephyr, lwIP, tokio) drops what its own sender sent
@@ -497,7 +505,7 @@ where
                     // per-priority next-SNs seed each of the peer's conduits. A build
                     // without `transport-qos` reads no offer.
                     #[cfg(feature = "transport-qos")]
-                    let qos_next_sns = decode_join_qos(bytes);
+                    let qos_next_sns = join_qos(&view);
                     #[cfg(feature = "transport-qos")]
                     let peer_offers_qos = qos_next_sns.is_some();
                     #[cfg(not(feature = "transport-qos"))]
@@ -563,10 +571,9 @@ where
                             // beside the lease and SN copies). A refused JOIN leaves
                             // no slot, so this is a no-op exactly then.
                             #[cfg(feature = "reassembly")]
-                            dispatcher.get().record_peer_patch(
-                                src,
-                                crate::multicast_join::decode_join_patch(bytes),
-                            );
+                            dispatcher
+                                .get()
+                                .record_peer_patch(src, crate::multicast_join::join_patch(&view));
                         }
                         Err(mismatch) => {
                             // A refused Join is counted, and its sender's frames stay
@@ -1778,6 +1785,68 @@ mod batch_walk_tests {
             [("source", [0x22; 4]), ("poll", [0; 4])],
             "the member is named once, right before its data"
         );
+    }
+
+    /// A beacon whose chain holds its QoS SNs and its patch level behind an entry of another id
+    /// admits its member with the level, as the beacon in its own order does: the receive arm
+    /// reads the JOIN once and takes its body, its SNs and its level off that one view. Turned
+    /// red by an arm whose chain reader stops at the entry it does not know, or that takes the
+    /// level off a reading other than the one that admitted the member.
+    #[test]
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "transport-fragmentation",
+        feature = "transport-qos",
+        feature = "codec-push"
+    ))]
+    fn a_joins_extensions_behind_another_entry_reach_the_member_it_admits() {
+        use crate::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        const PEER_B: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7448);
+
+        fn qos_join(zid: &[u8]) -> Vec<u8> {
+            let mut p = params(zid);
+            p.is_qos = true;
+            encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            )
+        }
+
+        let in_order = qos_join(&[0x22; 4]);
+        let reordered = qos_join(&[0x33; 4]);
+        let silent = crate::multicast_join::join_without_chain(&reordered);
+        let mut behind = silent.clone();
+        behind[0] |= wire_const::FLAG_T_Z;
+        behind.push(0x0f | crate::ext_header::EXT_FLAG_Z);
+        behind.extend_from_slice(&reordered[silent.len()..]);
+
+        let mut local = params(&[0x11; 4]);
+        local.is_qos = true;
+        let mut d = running::<4>();
+        let mut r: ReassemblyDispatcher<4, 4096> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+        for (src, beacon) in [(PEER, in_order), (PEER_B, behind)] {
+            dispatch_multicast_inbound_reassembling(
+                &mut d,
+                &mut r,
+                &local,
+                GroupDatagram {
+                    bytes: &beacon,
+                    src,
+                    now_ms: 0,
+                },
+                &mut |_| {},
+                &(),
+            );
+            let member = d
+                .peer_index_by_src(src)
+                .expect("the beacon admits its member");
+            assert!(
+                d.peer_honours_fragment_markers(member),
+                "the level the beacon announced reaches the member it admitted"
+            );
+        }
     }
 
     /// R2417 — the whole seam FROM THE WIRE: a beacon's announced patch level

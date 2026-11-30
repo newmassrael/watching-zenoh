@@ -1233,6 +1233,58 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
+/// The one reader of the `@adv` key refuses a key whose id part is missing or is not a number, and
+/// neither the heartbeat arm nor the late-publisher arm asks anything for one; a numbered key asks
+/// in each. Turned red by an arm that reads the key apart from the reader and accepts what it
+/// refuses.
+#[test]
+fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    // The startup get ends with nothing.
+    script.end_leg(0, 0);
+    let asked = script.get_count();
+    let refused = [
+        format!("demo/data/@adv/pub/{}", publisher_hex()),
+        format!("demo/data/@adv/pub/{}/seven/_", publisher_hex()),
+    ];
+    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
+    let mut heartbeat = script.callback(1);
+    for keyexpr in &refused {
+        tokens.call(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: keyexpr.as_str(),
+            token_id: 1,
+        });
+        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        beacon.source_info = None;
+        heartbeat(&beacon);
+        assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
+    }
+    // CONTROL: a key with a numbered id asks in each arm, each for a publisher of its own.
+    let mut beacon = Sample::new_put(
+        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        z_serialize::<u32>(&4),
+    );
+    beacon.source_info = None;
+    heartbeat(&beacon);
+    assert_eq!(
+        script.get_count(),
+        asked + 1,
+        "the beacon asks for its range"
+    );
+    let numbered = format!("demo/data/@adv/pub/{}/8/_", publisher_hex());
+    tokens.call(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &numbered,
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
+}
+
 /// A subscriber of every entity holds one count of its engine, which it retracts all of them on,
 /// and gives it back when it goes: its entities and its jobs are rows of the engine's tables, which
 /// hold no count of their own.
@@ -1467,6 +1519,96 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
             ("token", token),
         ]
     );
+}
+
+/// A declaration refused at its third entity retracts the two that stood before it, through the
+/// one refusal path its sequence has, and declares nothing after: the subscription, then the
+/// heartbeat subscription, then the token, which is refused. Turned red by an entity left declared
+/// (a step that writes its row after a step that can still refuse, or a refusal that returns past
+/// the rows), or one declared after the refusal.
+#[test]
+fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
+    /// Declares each entity on its literal key until its third, which it refuses.
+    #[derive(Default)]
+    struct ThirdRefused(AtomicU64);
+    impl Declarer<Arc<dyn SessionEngine>> for ThirdRefused {
+        fn entity(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+            role: EntityRole,
+            order: EntityOrder,
+        ) -> Result<EntityRow, HostError> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 2 {
+                return Err(HostError::Refused("the third entity is refused"));
+            }
+            Declarer::entity(&Literal, engine, keyexpr, role, order)
+        }
+    }
+    let declarer = ThirdRefused::default();
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let script = Script::new(1);
+    // SAFETY: `core` is free and outlives the declaration and every holder of its part; `given`
+    // outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    };
+    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
+    let refused = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new().with_heartbeat())
+            .with_subscriber_detection(SubscriberDetection::new()),
+        &declarer,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .map(|_| ());
+    assert!(matches!(refused, Err(HostError::Refused(_))));
+    assert_eq!(
+        declarer.0.load(Ordering::SeqCst),
+        3,
+        "the sequence stops at its refusal"
+    );
+    let entities: Vec<String> = script
+        .events()
+        .into_iter()
+        .filter(|event| event.starts_with("declare") || event.starts_with("retract"))
+        .collect();
+    assert_eq!(
+        entities,
+        [
+            "declare subscriber demo/data",
+            "declare subscriber demo/data/@adv/pub/**",
+            "retract demo/data",
+            "retract demo/data/@adv/pub/**",
+        ],
+        "the two that stood are retracted, the subscription first"
+    );
+    let jobs = |what: &str| {
+        script
+            .events()
+            .iter()
+            .filter(|e| e.starts_with(what))
+            .count()
+    };
+    assert_eq!(
+        jobs("start ticker"),
+        jobs("stop ticker"),
+        "every job stopped"
+    );
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
 /// What is refused before anything is declared.

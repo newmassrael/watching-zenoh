@@ -1077,7 +1077,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     /// Declare what `options` asks for over `shared`, the subscriber's shared part, made, and
     /// write the subscriber in `place` once nothing is left to refuse, so a refusal leaves it
     /// unwritten. The options are read where the caller holds them, as nothing declared keeps them;
-    /// the entities are declared by `declarer`, in zenoh-pico's order.
+    /// the entities are declared by `declarer`, in zenoh-pico's order ([`Self::declare_entities`]).
     fn declare_over<'p, D: Declarer<E>>(
         place: &'p mut MaybeUninit<Self>,
         engine: &E,
@@ -1085,13 +1085,51 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         options: &AdvancedSubscriberOptions,
         declarer: &D,
     ) -> Result<&'p mut Self, HostError> {
+        // What stands is written into the rows as it stands: a refusal retracts it here, as the
+        // rows go, and nowhere else.
+        let mut rows = Rows::on(engine);
+        let id = Self::declare_entities(&mut rows, engine, &shared, options, declarer)?;
+        rows.cancel = Some(GetCancel {
+            shared: shared.clone(),
+            armed: true,
+        });
+        let at = place.as_mut_ptr();
+        // SAFETY: each field is written once through a pointer to it, inside the place, after the
+        // last step that can refuse.
+        unsafe {
+            addr_of_mut!((*at).rows).write(rows);
+            addr_of_mut!((*at).shared).write(shared);
+            addr_of_mut!((*at).id).write(id);
+        }
+        // Every field is named here, so a field added to the subscriber and not written above fails
+        // to compile rather than leaving its place unwritten.
+        let _every_field_written = |subscriber: &Self| {
+            let Self {
+                rows: _,
+                shared: _,
+                id: _,
+            } = subscriber;
+        };
+        // SAFETY: every field was written above.
+        Ok(unsafe { place.assume_init_mut() })
+    }
+
+    /// The entities and jobs `options` asks for over `shared`, declared by `declarer` in
+    /// zenoh-pico's order, each written into `rows` as it stands: one sequence over the options,
+    /// whose refusal leaves in `rows` exactly what stood, for its caller's one refusal path to
+    /// retract, as zenoh-pico's declaration has one place its failures go to. Answers the
+    /// subscriber's identity, its subscription's.
+    fn declare_entities<D: Declarer<E>>(
+        rows: &mut Rows<E>,
+        engine: &E,
+        shared: &Strong<Shared<E>, ByFns>,
+        options: &AdvancedSubscriberOptions,
+        declarer: &D,
+    ) -> Result<EntityGlobalId, HostError> {
         let zid = engine.session_zid();
         let recovery = options.recovery;
         let history = options.history;
         let base = shared.base();
-
-        // What stands is written into the rows as it stands, so a refusal below retracts it.
-        let mut rows = Rows::on(engine);
 
         // The live subscription.
         let subscriber = declarer.entity(
@@ -1100,7 +1138,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             EntityRole::Subscriber,
             EntityOrder::Subscriber {
                 allowed_origin: options.allowed_origin,
-                sink: own_sink(&shared, on_live::<E>),
+                sink: own_sink(shared, on_live::<E>),
             },
         )?;
         rows.subscriber = Some(subscriber);
@@ -1117,33 +1155,35 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         if let Some(recovery) = recovery {
             rows.retention = Some(start_job(
                 engine,
-                &shared,
+                shared,
                 recovery.retention_period(),
                 sweep_job::<E>,
             )?);
         }
         if let Some(period) = recovery.and_then(|c| c.periodic_queries()) {
-            rows.periodic = Some(start_job(engine, &shared, period, periodic_job::<E>)?);
+            rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
         }
 
         // The startup get, after the live subscription, so a live sample that arrives during it
         // is held until the history is in.
         if let Some(history) = history {
             ask(
-                &shared,
+                shared,
                 GetOn::History,
                 &GetParameters::history(history.sample_depth, history.max_age),
                 Finish::History,
             );
         }
 
+        // The key every publisher of the subscriber is detected on, written once for the two
+        // subscriptions on it.
+        let key = detection_key(base);
+        let detection = key.finish().ok();
+
         // The late-publisher subscription, declared to replay the tokens already alive: the
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
         if history.is_some_and(|h| h.detect_late_publishers) {
-            let key = detection_key(base);
-            let keyexpr = key
-                .finish()
-                .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
+            let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
             // SAFETY: the context is a count of the subscriber, let go of once by `let_go` after
             // the last call; a call reads the subscriber through a shared borrow, which it admits
             // from any thread.
@@ -1168,10 +1208,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
         // failing when its derived key is one the outbound gate refuses.
         if recovery.is_some_and(|c| c.heartbeat()) {
-            let key = detection_key(base);
-            let keyexpr = key
-                .finish()
-                .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
+            let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
             if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
                 rows.heartbeat = Some(declarer.entity(
                     engine,
@@ -1179,7 +1216,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     EntityRole::Heartbeat,
                     EntityOrder::Subscriber {
                         allowed_origin: options.allowed_origin,
-                        sink: own_sink(&shared, on_heartbeat::<E>),
+                        sink: own_sink(shared, on_heartbeat::<E>),
                     },
                 )?);
             } else {
@@ -1193,30 +1230,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The detection token, last: a subscriber advertises itself once it can receive.
         rows.detection_token = declare_detection_token(engine, base, options, declarer, id)?;
-
-        rows.cancel = Some(GetCancel {
-            shared: shared.clone(),
-            armed: true,
-        });
-        let at = place.as_mut_ptr();
-        // SAFETY: each field is written once through a pointer to it, inside the place, after the
-        // last step that can refuse.
-        unsafe {
-            addr_of_mut!((*at).rows).write(rows);
-            addr_of_mut!((*at).shared).write(shared);
-            addr_of_mut!((*at).id).write(id);
-        }
-        // Every field is named here, so a field added to the subscriber and not written above fails
-        // to compile rather than leaving its place unwritten.
-        let _every_field_written = |subscriber: &Self| {
-            let Self {
-                rows: _,
-                shared: _,
-                id: _,
-            } = subscriber;
-        };
-        // SAFETY: every field was written above.
-        Ok(unsafe { place.assume_init_mut() })
+        Ok(id)
     }
 
     /// This subscriber's global identity: the session's zid and the id its subscription carries.
@@ -1569,7 +1583,10 @@ fn issue_recovery_query<E: EngineHolder>(
 }
 
 /// The late-publisher liveliness callback: on a `Put`, open a slot for the detected publisher and
-/// issue its history get (outside the lock); on a `Delete`, only mark it gone.
+/// issue its history get (outside the lock); on a `Delete`, only mark it gone. The token's key is
+/// read once, by the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it
+/// refuses asks nothing; the get goes by one call, to the source's cache for a numbered publisher
+/// and to the token's own key otherwise.
 fn on_late_publisher_detected<E: EngineHolder>(
     shared: &Strong<Shared<E>, ByFns>,
     kind: LivelinessSampleKind,
@@ -1577,68 +1594,52 @@ fn on_late_publisher_detected<E: EngineHolder>(
     depth: Option<usize>,
     age: Option<core::time::Duration>,
 ) {
+    let Some(source) = parse_heartbeat_source(token_keyexpr) else {
+        return;
+    };
+    let (zid, eid) = match &source {
+        AdvPublisherSource::Sequenced { zid, eid } => (Some(zid), Some(*eid)),
+        AdvPublisherSource::Timestamped { zid } => (Some(zid), None),
+        AdvPublisherSource::Unidentified => (None, None),
+    };
     if kind != LivelinessSampleKind::Put {
         // A departed publisher has nothing to recover, but its retention flag is how the sweep
         // learns it is not alive any more.
         #[cfg(feature = "advanced-retention")]
-        if let Some(source) = parse_heartbeat_source(token_keyexpr) {
-            if let Some((zid, eid)) = match source {
-                AdvPublisherSource::Sequenced { zid, eid } => Some((zid, Some(eid))),
-                AdvPublisherSource::Timestamped { zid } => Some((zid, None)),
-                AdvPublisherSource::Unidentified => None,
-            } {
-                shared.lock().set_source_alive(&zid, eid, false);
-            }
+        if let Some(zid) = zid {
+            shared.lock().set_source_alive(zid, eid, false);
         }
         return;
     }
     let now = shared.now_ms();
-    let parameters = GetParameters::history(depth, age);
-    match parse_heartbeat_source(token_keyexpr) {
-        Some(AdvPublisherSource::Sequenced { zid, eid }) => {
-            let asked = {
-                let mut state = shared.lock();
-                let asked = state.handle_late_publisher(&zid, eid, now);
-                mark_alive(&mut state, &zid, Some(eid));
-                asked
-            };
-            if let Some(tag) = asked {
-                ask(
-                    shared,
-                    GetOn::Source(&zid, eid),
-                    &parameters,
-                    Finish::Sequenced(tag),
-                );
+    let finish = {
+        let mut state = shared.lock();
+        let finish = match &source {
+            AdvPublisherSource::Sequenced { zid, eid } => state
+                .handle_late_publisher(zid, *eid, now)
+                .map(Finish::Sequenced),
+            AdvPublisherSource::Timestamped { zid } => state
+                .handle_late_timestamped_publisher(zid, now)
+                .map(Finish::Timestamped),
+            AdvPublisherSource::Unidentified => {
+                // Counted globally, since there is no source to count it against.
+                state.open_global_history_slot();
+                Some(Finish::History)
             }
+        };
+        if let Some(zid) = zid {
+            mark_alive(&mut state, zid, eid);
         }
-        Some(AdvPublisherSource::Timestamped { zid }) => {
-            let asked = {
-                let mut state = shared.lock();
-                let asked = state.handle_late_timestamped_publisher(&zid, now);
-                mark_alive(&mut state, &zid, None);
-                asked
-            };
-            if let Some(tag) = asked {
-                ask(
-                    shared,
-                    GetOn::Token(token_keyexpr),
-                    &parameters,
-                    Finish::Timestamped(tag),
-                );
-            }
-        }
-        Some(AdvPublisherSource::Unidentified) => {
-            shared.lock().open_global_history_slot();
-            // Counted globally, since there is no source to count it against.
-            ask(
-                shared,
-                GetOn::Token(token_keyexpr),
-                &parameters,
-                Finish::History,
-            );
-        }
-        None => {}
-    }
+        finish
+    };
+    let Some(finish) = finish else {
+        return;
+    };
+    let on = match &source {
+        AdvPublisherSource::Sequenced { zid, eid } => GetOn::Source(zid, *eid),
+        _ => GetOn::Token(token_keyexpr),
+    };
+    ask(shared, on, &GetParameters::history(depth, age), finish);
 }
 
 /// Mark the publisher `(zid, eid)` alive, as its liveliness token says, for the sweep that spares

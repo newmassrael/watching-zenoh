@@ -6985,10 +6985,15 @@ mod tests {
         );
     }
 
-    /// A forwarder that measures how many of its per-event calls are inside it at once and
-    /// which threads they run on. `Send + Sync` (atomics and a mutex), so the spawned entry
-    /// takes it; each call holds for a few milliseconds, so two calls overlap if and only
-    /// if two faces' drives run at the same time.
+    /// A forwarder that measures how many of its calls that hand it a Push of the traffic are
+    /// inside it at once and which threads they run on. `Send + Sync` (atomics and a mutex), so
+    /// the spawned entry takes it; each such call holds for a few milliseconds, so two calls
+    /// overlap if and only if two faces' drives run at the same time.
+    ///
+    /// The receive lends a face's records where their frame lies (`IterationEvent::InPlace`) to
+    /// a forwarder that reads them through the default `read_unit`, as this one does, so a Push
+    /// is recognised in whichever form hands it (`IterationEvent::delivers_push`): a probe that
+    /// waited for an owned batch would see none of the traffic and measure nothing.
     #[cfg(feature = "codec-push")]
     #[derive(Default)]
     struct OverlapProbe {
@@ -7003,7 +7008,7 @@ mod tests {
         fn register(&self, _id: FaceId, _actions: &Arc<SessionLinkActions>) {}
         fn deregister(&self, _id: FaceId) {}
         fn forward(&self, _id: FaceId, event: IterationEvent<'_, '_>) {
-            if !matches!(event, IterationEvent::Poll(_)) {
+            if !event.delivers_push() {
                 return;
             }
             self.calls.fetch_add(1, SeqCst);

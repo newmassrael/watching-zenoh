@@ -364,7 +364,7 @@ use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
 pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
 use registry::{
-    App, AppHold, Dispatch, FaceId, FaceRow, FaceSets, HeldFace, OtherSets, Registry, RowHold,
+    App, AppHold, Dispatch, FaceId, FaceRow, FaceSets, HeldFace, OtherSets, Peers, RowHold,
     DIAL_FACE,
 };
 #[cfg(all(feature = "queryable", not(wz_lent)))]
@@ -394,16 +394,9 @@ type StateHold = RegionBlock<StateRegion>;
 #[cfg(wz_on_use)]
 type StateHold = OwnBlock<OwnState>;
 
-/// How the session's state holds its registry: by value where the open lent its tables from the
-/// arena or where they take their memory at their first row, and by the handle of the field of the
-/// session's region where the build laid it out (`crate::region`), which drops it in place.
-#[cfg(any(wz_lent, wz_on_use))]
-type RegistryHold = Registry;
-#[cfg(not(any(wz_lent, wz_on_use)))]
-type RegistryHold = RegionField<Registry>;
-
-/// How the session's state holds its application's half, as it holds its registry: by value, or by
-/// the handle of the field of the session's region the build laid it out in.
+/// How the session's state holds its application's half: by value where the open lent its tables
+/// from the arena or where they take their memory at their first row, or by the handle of the field
+/// of the session's region the build laid it out in (`crate::region`), which drops it in place.
 #[cfg(any(wz_lent, wz_on_use))]
 type AppStore = AppHold;
 #[cfg(not(any(wz_lent, wz_on_use)))]
@@ -987,10 +980,9 @@ struct SessionLent {
     #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
     face_rows: usize,
     keys: KeyStore,
-    /// Before the registry, as the session's state lets them go.
+    /// Before the other parts, as the session's state lets them go.
     app: AppStore,
-    registry: RegistryHold,
-    /// What the faces that went owe, which the session's state keeps beside its registry.
+    /// What the faces that went owe, which the session's state keeps beside the faces' records.
     departed: registry::Departed,
     /// What builds each face's set, which the session's state keeps beside the faces' records.
     sets: registry::Sets,
@@ -1162,8 +1154,9 @@ impl SessionRows {
 /// body for every stack and source the open is made over. The plan is made and read here, so the
 /// open's frame never holds or moves it: what the state is sized by is handed back with the tables.
 /// What was lent is written in `lent`, the place the open keeps it in, field by field from the
-/// local each part was made in, and the registry by its maker where the lend keeps it
-/// (`Registry::init_at`), the last of the lend's refusals: a refusal leaves nothing written there.
+/// local each part was made in, and the parts the arena lends their rows by their maker where the
+/// lend keeps them (`PartsAt::init`), the last of the lend's refusals: a refusal leaves nothing
+/// written there.
 #[inline(never)]
 fn lend_session(
     lent: &mut core::mem::MaybeUninit<SessionLent>,
@@ -1394,6 +1387,8 @@ fn lend_session(
         // `SessionLent` and in the session's state, which hold the plane in a field after it.
         #[cfg(feature = "queryable")]
         plane: unsafe { plane.share() },
+        #[cfg(test)]
+        counts: registry::DispatchCounts::default(),
     };
     // The program's watches of what the peers declare: their events wait in the session's round
     // where the build keeps one; a read that hands each record out as it reads it hands them out
@@ -1420,9 +1415,9 @@ fn lend_session(
         feature = "declarations-synced-event"
     )))]
     let decl_watches = NoDeclWatches;
-    // The runtime's place and the engine's, lent before the registry: from the registry on nothing
-    // of the lend refuses, so the registry, written where the lend keeps it, is let go of there by
-    // its maker alone (`Registry::init_at`). Every span an arena lends starts on one alignment, so
+    // The runtime's place and the engine's, lent before the state's parts: from them on nothing of
+    // the lend refuses, so the parts, written where the lend keeps them, are let go of there by
+    // their maker alone (`PartsAt::init`). Every span an arena lends starts on one alignment, so
     // the order they are lent in moves none of the bytes the plan counts.
     #[cfg(not(wz_on_use))]
     let runtime = arena
@@ -1444,22 +1439,21 @@ fn lend_session(
     let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
     // one table set among them, which holds its subscribers and its queryables. The application's
-    // half and the registry are written where the lend keeps them, never in this frame.
+    // half and the state's other parts are written where the lend keeps them, never in this frame.
     // SAFETY: `at` is the place the open keeps the lend in, aligned and valid for writes of one and
     // reached by nothing but this body, so the fields of the two are too; the arena and the key
     // arena their tables are lent from stand until after they are let go of (the lend holds the
     // arena in a field after theirs, and the open's state after the lend).
     #[cfg(wz_lent)]
     let registered = unsafe {
-        Registry::init_at(
-            registry::PartsAt {
-                app: NonNull::new_unchecked(addr_of_mut!((*at).app)),
-                registry: NonNull::new_unchecked(addr_of_mut!((*at).registry)),
-                #[cfg(feature = "query")]
-                gets: NonNull::new_unchecked(addr_of_mut!((*at).gets)),
-                departed: NonNull::new_unchecked(addr_of_mut!((*at).departed)),
-                sets: NonNull::new_unchecked(addr_of_mut!((*at).sets)),
-            },
+        registry::PartsAt {
+            app: NonNull::new_unchecked(addr_of_mut!((*at).app)),
+            #[cfg(feature = "query")]
+            gets: NonNull::new_unchecked(addr_of_mut!((*at).gets)),
+            departed: NonNull::new_unchecked(addr_of_mut!((*at).departed)),
+            sets: NonNull::new_unchecked(addr_of_mut!((*at).sets)),
+        }
+        .init(
             resolve_limits(config),
             arena.arena_mut(),
             keys,
@@ -1474,16 +1468,16 @@ fn lend_session(
     registered.map_err(ArenaRefused::Lend)?;
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
-    // its registry yet; the block is held after the handle (`SessionLent`, then `Core`).
+    // its application's half yet; the block is held after the handle (`SessionLent`, then `Core`).
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    let (app, registry) = unsafe {
+    let app = unsafe {
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             resolve_limits(config),
             &plan.tables(),
         )
     };
-    // SAFETY: as the registry's; the region's legs are the state's gets' part, handed once.
+    // SAFETY: as the half's; the region's legs are the state's gets' part, handed once.
     #[cfg(all(feature = "query", not(any(wz_lent, wz_on_use))))]
     let gets = unsafe { RegistryRegion::gets(StateRegion::registry_at(state.as_ptr())) };
     // The application's tables and the faces', made by value and counted from the rows the plan
@@ -1491,8 +1485,6 @@ fn lend_session(
     // budget; the session's one table set holds its tokens as rows, as above.
     #[cfg(wz_on_use)]
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
-    #[cfg(wz_on_use)]
-    let registry = Registry::counted();
     #[cfg(wz_on_use)]
     let departed = registry::Departed::counted(&plan.peers(), resolve_limits(config));
     #[cfg(not(any(wz_lent, wz_on_use)))]
@@ -1507,7 +1499,7 @@ fn lend_session(
     #[cfg(not(feature = "query"))]
     let gets = NoGets;
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
-    // refuses from here, and each field but those the registry's maker wrote above where the lend
+    // refuses from here, and each field but those the parts' maker wrote above where the lend
     // lends them is written once, below, from the local it was made in.
     unsafe {
         addr_of_mut!((*at).transport).write(transport);
@@ -1519,14 +1511,12 @@ fn lend_session(
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).app).write(app);
         #[cfg(not(wz_lent))]
-        addr_of_mut!((*at).registry).write(registry);
-        #[cfg(not(wz_lent))]
         addr_of_mut!((*at).departed).write(departed);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).sets).write(sets);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
         addr_of_mut!((*at).delivery).write(delivery);
-        // Where the open lends the legs of the gets, the registry's maker wrote them where the lend
+        // Where the open lends the legs of the gets, the parts' maker wrote them where the lend
         // keeps them, above.
         #[cfg(not(all(feature = "query", wz_lent)))]
         addr_of_mut!((*at).gets).write(gets);
@@ -1558,7 +1548,7 @@ fn lend_session(
     }
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
-    // Each field of the lend is written above, one statement each, or by the registry's maker: a
+    // Each field of the lend is written above, one statement each, or by the parts' maker: a
     // field added and not there fails this pattern.
     let _every_field_is_written = |lent: &SessionLent| {
         let SessionLent {
@@ -1569,7 +1559,6 @@ fn lend_session(
                 face_rows: _,
             keys: _,
             app: _,
-            registry: _,
             departed: _,
             sets: _,
             decl_watches: _,
@@ -1894,6 +1883,9 @@ pub(crate) struct Takes {
     /// The faces' send places a publish's walk of the faces tried or held for a leg (`direct`).
     #[cfg(wz_face_places)]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
+    /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
@@ -2977,22 +2969,6 @@ const fn probes(droppable: bool, tx_pool_short: bool) -> bool {
 #[cfg(all(feature = "listen", not(feature = "tx-probe")))]
 const fn probes(_droppable: bool, _tx_pool_short: bool) -> bool {
     false
-}
-
-/// The place the take that decides a put is made at where each face's leg is sent apart
-/// (`CoopEngine::put_on_faces`), which a droppable put that finds the session held is answered by
-/// (`LinkRooms::for_held`): the groups' place (`direct::GROUPS_LEG`) on a session that joined a
-/// group, whose sends on its groups hold the session as a face's send holds its place, so a
-/// droppable put behind one is refused and told, whatever the state of the session's faces; the
-/// deciding place (`direct::DECIDING`) elsewhere, which is refused behind no send, each face's
-/// leg being dropped, if at all, on that face's own place after the take.
-#[cfg(all(wz_face_places, feature = "group"))]
-const fn put_take_place(joins_groups: bool) -> usize {
-    if joins_groups {
-        direct::GROUPS_LEG
-    } else {
-        direct::DECIDING
-    }
 }
 
 #[cfg(all(test, feature = "listen"))]
@@ -4163,7 +4139,6 @@ enum CoopSession {}
 
 impl SessionParts for CoopSession {
     type App = AppStore;
-    type Registry = RegistryHold;
     type Departed = registry::Departed;
     type Sets = registry::Sets;
     type Callbacks = CoopRows;
@@ -4744,6 +4719,31 @@ type WireOf<C, L> = Wire<C, SinkOf<L>>;
 /// [`LinkTx`] of the links of the stack `L`.
 type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
 
+/// Hand `tell` the send part of `group` as `tx`, what an operation holds of the faces' places,
+/// reaches it where the read steps each face itself: through the group's row's send place
+/// (`direct::FaceTx::tell_group`), behind the hold's table of the faces it keeps, which names no
+/// stack's type.
+#[cfg(all(feature = "group", not(wz_round)))]
+fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
+    tell: impl FnOnce(&dyn group::GroupPush),
+) {
+    tx.tell_group(group.at(), tell);
+}
+
+/// Hand `tell` the send part of `group` where each face's session is a task, which keeps no
+/// row's place: as the group's join holds it, of its own type.
+#[cfg(all(feature = "group", wz_round))]
+fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
+    tell: impl FnOnce(&group::GroupTx<SinkOf<L>, C, GroupOf<L>>),
+) {
+    let _ = tx;
+    tell(&group.send_tx());
+}
+
 /// What an operation that holds a face's send place sends through under the session's lock,
 /// taken inside that place (`CoopEngine::live_on_link`): the face held and its wire, while the
 /// place holds one; every other face is reached by a try of its own place.
@@ -5011,6 +5011,9 @@ pub(crate) struct RoundDelivery {
     round: PlacedRef<Round>,
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
+    /// What the tests count of the dispatches that borrow the delivery.
+    #[cfg(test)]
+    counts: registry::DispatchCounts,
 }
 
 impl RoundDelivery {
@@ -5940,9 +5943,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         // What the Pushes before this record put off is done before it, as it was after each.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if self.after_pushes {
-            let _ = self
-                .registry
-                .with(|lent| lent.parts().state.registry.count_drain_within_frame());
+            let _ = self.registry.with(|lent| {
+                lent.parts()
+                    .state
+                    .delivery
+                    .counts
+                    .count_drain_within_frame()
+            });
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -5972,7 +5979,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             }
             hand.flush_pending_replies(face, actions);
             for (rid, qos) in
-                Registry::take_pending_final_rids(&hand.state.matching, hand.faces, face)
+                registry::take_pending_final_rids(&hand.state.matching, hand.faces, face)
             {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     actions.send_response_final(rid, qos);
@@ -6018,9 +6025,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         // What the Pushes before this record put off is done before it, as it was after each.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if self.after_pushes {
-            let _ = self
-                .registry
-                .with(|lent| lent.parts().state.registry.count_drain_within_frame());
+            let _ = self.registry.with(|lent| {
+                lent.parts()
+                    .state
+                    .delivery
+                    .counts
+                    .count_drain_within_frame()
+            });
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -7761,11 +7772,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 continue;
             };
             let app: &mut App = &mut self.session.app;
-            let registry: &mut Registry = &mut self.session.registry;
-            let carried = OnThisThread((&mut **row, app, registry));
+            let delivery: &mut RoundDelivery = &mut self.session.delivery;
+            let carried = OnThisThread((&mut **row, app, delivery));
             let settle = move |actions: &LinkActions<C, SinkOf<L>>| {
-                let (set, app, registry) = carried.get();
-                registry::settle_set(app, registry, set, actions);
+                let (set, app, delivery) = carried.get();
+                registry::settle_set(app, delivery, set, actions);
             };
             // The face whose place the caller holds is settled through the wire it holds.
             #[cfg(not(wz_round))]
@@ -7926,10 +7937,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let group = match self.join_group(held, at) {
                 Ok(group) => group,
                 Err(refused) => {
-                    self.session.registry.remove_face(
+                    self.session.departed.remove_face(
                         #[cfg(feature = "query")]
                         &mut self.session.gets,
-                        &mut self.session.departed,
                         &self.session.matching,
                         &mut self.transport.links,
                         held,
@@ -8234,7 +8244,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             if let Some(row) = tables.liveliness_subscribers().get(handle) {
                 let wire = group::wire_key_of(tables.wire_of(row.key()));
                 for group in self.transport.groups() {
-                    group.ask_liveliness(row.id(), row.key().as_str(), &wire, row.history());
+                    through_group::<L, C>(group, tx, |push| {
+                        group.ask_liveliness(
+                            push,
+                            row.id(),
+                            row.key().as_str(),
+                            &wire,
+                            row.history(),
+                        );
+                    });
                 }
             }
         }
@@ -8302,8 +8320,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     #[cfg(feature = "liveliness")]
                     {
                         let tables = tables(&self.session.app);
+                        // Asked through the join's own send part until the read sends what
+                        // a join owes through the row's send place.
+                        let push = joined.send_tx();
                         for (_, row) in tables.liveliness_subscribers().iter() {
                             joined.ask_liveliness(
+                                &push,
                                 row.id(),
                                 row.key().as_str(),
                                 &group::wire_key_of(tables.wire_of(row.key())),
@@ -8350,7 +8372,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         };
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
-                group.ask_keyexprs(u64::from(interest_id));
+                // Asked through the join's own send part until the read sends what a join owes
+                // through the row's send place.
+                group.ask_keyexprs(&group.send_tx(), u64::from(interest_id));
             }
         }
     }
@@ -8387,10 +8411,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // What the face's tables owe is kept apart first; the tables go with the face's record,
         // which is dropped where it lies.
         if let Some(id) = self.transport.links.face(at).map(|face| face.row.id) {
-            self.session.registry.remove_face(
+            self.session.departed.remove_face(
                 #[cfg(feature = "query")]
                 &mut self.session.gets,
-                &mut self.session.departed,
                 &self.session.matching,
                 &mut self.transport.links,
                 HeldFace::new(at, id),
@@ -8817,11 +8840,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
-        self.session.registry.faces_ended(
+        self.session.departed.faces_ended(
             #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
             &mut self.session.gets,
-            #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-            &mut self.session.departed,
             &self.session.matching,
         );
         // Each link's task sees its end. The one link a read steps itself is no task: its session
@@ -9594,7 +9615,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).lend).write(RouterLend::over(lent.steps.router.share()));
             let session = addr_of_mut!((*at).session);
             addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
-            addr_of_mut!((*session).registry).write(core::ptr::read(&lent.registry));
             addr_of_mut!((*session).departed).write(core::ptr::read(&lent.departed));
             addr_of_mut!((*session).sets).write(core::ptr::read(&lent.sets));
             addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
@@ -9730,7 +9750,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 session:
                     SessionState {
                         app: _,
-                        registry: _,
                         departed: _,
                         sets: _,
                         watchers: _,
@@ -9865,7 +9884,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     face_rows: _,
                 keys: _,
                 app: _,
-                registry: _,
                 departed: _,
                 sets: _,
                 decl_watches: _,
@@ -10343,8 +10361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// a closed session reports none.
     pub fn in_place_fallbacks(&self) -> wz_session_core::pubsub::InPlaceFallbacks {
         self.live().map_or_else(Default::default, |core| {
-            let registry = &core.0.session.registry;
-            registry.in_place_fallbacks(&core.0.transport.links)
+            registry::in_place_fallbacks(&core.0.transport.links)
         })
     }
 
@@ -10796,14 +10813,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// sample counts.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
-        self.core.lock().0.session.registry.push_dispatches()
+        self.core.lock().0.session.delivery.counts.push_dispatches()
     }
 
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone
     /// (`Dispatch::dispatch_reply`).
     #[cfg(all(test, feature = "std", feature = "query"))]
     pub(crate) fn reply_dispatches(&self) -> usize {
-        self.core.lock().0.session.registry.reply_dispatches()
+        self.core
+            .lock()
+            .0
+            .session
+            .delivery
+            .counts
+            .reply_dispatches()
     }
 
     /// Whether the session's tables hold a get its answer or its deadline ended that no delivery
@@ -10817,14 +10840,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// frame: what tells a test that a Push and the record after it came in one frame.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn drains_within_frames(&self) -> usize {
-        self.core.lock().0.session.registry.drains_within_frames()
+        self.core
+            .lock()
+            .0
+            .session
+            .delivery
+            .counts
+            .drains_within_frames()
     }
 
     /// How often what a face's peer is owed was settled outside the dispatch of a record
     /// (`Dispatch::settle`): what a test of what a reply owes counts.
     #[cfg(all(test, feature = "std", feature = "query"))]
     pub(crate) fn settles(&self) -> usize {
-        self.core.lock().0.session.registry.settles()
+        self.core.lock().0.session.delivery.counts.settles()
     }
 
     /// Whether the peer of every established link has been told every declaration the session
@@ -11514,8 +11543,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             (decided.unwrap_or_else(|| self.decide_alone(put)), sent)
         };
         // Where the faces share one send place, the first leg that holds the session answers the
-        // put for the legs after it (`Asked`), and the one leg reaches the groups too
-        // (`FaceTx::reaches_groups`).
+        // put for the legs after it (`Asked`), and the one leg reaches the groups' rows too
+        // (`Self::put_on_group_rows_held`).
         #[cfg(not(wz_face_places))]
         let (answer, sent) = {
             let asked = Asked::new();
@@ -11587,8 +11616,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg_attr(wz_face_places, inline(never))]
     #[cfg_attr(not(wz_face_places), inline(always))]
     fn decide_put<'p>(core: &Core<L, C>, put: &PutOn<'p>, first: bool) -> PutGoes<'p> {
-        // The registry itself, not its holder: the filter reads it as what the peers declare.
-        let registry: &Registry = &core.session.registry;
         let row = Self::filter_row(core, put.filter);
         // The send epoch is read once, for a bare put of the row's way where no group the session
         // joined is sent it the general way: the plan stands at it or not, and the first leg plans
@@ -11617,10 +11644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if first
             && !Self::filters_left_unasked(core)
             && row.is_some_and(|row| {
-                !tables(&core.session.app).write_filter_row_open(
-                    row,
-                    &registry.peers(&core.session.matching, &core.transport.links),
-                )
+                !tables(&core.session.app)
+                    .write_filter_row_open(row, &Peers::of(&core.session, &core.transport.links))
             })
         {
             return PutGoes::Unsent(Answer::HeldBack);
@@ -11992,11 +12017,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
         let deciding: LinkTxOf<'_, C, L> = direct::FaceTx::deciding();
-        // The place the take is made at follows the put's destinations, never its faces' state
-        // (`put_take_place`).
-        #[cfg(feature = "group")]
-        let leg_place = Some(put_take_place(self.joins_groups));
-        #[cfg(not(feature = "group"))]
+        // The take is made at the deciding place whatever the put reaches: each group's leg is
+        // sent on its own row's place after the take (`Self::put_on_group_rows`).
         let leg_place = deciding.leg_place();
         let core = match self.live_to_publish(droppable, leg_place) {
             ToPublish::Live(core) => core,
@@ -12061,7 +12083,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 (opts.kind, meta, send, head, None, None)
             }
         };
-        // A session whose faces all rest sends the put to its groups' rows alone, under the take
+        // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
         // and a put by options is refused here.
@@ -12086,10 +12108,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if planned.is_some() {
                 return (Some(Answer::Through), Ok(0));
             }
-            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            drop(core);
             return (
                 Some(Answer::Through),
-                self.put_on_groups(&core.0, group_put),
+                self.put_on_group_rows(group_put, droppable),
             );
         }
         // A planned put is sent on its plan's key; any other is named in the session's tables, and
@@ -12143,20 +12165,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.0.config.tx_queue.wait_before_close_us,
             FIRST_FACE,
         );
-        // Each group's row is written under the take that decided the put: a group is written on
-        // through its own stage, under the session's lock, so it waits for no face's place and
-        // the put is decided once for faces and groups alike. A planned put's plan stands at an
-        // epoch no group was joined at, so a planned put is no group's.
+        drop(core);
+        // Each group's row is sent its leg on the row's own place, after the take that decided
+        // the put, as each face is (`Self::put_on_group_rows`), so the put is decided once for
+        // faces and groups alike. A planned put's plan stands at an epoch no group was joined at,
+        // so a planned put is no group's.
         #[cfg(feature = "group")]
         let groups = if planned.is_none() && self.joins_groups {
-            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-            self.put_on_groups(&core.0, group_put)
+            self.put_on_group_rows(group_put, droppable)
         } else {
             Ok(0)
         };
         #[cfg(not(feature = "group"))]
         let groups: Result<usize, FanoutError> = Ok(0);
-        drop(core);
         // A group that failed answers the put, as the faces' failure would.
         let mut leg_on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
             match tx.alone_wire() {
@@ -12360,8 +12381,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if stuck.is_some() {
             return (outcome, stuck);
         }
-        #[cfg(feature = "group")]
-        if let sent @ Err(_) = self.publish_to_groups(core, put, leg.send, skip, tx) {
+        #[cfg(all(feature = "group", wz_round))]
+        if let sent @ Err(_) = self.publish_to_groups(core, put, leg.send, skip) {
+            return (sent, None);
+        }
+        #[cfg(all(feature = "group", not(wz_round)))]
+        if let sent @ Err(_) = self.put_on_group_rows_held(core, Self::group_put(put, leg.send)) {
             return (sent, None);
         }
         #[cfg(not(feature = "group"))]
@@ -12398,24 +12423,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// Send `put` as `send` says to each group the session joined, which its task frames and
-    /// sends, but a group a dropped publish passes over (`skip`): what the last group that failed
-    /// came to, else `Ok(0)`. Where the faces share one send place, its one leg reaches them
-    /// (`FaceTx::reaches_groups`); where each face's leg is sent apart, the take that decides a
-    /// put writes the groups (`Self::put_on_faces`).
+    /// The publication `put` as each group is sent it, riding as `send` says.
     #[cfg(all(feature = "group", not(wz_face_places)))]
-    fn publish_to_groups(
-        &self,
-        core: &mut Core<L, C>,
-        put: &Publication<'_>,
+    fn group_put<'p>(
+        put: &Publication<'p>,
         send: wz_session_core::session_actions::SendAs,
-        skip: Option<&DroppedOn>,
-        tx: LinkTxOf<'_, C, L>,
-    ) -> Result<usize, FanoutError> {
-        #[cfg(not(wz_round))]
-        if !tx.reaches_groups() {
-            return Ok(0);
-        }
+    ) -> GroupPut<'p> {
         let Publication {
             keyexpr,
             wire,
@@ -12424,7 +12437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             ..
         } = *put;
-        let put = GroupPut {
+        GroupPut {
             keyexpr,
             wire,
             payload,
@@ -12432,58 +12445,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             meta,
             reliable: send.reliable,
             priority: send.priority,
-        };
-        #[cfg(not(wz_round))]
-        {
-            let _ = skip;
-            self.put_on_groups(core, put)
-        }
-        #[cfg(wz_round)]
-        {
-            let _ = tx;
-            let mut outcome = Ok(0);
-            // The groups are read by their field, apart from the face table lent beside the registry.
-            let Core {
-                transport,
-                session,
-                registry_lend,
-                ..
-            } = core;
-            for (_, group) in transport.groups.placed() {
-                if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at())) {
-                    continue;
-                }
-                let _sending =
-                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(group.at())));
-                // A group whose queue is full runs the session's tasks while it waits for room
-                // (`group::SessionPace`): what they dispatch reaches the registry and the face
-                // table lent for that wait.
-                // SAFETY: the borrows of the session's state and of the face table stand across
-                // the lend below, and nothing else reaches either meanwhile.
-                let mut registered = unsafe { Registered::over(session, &mut transport.links) };
-                let sent = registry_lend.lend_for(&mut registered, || group.publish(put));
-                if sent.is_err() {
-                    outcome = sent;
-                }
-            }
-            outcome
         }
     }
 
-    /// `put` on each group the session joined, under the session's lock: what the last group that
-    /// failed came to, else `Ok(0)`. Where the read steps a group's session itself, a wait for
-    /// room runs no task, so nothing of the session is lent around a group's publish. A send on a
-    /// group is marked at the groups' place (`direct::GROUPS_LEG`).
-    #[cfg(all(not(wz_round), feature = "group"))]
-    #[inline(always)]
-    fn put_on_groups(&self, core: &Core<L, C>, put: GroupPut<'_>) -> Result<usize, FanoutError> {
+    /// Send `put` as `send` says to each group the session joined where each face's session is
+    /// a task, which keeps no send place of a row: each group's task frames and sends it, but a
+    /// group a dropped publish passes over (`skip`). What the last group that failed came to,
+    /// else `Ok(0)`.
+    #[cfg(all(feature = "group", wz_round))]
+    fn publish_to_groups(
+        &self,
+        core: &mut Core<L, C>,
+        put: &Publication<'_>,
+        send: wz_session_core::session_actions::SendAs,
+        skip: Option<&DroppedOn>,
+    ) -> Result<usize, FanoutError> {
+        let put = Self::group_put(put, send);
         let mut outcome = Ok(0);
-        for group in core.transport.groups() {
-            let _sending = SendingOn::enter(
-                &self.sending_on,
-                Holder::Sending(mark_of_place(direct::GROUPS_LEG)),
-            );
-            let sent = group.publish(put);
+        // The groups are read by their field, apart from the face table lent beside the registry.
+        let Core {
+            transport,
+            session,
+            registry_lend,
+            ..
+        } = core;
+        for (_, group) in transport.groups.placed() {
+            if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at())) {
+                continue;
+            }
+            let _sending =
+                SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(group.at())));
+            // A group whose queue is full runs the session's tasks while it waits for room
+            // (`group::SessionPace`): what they dispatch reaches the registry and the face
+            // table lent for that wait.
+            // SAFETY: the borrows of the session's state and of the face table stand across
+            // the lend below, and nothing else reaches either meanwhile.
+            let mut registered = unsafe { Registered::over(session, &mut transport.links) };
+            let sent = registry_lend.lend_for(&mut registered, || group.publish(put));
             if sent.is_err() {
                 outcome = sent;
             }
@@ -12514,11 +12512,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let (up, run) = Self::alone_run(&core.0, tx, probe);
         #[cfg(feature = "group")]
-        let (core, groups) = {
-            let mut core = core;
-            let groups = self.publish_to_groups(&mut core.0, put, leg.send, None, tx);
-            (core, groups)
-        };
+        let groups = self.put_on_group_rows_held(&core.0, Self::group_put(put, leg.send));
         drop(core);
         // What the publish came to before the leg: the groups' failure, where a build has groups.
         #[cfg(feature = "group")]
@@ -13002,7 +12996,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(feature = "group")]
                 if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
                     for group in core.transport.groups() {
-                        group.end_filter(u64::from(spent));
+                        through_group::<L, C>(group, tx, |push| {
+                            group.end_filter(push, u64::from(spent));
+                        });
                     }
                 }
                 unwatched.row
@@ -13176,7 +13172,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "group")]
             if let Some(((plane, wire), _)) = asked {
                 for group in core.transport.groups() {
-                    group.ask_filter(u64::from(declared.id), plane, keyexpr, wire);
+                    through_group::<L, C>(group, tx, |push| {
+                        group.ask_filter(push, u64::from(declared.id), plane, keyexpr, wire);
+                    });
                 }
             }
             #[cfg(feature = "liveliness")]
@@ -13242,14 +13240,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(feature = "group", feature = "liveliness"))]
                 if row.table == DeclaredTable::LivelinessSubscribers {
                     for group in core.transport.groups() {
-                        group.end_liveliness_ask(id);
+                        through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
                     }
                 }
                 #[cfg(feature = "group")]
                 {
                     let tables = tables(&core.session.app);
                     for group in core.transport.groups() {
-                        replay::retract_from_group(tables, group, row);
+                        through_group::<L, C>(group, tx, |push| {
+                            replay::retract_from_group(tables, group, push, row);
+                        });
                     }
                 }
                 let undeclared = tables_mut(&mut core.session.app).undeclare_row(row)?;
@@ -13549,7 +13549,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .is_some_and(|opts| opts.allowed_destination.allows_local())
                     {
                         // The session's own request ids are a space of their own: the leg is
-                        // registered in the session's own pending gets (`Registry::local`) and
+                        // registered in the session's own pending gets (`Legs::local`) and
                         // answered under the local generation (`query::LOCAL_QUERY`), so no table
                         // a link's ids reach holds it, and the two counters never meet.
                         let rid = core.session.local_requests.take();
@@ -13784,7 +13784,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     break;
                 }
             };
-            if !group.ask(rid, keyexpr, wire, request) {
+            // Asked through the join's own send part until a get's leg holds the group's row's
+            // send place.
+            if !group.ask(&group.send_tx(), rid, keyexpr, wire, request) {
                 // Nothing was queued: the leg goes, and with it its count on the get's row.
                 forget_unsent_leg(
                     Dispatch::over(&mut core.session, &mut core.transport.links),
@@ -13895,7 +13897,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         } = entry;
         // A leg of a face the session no longer holds, or one the session's legs have no row for,
         // is refused before the get's row is begun.
-        if !Registry::asks(&*hand.faces, face) {
+        if !registry::asks(&*hand.faces, face) {
             return LegHeld::Gone;
         }
         if !hand.state.gets.has_room(ask.kind) {
@@ -14470,9 +14472,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// after the lock hands it: after a step that wrote the faces' tables, and after each
     /// declaration of the session's own that may move a verdict.
     fn read_matching(&self, core: &Core<L, C>) {
-        // The registry itself, not its holder: the tables' walk reads it as what the peers declare.
-        let registry: &Registry = &core.session.registry;
-        let peers = registry.peers(&core.session.matching, &core.transport.links);
+        let peers = Peers::of(&core.session, &core.transport.links);
         core.session
             .matching
             .read_at(core.session.matching.written());
@@ -14580,13 +14580,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(handle) = row_of(id) else {
             return false;
         };
-        // The registry itself, not its holder: the filter reads it as what the peers declare.
-        let registry: &Registry = &core.session.registry;
         // What the peers answered is kept by the filter's row until a face's tables are written.
-        let open = tables(&core.session.app).write_filter_open(
-            handle,
-            &registry.peers(&core.session.matching, &core.transport.links),
-        );
+        let open = tables(&core.session.app)
+            .write_filter_open(handle, &Peers::of(&core.session, &core.transport.links));
         open.is_some_and(|open| !open)
     }
 
@@ -14618,7 +14614,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// a filtered put counts. Read under the lock, uncounted as a take.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn peer_looks(&self) -> usize {
-        self.core.lock().0.session.registry.peer_looks()
+        self.core.lock().0.session.delivery.counts.peer_looks()
     }
 
     /// Hand out entity ids from `next` on, none with `None`: how a test reaches the end of the
@@ -16576,32 +16572,44 @@ mod sending_on_tests {
     //! The mark of who holds the session, as a publish and each of its sends make and let go of it.
     use super::{Holder, SendingOn};
 
-    /// A droppable put on a session that joined a group takes the session at the groups' place,
-    /// whatever the state of its faces, since the place is read off whether a group is joined
-    /// alone: behind a send on a group it is refused and told, and behind a send on a face it
-    /// tries the session again (CONTROL). A session that joined no group takes it at the deciding
-    /// place, refused behind no send. Turned red by a take whose place follows anything but the
-    /// put's destinations (`put_take_place`), or by the deciding place on a session that joined a
-    /// group, which tries again behind a group's send.
+    /// A droppable put is judged on each group's row alone, as on each face: a group's send is
+    /// marked at its row's place, a send's mark; the group's leg behind a send on its own row is
+    /// refused, and behind a send on another row, a face's or another group's, it tries the
+    /// session again (CONTROL); the take that decides a put, made at the deciding place, tries the
+    /// session again behind a send on any row. Turned red by a room rule that refuses a leg
+    /// behind another row's send, or refuses the deciding take behind a group's.
     #[cfg(all(feature = "group", wz_face_places))]
     #[test]
-    fn a_droppable_put_behind_a_send_on_a_group_is_refused_whatever_its_faces() {
+    fn a_droppable_put_is_judged_on_each_group_row_alone() {
         use wz_session_core::face_send::Room;
-        let group_send = Holder::Sending(super::mark_of_place(super::direct::GROUPS_LEG));
+        let group_mark = super::mark_of_place(2);
+        assert_eq!(
+            Holder::of_mark(group_mark),
+            Holder::Sending(group_mark),
+            "a group's row is marked as a send"
+        );
+        let group_send = Holder::Sending(group_mark);
         let face_send = Holder::Sending(super::mark_of_place(1));
-        let joined = Some(super::put_take_place(true));
+        let other_group_send = Holder::Sending(super::mark_of_place(3));
+        let group_leg = Some(2);
         assert!(
-            matches!(face_send.room::<()>(joined), Room::Free),
-            "CONTROL: behind a send on a face the session is tried again"
+            matches!(face_send.room::<()>(group_leg), Room::Free),
+            "CONTROL: behind a send on a face the group's leg tries the session again"
         );
         assert!(
-            matches!(group_send.room::<()>(joined), Room::Held(_)),
-            "behind a send on a group the put is refused"
+            matches!(other_group_send.room::<()>(group_leg), Room::Free),
+            "behind another group's send the group's leg tries the session again"
         );
-        let alone = Some(super::put_take_place(false));
         assert!(
-            matches!(group_send.room::<()>(alone), Room::Free),
-            "a session of no group takes the session at the deciding place"
+            matches!(group_send.room::<()>(group_leg), Room::Held(_)),
+            "behind a send on its own row the group's leg is refused"
+        );
+        assert!(
+            matches!(
+                group_send.room::<()>(Some(super::direct::DECIDING)),
+                Room::Free
+            ),
+            "the take that decides a put tries the session again behind a group's send"
         );
     }
     use core::sync::atomic::Ordering;
@@ -16634,21 +16642,6 @@ mod sending_on_tests {
             );
         }
         assert_eq!(Holder::of_mark(mark.load(Ordering::Relaxed)), Holder::Step);
-    }
-
-    /// A send on a group, marked at the groups' leg's place where each face's leg is sent apart,
-    /// reads as a send to a droppable leg that finds the session held, and not as a holder that
-    /// sends on no face. Turned red by a place whose mark is one of those, as `usize::MAX`'s is
-    /// `Holder::Publish`'s on a 64-bit target.
-    #[cfg(all(feature = "group", not(wz_round)))]
-    #[test]
-    fn a_send_on_a_group_is_marked_as_a_send() {
-        let mark = super::mark_of_place(super::direct::GROUPS_LEG);
-        assert_eq!(
-            Holder::of_mark(mark),
-            Holder::Sending(mark),
-            "the groups' leg is marked {mark}, a holder's that sends on no face"
-        );
     }
 }
 

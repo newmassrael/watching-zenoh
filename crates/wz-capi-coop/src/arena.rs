@@ -1477,7 +1477,7 @@ pub struct FacePeers {
 impl FacePeers {
     /// The sets of face tables the session's arena lends: one for each face counted, and one of
     /// no rows for the dial face of a session that dials nothing, which holds the first place of
-    /// the faces as every session's dial face does (`engine::registry::Registry::new`).
+    /// the faces as every session's dial face does (`engine::registry::PartsAt::init`).
     pub const fn sets(&self) -> usize {
         Self::sets_of(self.tables, self.dial)
     }
@@ -2616,9 +2616,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             tables,
         };
         // The legs of the session's gets, one relation the state's gets' part is lent at the open
-        // (`GetTables::legs`, `Registry::init_at`), counted as a share for each holder of legs: the shares' spans hold
-        // the one span of all of them. A build that asks no query holds no leg, and its plan no row
-        // of them. A build of the region's form holds them in its region (`RegistryRegion`).
+        // (`GetTables::legs`, `PartsAt::init`), counted as a share for each holder of legs: the
+        // shares' spans hold the one span of all of them. A build that asks no query holds no leg,
+        // and its plan no row of them. A build of the region's form holds them in its region
+        // (`RegistryRegion`).
         #[cfg(all(feature = "query", wz_lent))]
         {
             let share_bytes = self.sized(leg_bytes(self.session.gets.rows));
