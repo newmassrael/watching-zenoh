@@ -674,7 +674,7 @@ impl NodeApp for Witness {
         };
         let peer = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
         let mut out = FixedText::<256>::new();
-        let node = &open.0;
+        let node = open.node();
         let listed_status = lifecycle_verdict(
             node,
             Command::Status { peer },
