@@ -4721,6 +4721,25 @@ type WireOf<C, L> = Wire<C, SinkOf<L>>;
 /// [`LinkTx`] of the links of the stack `L`.
 type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
 
+/// Hand `tell` the send part of `group` as `tx`, what an operation holds of the faces' places,
+/// reaches it: through the group's row's send place where the read steps each face itself
+/// (`direct::FaceTx::tell_group`), and as the group's join holds it where each face's session is
+/// a task, which keeps no row's place.
+#[cfg(feature = "group")]
+fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
+    tell: impl FnOnce(&dyn group::GroupPush),
+) {
+    #[cfg(not(wz_round))]
+    tx.tell_group(group.at(), tell);
+    #[cfg(wz_round)]
+    {
+        let _ = tx;
+        tell(&group.send_tx());
+    }
+}
+
 /// What an operation that holds a face's send place sends through under the session's lock,
 /// taken inside that place (`CoopEngine::live_on_link`): the face held and its wire, while the
 /// place holds one; every other face is reached by a try of its own place.
@@ -8158,7 +8177,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             if let Some(row) = tables.liveliness_subscribers().get(handle) {
                 let wire = group::wire_key_of(tables.wire_of(row.key()));
                 for group in self.transport.groups() {
-                    group.ask_liveliness(row.id(), row.key().as_str(), &wire, row.history());
+                    through_group::<L, C>(group, tx, |push| {
+                        group.ask_liveliness(
+                            push,
+                            row.id(),
+                            row.key().as_str(),
+                            &wire,
+                            row.history(),
+                        );
+                    });
                 }
             }
         }
@@ -8226,8 +8253,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     #[cfg(feature = "liveliness")]
                     {
                         let tables = tables(&self.session.app);
+                        // Asked through the join's own send part until the read sends what
+                        // a join owes through the row's send place.
+                        let push = joined.send_tx();
                         for (_, row) in tables.liveliness_subscribers().iter() {
                             joined.ask_liveliness(
+                                &push,
                                 row.id(),
                                 row.key().as_str(),
                                 &group::wire_key_of(tables.wire_of(row.key())),
@@ -8274,7 +8305,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         };
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
-                group.ask_keyexprs(u64::from(interest_id));
+                // Asked through the join's own send part until the read sends what a join owes
+                // through the row's send place.
+                group.ask_keyexprs(&group.send_tx(), u64::from(interest_id));
             }
         }
     }
@@ -12891,7 +12924,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(feature = "group")]
                 if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
                     for group in core.transport.groups() {
-                        group.end_filter(u64::from(spent));
+                        through_group::<L, C>(group, tx, |push| {
+                            group.end_filter(push, u64::from(spent));
+                        });
                     }
                 }
                 unwatched.row
@@ -13065,7 +13100,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "group")]
             if let Some(((plane, wire), _)) = asked {
                 for group in core.transport.groups() {
-                    group.ask_filter(u64::from(declared.id), plane, keyexpr, wire);
+                    through_group::<L, C>(group, tx, |push| {
+                        group.ask_filter(push, u64::from(declared.id), plane, keyexpr, wire);
+                    });
                 }
             }
             #[cfg(feature = "liveliness")]
@@ -13131,14 +13168,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(feature = "group", feature = "liveliness"))]
                 if row.table == DeclaredTable::LivelinessSubscribers {
                     for group in core.transport.groups() {
-                        group.end_liveliness_ask(id);
+                        through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
                     }
                 }
                 #[cfg(feature = "group")]
                 {
                     let tables = tables(&core.session.app);
                     for group in core.transport.groups() {
-                        replay::retract_from_group(tables, group, row);
+                        through_group::<L, C>(group, tx, |push| {
+                            replay::retract_from_group(tables, group, push, row);
+                        });
                     }
                 }
                 let undeclared = tables_mut(&mut core.session.app).undeclare_row(row)?;
@@ -13587,7 +13626,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     break;
                 }
             };
-            if !group.ask(rid, keyexpr, wire, request) {
+            // Asked through the join's own send part until a get's leg holds the group's row's
+            // send place.
+            if !group.ask(&group.send_tx(), rid, keyexpr, wire, request) {
                 // Nothing was queued: the leg goes, and with it its count on the get's row.
                 forget_unsent_leg(
                     Dispatch::over(&mut core.session, &mut core.transport.links),

@@ -561,6 +561,25 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
+/// An operation reaches each group through the group row's send place its hold keeps: a member
+/// that declares a subscriber tells its group through that place. Turned red by an operation's
+/// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
+/// arm that reaches the group's transmit state through its join and not through its row
+/// (`through_group`).
+#[cfg(not(wz_round))]
+#[test]
+fn an_operation_tells_the_group_through_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let told = member.groups_told();
+    let _heard = subscribe(&member, "demo/group/a");
+    assert!(
+        member.groups_told() > told,
+        "the subscriber's declaration reached the group through its row's send place"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// Every row of a member's face table past the dial role's rests from its making, the group's
 /// among them: a group's session is stepped by a read's walk, which no look of a face makes,
 /// so its row stays at rest through the group's steps, and a walk of the faces that reaches past

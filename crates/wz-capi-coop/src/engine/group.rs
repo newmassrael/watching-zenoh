@@ -1264,23 +1264,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.shared.host()
     }
 
-    /// Send `message`, a message of the session written from its parts and lent for the call,
-    /// through the group's stage, as zenoh-pico's put writes a multicast message on its caller's
-    /// thread (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`): nothing of it is built on the
-    /// heap, its conduit is asked for room within the message's `wait_before_drop` when it may be
-    /// dropped and its `wait_before_close` when it may not, and the frame is offered to the socket
-    /// from where it was encoded, the driver waiting on the socket with the session's tasks and
-    /// clock while it is full. A message that finds no room is a congestion drop, counted on its
-    /// conduit, blocking or not: a multicast transport closes nothing on one, where a unicast one
-    /// closes its link
-    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
-    /// What is sent once the group's link was let go is lost with it. A batch window that holds
-    /// the message hands it over at its flush.
-    fn push_lent(&self, message: &OutboundMessage<'_>) -> PushOutcome {
-        self.tx.push_encoded(message)
-    }
-
     /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport):
     /// whether it was opened, which it is not on a group whose session ended.
     pub(super) fn batch_start(&self) -> bool {
@@ -1418,6 +1401,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(feature = "query")]
     pub(super) fn ask(
         &self,
+        push: &dyn GroupPush,
         rid: RequestId,
         keyexpr: &str,
         wire: &WireKey,
@@ -1429,7 +1413,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return false;
         };
         let writer = RequestWriter::new(GetParts { rid, key, query });
-        multicast_tx_request(&writer, query.qos, |message| self.push_lent(message)).is_some()
+        multicast_tx_request(&writer, query.qos, |message| push.push(message)).is_some()
     }
 
     /// The face the group's tables are in.
@@ -1686,7 +1670,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`multicast_tx_group_announcement`, written from its parts) and pushed onto the group's
     /// stage. Best effort, as a put on the group is: a key past the codec's bound is announced
     /// nowhere, and a group whose session ended is told nothing.
-    pub(super) fn announce(&self, entity: GroupEntity<'_>) {
+    pub(super) fn announce(&self, push: &dyn GroupPush, entity: GroupEntity<'_>) {
         if self.has_ended() {
             return;
         }
@@ -1698,7 +1682,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             entity.what,
             id,
             told.key(entity.keyexpr, entity.wire),
-            |message| self.push_lent(message),
+            |message| push.push(message),
         );
     }
 
@@ -1710,7 +1694,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// ended, is told nothing. A member told the retraction of an entity it was not announced
     /// (one declared before this join of the group) has nothing to retract, as a zenoh-pico peer
     /// that hears an undeclaration of an id it never heard does not.
-    pub(super) fn retract(&self, entity: GroupEntity<'_>) {
+    pub(super) fn retract(&self, push: &dyn GroupPush, entity: GroupEntity<'_>) {
         let told = self.declarations;
         if self.has_ended() || !told.retracts() {
             return;
@@ -1719,8 +1703,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return;
         };
         let key = told.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
-        let _ =
-            multicast_tx_group_retraction(entity.what, id, key, |message| self.push_lent(message));
+        let _ = multicast_tx_group_retraction(entity.what, id, key, |message| push.push(message));
     }
 
     /// Ask the group for its members' liveliness tokens on the key of the liveliness subscriber
@@ -1731,6 +1714,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_liveliness(
         &self,
+        push: &dyn GroupPush,
         id: EntityId,
         keyexpr: &str,
         wire: &WireKey,
@@ -1748,7 +1732,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             /*future=*/ true,
             Some((key.mapping_id, key.suffix)),
         ) {
-            multicast_tx_interest(&interest, |message| self.push_lent(message));
+            multicast_tx_interest(&interest, |message| push.push(message));
         }
     }
 
@@ -1756,19 +1740,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// `id`: its `Interest(Final)`, as zenoh-pico sends one when it undeclares the subscriber
     /// (`liveliness`).
     #[cfg(feature = "liveliness")]
-    pub(super) fn end_liveliness_ask(&self, id: EntityId) {
+    pub(super) fn end_liveliness_ask(&self, push: &dyn GroupPush, id: EntityId) {
         if self.has_ended() || !self.declarations.asks_for_liveliness() {
             return;
         }
-        multicast_tx_interest(&interest_final(u64::from(id)), |message| {
-            self.push_lent(message)
-        });
+        multicast_tx_interest(&interest_final(u64::from(id)), |message| push.push(message));
     }
 
     /// Tell the group the keyexpr the session declared as `id`, when it is told the session's
     /// keyexprs (`GroupDeclarations::declares_keyexprs`), as the tokio engine's group is told it,
     /// and hold it for the members that ask for it.
-    pub(super) fn announce_keyexpr(&self, id: ExprId, keyexpr: &str) {
+    pub(super) fn announce_keyexpr(&self, push: &dyn GroupPush, id: ExprId, keyexpr: &str) {
         let Some(declared) = core::num::NonZero::new(id) else {
             return;
         };
@@ -1785,19 +1767,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                 mapping_id: declared,
                 keyexpr,
             },
-            |message| self.push_lent(message),
+            |message| push.push(message),
         );
     }
 
     /// Retract from the group the keyexpr [`Self::announce_keyexpr`] told it as `id`.
-    pub(super) fn retract_keyexpr(&self, id: ExprId) {
+    pub(super) fn retract_keyexpr(&self, push: &dyn GroupPush, id: ExprId) {
         if self.has_ended() || !self.declarations.declares_keyexprs() {
             return;
         }
         self.cells().keyexprs.borrow_mut().retracted(id);
         multicast_tx_declaration(
             GroupDeclare::UndeclareKeyexpr { mapping_id: id },
-            |message| self.push_lent(message),
+            |message| push.push(message),
         );
     }
 
@@ -1814,7 +1796,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// zenoh-pico asks when it opens its multicast transport
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
-    pub(super) fn ask_keyexprs(&self, interest_id: u64) {
+    pub(super) fn ask_keyexprs(&self, push: &dyn GroupPush, interest_id: u64) {
         if let Ok(interest) = interest_exact(
             interest_id,
             InterestKinds::KEYEXPRS,
@@ -1822,7 +1804,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             /*future=*/ false,
             None,
         ) {
-            multicast_tx_interest(&interest, |message| self.push_lent(message));
+            multicast_tx_interest(&interest, |message| push.push(message));
         }
     }
 
@@ -1835,6 +1817,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// The filter's row keeps the id, which [`Self::end_filter`] is handed as the row goes.
     pub(super) fn ask_filter(
         &self,
+        push: &dyn GroupPush,
         interest_id: u64,
         plane: FilterPlane,
         keyexpr: &str,
@@ -1856,7 +1839,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             /*future=*/ false,
             Some((key.mapping_id, key.suffix)),
         ) {
-            multicast_tx_interest(&interest, |message| self.push_lent(message));
+            multicast_tx_interest(&interest, |message| push.push(message));
         }
     }
 
@@ -1865,13 +1848,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`GroupDeclarations::asks_for_filters`). The group keeps no list of what asked it; a member
     /// told the end of an Interest it was not asked (one asked before this join of the group) has
     /// nothing to end.
-    pub(super) fn end_filter(&self, interest_id: u64) {
+    pub(super) fn end_filter(&self, push: &dyn GroupPush, interest_id: u64) {
         if self.has_ended() || !self.declarations.asks_for_filters() {
             return;
         }
-        multicast_tx_interest(&interest_final(interest_id), |message| {
-            self.push_lent(message)
-        });
+        multicast_tx_interest(&interest_final(interest_id), |message| push.push(message));
     }
 
     /// What the send place of the group's row in the face table holds of this join
@@ -1933,10 +1914,39 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             put.meta,
             put.reliable,
             put.priority,
-            |message| self.stage.push_encoded(message),
+            |message| self.push(message),
         )
         .map_err(|_| FanoutError::ExceedsCapacity)?;
         Ok(0)
+    }
+}
+
+/// What a send to a group writes its messages through: the group's send part (`GroupTx`), as a
+/// hold of the group's row's send place reaches it where the read steps each face itself
+/// (`direct::FaceTx::tell_group`), or as the group's join holds it where each face's session is a
+/// task, which keeps no row's place.
+pub(super) trait GroupPush {
+    /// Send `message`, a message of the session written from its parts and lent for the call,
+    /// through the group's stage, as zenoh-pico's put writes a multicast message on its caller's
+    /// thread (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`): nothing of it is built on the
+    /// heap, its conduit is asked for room within the message's `wait_before_drop` when it may be
+    /// dropped and its `wait_before_close` when it may not, and the frame is offered to the socket
+    /// from where it was encoded, the driver waiting on the socket with the session's tasks and
+    /// clock while it is full. A message that finds no room is a congestion drop, counted on its
+    /// conduit, blocking or not: a multicast transport closes nothing on one, where a unicast one
+    /// closes its link
+    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
+    /// What is sent once the group's link was let go is lost with it. A batch window that holds
+    /// the message hands it over at its flush.
+    fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome;
+}
+
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupPush
+    for GroupTx<K, C, G>
+{
+    fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
+        self.stage.push_encoded(message)
     }
 }
 

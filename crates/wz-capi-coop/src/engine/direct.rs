@@ -1108,6 +1108,11 @@ trait HeldFaces<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// while the hold does not keep that face's place, `Some(None)` while it keeps it and the
     /// place holds no wire.
     fn wire_of(&self, end: &DirectEnd) -> Option<Option<&Wire<C, D>>>;
+
+    /// The send part of the group whose row lies at place `at`, through the place this hold
+    /// keeps: `None` while the hold does not keep that row's place, or the place holds no group's.
+    #[cfg(feature = "group")]
+    fn group_of(&self, at: usize) -> Option<&dyn super::group::GroupPush>;
 }
 
 /// The hold of a face's send place an operation keeps in the face (`FacesMark`), with the mark of
@@ -1125,12 +1130,15 @@ struct KeptSend<L: CoopLinks + 'static, C: ClockSource + 'static> {
 }
 
 /// A hold of a face's send place kept in the face ([`KeptSend`]), and the wire the place held as
-/// it was taken, found once so a send under the hold reads it and walks nothing.
+/// it was taken, or, in a group's row, the group's send part, found once so a send under the hold
+/// reads it and walks nothing.
 #[cfg(wz_face_places)]
 struct Kept<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// Let go of as it drops, paying what the place was owed meanwhile.
     _hold: SiteSend<'static, DirectLock, DirectParts<L, C>>,
     wire: Option<NonNull<WireOf<C, L>>>,
+    #[cfg(feature = "group")]
+    group: Option<NonNull<super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>>>,
 }
 
 // SAFETY: `send` is written, read and emptied only by the thread whose hold's mark `by` holds,
@@ -1171,7 +1179,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> KeptSend<L, C> {
         let Some(mut send) = (unsafe { site.hold_send() }) else {
             return;
         };
-        let wire = send.tx().and_then(|tx| tx.wire()).map(NonNull::from);
+        let tx = send.tx();
+        let wire = tx.as_deref().and_then(RowTx::wire).map(NonNull::from);
+        #[cfg(feature = "group")]
+        let group = tx.as_deref().and_then(RowTx::group).map(NonNull::from);
         let send = ManuallyDrop::new(send);
         let at: *const SiteSend<'_, DirectLock, DirectParts<L, C>> = &*send;
         // SAFETY: read once out of a value that is not dropped. The hold borrows `site`, which lies
@@ -1184,7 +1195,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> KeptSend<L, C> {
         };
         // SAFETY: this thread holds the face's place, and no hold kept here outlives its hold of
         // the place, so no other thread reaches the cell, which holds nothing.
-        unsafe { *self.send.get() = Some(Kept { _hold: send, wire }) };
+        unsafe {
+            *self.send.get() = Some(Kept {
+                _hold: send,
+                wire,
+                #[cfg(feature = "group")]
+                group,
+            });
+        }
         self.by.store(mark, Ordering::Relaxed);
     }
 
@@ -1201,6 +1219,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> KeptSend<L, C> {
         // borrow of the cell, and nothing writes it meanwhile: the operation reaches it shared.
         kept.as_ref()
             .map(|kept| kept.wire.map(|wire| unsafe { wire.as_ref() }))
+    }
+
+    /// The send part of the group whose row this is, which the hold marked `mark` reaches through
+    /// the place it keeps here: `None` while that hold keeps none here, or the place holds no
+    /// group's.
+    #[cfg(feature = "group")]
+    fn group_for(&self, mark: usize) -> Option<&super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>> {
+        if self.by.load(Ordering::Relaxed) != mark {
+            return None;
+        }
+        // SAFETY: as in `Self::wire_for`: the mark is the calling hold's own, so this thread alone
+        // reaches the cell.
+        let kept = unsafe { &*self.send.get() };
+        let group = kept.as_ref()?.group?;
+        // SAFETY: the send part lies in the place the kept hold holds for as long as the borrow of
+        // the cell, and nothing writes it meanwhile: the operation reaches it shared.
+        Some(unsafe { group.as_ref() })
     }
 
     /// Let go of the hold kept here by the hold marked `mark`, paying what the place was owed
@@ -1248,6 +1283,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> HeldFaces<C, Sink
             .find(|face| end.is_of(&face.end))?
             .kept
             .wire_for(self.mark)
+    }
+
+    #[cfg(feature = "group")]
+    fn group_of(&self, at: usize) -> Option<&dyn super::group::GroupPush> {
+        let group = self.faces.face_at(at)?.kept.group_for(self.mark)?;
+        #[cfg(test)]
+        self.faces.groups_told.fetch_add(1, Ordering::Relaxed);
+        Some(group as &dyn super::group::GroupPush)
     }
 }
 
@@ -1322,6 +1365,38 @@ pub(super) struct FaceTx<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// No face's wire: the hold is the session's lock alone, which reaches every face.
     #[cfg(wz_one_send_place)]
     every: PhantomData<&'a Wire<C, D>>,
+    /// The rows a send to a group lends the row's send place of by a try, as a send to a face
+    /// lends its link (`GroupPlaces`).
+    #[cfg(all(wz_one_send_place, feature = "group"))]
+    groups: &'a (dyn GroupPlaces + 'a),
+}
+
+/// The groups' rows whose send places a send to a group lends by a try where the faces share one
+/// send place, the session's lock (`FaceTx::tell_group`): on the one thread of the form no other
+/// holder has a row's place while this one holds the session.
+#[cfg(all(wz_one_send_place, feature = "group"))]
+trait GroupPlaces {
+    /// Hand `tell` the send part the place of the group's row at place `at` holds, lent by a
+    /// try; nothing while the place holds no group's.
+    fn lend_group(&self, at: usize, tell: &mut dyn FnMut(&dyn super::group::GroupPush));
+}
+
+#[cfg(all(wz_one_send_place, feature = "group"))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> GroupPlaces for DirectFaces<L, C> {
+    fn lend_group(&self, at: usize, tell: &mut dyn FnMut(&dyn super::group::GroupPush)) {
+        let Some(row) = self.rows.get(at) else {
+            return;
+        };
+        let _ = row.site.try_lend(|parts| {
+            // SAFETY: the send reaches the send part only as a shared borrow of the lend, which
+            // ends before it, and puts nothing into the parts.
+            if let Some(group) = unsafe { parts.parts_mut() }.tx().group() {
+                #[cfg(test)]
+                self.groups_told.fetch_add(1, Ordering::Relaxed);
+                tell(group as &dyn super::group::GroupPush);
+            }
+        });
+    }
 }
 
 /// The place the take that decides a publish holds (`FaceTx::deciding`): no row's, so behind a
@@ -1854,6 +1929,32 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         _link: &DirectWire<L, C>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         None
+    }
+
+    /// Hand `tell` the send part of the group whose row lies at place `at`, through the row's
+    /// send place this hold keeps: an operation's hold of every face keeps each group's row's, a
+    /// publish's leg keeps none. Nothing while the row's place is not kept, or holds no group's.
+    #[cfg(all(wz_face_places, feature = "group"))]
+    pub(super) fn tell_group(&self, at: usize, tell: impl FnOnce(&dyn super::group::GroupPush)) {
+        let Held::Every(faces) = self.held else {
+            return;
+        };
+        if let Some(group) = faces.group_of(at) {
+            tell(group);
+        }
+    }
+
+    /// Hand `tell` the send part of the group whose row lies at place `at`, the row's send place
+    /// lent by a try, as each face's link is where the faces share one send place
+    /// (`GroupPlaces`). Nothing while the row's place holds no group's.
+    #[cfg(all(wz_one_send_place, feature = "group"))]
+    pub(super) fn tell_group(&self, at: usize, tell: impl FnOnce(&dyn super::group::GroupPush)) {
+        let mut tell = Some(tell);
+        self.groups.lend_group(at, &mut |group| {
+            if let Some(tell) = tell.take() {
+                tell(group);
+            }
+        });
     }
 
     /// Every leg reaches every face where a publish hands out one leg: the dial role's face, where
@@ -3031,6 +3132,10 @@ pub(super) struct DirectFaces<L: CoopLinks + 'static, C: ClockSource + 'static> 
     /// (`Self::next_put`).
     #[cfg(wz_face_places)]
     puts: AtomicU64,
+    /// How many times a send reached a group's send part through its row's send place
+    /// (`FaceTx::tell_group`), which the tests count.
+    #[cfg(all(test, feature = "group"))]
+    groups_told: core::sync::atomic::AtomicUsize,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C> {
@@ -3143,6 +3248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
                 addr_of_mut!((*at).marks).write(core::sync::atomic::AtomicUsize::new(0));
                 addr_of_mut!((*at).puts).write(AtomicU64::new(0));
             }
+            #[cfg(all(test, feature = "group"))]
+            addr_of_mut!((*at).groups_told).write(core::sync::atomic::AtomicUsize::new(0));
         }
     }
 
@@ -6103,6 +6210,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         outcome
     }
 
+    /// How many times a send reached a group's send part through its row's send place
+    /// (`FaceTx::tell_group`), which a test of an operation on a group counts.
+    #[cfg(all(test, feature = "group"))]
+    pub(crate) fn groups_told(&self) -> usize {
+        self.direct.groups_told.load(Ordering::Relaxed)
+    }
+
     /// `f` on the session's state where the dial role's face is the only face: its send place
     /// held, then the session's lock, both let go of as the hold drops (`Self::hold_dial`), and
     /// `f` run in the caller's own body, so an operation costs what it would with the session's
@@ -6215,7 +6329,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         f: impl FnOnce(&mut Core<L, C>, LinkTxOf<'_, C, L>) -> U,
     ) -> Option<U> {
         let mut guard = self.live()?;
-        Some(f(&mut guard.0, FaceTx { every: PhantomData }))
+        Some(f(
+            &mut guard.0,
+            FaceTx {
+                every: PhantomData,
+                #[cfg(feature = "group")]
+                groups: &self.direct,
+            },
+        ))
     }
 
     /// A publish's one leg where the faces share one send place: `leg` takes the session's lock
@@ -6233,7 +6354,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         _droppable: bool,
         leg: impl FnOnce(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
-        leg(FaceTx { every: PhantomData })
+        leg(FaceTx {
+            every: PhantomData,
+            #[cfg(feature = "group")]
+            groups: &self.direct,
+        })
     }
 
     /// What a droppable publish does on the face at place `at`, whose send place another send
