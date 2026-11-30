@@ -1295,8 +1295,10 @@ mod tests {
 
     /// A table of texts that holds the endpoints of the groups a session joins, as a session's
     /// list of groups names them, and no name of an end.
+    #[cfg(feature = "session-multicast")]
     struct Groups<'a>(&'a [&'a str]);
 
+    #[cfg(feature = "session-multicast")]
     impl RowTexts for Groups<'_> {
         fn text(&self, _id: TextId) -> &str {
             ""
