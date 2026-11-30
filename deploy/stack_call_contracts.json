@@ -21,8 +21,8 @@
     "tx-encoder": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "walk-entry-tables": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
     "engine-behaviour": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
-    "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 3},
-    "waker": {"zephyr-client-fixed": 5, "zephyr-client-heap": 5, "zephyr-client-fixed-batching": 5, "zephyr-client-fixed-get": 5, "zephyr-admin-fixed-tls": 5, "zephyr-client-fixed-tls": 5},
+    "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
+    "waker": {"zephyr-client-fixed": 6, "zephyr-client-heap": 6, "zephyr-client-fixed-batching": 6, "zephyr-client-fixed-get": 6, "zephyr-admin-fixed-tls": 6, "zephyr-client-fixed-tls": 6},
     "planner-call": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 2},
     "planner-emit": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
     "record": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
@@ -145,6 +145,24 @@
       "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(ops.poll)("},
       "callees": "^wz_runtime_coop::executor::poll_erased$",
       "why": "the task cell's poll"
+    },
+    {
+      "id": "exec-walk-claim",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.claim)(self, set, need, align)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::claim_(among|one|none)$",
+      "why": "a spawn takes its cell through the walks the executor's table was made with (`ExecutorState::claim_bytes`, a `fn` of the `static` `Walks`): `MANY_CELLS`, `ONE_CELL` or `NO_CELLS`, the tables an image makes. Ahead of exec-drop, whose file this is and whose callees are a task's drops"
+    },
+    {
+      "id": "exec-walk-run",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.run)(self)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::run_(among|one|none)$",
+      "why": "the executor's pass (`ExecutorState::run_until_idle`) through the same walks. The walk polls the woken tasks (exec-poll), so a task's poll runs on top of the walk's frame and of the loop that makes the pass (the node's `RunningNode::drive`, or the entry function, which the admin node's loop is inlined into: rule app-main). Ahead of exec-drop: under that rule the call would reach a task's drops and not the walk, and the tasks the pass polls would be counted under the entry function alone"
+    },
+    {
+      "id": "exec-walk-drop",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.drop_live)(self, set)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::drop_(among|one|none)$",
+      "why": "the drop of the tasks that have not ended (`ExecutorState::drop_live`) through the same walks, ahead of exec-drop for the reason exec-walk-run gives"
     },
     {
       "id": "exec-drop",
@@ -564,8 +582,8 @@
     {
       "id": "app-main",
       "where": {"function": "^wz_app_main$"},
-      "callees": "TRAIT_METHODS",
-      "why": "the calls through a register of the entry function, at the top of the stack. The gate gives a source line only to a function whose name has a path, so every call of the entry function is this rule's, whatever file it was written in. None in an image whose set-up and loop are functions of their own (it held two while they were inlined into it); the rule stays for a build that inlines them back. The admin node's loop is inlined into it with the runtime's pass, and its four calls are pinned for that image: the timer queue's walk (`TimerQueue::pop_expired`, null in every kit image for the reason rule timer-walk-pass gives), the executor's pass (`ExecutorState::run_until_idle`) and the connect manager's two asks of its control in `ConnectManager::tick` (`generation` and `endpoints`, trait methods)"
+      "callees": "^<.* as |^<wz_runtime_coop::executor::ExecutorState>::run_(among|one|none)$",
+      "why": "the calls through a register of the entry function, at the top of the stack. The gate gives a source line only to a function whose name has a path, so every call of the entry function is this rule's, whatever file it was written in. None in an image whose set-up and loop are functions of their own (it held two while they were inlined into it); the rule stays for a build that inlines them back. The admin node's loop is inlined into it with the runtime's pass, and its four calls are pinned for that image: the timer queue's walk (`TimerQueue::pop_expired`, null in every kit image for the reason rule timer-walk-pass gives), the executor's pass (`ExecutorState::run_until_idle`, through the run walk of its table, as rule exec-walk-run says) and the connect manager's two asks of its control in `ConnectManager::tick` (`generation` and `endpoints`, trait methods). So the callees are every trait-impl method the image holds (what TRAIT_METHODS names) and the run walks"
     },
     {
       "id": "zsock-sendto",
