@@ -17,13 +17,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::result::{ZResult, Z_EINVAL};
 
-/// A raw C pointer the caller has asserted is safe to move across threads.
-///
-/// A subscriber closure's `context` is owned by the C side, and zenoh-c's
-/// contract is that `call` and `drop` never run concurrently. Wrapping it lets
-/// the wz drive loop — a worker thread — invoke the callback, which is what
-/// upstream's own read task does. The safety obligation stays with the C caller;
-/// this is the FFI trust boundary, not a claim wz can check.
+/// A raw C pointer the caller has asserted is safe to move across threads: a
+/// handler queue's items and a task's argument, which the C side hands over for
+/// another thread to use. The safety obligation stays with the C caller; this is
+/// the FFI trust boundary, not a claim wz can check. A closure's context is held
+/// by [`CClosure`], whose type states zenoh-c's contract itself.
 #[derive(Clone, Copy)]
 pub(crate) struct SendPtr(pub(crate) *mut std::ffi::c_void);
 
@@ -35,22 +33,35 @@ unsafe impl Send for SendPtr {}
 /// A zenoh-c closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
 ///
-/// zenoh-c's closure families (`sample` here; `query` / `reply` in later slices)
-/// are the same struct modulo the callback type and share one lifecycle rule:
-/// `drop(context)` runs exactly once, at teardown, never concurrently with
-/// `call`. The rule is the whole mechanism, so it lives here once rather than
-/// being re-hand-written per plane.
+/// zenoh-c's closure families (sample, query, reply, matching status, miss, the
+/// group's) are the same struct modulo the callback type and share one
+/// contract, which zenoh-c states on every closure constructor
+/// (`zenoh_commons.h` @ `Closures are not guaranteed not to be called
+/// concurrently.`): `call` may run on any thread, two calls may overlap,
+/// `call` never runs once `drop` has started, and `drop` runs once, after
+/// every call has ended. A C program written for zenoh-c keeps its context
+/// sound under that contract, so the closure is `Send` and `Sync` here as
+/// zenoh-c's own closure types are, whichever thread a plane calls it from.
 ///
-/// **`Sync` is deliberately NOT implemented here.** Each plane writes its own
-/// `unsafe impl Sync` for its concrete instantiation, because the argument is
-/// per-plane: the subscriber plane's rests on the fan-out publish being
-/// `Locality::Remote`. A blanket impl would hand that guarantee to the next
-/// plane before anyone had made its argument.
+/// The parts are private and read through [`Self::callback`] and
+/// [`Self::context`]: a Rust closure that calls the C one names the whole
+/// value and so captures it whole, owning the `drop(context)`, rather than
+/// copying out a raw pointer that is neither `Send` nor `Sync` and leaving
+/// the value to drop where the Rust closure was made.
 pub(crate) struct CClosure<C> {
-    pub(crate) context: SendPtr,
-    pub(crate) call: C,
-    pub(crate) drop: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+    context: *mut std::ffi::c_void,
+    call: C,
+    drop: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
 }
+
+// SAFETY: zenoh-c's closure contract (the type's doc): the C side makes its
+// context usable from any thread, and `drop` runs only from this value's own
+// `Drop`, which no call can overlap because a call borrows the value.
+unsafe impl<C: Send> Send for CClosure<C> {}
+
+// SAFETY: as for `Send`: zenoh-c's closures may be called concurrently, and
+// this wrapper only reads its parts.
+unsafe impl<C: Sync> Sync for CClosure<C> {}
 
 impl<C> CClosure<C> {
     /// Adopt a moved C closure's fields. The caller nulls the source, so from
@@ -61,10 +72,22 @@ impl<C> CClosure<C> {
         drop: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
     ) -> Self {
         Self {
-            context: SendPtr(context),
+            context,
             call,
             drop,
         }
+    }
+
+    /// The context the C callback is handed with each call.
+    pub(crate) fn context(&self) -> *mut std::ffi::c_void {
+        self.context
+    }
+}
+
+impl<C: Copy> CClosure<C> {
+    /// The C callback, `None` for a closure made without one.
+    pub(crate) fn callback(&self) -> C {
+        self.call
     }
 }
 
@@ -73,7 +96,7 @@ impl<C> Drop for CClosure<C> {
         if let Some(dropfn) = self.drop.take() {
             // SAFETY: zenoh-c's contract — drop runs once, never concurrently
             // with call. An unwind across the C boundary is UB, so guard it.
-            let ctx = self.context.0;
+            let ctx = self.context;
             let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
                 dropfn(ctx);
             }));
@@ -96,4 +119,45 @@ where
     F: FnOnce() -> T,
 {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::CClosure;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn count_drop(_context: *mut c_void) {
+        DROPPED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    type Callback = Option<unsafe extern "C" fn(*mut c_void)>;
+
+    /// Hands back a closure that a sink of the port may hold: called from any thread.
+    fn shared<F: Fn() + Send + Sync + 'static>(sink: F) -> F {
+        sink
+    }
+
+    /// A Rust closure that calls a C closure through its readers takes it whole: it may be called
+    /// from any thread, and the C `drop` runs once, with it, not where it was made. Turned red
+    /// (as a build failure) by a reader that hands out a part a capture copies, and by a sink that
+    /// leaves the C closure behind to drop at once.
+    #[test]
+    fn a_sink_takes_its_c_closure_whole_and_drops_it_with_itself() {
+        let closure: CClosure<Callback> =
+            CClosure::new(std::ptr::null_mut(), None, Some(count_drop));
+        let sink = shared(move || {
+            assert!(closure.callback().is_none() && closure.context().is_null());
+        });
+        sink();
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 0, "held while the sink is");
+        drop(sink);
+        assert_eq!(
+            DROPPED.load(Ordering::SeqCst),
+            1,
+            "dropped once, with the sink"
+        );
+    }
 }

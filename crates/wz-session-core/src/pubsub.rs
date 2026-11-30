@@ -1993,7 +1993,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// matcher at the integration site.
     ///
     /// A Push the in-place receive path lends is no event here: it is taken by its kind
-    /// ([`Self::dispatch_record`]), as a borrowed sample over the frame's own bytes: the
+    /// (`Self::dispatch_record`), as a borrowed sample over the frame's own bytes: the
     /// same subscribers, the same projection, the same self-echo rule, and no
     /// heap for a Put whose keyexpr fits (see `pubsub::in_place`).
     ///
@@ -2070,7 +2070,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// their frame lies: a `Declare`'s `DeclKexpr` / `UndeclKexpr` bind and unbind
     /// the peer's keyexpr aliases, and a subscriber `Interest` is answered from this
     /// session's own subscriptions. Both are the owned forms' rules over the
-    /// borrowed views ([`SubscriberPeer::absorb_declare_view`],
+    /// borrowed views (`SubscriberPeer::absorb_declare_view`,
     /// `respond_to_subscriber_interest_view`); a record of any other kind is another
     /// registry's. What a caller that hands each Push's sample out itself takes of a record
     /// that is no Push.

@@ -216,6 +216,7 @@ scout-datagram = [
 # `wz-session-mcu`'s own names for the codecs, so the feature names them there too.
 queryable = [
     "engine-rows",
+    "wz-capi-port/queryable",
     "wz-runtime-coop/queryable",
     "wz-session-core/declare-queryable",
     "wz-session-core/query-queryable",
@@ -494,6 +495,7 @@ engine-rows = []
 # A group's stage writes a token reply where it waits only under `wz-session-mcu`'s own name for
 # the registry, so the feature names it there too.
 liveliness = [
+    "wz-capi-port/liveliness",
     "wz-session-core/declare-token",
     "wz-session-core/liveliness-token",
     "wz-session-core/liveliness-subscriber",
@@ -646,8 +648,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
 # over this engine never does, keys that keep an object of their own (`key-anchors`), as the
-# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`).
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
+# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`). Every kind
+# of order is stated in every test build (`queryable`, `liveliness`), so a test hands an engine
+# built without a kind an order of it, as another crate of a build may, and reads the refusal.
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness"] }
 
 [lints]
 workspace = true

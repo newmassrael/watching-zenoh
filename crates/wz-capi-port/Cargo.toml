@@ -102,6 +102,14 @@ ext-listeners = []
 # never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
 # it, as the ABI's calls of `retract` are spelled for the build its feature says.
 ext-listeners-reentrant = []
+# The kinds of entity a declaration orders beside the subscriber (`EntityOrder`), each named for
+# the capability that serves it: the queryable (`queryable`), and the liveliness token and
+# subscriber (`liveliness`). The crates that compile a door or an engine of the kind turn it on,
+# so a build without it cannot state such an order, and no engine of it carries the refusal of one
+# or the drop of its callback. Features add up across a build, so one crate may turn on a kind that
+# another, matching an order, is not built with: that crate's match keeps an arm for the rest.
+queryable = []
+liveliness = []
 
 [dependencies]
 # The lock of a build without `std` (src/sync.rs): the image links the implementation, as it does
@@ -127,6 +135,10 @@ wz-node-time = { path = "../wz-node-time", optional = true, default-features = f
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
+# A test build without `std` takes the port's lock from a critical section (src/sync.rs), which an
+# image links and a test binary does not: critical-section's std one, as the runtime's own tests
+# take it (`wz-runtime-posix`). The kernel's functions come from `src/image_stand_in.rs`.
+critical-section = { version = "1", features = ["std"] }
 # The tests state each statement a publish may make (`publish-statements`), which the refusal of
 # an engine that honours none is read against; the library takes the session core without them.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [

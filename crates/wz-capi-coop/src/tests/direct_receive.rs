@@ -298,6 +298,214 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
     });
 }
 
+/// Every kind of record lent to the rows after the lock is read under one take of the session by
+/// its kind's entry (`DirectSink::entry_of`) and handed: a Push to its subscriber and a peer's
+/// reply to its get, each taking the session once, a peer's query to its queryable, and a peer's
+/// token to the liveliness subscriber, whose Declare takes the session a second time, after its
+/// read, to pin the liveliness subscribers the token reaches (`CoopEngine::hand_peer_token`). The
+/// CONTROL is the count of the records of each kind handed. Turned red by an entry that takes the
+/// session again for a kind (a lookup and a read each under a take of its own), or that reads a
+/// kind as nothing.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    not(wz_round)
+))]
+#[test]
+fn every_lent_kind_is_read_under_one_take_of_the_session() {
+    use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::driver_loop::RecordKind;
+    use wz_session_core::reply_sink::ReplyView;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/k/**", b"r"));
+        let samples = Arc::new(AtomicUsize::new(0));
+        let queries = Arc::new(AtomicUsize::new(0));
+        let tokens = Arc::new(AtomicUsize::new(0));
+        let replies = Arc::new(AtomicUsize::new(0));
+        let heard = samples.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/p/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                        heard.fetch_add(1, Ordering::Relaxed);
+                    }),
+                },
+            )
+            .expect("the session declares the subscriber");
+        let asked = queries.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        let told = tokens.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                        told.fetch_add(1, Ordering::Relaxed);
+                    }),
+                },
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares >= 2 && s.interests >= 1)
+        });
+        let hands =
+            |kind: RecordKind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
+        let holds =
+            |kind: RecordKind| engine.takes.record_holds[kind as usize].load(Ordering::SeqCst);
+        let before = [
+            RecordKind::Push,
+            RecordKind::Request,
+            RecordKind::Response,
+            RecordKind::Declare,
+        ]
+        .map(hands);
+        let into = replies.clone();
+        let issued = engine.get_on_wire(
+            "demo/k/a",
+            &WireKey::literal(),
+            &super::get::remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
+            None,
+            ReplyCallback::shared(move |_: &dyn ReplyView| {
+                into.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        router.send(Command::Push("demo/p/a", b"p"));
+        router.send(Command::Query(3, "demo/q/a"));
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        sim.reads_until(&engine, "each record to reach its row", || {
+            samples.load(Ordering::Relaxed) == 1
+                && queries.load(Ordering::Relaxed) == 1
+                && tokens.load(Ordering::Relaxed) == 1
+                && replies.load(Ordering::Relaxed) == 1
+        });
+        for (at, kind) in [
+            RecordKind::Push,
+            RecordKind::Request,
+            RecordKind::Response,
+            RecordKind::Declare,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(hands(kind) > before[at], "CONTROL: no {kind:?} was handed");
+        }
+        for kind in [RecordKind::Push, RecordKind::Response] {
+            assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
+        }
+        assert_eq!(
+            holds(RecordKind::Declare),
+            2,
+            "a token's Declare took the session other than for its lend and its subscribers' pin"
+        );
+    });
+}
+
+/// The records of one frame are handed in the frame's order whatever their kinds, each by its
+/// kind's entry (`DirectSink::entry_of`): a Push, a Request and a Push carried by one frame reach
+/// the subscriber, the queryable and the subscriber again in that order, each callback with the
+/// session free. The CONTROL is that one frame carried the three (the Pushes' run is drained within
+/// it before the Request). Turned red by an entry that hands a Push's sample after a later record
+/// of its frame, or that holds the session across a callback.
+#[cfg(all(feature = "queryable", feature = "std", not(wz_round)))]
+#[test]
+fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
+    use wz_capi_port::QueryableSink;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        type Order = Arc<Mutex<Vec<(&'static str, bool)>>>;
+        let order: Order = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let seen = order.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/pushed",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                        let free = session
+                            .upgrade()
+                            .is_some_and(|engine| engine.session_is_free());
+                        seen.lock().unwrap().push(("sample", free));
+                    }),
+                },
+            )
+            .expect("the session declares the subscriber");
+        let session = EngineHold::downgrade(&engine);
+        let seen = order.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/between/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                        let free = session
+                            .upgrade()
+                            .is_some_and(|engine| engine.session_is_free());
+                        seen.lock().unwrap().push(("query", free));
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see both declarations", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        let within = engine.drains_within_frames();
+        router.send(Command::QueryBetweenPushes(
+            "demo/pushed",
+            11,
+            "demo/between/a",
+        ));
+        sim.reads_until(&engine, "both samples and the query", || {
+            order.lock().unwrap().len() >= 3
+        });
+        assert!(
+            engine.drains_within_frames() > within,
+            "CONTROL: one frame carried the three records"
+        );
+        assert_eq!(
+            *order.lock().unwrap(),
+            [("sample", true), ("query", true), ("sample", true)],
+            "the frame's records in its order, each with the session free"
+        );
+    });
+}
+
 /// Each sample of one frame is handed to its callback with the session's state free: a callback
 /// that takes the session (a put, a declaration) never waits on the read that called it. Turned
 /// red by a read that hands a record out while it holds the session.

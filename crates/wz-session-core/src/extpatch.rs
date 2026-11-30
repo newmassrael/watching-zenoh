@@ -5,7 +5,7 @@
 //! LEVEL announced on Init, and the `min()` negotiation over it.
 //!
 //! wz has emitted this extension since R121f1
-//! ([`crate::session_actions::default_init_patch_ext_entry`]) because
+//! (`crate::session_actions::default_init_patch_ext_entry`) because
 //! zenoh-pico's accept side wedges its InitAck without it. What it never
 //! did was READ the peer's half. The value matters: zenoh types it as
 //!
@@ -23,7 +23,7 @@
 //! chain-boundary rules in the RX path
 //! (`io/zenoh-transport/src/unicast/universal/rx.rs:155-170`, and the
 //! multicast twin at `multicast/rx.rs:216-228`). Reading the peer's level
-//! is therefore a precondition for honouring [`crate::extfragment`]'s
+//! is therefore a precondition for honouring `crate::extfragment`'s
 //! `First` / `Drop` markers at all: enforce them against a patch-0 peer
 //! and every chain it sends is refused.
 //!
@@ -48,10 +48,10 @@
 //! packed `sn_res` byte and `batch_size`). The patch level is not in the
 //! body — it rides the ext chain, which the body decoder never sees. The
 //! split follows the existing establishment-ext modules
-//! ([`crate::extlowlatency`] `0x5`, [`crate::extcompression`] `0x6`):
+//! (`crate::extlowlatency` `0x5`, `crate::extcompression` `0x6`):
 //! one module per id, each owning its encode + its projector, with the
 //! per-session state and the merge living in
-//! [`crate::session_actions`] / [`crate::drive`].
+//! `crate::session_actions` / `crate::drive`.
 
 use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
 
@@ -75,7 +75,7 @@ pub const CURRENT_PATCH: u8 = 1;
 /// on the extension IDENTITY — the id field AND the encoding bits — not on
 /// the 4-bit id alone. A unit- or zbuf-bodied entry parked on `0x7` is a
 /// different extension and reads as [`NO_PATCH`], the same discipline
-/// [`crate::unit_ext::chain_has_ext_eid`] applies in the other direction
+/// `crate::unit_ext::chain_has_ext_eid` applies in the other direction
 /// (R311y505).
 ///
 /// A value wider than a `u8` is saturated rather than truncated: zenoh's
@@ -141,7 +141,7 @@ pub fn patch_of_entry<E: crate::ext_view::ExtEntryView>(ext: &E) -> Option<Patch
 ///
 /// The emit is not new; it has existed since R121f1, seeded into the InitSyn
 /// and InitAck chain slots by
-/// [`crate::session_actions::default_init_patch_ext_entry`]. What is new is
+/// `crate::session_actions::default_init_patch_ext_entry`. What is new is
 /// that it is built from the NAMED constants this module already uses to READ
 /// the peer's half. It was a literal `0x07 | 0x20` in `session_actions` while
 /// [`peer_patch`] matched on `PATCH_EXT_ID | EXT_ENC_Z64` here — two spellings

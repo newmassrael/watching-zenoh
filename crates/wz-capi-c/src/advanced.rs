@@ -87,11 +87,12 @@ use crate::keyexpr::keyexpr_str;
 use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{not_a_registry, session_handle, SessionHandle};
-use crate::sub::{subscriber_state_handle, z_subscriber_options_t, CClosure};
+use crate::sub::{state_handle, z_subscriber_options_t, CClosure, SubscriberHolder};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-use wz_capi_core::faces::SharedSession;
+use wz_capi_core::faces::{SharedSession, WireKey};
 use wz_capi_core::listeners::ListenerSet;
+use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, SessionEngine};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 
 /// `true` when this build targets a zenoh-c compiled WITH
@@ -166,18 +167,8 @@ impl ze_owned_closure_miss_t {
 /// the shared [`crate::ffi::CClosure`] drop-once mechanism.
 pub(crate) type CMissClosure = FfiClosure<ze_closure_miss_callback_t>;
 
-// SAFETY: the same argument `crate::sub` makes for the sample closure, and it
-// has to be made again rather than inherited, because the plane is different.
-//
-// A miss is raised on the session's drive task and nowhere else: the recovery
-// machinery detects a sequence gap while DECODING an inbound sample, so the only
-// caller of `call` is the same single task that dispatches samples. The C
-// application thread never raises one — `ze_advanced_publisher_put` fans out
-// `Locality::Remote` publishes (see `crate::put`), so it stages no loopback fire
-// and drains no callback. `drop` runs only when the last `Arc` is released,
-// which cannot overlap a live `call` because a running callback holds a
-// reference.
-unsafe impl Sync for CMissClosure {}
+// A miss is raised on the session's drive task alone, while an inbound sample is decoded; the
+// closure's contract (`crate::ffi::CClosure`) does not rest on that.
 
 /// Construct a miss closure from its parts (zenoh-c `ze_closure_miss`,
 /// `zenoh_commons.h:5965-5968`).
@@ -1295,9 +1286,13 @@ type MissSlot = Arc<ListenerSet<CMissClosure>>;
 
 /// Behind a `ze_owned_advanced_subscriber_t` handle.
 struct AdvSubState {
-    /// The session the subscriber is declared on, for what the subscriber's own host does not
-    /// reach (the detection of publishers declares a liveliness subscriber beside it).
-    host: AdvSubHost,
+    /// The engine the subscriber is declared on, the registry's or a node's, for what the
+    /// subscriber's own host does not reach: the detection of publishers declares a liveliness
+    /// subscriber beside it.
+    engine: Arc<dyn SessionEngine>,
+    /// The identity of the session, which the liveliness subscriber the detection of publishers
+    /// declares reports as its own ([`crate::sub::z_subscriber_id`]).
+    zid: [u8; 16],
     /// The subscriber the session's engine hosts. Dropping it retracts everything it declared, in the
     /// order the runtime's own subscriber does, so an implicit `z_drop` and an explicit
     /// `ze_undeclare_advanced_subscriber` take the identical path.
@@ -1308,15 +1303,6 @@ struct AdvSubState {
     /// R311y568 — the keyexpr this subscriber was declared under, so
     /// [`ze_advanced_subscriber_keyexpr`] can answer.
     keyexpr: crate::keyexpr::DeclaredKeyexpr,
-}
-
-/// The session an advanced subscriber is declared on: the registry's, or, in a build with
-/// `router-node`, a node. The host of the subscriber itself is written over the port's engine, so
-/// it is the same on both.
-enum AdvSubHost {
-    Registry(Arc<SharedSession>),
-    #[cfg(feature = "router-node")]
-    Node(Arc<wz_capi_core::drive::RouterState>),
 }
 
 /// Read the state behind a loaned advanced subscriber.
@@ -1427,10 +1413,10 @@ fn fire_miss(slot: &MissSlot, miss: &Miss) {
     // Called with the set UNLOCKED (`snapshot`), so a listener that undeclares
     // itself from inside its own callback does not deadlock.
     for closure in slot.snapshot() {
-        let Some(call) = closure.call else {
+        let Some(call) = closure.callback() else {
             continue;
         };
-        let ctx = closure.context.0;
+        let ctx = closure.context();
         // SAFETY: `call` is the C callback and `value` is valid for exactly
         // this call. An unwind out of it across `extern "C"` is UB and would
         // tear down the drive thread, so it is caught here.
@@ -1543,21 +1529,10 @@ unsafe fn declare_subscriber_state(
     let miss: MissSlot = Arc::new(ListenerSet::new());
     // SAFETY: the caller's contract.
     let opts = unsafe { advanced_subscriber_options(options) };
-    // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(
-        not(feature = "router-node"),
-        allow(clippy::infallible_destructuring_match)
-    )]
-    let (host, engine) = match held {
-        SessionHandle::Registry(state) => (
-            AdvSubHost::Registry(state.shared.clone()),
-            state.shared.as_engine(),
-        ),
-        // A node is an engine of its own: its data plane hosts the subscription, its face the
-        // liveliness, and the history and the recovery are queries of its face.
-        #[cfg(feature = "router-node")]
-        SessionHandle::Node(node) => (AdvSubHost::Node(Arc::clone(node)), node.as_engine()),
-    };
+    // The session's engine, the registry's or a node's: a node's data plane hosts the
+    // subscription, its face the liveliness, and the history and the recovery are queries of its
+    // face.
+    let engine = held.engine();
     let subscriber = {
         let miss = miss.clone();
         let inner = crate::sub::make_subscriber_callback(cclosure);
@@ -1579,7 +1554,8 @@ unsafe fn declare_subscriber_state(
         _ => Z_EGENERIC,
     })?;
     let mut boxed = Box::new(AdvSubState {
-        host,
+        engine,
+        zid: held.zid(),
         subscriber,
         miss,
         keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
@@ -2019,38 +1995,32 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             // SAFETY: the caller's contract.
             unsafe { (*options).history }
         };
-        // `LivelinessSubscriberOptions` is `#[non_exhaustive]`, so it is built
-        // from its default and narrowed.
-        let mut opts = wz_runtime_tokio::session::LivelinessSubscriberOptions::default();
-        opts.history = history;
-        let declared = ke.clone();
-        let handle = match &state.host {
-            AdvSubHost::Registry(shared) => {
-                let Some(id) = shared.declare_liveliness_subscriber(ke, opts, {
-                    let closure = Arc::new(cclosure);
-                    Arc::new(move || {
-                        Box::new(crate::liveliness::make_liveliness_callback(closure.clone()))
-                            as Box<_>
-                    })
-                }) else {
-                    return Z_EUNAVAILABLE;
-                };
-                subscriber_state_handle(shared, id, declared)
-            }
-            // A node's own face is told the tokens of the other faces; the subscription is hosted
-            // there and withdrawn there.
-            #[cfg(feature = "router-node")]
-            AdvSubHost::Node(node) => {
-                let id = node.liveliness().subscribe(
-                    &ke,
-                    opts.history,
-                    Box::new(crate::liveliness::make_liveliness_callback(Arc::new(
-                        cclosure,
-                    ))),
-                );
-                crate::sub::node_liveliness_state_handle(node, id, declared)
-            }
+        // One declaration through the port, on the engine the advanced subscriber is declared
+        // on, as the liveliness door declares one: the registry asks every face for the tokens,
+        // a node's own face is told the tokens of the others. A refusal is upstream's code for a
+        // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
+        // are spent, which this ABI answers as it answers every declaration it cannot number.
+        let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
+            cclosure,
+        )));
+        let row = match state.engine.declare_entity_on_wire(
+            &ke,
+            WireKey::literal(),
+            None,
+            EntityOrder::LivelinessSubscriber { history, sink },
+        ) {
+            Ok(declared) => declared.id,
+            Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
+            Err(_) => return Z_EGENERIC,
         };
+        let handle = state_handle(
+            SubscriberHolder {
+                engine: Arc::clone(&state.engine),
+                row,
+                zid: state.zid,
+            },
+            ke,
+        );
         // SAFETY: `liveliness_subscriber` was checked non-null above.
         unsafe { *liveliness_subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK
@@ -2160,7 +2130,8 @@ mod tests {
         )
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
-            host: AdvSubHost::Registry(shared),
+            engine: shared.as_engine(),
+            zid: [0x11; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
             keyexpr: crate::keyexpr::DeclaredKeyexpr::new("demo/data".to_owned()),
@@ -2220,6 +2191,128 @@ mod tests {
                 &mut second as *mut ze_owned_sample_miss_listener_t
                     as *mut ze_moved_sample_miss_listener_t,
             );
+            let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
+            ze_undeclare_advanced_subscriber(&mut moved);
+        }
+    }
+
+    /// How many detections and drops the detection closure below saw.
+    static DETECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static DETECTION_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A detection callback that counts the tokens it is told of.
+    unsafe extern "C" fn count_detection(
+        _sample: *const crate::abi::z_loaned_sample_t,
+        _context: *mut c_void,
+    ) {
+        DETECTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A detection closure's drop that counts its runs.
+    unsafe extern "C" fn count_detection_drop(_context: *mut c_void) {
+        DETECTION_DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The detection of publishers declares its liveliness subscriber through the port, on the
+    /// engine the advanced subscriber is declared on: it hears a publisher's token on the
+    /// detection key of the same session, and its handle is an ordinary `z_owned_subscriber_t`
+    /// whose undeclare has let the closure go by the time it returns. CONTROLS: a token off the
+    /// detection key is not heard, and the closure stands with the subscriber. Red when the
+    /// detection declares anywhere but the state's engine, or its handle retracts by anything
+    /// but the engine's row.
+    #[test]
+    fn the_detection_of_publishers_subscribes_through_the_port() {
+        use std::sync::atomic::Ordering;
+        let mut resources = wz_capi_core::faces::SessionResources::under(
+            wz_session_core::policy::SessionPolicy::defaults(),
+        );
+        resources.liveliness_to_self = true;
+        let shared = Arc::new(
+            SharedSession::new_with_resources(
+                wz_runtime_tokio::runtime_impl::TokioTime::new(),
+                [0x12; 16].into(),
+                resources,
+            )
+            .expect("test host entropy"),
+        );
+        let engine = shared.as_engine();
+        let subscriber = EngineSubscriber::declare(
+            &engine,
+            "demo/detect",
+            AdvancedSubscriberOptions::new(),
+            |_| {},
+        )
+        .expect("a plain subscriber declares on a session with no face");
+        let mut state = Box::new(AdvSubState {
+            engine: Arc::clone(&engine),
+            zid: [0x12; 16],
+            subscriber,
+            miss: Arc::new(ListenerSet::new()),
+            keyexpr: crate::keyexpr::DeclaredKeyexpr::new("demo/detect".to_owned()),
+        });
+        state.keyexpr.bind();
+        let mut owned = ze_owned_advanced_subscriber_t::null_value();
+        owned.handle = Box::into_raw(state) as Handle;
+        let loaned = &owned as *const ze_owned_advanced_subscriber_t
+            as *const ze_loaned_advanced_subscriber_t;
+
+        DETECTED.store(0, Ordering::SeqCst);
+        DETECTION_DROPS.store(0, Ordering::SeqCst);
+        let mut callback = z_moved_closure_sample_t {
+            _this: z_owned_closure_sample_t {
+                context: std::ptr::null_mut(),
+                call: Some(count_detection),
+                drop: Some(count_detection_drop),
+            },
+        };
+        let mut detection = z_owned_subscriber_t::null_value();
+        // SAFETY: `loaned` points at a live subscriber on this frame, the slot is a writable
+        // local, the closure a valid moved closure, and null options are the defaults.
+        let rc = unsafe {
+            ze_advanced_subscriber_detect_publishers(
+                loaned,
+                &mut detection,
+                &mut callback,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, Z_OK);
+
+        let token = |key: &str| {
+            engine
+                .declare_entity_on_wire(key, WireKey::literal(), None, EntityOrder::Token)
+                .expect("an open session with ids left declares");
+        };
+        token("demo/other/@adv/pub/p");
+        assert_eq!(
+            DETECTED.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a token off the detection key"
+        );
+        token("demo/detect/@adv/pub/p");
+        assert_eq!(
+            DETECTED.load(Ordering::SeqCst),
+            1,
+            "the publisher's token on the detection key is heard"
+        );
+
+        assert_eq!(
+            DETECTION_DROPS.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the closure stands with the subscriber"
+        );
+        // SAFETY: a live owned subscriber on this frame, moved once.
+        let rc = unsafe {
+            crate::sub::z_undeclare_subscriber((&mut detection as *mut z_owned_subscriber_t).cast())
+        };
+        assert_eq!(rc, Z_OK);
+        assert_eq!(
+            DETECTION_DROPS.load(Ordering::SeqCst),
+            1,
+            "the closure was let go of by the time the undeclare returned"
+        );
+        // SAFETY: the subscriber's handle is live, and reclaimed once.
+        unsafe {
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
         }

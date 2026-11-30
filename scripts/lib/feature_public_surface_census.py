@@ -168,6 +168,10 @@ BARE_NAME = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_:.]*\s*,?\s*$")
 GUARDED_ARM = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_:]*(?:\s*\([^)]*\))?\s+if\b")
 # A match arm that binds what it matches, `name @ Pattern =>`: a pattern, which no item starts with.
 BOUND_ARM = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*@")
+# A field a destructuring pattern binds by its own name with a mode, `mut name,` or `ref mut name,`
+# (`let Waited { mut wait, #[cfg(..)] mut awaited_us, } = waited;`): a pattern, and no item starts
+# with `mut` or `ref`. A bare `name,` is `BARE_NAME`'s and a `mut name: T,` parameter `FIELD`'s.
+BOUND_FIELD = re.compile(r"^\s*(?:ref\s+mut|ref|mut)\s+[A-Za-z_][A-Za-z0-9_]*\s*,?\s*$")
 # A gated lifetime parameter of a generic list, `'c,` or `'a: 'b,`: no item starts with a lifetime.
 LIFETIME_PARAM = re.compile(r"^\s*'[A-Za-z_][A-Za-z0-9_]*\s*(?::[^,>]*)?[,>]?\s*$")
 # A foreign block that declares nothing: an item with no visibility whose only effect is the
@@ -908,9 +912,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `wz --features runtime-coop,switchboard` activate anything at all.
         # `reassembly-slots` gates the session's own reassembly arena
         # (`reassembly_rx::ReassemblyArena` and its re-exports,
-        # `SessionPump::reassembly`). No site is at the crate root; each sits in
-        # a `pub mod` or an `impl`, the shape `AXIS_REACHABLE`'s second clause
-        # reads off the sites.
+        # `SessionPump::reassembly`). The re-exports in `pub mod reassembly_rx` name one item
+        # each under the bare feature, the shape the submodule derivation probes; the rest sit
+        # in an `impl` or behind an `all(..)` with `reassembly`.
         # Round 3279 -- `session-slot` joins: the per-session-slot SELECTOR for the
         # MCU final binary, gating `session_runtime::new_session_in_slot` and the
         # slot handle bindings in `pub mod`s (the shape the sites above have).
@@ -2126,6 +2130,8 @@ def classify(following: str) -> str:
         return "not-an-item"
     if BOUND_ARM.match(following) or LIFETIME_PARAM.match(following):
         return "not-an-item"
+    if BOUND_FIELD.match(following):
+        return "not-an-item"
     return "UNCLASSIFIED"
 
 
@@ -2194,6 +2200,11 @@ def macro_call_is_expression(line: str) -> bool:
     (`CALL_OR_PATH`); so is a value followed by `?` or an operator. A group that does not close
     on its line is left a macro invocation: the line alone cannot say, and counting it is the
     over-reporting direction.
+
+    A `(..)` or `[..]` group that closes with nothing after it on its line is no item either:
+    such a macro in item position needs its `;` right after the group, so the statement goes on
+    below, as `addr_of_mut!((*at).x)` does when rustfmt wraps its `.write(v);` onto the next
+    line, or the call is a block's value. Only a `{..}` group stands as an item with nothing after.
     """
     found = MACRO_CALL.match(line)
     if found is None:
@@ -2202,7 +2213,9 @@ def macro_call_is_expression(line: str) -> bool:
     if close is None:
         return False
     rest = _without_line_comment(line[close + 1 :]).strip()
-    return rest != "" and not rest.startswith(";")
+    if rest == "":
+        return line[found.end() - 1] in "(["
+    return not rest.startswith(";")
 
 
 def after_attributes(text: str) -> str | None:
@@ -4439,6 +4452,9 @@ def attribute_selftest() -> int:
         ("a method on a macro's value", "addr_of_mut!((*at).x).write(None);", "not-an-item"),
         ("a macro's value with `?`", "try_thing!(x)?;", "not-an-item"),
         ("a ) in a string inside the group", 'm!(")").f();', "not-an-item"),
+        ("a macro's value whose method call wraps", "addr_of_mut!((*at).x)", "not-an-item"),
+        ("a bracket macro's value ending its line", "vec![a, b] // the tail", "not-an-item"),
+        ("a brace macro ending its line", "helper! { a }", "macro-invocation"),
     ]
     patterns = [
         ("a match arm that binds its value", "unixpipe @ Self::Unixpipe { .. } => unixpipe,",
@@ -4446,6 +4462,11 @@ def attribute_selftest() -> int:
         ("a gated lifetime parameter", "'c,", "not-an-item"),
         ("a gated bounded lifetime parameter", "'a: 'b,", "not-an-item"),
         ("an item whose generics hold a lifetime", "pub fn f<'a>(x: &'a u8) {}", "public-item"),
+        ("a field a destructuring binds mutably", "mut awaited_us,", "not-an-item"),
+        ("a field a destructuring binds by mutable reference", "ref mut held,", "not-an-item"),
+        ("the last field a destructuring binds by reference", "ref held", "not-an-item"),
+        ("a mutable static is still an item", "pub static mut COUNT: u8 = 0;", "public-item"),
+        ("`mut` before more than one name binds nothing", "mut a b,", "UNCLASSIFIED"),
     ]
     for label, line, want in foreign + macros + patterns:
         if classify(line) != want:

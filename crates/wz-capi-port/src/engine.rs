@@ -121,8 +121,15 @@ pub trait Tickers: Send + Sync {
         Err(Refusal::NotBuilt)
     }
 
-    /// End the periodic job `id`. A tick already running is not interrupted, and none starts
-    /// after this returns. Ending one already ended, or one never started, does nothing.
+    /// End the periodic job `id`: none of its runs starts after this returns. A run in flight on
+    /// another thread is not interrupted and is waited for: this returns once that run has ended and
+    /// the job has been let go of, its drop run, as [`SessionEngine::undeclare_entity`] returns once
+    /// its callback has been. Made from inside that run, or where this thread delivers for this
+    /// engine ([`crate::EngineDeliveries::delivers_here`]), whose call the run may be waiting for,
+    /// it returns at once and the run's end lets the job go. The engine keeps this, so every ABI
+    /// over it means the same; [`crate::HeldTick`] is its one body for an engine that runs its jobs
+    /// in a task or a thread of their own. Ending one already ended, or one never started, does
+    /// nothing.
     fn stop_ticker(&self, id: TickerId) {
         let _ = id;
     }
@@ -494,6 +501,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// token's retraction tells the peers' liveliness subscribers it is gone. Retracting one
     /// already retracted, or one never declared, does nothing.
     fn undeclare_entity(&self, row: EntityRow);
+
+    /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
+    /// on another thread runs to its end, and the callback is let go of as that call ends, as
+    /// zenoh's undeclare returns unless it is asked to wait for the callbacks
+    /// (`zenoh/src/api/subscriber.rs` @ `wait_callbacks: false,`); an ABI that is asked to
+    /// waits on its own. The provided answer is [`Self::undeclare_entity`]'s, which is this one
+    /// for an engine whose callbacks run on no thread but the one that retracts them.
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        self.undeclare_entity(row);
+    }
 
     /// The id the wire names the entity `row` names by, read off the engine's record of it: what
     /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's

@@ -83,7 +83,7 @@ pub struct MulticastParams {
     pub zid: SessionZid,
     /// The lease window this peer advertises in its JOIN (milliseconds).
     /// Group members hold the peer alive for at least this long after each
-    /// JOIN; the local sweep lease ([`crate::multicast_dispatch::MulticastConfig::lease_ms`])
+    /// JOIN; the local sweep lease (`crate::multicast_dispatch::MulticastConfig::lease_ms`)
     /// is the symmetric inbound side (how long THIS node holds OTHER peers).
     /// R311kr — a whole-second value rides the wire in SECONDS under the
     /// JOIN `T` header flag (zenoh-pico `make_join` parity); the glue owns

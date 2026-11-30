@@ -137,7 +137,9 @@ pub(super) struct EngineState {
     /// The program's liveliness tokens, each by the id the node's data plane holds it under, as
     /// `queryables` names its queryables.
     tokens: Mutex<HashMap<TokenId, u64>>,
-    jobs: Mutex<HashMap<u64, PeriodicJob>>,
+    /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
+    /// which a stop waits on ([`wz_capi_port::HeldTick`]).
+    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<wz_capi_port::HeldTick>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
@@ -257,26 +259,37 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let job = PeriodicJob::start(Duration::from_millis(period_ms.max(1)), tick.into_shared())
-            .ok_or(Refusal::TableFull)?;
+        let held = Arc::new(wz_capi_port::HeldTick::new(tick));
+        let runs = Arc::clone(&held);
+        let job = PeriodicJob::start(
+            Duration::from_millis(period_ms.max(1)),
+            Arc::new(move || runs.run()),
+        )
+        .ok_or(Refusal::TableFull)?;
         let id = self.engine.local_id();
         self.engine
             .jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, job);
+            .insert(id, (job, held));
         Ok(id)
     }
 
     fn stop_ticker(&self, id: TickerId) {
-        // Dropped outside the lock: the job's tick may be what called in.
+        // Stopped outside the lock: the job's run may be what called in, and a run in flight on
+        // another thread is waited for.
         let job = self
             .engine
             .jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        drop(job);
+        if let Some((job, held)) = job {
+            held.stop(wz_capi_port::EngineDeliveries::delivers_here(
+                &self.engine.deliveries,
+            ));
+            drop(job);
+        }
     }
 }
 
@@ -435,59 +448,26 @@ impl SessionEngine for RouterState {
             EntityOrder::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscription(keyexpr, history, sink)
             }
+            // The node states every kind the port has (`router-node`); one the port gains later is
+            // refused until the node hosts it, its callback let go of with the refusal.
+            _ => Err(Refusal::NotBuilt),
         }
     }
 
     // Returns once a subscriber's callback has been let go of after its last call, unless this
-    // thread delivers for the node now (`SinkRelease::wait`). The node names its entities by their
-    // ids, which the rows it answers are, and hands every kind its id from one count
-    // (`entity_id`), so the id is in one map alone.
+    // thread delivers for the node now (`SinkRelease::wait`).
     fn undeclare_entity(&self, row: EntityRow) {
-        let Some(id) = row.as_id() else {
-            return;
-        };
-        let gone = self
-            .engine
-            .subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        if let Some(Subscribed { held, key }) = gone {
-            match held {
-                Held::Plain(host, release) => {
-                    self.forwarder.unhost_subscriber(host);
-                    release.wait();
-                }
-                Held::Liveliness(face, release) => {
-                    self.liveliness.unsubscribe(face);
-                    release.wait();
-                }
-            }
+        if let Some((release, key)) = self.retract_entity(row) {
+            release.wait();
             // The key the program was lent goes once the subscription is let go of.
             drop(key);
-            return;
         }
-        let hosted = self
-            .engine
-            .queryables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        if let Some(Hosted { host, key }) = hosted {
-            self.forwarder.unhost_queryable(host);
-            // The key the program was lent goes once the queryable is let go of.
-            drop(key);
-            return;
-        }
-        let token = self
-            .engine
-            .tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        if let Some(host) = token {
-            self.undeclare_token(host);
-        }
+    }
+
+    // Returns at once: the callback goes with the last call in flight that holds it, and the key
+    // the program was lent with the retraction, which ends what the port lent it for.
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        let _retracted = self.retract_entity(row);
     }
 
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -878,6 +858,55 @@ impl RouterState {
             id: EntityRow::by_id(id),
             key: wz_capi_port::KeyView::ABSENT,
         })
+    }
+
+    /// Retract the entity `row` names, of whichever kind, and hand back, for a subscription, what
+    /// tells when its callback has been let go of and the key the program was lent. The node names its entities by their ids, which
+    /// the rows it answers are, and hands every kind its id from one count (`entity_id`), so the id
+    /// is in one map alone.
+    fn retract_entity(&self, row: EntityRow) -> Option<(SinkRelease, Box<str>)> {
+        let id = row.as_id()?;
+        let gone = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(Subscribed { held, key }) = gone {
+            let release = match held {
+                Held::Plain(host, release) => {
+                    self.forwarder.unhost_subscriber(host);
+                    release
+                }
+                Held::Liveliness(face, release) => {
+                    self.liveliness.unsubscribe(face);
+                    release
+                }
+            };
+            return Some((release, key));
+        }
+        let hosted = self
+            .engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(Hosted { host, key }) = hosted {
+            self.forwarder.unhost_queryable(host);
+            // The key the program was lent goes once the queryable is let go of.
+            drop(key);
+            return None;
+        }
+        let token = self
+            .engine
+            .tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(host) = token {
+            self.undeclare_token(host);
+        }
+        None
     }
 
     /// A liveliness subscriber of the program's, of the node's own face.

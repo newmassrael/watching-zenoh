@@ -48,7 +48,7 @@
 //! pico supports declaring subscribers before any peer connects: declarations
 //! live in the session's local tables and are pushed to each peer as it joins
 //! (`src/transport/unicast/accept.c:148-149`). Here that falls out of the
-//! registry for free — [`SharedSession::declare_subscriber`] records a
+//! registry for free — `SharedSession::declare_subscriber_on_links` records a
 //! `SubEntry` in the SSOT and declares it on whatever faces exist (possibly
 //! none); [`SharedSession::face_up`] replays the whole SSOT onto each new
 //! face.
@@ -76,7 +76,9 @@ use wz_capi_port::EngineDeliveries;
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId, HeldFace};
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
-use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
+use wz_runtime_tokio::declare::LivelinessSample;
+#[cfg(feature = "liveliness")]
+use wz_runtime_tokio::declare::LivelinessSampleKind;
 #[cfg(feature = "gossip")]
 use wz_runtime_tokio::gossip_plane::{FaceIdentity, GossipPlane, Outbound};
 use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
@@ -108,14 +110,17 @@ use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
     InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListenerAnnouncement,
     MatchingListenerRow, MatchingStatus, PublishAliasError, PublishError, PublishOptions,
-    QueryAliasError, QueryOptions, QueryableAnnouncement, QueryableOptions, QueryableRow,
-    RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement, SubscriberRow,
-    TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
+    QueryAliasError, QueryOptions, RetractionKey, RetractionName, SubscribeOptions,
+    SubscriberAnnouncement, SubscriberRow, TokioQueryHolder, TokioSession, WireProbe,
+    WireReservation, WireRoom,
 };
+#[cfg(feature = "liveliness")]
 use wz_runtime_tokio::session::{
     LivelinessOptions, LivelinessSubscriberAnnouncement, LivelinessSubscriberOptions,
     LivelinessSubscriberRow, LivelinessTokenAnnouncement, LivelinessTokenRow,
 };
+#[cfg(feature = "queryable")]
+use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, QueryableRow};
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 // Read by gossip alone: the owned topology lists of a frame's batch.
@@ -188,18 +193,33 @@ pub type LivelinessSink =
 pub type ReplyCallback = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
 
 /// The port's callback `sink` as a per-face factory, as [`face_sink`] makes a subscriber's, and
-/// what tells when it is let go of. Each call is a delivery of the session of `deliveries`.
+/// what tells when it is let go of. Each call is a delivery of the session of `deliveries`. Each
+/// leg the factory mints, a face's or one the session tells of its own tokens through, is a leg of
+/// the port's callback too, for a callback that tells its legs apart
+/// ([`wz_capi_port::LivelinessSink::per_leg`]).
 #[cfg(feature = "liveliness")]
 pub(crate) fn face_liveliness_sink(
     sink: wz_capi_port::LivelinessSink,
     deliveries: Deliveries,
 ) -> (LivelinessSink, SinkRelease) {
+    /// One leg: its own callback, when the port's mints one, let go of before the port's
+    /// callback, so that the release is told after both.
+    struct FaceLeg {
+        minted: Option<Box<wz_capi_port::SharedLivelinessFn>>,
+        sink: Arc<Released<wz_capi_port::LivelinessSink>>,
+    }
     let (sink, release) = Released::new(sink, deliveries);
     let sink = Arc::new(sink);
     let factory: LivelinessSink = Arc::new(move || {
-        let sink = Arc::clone(&sink);
+        let leg = FaceLeg {
+            minted: sink.mint_leg(),
+            sink: Arc::clone(&sink),
+        };
         Box::new(move |sample: LivelinessSample<'_>| {
-            deliveries.within(|| sink.call(sample));
+            deliveries.within(|| match &leg.minted {
+                Some(minted) => minted(sample),
+                None => leg.sink.call(sample),
+            });
         })
     });
     (factory, release)
@@ -1261,7 +1281,7 @@ fn announce_subscriber_on(
 }
 
 /// What one link was told of a C subscription, whose row the registry's entry holds: dropped
-/// after the row (`SharedSession::undeclare_subscriber`), so no drive loop announces the
+/// after the row (`SharedSession::retract_subscriber`), so no drive loop announces the
 /// subscription after its retraction.
 struct FaceSub {
     _announced: SubscriberAnnouncement<TokioRuntime>,
@@ -1294,6 +1314,7 @@ fn on_link<'w>(
 
 /// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
 /// form, as [`announce_subscriber_on`] tells it of a subscription.
+#[cfg(feature = "queryable")]
 fn announce_queryable_on(
     session: &TokioSession,
     row: &QueryableRow<TokioRuntime>,
@@ -1311,12 +1332,14 @@ fn announce_queryable_on(
 }
 
 /// What one link was told of a C queryable, as [`FaceSub`] is of a subscription.
+#[cfg(feature = "queryable")]
 struct FaceQbl {
     _announced: QueryableAnnouncement,
 }
 
 /// What `session`'s link is told of `row`, a token the registry's entry holds under the id the
 /// session issued it, in `wire`'s form, as [`announce_subscriber_on`] tells it of a subscription.
+#[cfg(feature = "liveliness")]
 fn announce_token_on(
     session: &TokioSession,
     row: &LivelinessTokenRow<TokioRuntime>,
@@ -1332,6 +1355,7 @@ fn announce_token_on(
 }
 
 /// What one link was told of a C liveliness token, as [`FaceSub`] is of a subscription.
+#[cfg(feature = "liveliness")]
 struct FaceToken {
     _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
@@ -1339,6 +1363,7 @@ struct FaceToken {
 /// What `session`'s link is asked for `row`, a liveliness subscription the registry's entry
 /// holds, in `wire`'s form: the link's `Interest` names the key as the link's key-wire form says,
 /// as a token's declaration does.
+#[cfg(feature = "liveliness")]
 fn announce_liveliness_subscriber_on(
     session: &TokioSession,
     row: &LivelinessSubscriberRow<TokioRuntime>,
@@ -1358,6 +1383,7 @@ fn announce_liveliness_subscriber_on(
 /// What one link was asked for a C liveliness subscription, as [`FaceSub`] is of a
 /// subscription: dropped after the row, so the callback is killed before the link's interest is
 /// ended.
+#[cfg(feature = "liveliness")]
 struct FaceLiveSub {
     _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
@@ -1381,13 +1407,16 @@ pub const DIAL_FACE_ID: u64 = 1 << 62;
 struct FaceEntry {
     session: TokioSession,
     subs: BTreeMap<SubId, FaceSub>,
+    #[cfg(feature = "queryable")]
     qbls: BTreeMap<QblId, FaceQbl>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
+    #[cfg(feature = "liveliness")]
     tokens: BTreeMap<TokenId, FaceToken>,
     /// Per-face liveliness SUBSCRIBERS, keyed by the C subscription id so they
     /// share `SubId` space with the ordinary ones — a C `z_owned_subscriber_t`
     /// is the same type either way, so its undeclare must find both.
+    #[cfg(feature = "liveliness")]
     live_subs: BTreeMap<SubId, FaceLiveSub>,
     /// What this face asked its peer for each C matching listener, keyed by the C listener id:
     /// dropping it ends the face's interest, and the listener's row in the half goes on counting
@@ -1713,6 +1742,80 @@ fn admission_of<'a>(
     Admission::Admit
 }
 
+/// The session's own entries of every kind, taken off the registry at the close to be let go of
+/// outside its lock, in the order they were taken: each entry's held declarations go back with it.
+struct TakenEntries {
+    subs: Vec<SubEntry>,
+    #[cfg(feature = "queryable")]
+    qbls: Vec<QblEntry>,
+    #[cfg(feature = "liveliness")]
+    live_subs: Vec<LiveSubEntry>,
+    matches: Vec<MatchEntry>,
+}
+
+impl TakenEntries {
+    /// Take every entry off `inner`.
+    fn of(inner: &mut Inner) -> Self {
+        Self {
+            subs: std::mem::take(&mut inner.subs),
+            #[cfg(feature = "queryable")]
+            qbls: std::mem::take(&mut inner.qbls),
+            #[cfg(feature = "liveliness")]
+            live_subs: std::mem::take(&mut inner.live_subs),
+            matches: std::mem::take(&mut inner.matches),
+        }
+    }
+
+    /// Give back what each entry held on `session`, kind by kind, then let the entries go.
+    fn release(self, session: &SharedSession) {
+        let Self {
+            subs,
+            #[cfg(feature = "queryable")]
+            qbls,
+            #[cfg(feature = "liveliness")]
+            live_subs,
+            matches,
+        } = self;
+        for entry in subs {
+            session.release_named(entry.held);
+        }
+        #[cfg(feature = "queryable")]
+        for entry in qbls {
+            session.release_named(entry.held);
+        }
+        #[cfg(feature = "liveliness")]
+        for entry in live_subs {
+            session.release_named(entry.held);
+        }
+        drop(matches);
+    }
+}
+
+/// What one face holds of the session's entries, taken off it at the close and dropped outside the
+/// registry's lock, each kind in the order it is declared here.
+struct TakenCopies {
+    _subs: BTreeMap<SubId, FaceSub>,
+    #[cfg(feature = "queryable")]
+    _qbls: BTreeMap<QblId, FaceQbl>,
+    #[cfg(feature = "liveliness")]
+    _live_subs: BTreeMap<SubId, FaceLiveSub>,
+    _matches: BTreeMap<MatchId, MatchingListenerAnnouncement<TokioRuntime>>,
+}
+
+impl TakenCopies {
+    /// Take `face`'s copies of every entry.
+    fn of(face: &mut FaceEntry) -> Self {
+        Self {
+            _subs: std::mem::take(&mut face.subs),
+            #[cfg(feature = "queryable")]
+            _qbls: std::mem::take(&mut face.qbls),
+            #[cfg(feature = "liveliness")]
+            _live_subs: std::mem::take(&mut face.live_subs),
+            _matches: std::mem::take(&mut face.matches),
+        }
+    }
+}
+
 impl FaceEntry {
     /// R2932 — retire this face's group copies: their members leave the union the way a
     /// dead link's do, since nothing will carry a Leave over it. Outside the registry lock,
@@ -1776,12 +1879,41 @@ struct SubEntry {
     row: Option<SubscriberRow<TokioRuntime>>,
 }
 
+// The witness that a build without `queryable` keeps no table of the session's queryables: there
+// `QblEntry` names the stand-in below alone. Were the registry's entry built beside it, the two glob
+// imports would both name it and the build would stop here as ambiguous.
+#[cfg(not(feature = "queryable"))]
+mod no_queryable_table {
+    mod stand_in {
+        pub(super) struct QblEntry;
+    }
+    use super::*;
+    use stand_in::*;
+
+    const _: fn(&SharedSession) -> QblEntry = |_| QblEntry;
+
+    /// A write filter or a matching listener that counts the session's own entities counts no
+    /// queryable of its own in a build that has none. Turned red by an arm that answers otherwise.
+    #[test]
+    fn a_build_without_queryables_counts_none_of_its_own() {
+        let inner = Inner::default();
+        for complete_required in [false, true] {
+            assert!(!inner.local_entity_matches(
+                FilterPlane::Queryables { complete_required },
+                "demo/q",
+                true
+            ));
+        }
+    }
+}
+
 /// A C-declared queryable — the responder-side SSOT, replayed onto every face
 /// exactly as [`SubEntry`] is. pico does the same for the responder plane:
 /// a new peer is sent the session's current queryable declarations
 /// (`_z_interest_send_decl_queryable`,
 /// `~/zenoh-pico/src/session/interest.c`), so a queryable declared before any
 /// peer connected still answers that peer's queries.
+#[cfg(feature = "queryable")]
 struct QblEntry {
     id: QblId,
     keyexpr: String,
@@ -1876,11 +2008,56 @@ fn lent_entry_key(
     }
 }
 
+// The witness that a build without `liveliness` keeps no table of the session's tokens or of its
+// liveliness subscriptions: there `TokenEntry` and `LiveSubEntry` name the stand-ins below alone.
+// Were the registry's entries built beside them, the glob imports would both name each and the
+// build would stop here as ambiguous.
+#[cfg(not(feature = "liveliness"))]
+mod no_liveliness_tables {
+    mod stand_in {
+        pub(super) struct TokenEntry;
+        pub(super) struct LiveSubEntry;
+    }
+    use super::*;
+    use stand_in::*;
+
+    const _: fn(&SharedSession) -> (TokenEntry, LiveSubEntry) = |_| (TokenEntry, LiveSubEntry);
+
+    /// In a build without the liveliness plane an id names a subscriber, a queryable or nothing:
+    /// the port's undeclare retracts the subscriber its id names and lets an id no list holds be.
+    /// Turned red by a retraction that misses the subscriber, or retracts one by another's id.
+    #[test]
+    fn an_undeclare_finds_its_subscriber_where_no_liveliness_list_is_kept() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            SessionZid::from([0x11; 16]),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let id = shared
+            .port_subscriber("wz/no-live/sub".to_owned(), Locality::Any, no_op)
+            .expect("an id is free");
+        shared.port_retract(id + 1);
+        assert_eq!(
+            shared.lock().subs.len(),
+            1,
+            "an id no list holds retracts nothing"
+        );
+        shared.port_retract(id);
+        assert!(
+            shared.lock().subs.is_empty(),
+            "its own id retracts the subscriber"
+        );
+    }
+}
+
 /// A C-declared liveliness TOKEN — the fourth SSOT. Replayed onto every face
 /// exactly as the others are, which is what makes a token declared before any
 /// peer connected visible to that peer when it arrives. Upstream's
 /// `z_liveliness.c` declares and then sleeps, so that is the common case, not
 /// the corner one.
+#[cfg(feature = "liveliness")]
 struct TokenEntry {
     id: TokenId,
     keyexpr: String,
@@ -1898,10 +2075,12 @@ struct TokenEntry {
 }
 
 /// One leg of a liveliness subscription: what a [`LivelinessSink`] mints.
+#[cfg(feature = "liveliness")]
 type LivelinessLeg = Box<dyn for<'a> FnMut(LivelinessSample<'a>) + Send + 'static>;
 
 /// Tell the liveliness subscriptions behind `legs` that the token `token_id` on `keyexpr` is
 /// `kind`: a put when it comes alive, a delete when it is retracted. Called with no lock held.
+#[cfg(feature = "liveliness")]
 fn tell_liveliness(
     legs: Vec<LivelinessLeg>,
     kind: LivelinessSampleKind,
@@ -1920,7 +2099,8 @@ fn tell_liveliness(
 
 /// A C-declared liveliness SUBSCRIPTION — the fifth SSOT. Shares `SubId` space
 /// with the ordinary subscriptions because both are handed back to C as a
-/// `z_owned_subscriber_t`; `undeclare_subscriber` therefore looks in both maps.
+/// `z_owned_subscriber_t`; `retract_subscriber` therefore looks in both maps.
+#[cfg(feature = "liveliness")]
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
@@ -2368,8 +2548,11 @@ struct Inner {
     /// The ids are `u32`, upstream's `EntityId`, and the space refuses once spent rather than
     /// wrap as both upstream counters do ([`Inner::take_entity_id`]).
     node_ids: Arc<NodeIds>,
+    #[cfg(feature = "queryable")]
     qbls: Vec<QblEntry>,
+    #[cfg(feature = "liveliness")]
     tokens: Vec<TokenEntry>,
+    #[cfg(feature = "liveliness")]
     live_subs: Vec<LiveSubEntry>,
     matches: Vec<MatchEntry>,
     next_match_id: MatchId,
@@ -2473,12 +2656,14 @@ impl Inner {
     /// upstream's matching status counts them: `Session::matching_status_local` walks the
     /// session's subscribers and queryables whatever origin each was declared for.
     fn local_entity_matches(&self, plane: FilterPlane, keyexpr: &str, any_origin: bool) -> bool {
+        #[cfg(feature = "queryable")]
         use wz_runtime_tokio::keyexpr_match::keyexpr_includes;
         match plane {
             FilterPlane::Subscribers => self.subs.iter().any(|sub| {
                 (any_origin || sub.allowed_origin.allows_local())
                     && keyexpr_intersects_text(keyexpr, &sub.keyexpr)
             }),
+            #[cfg(feature = "queryable")]
             FilterPlane::Queryables { complete_required } => self.qbls.iter().any(|qbl| {
                 (any_origin || qbl.allowed_origin.allows_local())
                     && if complete_required {
@@ -2487,6 +2672,9 @@ impl Inner {
                         keyexpr_intersects_text(keyexpr, &qbl.keyexpr)
                     }
             }),
+            // A build without queryables holds none of its own to count.
+            #[cfg(not(feature = "queryable"))]
+            FilterPlane::Queryables { .. } => false,
         }
     }
 
@@ -2650,6 +2838,7 @@ pub struct SharedSession {
     /// `DeclareFinal`; see [`SessionResources::initial_interest`].
     initial_interest: bool,
     /// See [`SessionResources::liveliness_to_self`].
+    #[cfg(feature = "liveliness")]
     liveliness_to_self: bool,
     /// R3074 -- the gossip plane, for a node that gossips: what introduces the nodes that
     /// each hold a face to this one. See [`SessionResources::gossip`].
@@ -2691,7 +2880,15 @@ pub struct SharedSession {
     /// session, so a job outlives neither it nor its `stop_ticker`. Only the advanced plane
     /// starts one, so a build without it carries neither the table nor the task.
     #[cfg(feature = "advanced")]
-    tickers: StdMutex<BTreeMap<u64, wz_runtime_tokio::periodic::PeriodicTask>>,
+    tickers: StdMutex<
+        BTreeMap<
+            u64,
+            (
+                wz_runtime_tokio::periodic::PeriodicTask,
+                Arc<wz_capi_port::HeldTick>,
+            ),
+        >,
+    >,
     /// The id the next periodic job takes. A space of its own and not the entity ids': a job is
     /// no declaration, so it neither spends an id a peer would read nor is refused when they are
     /// spent.
@@ -3072,7 +3269,11 @@ impl SharedSession {
             node_hlc,
             shm_clients,
             local_delivery,
+            #[cfg(feature = "liveliness")]
             liveliness_to_self,
+            // A build without the liveliness plane has no token of its own to tell.
+            #[cfg(not(feature = "liveliness"))]
+                liveliness_to_self: _,
             initial_interest,
             #[cfg(feature = "peer")]
             gossip,
@@ -3173,8 +3374,11 @@ impl SharedSession {
             local_face: Some(FaceEntry {
                 session: local.clone(),
                 subs: BTreeMap::new(),
+                #[cfg(feature = "queryable")]
                 qbls: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 tokens: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 live_subs: BTreeMap::new(),
                 matches: BTreeMap::new(),
                 // The plane asks nobody: a write filter counts what PEERS
@@ -3221,6 +3425,7 @@ impl SharedSession {
             shm_clients,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
+            #[cfg(feature = "liveliness")]
             liveliness_to_self,
             initial_interest,
             #[cfg(feature = "gossip")]
@@ -3868,8 +4073,11 @@ impl SharedSession {
             FaceEntry {
                 session,
                 subs: BTreeMap::new(),
+                #[cfg(feature = "queryable")]
                 qbls: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 tokens: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 live_subs: BTreeMap::new(),
                 matches: BTreeMap::new(),
                 filters: BTreeMap::new(),
@@ -3953,7 +4161,9 @@ impl SharedSession {
             guard.subs.len(),
             held.subs.len(),
         ));
+        #[cfg(feature = "queryable")]
         let mut qbls = BTreeMap::new();
+        #[cfg(feature = "queryable")]
         for entry in &guard.qbls {
             if held.qbls.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
@@ -3974,7 +4184,9 @@ impl SharedSession {
         // (pico pushes its declarations at accept time), and a liveliness
         // subscription must be re-declared so the new peer's tokens reach the
         // one C callback.
+        #[cfg(feature = "liveliness")]
         let mut tokens = BTreeMap::new();
+        #[cfg(feature = "liveliness")]
         for entry in &guard.tokens {
             if held.tokens.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
@@ -3984,7 +4196,9 @@ impl SharedSession {
                 tokens.insert(entry.id, tok);
             }
         }
+        #[cfg(feature = "liveliness")]
         let mut live_subs = BTreeMap::new();
+        #[cfg(feature = "liveliness")]
         for entry in &guard.live_subs {
             if held.live_subs.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id))
             {
@@ -4074,8 +4288,11 @@ impl SharedSession {
         let snapshot = snapshot_of(&session);
         if let Some(face) = guard.faces.get_mut(&id) {
             face.subs.extend(subs);
+            #[cfg(feature = "queryable")]
             face.qbls.extend(qbls);
+            #[cfg(feature = "liveliness")]
             face.tokens.extend(tokens);
+            #[cfg(feature = "liveliness")]
             face.live_subs.extend(live_subs);
             face.matches.extend(matches);
             face.filters.extend(filters);
@@ -4347,39 +4564,14 @@ impl SharedSession {
             }
             drop(entries);
         }
-        let dropped = {
+        let (entries, copies) = {
             let mut guard = self.lock();
-            let entries = (
-                std::mem::take(&mut guard.subs),
-                std::mem::take(&mut guard.qbls),
-                std::mem::take(&mut guard.live_subs),
-                std::mem::take(&mut guard.matches),
-            );
-            let copies: Vec<_> = guard
-                .declaration_targets()
-                .map(|face| {
-                    (
-                        std::mem::take(&mut face.subs),
-                        std::mem::take(&mut face.qbls),
-                        std::mem::take(&mut face.live_subs),
-                        std::mem::take(&mut face.matches),
-                    )
-                })
-                .collect();
+            let entries = TakenEntries::of(&mut guard);
+            let copies: Vec<_> = guard.declaration_targets().map(TakenCopies::of).collect();
             (entries, copies)
         };
         // What each entry held goes back with the entry, outside the lock.
-        let ((subs, qbls, live_subs, matches), copies) = dropped;
-        for entry in subs {
-            self.release_named(entry.held);
-        }
-        for entry in qbls {
-            self.release_named(entry.held);
-        }
-        for entry in live_subs {
-            self.release_named(entry.held);
-        }
-        drop(matches);
+        entries.release(self);
         drop(copies);
     }
 
@@ -5407,7 +5599,7 @@ impl SharedSession {
     /// Record a C keyexpr declaration in the SSOT and announce it on every live
     /// face, returning the allocated mapping id (never 0).
     ///
-    /// Same declare-before-peer semantics as [`Self::declare_subscriber`]: with
+    /// Same declare-before-peer semantics as `Self::declare_subscriber_on_links`: with
     /// no face yet, nothing goes on the wire and the entry is still recorded,
     /// so every FUTURE face replays it in [`Self::face_up`].
     ///
@@ -5595,40 +5787,27 @@ impl SharedSession {
         Self::retract_keyexpr_on_groups(guard, mapping_id);
     }
 
-    /// Record a C liveliness TOKEN in the SSOT and declare it on every live
-    /// face, returning its id.
+    /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
+    /// `wire` and retracted the way `options` says (the declaring ABI's two choices), returning
+    /// its id. Every ABI's token is declared here, through the port
+    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// which holds the registry itself.
     ///
     /// Declare-before-peer, like every other declaration here: with no face
     /// yet nothing goes on the wire and the entry is still recorded, so each
     /// future face announces it in [`Self::face_up`]. That is the ordinary case
     /// for upstream's `z_liveliness.c`, which declares and then sleeps.
     ///
-    /// `None` when the session has handed out every `u32` entity id, which is
-    /// surfaced rather than wrapped, for the same reason
-    /// [`Self::declare_keyexpr`] refuses: a reused id would retract a live
-    /// token belonging to someone else.
-    pub fn declare_liveliness_token(&self, keyexpr: String) -> Option<TokenId> {
-        self.declare_liveliness_token_on_wire(keyexpr, WireKey::literal(), LivelinessOptions::new())
-    }
-
-    /// [`Self::declare_liveliness_token`], announced as `wire` and retracted
-    /// the way `options` says — the declaring ABI's two choices.
-    pub fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        options: LivelinessOptions,
-    ) -> Option<TokenId> {
-        self.declare_liveliness_token_on_links(keyexpr, wire, options, LinkRestriction::Any)
-            .ok()
-    }
-
-    /// [`Self::declare_liveliness_token_on_wire`] for a token limited to the links of `links`
-    /// (policy `entity-link-restriction`): it is announced to the nodes behind those links
-    /// only, a link that comes up later is told of it only if its slot is named, and a
-    /// multicast group, which no slot names, is not told. The session's own liveliness
-    /// subscribers are not behind a link and hear it whatever the restriction says.
-    pub fn declare_liveliness_token_on_links(
+    /// Refused (`NoEntityId`) when the session has handed out every `u32` entity id, which is
+    /// surfaced rather than wrapped, for the same reason [`Self::declare_keyexpr`] refuses: a
+    /// reused id would retract a live token belonging to someone else.
+    ///
+    /// Limited to the links of `links` (policy `entity-link-restriction`): it is announced to
+    /// the nodes behind those links only, a link that comes up later is told of it only if its
+    /// slot is named, and a multicast group, which no slot names, is not told. The session's own
+    /// liveliness subscribers are not behind a link and hear it whatever the restriction says.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn declare_liveliness_token_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -5693,7 +5872,8 @@ impl SharedSession {
     /// Retract a C liveliness token: drop the SSOT entry so no future face
     /// announces it, and drop every face's wz token — each emitting that face's
     /// UndeclToken, which is what tells subscribers the resource is gone.
-    pub fn undeclare_liveliness_token(&self, id: TokenId) {
+    #[cfg(feature = "liveliness")]
+    fn undeclare_liveliness_token(&self, id: TokenId) {
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
         let mut told = None;
@@ -5744,52 +5924,27 @@ impl SharedSession {
         }
     }
 
-    /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every
-    /// live face, returning its id.
+    /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every live face, its
+    /// interest announced as `wire`, returning its id. Every ABI's liveliness subscriber is
+    /// declared here, through the port
+    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// which holds the registry itself.
     ///
-    /// Shares [`SubId`] space with [`Self::declare_subscriber`] on purpose: C
+    /// Shares [`SubId`] space with `Self::declare_subscriber_on_links` on purpose: C
     /// gets back a `z_owned_subscriber_t` either way, so one id space is what
-    /// lets [`Self::undeclare_subscriber`] serve both without the caller
+    /// lets [`Self::undeclare_entity`] serve both without the caller
     /// having to remember which kind it holds.
     ///
-    /// `None` when the session has handed out every `u32` entity id: nothing
-    /// is declared, as [`Self::declare_subscriber`] refuses.
-    pub fn declare_liveliness_subscriber(
-        &self,
-        keyexpr: String,
-        options: LivelinessSubscriberOptions,
-        sink: LivelinessSink,
-    ) -> Option<SubId> {
-        self.declare_liveliness_subscriber_on_wire(keyexpr, WireKey::literal(), options, sink)
-    }
-
-    /// [`Self::declare_liveliness_subscriber`], its interest announced as
-    /// `wire`.
-    pub fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        options: LivelinessSubscriberOptions,
-        sink: LivelinessSink,
-    ) -> Option<SubId> {
-        self.declare_liveliness_subscriber_on_links(
-            keyexpr,
-            wire,
-            options,
-            LinkRestriction::Any,
-            sink,
-        )
-        .ok()
-        .map(|declared| declared.id)
-    }
-
-    /// [`Self::declare_liveliness_subscriber_on_wire`] for a subscription limited to the links
-    /// of `links` (policy `entity-link-restriction`): its interest is declared to the nodes
-    /// behind those links only, so it hears no token of a node behind another, a link that
-    /// comes up later is declared to only if its slot is named, and it does not listen on a
-    /// multicast group. The tokens of the session itself are heard whatever the restriction
-    /// says: they are not behind a link.
-    pub fn declare_liveliness_subscriber_on_links(
+    /// Refused (`NoEntityId`) when the session has handed out every `u32` entity id: nothing is
+    /// declared, as `Self::declare_subscriber_on_links` refuses.
+    ///
+    /// Limited to the links of `links` (policy `entity-link-restriction`): its interest is
+    /// declared to the nodes behind those links only, so it hears no token of a node behind
+    /// another, a link that comes up later is declared to only if its slot is named, and it does
+    /// not listen on a multicast group. The tokens of the session itself are heard whatever the
+    /// restriction says: they are not behind a link.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn declare_liveliness_subscriber_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -5885,6 +6040,7 @@ impl SharedSession {
     /// subscription whose key meets it, when the node tells its own subscribers of its own tokens
     /// ([`SessionResources::liveliness_to_self`]); none otherwise. Minted under the registry's
     /// lock, run after it is let go.
+    #[cfg(feature = "liveliness")]
     fn own_liveliness_legs(&self, guard: &Inner, keyexpr: &str) -> Vec<LivelinessLeg> {
         if !self.liveliness_to_self {
             return Vec::new();
@@ -5902,6 +6058,7 @@ impl SharedSession {
     /// finds the tokens of its own session as well as those of its peers, and zenoh-pico's finds
     /// those of its peers alone ([`SessionResources::liveliness_to_self`]). Returns how many were
     /// found. The replies are made here, one after the other, and not staged.
+    #[cfg(feature = "liveliness")]
     pub fn answer_liveliness_get_locally(
         &self,
         keyexpr: &str,
@@ -6058,7 +6215,7 @@ impl SharedSession {
 
     /// R2579 — every session a DECLARATION made through this registry reaches:
     /// the faces AND the face-independent local plane. The read-side twin of
-    /// what [`Self::declare_subscriber`] and [`Self::declare_queryable`] write,
+    /// what `Self::declare_subscriber_on_links` and `Self::declare_queryable_on_links` write,
     /// which both end with `self.local.declare_*`.
     ///
     /// ⚠ The plane is named in prose rather than linked: the field is PRIVATE,
@@ -6669,30 +6826,42 @@ impl SharedSession {
         let id = self
             .next_ticker_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The task runs the job through its hold, which the stop waits on, and holds nothing of
+        // the job itself.
+        let held = Arc::new(wz_capi_port::HeldTick::new(tick));
+        let runs = Arc::clone(&held);
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),
             period_ms,
-            tick.into_shared(),
+            Arc::new(move || runs.run()),
         );
         self.tickers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, task);
+            .insert(id, (task, held));
         id
     }
 
-    /// End the periodic job `id`: its task is aborted, outside the table's lock.
+    /// End the periodic job `id`, outside the table's lock: once a run in flight has ended and the
+    /// job has been let go of, unless this thread is inside that run or a delivery of the session
+    /// ([`wz_capi_port::Tickers::stop_ticker`]); then its task is aborted.
     #[cfg(feature = "advanced")]
     pub fn stop_ticker(&self, id: u64) {
-        let task = self
+        let job = self
             .tickers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&id);
-        drop(task);
+        if let Some((task, held)) = job {
+            held.stop(self.deliveries.delivers_here());
+            drop(task);
+        }
     }
 
-    /// Record a C subscription in the SSOT and declare it on every live face.
+    /// Record a C subscription in the SSOT and declare it on every live face of `links`, announced
+    /// to every peer as `wire` and retracted naming `retraction` when the declaring ABI's
+    /// reference library does (`None` retracts by id alone): the registry's half of the port's
+    /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
     ///
     /// The SSOT entry is the LOCAL registration and is recorded
     /// unconditionally, mirroring pico: `_z_register_subscriber` records the
@@ -6704,51 +6873,15 @@ impl SharedSession {
     /// its first peer) this declares nothing on the wire and still records the
     /// entry — pico's declare-before-peer.
     ///
-    /// `None` when the session has handed out every `u32` entity id
-    /// ([`Self::next_entity_id`]), or when a declaration its key names has no room for one more
-    /// holder ([`Self::declare_subscriber_on_links`] says which): nothing is recorded and nothing
-    /// is sent.
-    pub fn declare_subscriber(
-        &self,
-        keyexpr: String,
-        allowed_origin: Locality,
-        sink: SubscriberSink,
-    ) -> Option<SubId> {
-        self.declare_subscriber_on_wire(keyexpr, WireKey::literal(), allowed_origin, None, sink)
-    }
-
-    /// [`Self::declare_subscriber`], announced to every peer as `wire` and
-    /// retracted naming `retraction` when the declaring ABI's reference
-    /// library does (`None` retracts by id alone).
-    pub fn declare_subscriber_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
-    ) -> Option<SubId> {
-        self.declare_subscriber_on_links(
-            keyexpr,
-            wire,
-            allowed_origin,
-            LinkRestriction::Any,
-            retraction,
-            sink,
-        )
-        .ok()
-        .map(|declared| declared.id)
-    }
-
-    /// [`Self::declare_subscriber_on_wire`] for a subscriber limited to the links of `links`
-    /// (policy `entity-link-restriction`): it is declared to the nodes behind those links
+    /// A subscriber limited to the links of `links`
+    /// (policy `entity-link-restriction`) is declared to the nodes behind those links
     /// only, so it hears nothing that arrives over the others, and a link that comes up later
     /// is declared to only if its slot is named. The local plane is not a link and always
     /// holds it. A multicast group is a link no slot names, so a limited subscriber does not
     /// join one. Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no
     /// entity id left, or a declaration its key names with no room for one more holder; every
     /// `_on_links` declaration of this registry answers so.
-    pub fn declare_subscriber_on_links(
+    pub(crate) fn declare_subscriber_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -7443,13 +7576,17 @@ impl SharedSession {
 
     /// Drop a C subscription: remove it from the SSOT so no future face
     /// replays it, and drop every face's wz subscriber for it (each emitting
-    /// its wire undeclare).
-    pub fn undeclare_subscriber(&self, id: SubId) {
+    /// its wire undeclare). What tells when its callback has been let go of is
+    /// handed back, for an undeclaration that waits for it
+    /// ([`Self::undeclare_entity`]) to wait on.
+    fn retract_subscriber(&self, id: SubId) -> Option<SinkRelease> {
         let staging = self.local.registration_staging();
         let mut released = None;
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
+        #[cfg(feature = "liveliness")]
         let mut dropped_live = Vec::new();
+        #[cfg(feature = "liveliness")]
         let mut dropped_live_entry = None;
         #[cfg(feature = "multicast-transport")]
         let dropped_groups;
@@ -7489,15 +7626,17 @@ impl SharedSession {
                 }
             }
             // The LIVELINESS subscriptions share this id space (see
-            // `declare_liveliness_subscriber`), so an id belongs to exactly one
+            // `declare_liveliness_subscriber_on_links`), so an id belongs to exactly one
             // of the two maps and both must be searched — a `z_owned_subscriber_t`
             // does not record which kind it came from, and it should not have to.
+            #[cfg(feature = "liveliness")]
             if let Some(pos) = guard.live_subs.iter().position(|entry| entry.id == id) {
                 let entry = guard.live_subs.remove(pos);
                 dropped_live_entry = Some(entry);
             }
             // R2580 — the plane's liveliness subscriber comes out here too, the
             // twin of the ordinary-subscriber walk above.
+            #[cfg(feature = "liveliness")]
             for face in guard.declaration_targets() {
                 if let Some(sub) = face.live_subs.remove(&id) {
                     dropped_live.push(sub);
@@ -7519,51 +7658,92 @@ impl SharedSession {
             self.release_named(entry.held);
         }
         // The entry's row before any link's interest, as a face's hold drops its own row first.
-        drop(
-            dropped_live_entry
-                .as_mut()
-                .and_then(|entry| entry.row.take()),
-        );
-        drop(dropped_live);
-        if let Some(entry) = dropped_live_entry {
-            self.release_named(entry.held);
+        #[cfg(feature = "liveliness")]
+        {
+            drop(
+                dropped_live_entry
+                    .as_mut()
+                    .and_then(|entry| entry.row.take()),
+            );
+            drop(dropped_live);
+            if let Some(entry) = dropped_live_entry {
+                self.release_named(entry.held);
+            }
         }
         // The row's going re-judged the half's matching watches; the listeners hear it here.
         self.local.drain_registration_fires(staging);
-        // The port's contract: the undeclare returns once the callback has been let go of, unless
-        // this thread delivers for this session.
-        if let Some(released) = released {
+        released
+    }
+
+    /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
+    /// go of, unless this thread delivers for this session: the port's contract
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
+    pub fn undeclare_entity(&self, id: EntityId) {
+        if let Some(released) = self.retract_entity(id) {
             released.wait();
         }
     }
 
+    /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
+    /// its end, and the callback is let go of as it ends
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    pub(crate) fn undeclare_entity_detached(&self, id: EntityId) {
+        // Nothing waits on it: the callback goes with the last call that holds it.
+        let _released = self.retract_entity(id);
+    }
+
     /// Retract the entity `id` names, of whichever kind: the registry hands every kind its id
     /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
-    /// read off the list that holds it, and its kind's own undeclaration retracts it. An id no
-    /// list holds does nothing.
-    pub fn undeclare_entity(&self, id: EntityId) {
-        let undeclare: Option<fn(&Self, EntityId)> = {
+    /// read off the list that holds it, and its kind's own retraction retracts it. What tells
+    /// when a subscriber's callback has been let go of is handed back; the other kinds' are let
+    /// go of as they are retracted.
+    fn retract_entity(&self, id: EntityId) -> Option<SinkRelease> {
+        enum Kind {
+            Subscriber,
+            #[cfg(feature = "queryable")]
+            Queryable,
+            #[cfg(feature = "liveliness")]
+            Token,
+        }
+        // One id names one entity, so at most one of the lists holds it.
+        let kind = {
             let guard = self.lock();
-            if guard.subs.iter().any(|entry| entry.id == id)
-                || guard.live_subs.iter().any(|entry| entry.id == id)
-            {
-                Some(Self::undeclare_subscriber)
-            } else if guard.qbls.iter().any(|entry| entry.id == id) {
-                Some(Self::undeclare_queryable)
-            } else if guard.tokens.iter().any(|entry| entry.id == id) {
-                Some(Self::undeclare_liveliness_token)
-            } else {
+            let mut kind = None;
+            if guard.subs.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Subscriber);
+            }
+            #[cfg(feature = "liveliness")]
+            if guard.live_subs.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Subscriber);
+            }
+            #[cfg(feature = "queryable")]
+            if guard.qbls.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Queryable);
+            }
+            #[cfg(feature = "liveliness")]
+            if guard.tokens.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Token);
+            }
+            kind
+        };
+        // Its own retraction takes the lock again: none is held across it.
+        match kind? {
+            Kind::Subscriber => self.retract_subscriber(id),
+            #[cfg(feature = "queryable")]
+            Kind::Queryable => {
+                self.undeclare_queryable(id);
                 None
             }
-        };
-        // Its own undeclaration takes the lock again: none is held across it.
-        if let Some(undeclare) = undeclare {
-            undeclare(self, id);
+            #[cfg(feature = "liveliness")]
+            Kind::Token => {
+                self.undeclare_liveliness_token(id);
+                None
+            }
         }
     }
 
     /// Keep what tells when subscriber `id`'s callback has been let go of, for its undeclare to
-    /// wait on ([`Self::undeclare_subscriber`]).
+    /// wait on ([`Self::undeclare_entity`]).
     pub(crate) fn keep_sink_release(&self, id: SubId, release: SinkRelease) {
         self.lock().sink_releases.push((id, release));
     }
@@ -7650,9 +7830,12 @@ impl SharedSession {
         drop(sink);
     }
 
-    /// Record a C queryable in the SSOT and declare it on every live face —
-    /// the responder-side mirror of [`Self::declare_subscriber`], with the
-    /// same declare-before-peer semantics (no face yet → the entry is still
+    /// Record a C queryable in the SSOT and declare it on every live face of `links` (policy
+    /// `entity-link-restriction`; see `Self::declare_subscriber_on_links`), announced to every
+    /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
+    /// library does (`None` retracts by id alone): the registry's half of the port's one
+    /// declaration of a queryable ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]), with
+    /// the same declare-before-peer semantics as a subscriber's (no face yet → the entry is still
     /// recorded and every future face replays it).
     ///
     /// Per-face rid independence makes cross-face request-id collision
@@ -7660,55 +7843,9 @@ impl SharedSession {
     /// allocates its own request ids (`alloc_next_request_id` is per
     /// `SessionLinkActions`), so two peers querying concurrently cannot
     /// correlate onto one another's reply chain.
-    ///
-    /// `None` when the session has handed out every `u32` entity id, as
-    /// [`Self::declare_subscriber`] refuses.
-    pub fn declare_queryable(
-        &self,
-        keyexpr: String,
-        complete: bool,
-        allowed_origin: Locality,
-        sink: QueryableSink,
-    ) -> Option<QblId> {
-        self.declare_queryable_on_wire(
-            keyexpr,
-            WireKey::literal(),
-            complete,
-            allowed_origin,
-            None,
-            sink,
-        )
-    }
-
-    /// [`Self::declare_queryable`], announced to every peer as `wire` and
-    /// retracted naming `retraction` when the declaring ABI's reference
-    /// library does (`None` retracts by id alone).
-    pub fn declare_queryable_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        complete: bool,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: QueryableSink,
-    ) -> Option<QblId> {
-        self.declare_queryable_on_links(
-            keyexpr,
-            wire,
-            complete,
-            allowed_origin,
-            LinkRestriction::Any,
-            retraction,
-            sink,
-        )
-        .ok()
-        .map(|declared| declared.id)
-    }
-
-    /// [`Self::declare_queryable_on_wire`] for a queryable limited to the links of `links`
-    /// (policy `entity-link-restriction`); see [`Self::declare_subscriber_on_links`].
+    #[cfg(feature = "queryable")]
     #[allow(clippy::too_many_arguments)]
-    pub fn declare_queryable_on_links(
+    pub(crate) fn declare_queryable_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -7790,9 +7927,10 @@ impl SharedSession {
 
     /// Drop a C queryable: remove it from the SSOT so no future face replays
     /// it, and drop every face's wz queryable for it (each emitting its wire
-    /// `Declare(UndeclQueryable)`). Mirror of [`Self::undeclare_subscriber`],
+    /// `Declare(UndeclQueryable)`). Mirror of `Self::retract_subscriber`,
     /// including the drop-outside-the-lock discipline.
-    pub fn undeclare_queryable(&self, id: QblId) {
+    #[cfg(feature = "queryable")]
+    fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
@@ -7809,7 +7947,7 @@ impl SharedSession {
                 dropped_entry = Some(guard.qbls.remove(pos));
             }
             // R311y557 — the local plane's copy comes out in the same walk and
-            // into the same out-of-lock drop list (see `undeclare_subscriber`
+            // into the same out-of-lock drop list (see `retract_subscriber`
             // for why the plane's handle can be the last one alive).
             for face in guard.declaration_targets() {
                 if let Some(qbl) = face.qbls.remove(&id) {
@@ -7817,7 +7955,7 @@ impl SharedSession {
                 }
             }
         }
-        // Drop OUTSIDE the lock — see `undeclare_subscriber`: the last
+        // Drop OUTSIDE the lock — see `retract_subscriber`: the last
         // `Arc<CQueryClosure>` release runs the C `drop(context)`. The entry's row before any
         // link's announcement.
         drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
@@ -7865,6 +8003,7 @@ impl SharedSession {
 /// ABIs want DIFFERENT defaults, which is exactly why the value is now a
 /// parameter: `wz-capi-c` passes what the C caller wrote, `wz-capi-pico` passes
 /// `Locality::Remote` and documents it against the CMake default.
+#[cfg(feature = "queryable")]
 fn queryable_options(complete: bool, allowed_origin: Locality) -> QueryableOptions {
     QueryableOptions::new()
         .with_complete(complete)
@@ -8091,6 +8230,124 @@ impl FaceForwarder for CApiForwarder {
     }
 }
 
+/// The registry's tests declare their subscribers and liveliness entities through the port, as
+/// every C ABI does.
+#[cfg(test)]
+impl SharedSession {
+    /// A subscriber on `keyexpr` declared through the port, whose one callback is the one `sink`
+    /// mints; `None` when the port refuses it.
+    pub(crate) fn port_subscriber(
+        &self,
+        keyexpr: String,
+        allowed_origin: Locality,
+        sink: SubscriberSink,
+    ) -> Option<SubId> {
+        self.port_subscriber_on_links(
+            keyexpr,
+            WireKey::literal(),
+            allowed_origin,
+            LinkRestriction::Any,
+            None,
+            sink,
+        )
+        .ok()
+        .map(|declared| declared.id)
+    }
+
+    /// [`Self::port_subscriber`] announced as `wire`, limited to the links of `links` and
+    /// retracted naming `retraction`, refused by the port's cause.
+    pub(crate) fn port_subscriber_on_links(
+        &self,
+        keyexpr: String,
+        wire: WireKey,
+        allowed_origin: Locality,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        sink: SubscriberSink,
+    ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
+        let callback = sink();
+        let declared = wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            self,
+            &keyexpr,
+            wire,
+            links,
+            retraction,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin,
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    callback(sample)
+                }),
+            },
+        )?;
+        Ok(wz_capi_port::Declared {
+            id: declared
+                .id
+                .as_id()
+                .expect("the registry names its entities by their ids"),
+            key: declared.key,
+        })
+    }
+
+    /// Retract the entity `id` through the port, of whichever kind.
+    pub(crate) fn port_retract(&self, id: EntityId) {
+        wz_capi_port::SessionEngine::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
+    }
+
+    /// A liveliness token on `keyexpr` declared through the port, limited to the links of
+    /// `links`, refused by the port's cause.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn port_token(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<TokenId, wz_capi_port::Refusal> {
+        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            self,
+            keyexpr,
+            WireKey::literal(),
+            links,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| {
+            declared
+                .id
+                .as_id()
+                .expect("the registry names its entities by their ids")
+        })
+    }
+
+    /// A liveliness subscriber on `keyexpr` declared through the port, limited to the links of
+    /// `links`: `call` is told of each token that comes and goes, and first of those alive
+    /// when `history` asks for them. Refused by the port's cause.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn port_liveliness_subscriber(
+        &self,
+        keyexpr: &str,
+        history: bool,
+        links: LinkRestriction,
+        call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static,
+    ) -> Result<SubId, wz_capi_port::Refusal> {
+        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            self,
+            keyexpr,
+            WireKey::literal(),
+            links,
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history,
+                sink: wz_capi_port::LivelinessSink::shared(call),
+            },
+        )
+        .map(|declared| {
+            declared
+                .id
+                .as_id()
+                .expect("the registry names its entities by their ids")
+        })
+    }
+}
+
 #[cfg(test)]
 mod matching_aggregate_tests {
     use super::*;
@@ -8283,6 +8540,7 @@ mod matching_aggregate_tests {
     /// queryable's key is lent with, from its declaration until it is retracted, when the hold goes
     /// back. Turned red by an entry that takes no hold, lends another text or no declaration, or
     /// lends its key past the retraction.
+    #[cfg(feature = "queryable")]
     #[test]
     fn a_queryable_lends_its_key_with_the_declaration_it_holds() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
@@ -8300,19 +8558,24 @@ mod matching_aggregate_tests {
                 .get(row)
                 .map(|row| row.holds())
         };
-        let wz_capi_port::Declared { id, key: lent } = shared
-            .declare_queryable_on_links(
-                key.to_owned(),
-                WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
-                false,
-                Locality::Any,
-                LinkRestriction::Any,
-                None,
-                Arc::new(|_: &TokioQueryHolder| {
-                    Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
-                }),
-            )
-            .expect("a session with ids left declares");
+        let wz_capi_port::Declared {
+            id: entity,
+            key: lent,
+        } = wz_capi_port::SessionEngine::declare_entity_on_wire(
+            &shared,
+            key,
+            WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            },
+        )
+        .expect("a session with ids left declares");
+        let id = entity
+            .as_id()
+            .expect("the registry names its entities by their ids");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
         let kept = |shared: &SharedSession| shared.lock().qbls.iter().any(|entry| entry.id == id);
         assert!(kept(&shared), "CONTROL: the entry stands");
@@ -8324,7 +8587,7 @@ mod matching_aggregate_tests {
             (own.row, own.mapping, own.prefix_len),
             (row, hold.mapping_id(), key.len())
         );
-        shared.undeclare_queryable(id);
+        wz_capi_port::SessionEngine::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
         hold.release(&shared);
@@ -8369,7 +8632,7 @@ mod matching_aggregate_tests {
         // The registry's door, the declaration named by the retraction alone.
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         assert_eq!(
-            shared.declare_subscriber_on_links(
+            shared.port_subscriber_on_links(
                 "wz/full/x".to_owned(),
                 WireKey::literal(),
                 Locality::Any,
@@ -8475,33 +8738,43 @@ mod matching_aggregate_tests {
         let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
 
         let last = shared
-            .declare_subscriber("wz/ids/last".to_owned(), Locality::Any, no_op.clone())
+            .port_subscriber("wz/ids/last".to_owned(), Locality::Any, no_op.clone())
             .expect("the last id is free");
         assert_eq!(last, u32::MAX);
 
         assert_eq!(
-            shared.declare_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
+            shared.port_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
             None
         );
-        let answer: QueryableSink = Arc::new(|_: &TokioQueryHolder| {
-            Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
-        });
-        assert_eq!(
-            shared.declare_queryable("wz/ids/past".to_owned(), false, Locality::Any, answer),
-            None
+        #[cfg(feature = "queryable")]
+        assert!(
+            wz_capi_port::SessionEngine::declare_entity_on_wire(
+                &shared,
+                "wz/ids/past",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                },
+            )
+            .is_err(),
+            "a queryable past the last id is refused"
         );
-        assert_eq!(
-            shared.declare_liveliness_token("wz/ids/past".to_owned()),
-            None
+        #[cfg(feature = "liveliness")]
+        assert!(
+            shared
+                .port_token("wz/ids/past", LinkRestriction::Any)
+                .is_err(),
+            "a token past the last id is refused"
         );
-        let told: LivelinessSink = Arc::new(|| Box::new(|_: LivelinessSample<'_>| {}) as Box<_>);
-        assert_eq!(
-            shared.declare_liveliness_subscriber(
-                "wz/ids/past".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                told,
-            ),
-            None
+        #[cfg(feature = "liveliness")]
+        assert!(
+            shared
+                .port_liveliness_subscriber("wz/ids/past", false, LinkRestriction::Any, |_| {})
+                .is_err(),
+            "a liveliness subscriber past the last id is refused"
         );
         assert_eq!(
             shared.declare_write_filter(
@@ -8517,8 +8790,11 @@ mod matching_aggregate_tests {
 
         let guard = shared.lock();
         assert_eq!(guard.subs.len(), 1, "only the last id's subscriber is held");
-        assert!(guard.qbls.is_empty() && guard.tokens.is_empty());
-        assert!(guard.live_subs.is_empty() && guard.filters.is_empty());
+        #[cfg(feature = "queryable")]
+        assert!(guard.qbls.is_empty());
+        #[cfg(feature = "liveliness")]
+        assert!(guard.tokens.is_empty() && guard.live_subs.is_empty());
+        assert!(guard.filters.is_empty());
         assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
     }
 
@@ -8566,13 +8842,13 @@ mod matching_aggregate_tests {
 
         // A remote-only subscriber is no session-local match.
         let remote_sub = shared
-            .declare_subscriber("wz/local/a".to_owned(), Locality::Remote, no_op.clone())
+            .port_subscriber("wz/local/a".to_owned(), Locality::Remote, no_op.clone())
             .expect("a session with ids left declares");
         assert!(shared.write_filter_active(counting));
         assert!(heard.lock().unwrap().is_empty());
 
         let local_sub = shared
-            .declare_subscriber("wz/local/a".to_owned(), Locality::Any, no_op)
+            .port_subscriber("wz/local/a".to_owned(), Locality::Any, no_op)
             .expect("a session with ids left declares");
         assert!(
             !shared.write_filter_active(counting),
@@ -8584,10 +8860,10 @@ mod matching_aggregate_tests {
         );
         assert_eq!(*heard.lock().unwrap(), vec![true]);
 
-        shared.undeclare_subscriber(local_sub);
+        shared.port_retract(local_sub);
         assert!(shared.write_filter_active(counting));
         assert_eq!(*heard.lock().unwrap(), vec![true, false]);
-        shared.undeclare_subscriber(remote_sub);
+        shared.port_retract(remote_sub);
     }
 
     /// The port's periodic job on this engine: a task of the `net` runtime that runs every period
@@ -8657,7 +8933,7 @@ mod matching_aggregate_tests {
                     .push(sample.payload().to_vec());
             })
         });
-        shared.declare_subscriber("wz/no/face".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/no/face".to_owned(), Locality::Any, sink);
 
         let delivered = shared
             .publish_all(
@@ -8727,7 +9003,7 @@ mod matching_aggregate_tests {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
-        shared.declare_subscriber("wz/remote/only".to_owned(), Locality::Remote, sink);
+        shared.port_subscriber("wz/remote/only".to_owned(), Locality::Remote, sink);
 
         let delivered = shared
             .publish_all(
@@ -8766,7 +9042,7 @@ mod matching_aggregate_tests {
                     .push(sample.payload().to_vec());
             })
         });
-        shared.declare_subscriber("wz/alias/target".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/alias/target".to_owned(), Locality::Any, sink);
         let mapping = shared
             .declare_keyexpr("wz/alias/target".to_owned())
             .expect("the first alias id is not exhausted");
@@ -8843,7 +9119,7 @@ mod matching_aggregate_tests {
                     .push(sample.payload().to_vec());
             })
         });
-        shared.declare_subscriber("wz/plain/target".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/plain/target".to_owned(), Locality::Any, sink);
 
         // A subscriber of this node wants it: the lane steps aside and delivers nothing...
         assert!(
@@ -9035,7 +9311,7 @@ mod matching_aggregate_tests {
 
         // A put this node's own subscriber wants steps aside, sending nothing.
         let sink: SubscriberSink = Arc::new(|| Box::new(move |_sample: &dyn SampleView| {}));
-        shared.declare_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/plain/filtered".to_owned(), Locality::Any, sink);
         let local = plain_params(&PublishOptions::put().with_locality(Locality::Any))
             .expect("a build that sends a plain put sends this one");
         assert_eq!(
@@ -9073,7 +9349,7 @@ mod matching_aggregate_tests {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
-        shared.declare_subscriber("wz/alias/gone".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/alias/gone".to_owned(), Locality::Any, sink);
         let mapping = shared
             .declare_keyexpr("wz/alias/gone".to_owned())
             .expect("the first alias id is not exhausted");
@@ -9113,7 +9389,7 @@ mod matching_aggregate_tests {
                 *hits.lock().expect("test mutex") += 1;
             })
         });
-        shared.declare_subscriber("wz/res/shared".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/res/shared".to_owned(), Locality::Any, sink);
         let first = shared
             .acquire_keyexpr("wz/res/shared".to_owned())
             .expect("the first id is not exhausted");
@@ -9177,14 +9453,16 @@ mod matching_aggregate_tests {
             .expect("the first id is not exhausted")
             .mapping_id();
         let sub = shared
-            .declare_subscriber_on_wire(
+            .port_subscriber_on_links(
                 "wz/held/old/x".to_owned(),
                 WireKey::aliased_tail(old, "/x".len()),
                 Locality::Any,
+                LinkRestriction::Any,
                 None,
                 sink,
             )
-            .expect("declared");
+            .expect("declared")
+            .id;
         // Retracted whatever holds it, as the program's undeclaration of its key does.
         shared.undeclare_keyexpr(old);
         // The last id, then 1 onward: declarations made and let go of come to the retracted id
@@ -9202,7 +9480,7 @@ mod matching_aggregate_tests {
                 None
             })
             .expect("the retracted id is minted again");
-        shared.undeclare_subscriber(sub);
+        shared.port_retract(sub);
         assert_eq!(
             shared.keyexpr_declarations(),
             vec![(old, "wz/held/new".to_owned())],
@@ -9251,7 +9529,7 @@ mod matching_aggregate_tests {
                     .push(sample.kind() == wz_runtime_tokio::sample::SampleKind::Del);
             })
         });
-        shared.declare_subscriber("wz/del/local".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/del/local".to_owned(), Locality::Any, sink);
 
         let delivered = shared
             .publish_all(
@@ -9374,13 +9652,13 @@ mod matching_aggregate_tests {
                 std::thread::spawn(move || {
                     for _ in 0..100 {
                         let id = shared
-                            .declare_subscriber(
+                            .port_subscriber(
                                 "wz/m/race".to_owned(),
                                 Locality::Any,
                                 quiet_subscriber(),
                             )
                             .expect("a session with ids left declares");
-                        shared.undeclare_subscriber(id);
+                        shared.port_retract(id);
                     }
                 })
             })
@@ -9418,18 +9696,18 @@ mod matching_aggregate_tests {
         local_listener(&shared, "wz/m/union", &observed);
         let declare = || {
             shared
-                .declare_subscriber("wz/m/union".to_owned(), Locality::Any, quiet_subscriber())
+                .port_subscriber("wz/m/union".to_owned(), Locality::Any, quiet_subscriber())
                 .expect("a session with ids left declares")
         };
         let (first, second) = (declare(), declare());
-        shared.undeclare_subscriber(first);
+        shared.port_retract(first);
         assert_eq!(
             *observed.lock().unwrap(),
             vec![true],
             "the second still matches"
         );
-        shared.undeclare_subscriber(second);
-        shared.undeclare_subscriber(second);
+        shared.port_retract(second);
+        shared.port_retract(second);
         assert_eq!(*observed.lock().unwrap(), vec![true, false]);
     }
 
@@ -9455,7 +9733,7 @@ mod matching_aggregate_tests {
             )
         };
         let subscriber = shared
-            .declare_subscriber("wz/m/free".to_owned(), Locality::Any, quiet_subscriber())
+            .port_subscriber("wz/m/free".to_owned(), Locality::Any, quiet_subscriber())
             .expect("a session with ids left declares");
         assert_eq!(*observed.lock().unwrap(), vec![true]);
         assert_eq!(dropped.load(Ordering::SeqCst), 0, "not freed while live");
@@ -9465,7 +9743,7 @@ mod matching_aggregate_tests {
             1,
             "the context is freed by the undeclare"
         );
-        shared.undeclare_subscriber(subscriber);
+        shared.port_retract(subscriber);
         assert_eq!(
             *observed.lock().unwrap(),
             vec![true],
@@ -9488,7 +9766,7 @@ mod matching_aggregate_tests {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || {
                 shared
-                    .declare_subscriber("wz/m/wait".to_owned(), Locality::Any, quiet_subscriber())
+                    .port_subscriber("wz/m/wait".to_owned(), Locality::Any, quiet_subscriber())
                     .expect("a session with ids left declares")
             })
         };
@@ -9548,7 +9826,7 @@ mod matching_aggregate_tests {
         };
         assert!(me.set((Arc::downgrade(&shared), id)).is_ok());
         shared
-            .declare_subscriber("wz/m/inside".to_owned(), Locality::Any, quiet_subscriber())
+            .port_subscriber("wz/m/inside".to_owned(), Locality::Any, quiet_subscriber())
             .expect("a session with ids left declares");
         assert_eq!(
             reentered.load(Ordering::SeqCst),
@@ -9588,7 +9866,7 @@ mod matching_aggregate_tests {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || {
                 shared
-                    .declare_subscriber("wz/m/held".to_owned(), Locality::Any, quiet_subscriber())
+                    .port_subscriber("wz/m/held".to_owned(), Locality::Any, quiet_subscriber())
                     .expect("a session with ids left declares")
             })
         };
@@ -9620,6 +9898,7 @@ mod matching_aggregate_tests {
     /// choice ([`SessionResources::liveliness_to_self`]): zenoh's does, with the put when a
     /// token is declared, the delete when it is retracted, and the replay a history asks for;
     /// zenoh-pico's tells of its peers' tokens alone. The get is answered the same way.
+    #[cfg(feature = "liveliness")]
     #[test]
     fn a_session_tells_its_own_liveliness_subscribers_of_its_own_tokens_when_its_abi_says_so() {
         let heard = |to_self: bool| {
@@ -9633,40 +9912,38 @@ mod matching_aggregate_tests {
             )
             .expect("test host entropy");
             let told = Arc::new(StdMutex::new(Vec::new()));
-            let sink = |told: &Arc<StdMutex<Vec<String>>>| -> LivelinessSink {
+            let sink = |told: &Arc<StdMutex<Vec<String>>>| {
                 let told = told.clone();
-                Arc::new(move || {
-                    let told = told.clone();
-                    Box::new(move |sample: LivelinessSample<'_>| {
-                        told.lock()
-                            .unwrap()
-                            .push(format!("{} {:?}", sample.keyexpr, sample.kind));
-                    })
-                })
+                move |sample: LivelinessSample<'_>| {
+                    told.lock()
+                        .unwrap()
+                        .push(format!("{} {:?}", sample.keyexpr, sample.kind));
+                }
             };
-            shared.declare_liveliness_subscriber(
-                "wz/live/**".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                sink(&told),
-            );
+            shared
+                .port_liveliness_subscriber("wz/live/**", false, LinkRestriction::Any, sink(&told))
+                .expect("declares");
             let token = shared
-                .declare_liveliness_token("wz/live/a".to_owned())
+                .port_token("wz/live/a", LinkRestriction::Any)
                 .expect("declares");
             let _apart = shared
-                .declare_liveliness_token("wz/other".to_owned())
+                .port_token("wz/other", LinkRestriction::Any)
                 .expect("declares");
             let replayed = Arc::new(StdMutex::new(Vec::new()));
-            shared.declare_liveliness_subscriber(
-                "wz/live/*".to_owned(),
-                LivelinessSubscriberOptions::default().with_history(true),
-                sink(&replayed),
-            );
+            shared
+                .port_liveliness_subscriber(
+                    "wz/live/*",
+                    true,
+                    LinkRestriction::Any,
+                    sink(&replayed),
+                )
+                .expect("declares");
             let mut found = Vec::new();
             let answered = shared.answer_liveliness_get_locally("wz/live/*", |view| {
                 found.push(view.keyexpr().to_owned());
             });
             assert_eq!(answered, found.len());
-            shared.undeclare_liveliness_token(token);
+            shared.port_retract(token);
             let told = told.lock().unwrap().clone();
             let replayed = replayed.lock().unwrap().clone();
             (told, replayed, found)
@@ -9688,6 +9965,67 @@ mod matching_aggregate_tests {
         );
         assert!(replayed.is_empty());
         assert!(found.is_empty());
+    }
+
+    /// A port callback minted per leg is told of the session's own token through a leg the
+    /// registry minted for it, not through the one the callback was made with. Turned red by a
+    /// registry whose legs call the port's callback through its first leg.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_callback_minted_per_leg_is_told_through_the_legs_the_registry_mints() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            test_zid(),
+            SessionResources {
+                liveliness_to_self: true,
+                ..SessionResources::under(SessionPolicy::defaults())
+            },
+        )
+        .expect("test host entropy");
+        let told = Arc::new(StdMutex::new(Vec::new()));
+        let sink = {
+            let minted = AtomicUsize::new(0);
+            let told = Arc::clone(&told);
+            wz_capi_port::LivelinessSink::per_leg(
+                move || -> Box<wz_capi_port::SharedLivelinessFn> {
+                    let leg = minted.fetch_add(1, Ordering::SeqCst);
+                    let told = Arc::clone(&told);
+                    Box::new(move |sample: LivelinessSample<'_>| {
+                        told.lock()
+                            .unwrap()
+                            .push((leg, format!("{} {:?}", sample.keyexpr, sample.kind)));
+                    })
+                },
+            )
+        };
+        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            &shared,
+            "wz/legs/**",
+            WireKey::literal(),
+            LinkRestriction::Any,
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: false,
+                sink,
+            },
+        )
+        .expect("declares");
+        let token = shared
+            .port_token("wz/legs/a", LinkRestriction::Any)
+            .expect("declares");
+        shared.port_retract(token);
+        let told = told.lock().unwrap().clone();
+        assert_eq!(
+            told.iter()
+                .map(|(_, change)| change.as_str())
+                .collect::<Vec<_>>(),
+            ["wz/legs/a Put", "wz/legs/a Delete"]
+        );
+        assert!(
+            told.iter().all(|(leg, _)| *leg != 0),
+            "told through the legs the registry minted, not the first: {told:?}"
+        );
     }
 }
 
@@ -9887,7 +10225,7 @@ mod face_up_order_tests {
         .expect("test host entropy");
         // Declared BEFORE the face exists, so the face is owed it when it comes up.
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-        shared.declare_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         let before = pair.resp_driver.snapshot().sends.len();
         assert!(shared.face_up(1, &pair.resp_actions, false));
@@ -9980,7 +10318,7 @@ mod face_up_order_tests {
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-        shared.declare_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
+        shared.port_subscriber("wz/order/test".to_owned(), Locality::Any, sink);
 
         // The first link has nobody to tell, so it is up at once.
         assert!(shared.face_up(1, &first.resp_actions, false));
@@ -11124,7 +11462,7 @@ mod face_up_order_tests {
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         shared
-            .declare_subscriber_on_links(
+            .port_subscriber_on_links(
                 "wz/link/sub".to_owned(),
                 WireKey::literal(),
                 Locality::Any,
@@ -11161,6 +11499,7 @@ mod face_up_order_tests {
     /// to the other, a face that comes up later is told of it only if its slot is named, an
     /// unrestricted token is announced to both, and the session's own liveliness subscribers
     /// hear a limited token as they hear any other, since the session is behind no link.
+    #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_token_limited_to_one_link_is_announced_there_and_replayed_only_there() {
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
@@ -11178,20 +11517,19 @@ mod face_up_order_tests {
         )
         .expect("test host entropy");
         let heard = Arc::new(StdMutex::new(Vec::new()));
-        let own: LivelinessSink = {
+        {
             let heard = heard.clone();
-            Arc::new(move || {
-                let heard = heard.clone();
-                Box::new(move |sample: LivelinessSample<'_>| {
-                    heard.lock().unwrap().push(sample.keyexpr.to_owned());
-                })
-            })
-        };
-        shared.declare_liveliness_subscriber(
-            "wz/link/**".to_owned(),
-            LivelinessSubscriberOptions::default(),
-            own,
-        );
+            shared
+                .port_liveliness_subscriber(
+                    "wz/link/**",
+                    false,
+                    LinkRestriction::Any,
+                    move |sample: LivelinessSample<'_>| {
+                        heard.lock().unwrap().push(sample.keyexpr.to_owned());
+                    },
+                )
+                .expect("declares");
+        }
 
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
         assert!(
@@ -11201,10 +11539,8 @@ mod face_up_order_tests {
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         let limited = shared
-            .declare_liveliness_token_on_links(
-                "wz/link/token".to_owned(),
-                WireKey::literal(),
-                LivelinessOptions::new(),
+            .port_token(
+                "wz/link/token",
                 LinkRestriction::only([2]).expect("one slot"),
             )
             .expect("declares");
@@ -11239,7 +11575,7 @@ mod face_up_order_tests {
         // Retracted, it is withdrawn from the link that was told and from no other.
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
-        shared.undeclare_liveliness_token(limited);
+        shared.port_retract(limited);
         assert_eq!(
             (
                 declares_and_pushes_since(&near, near_before).0,
@@ -11253,7 +11589,7 @@ mod face_up_order_tests {
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         shared
-            .declare_liveliness_token("wz/link/open".to_owned())
+            .port_token("wz/link/open", LinkRestriction::Any)
             .expect("declares");
         assert_eq!(
             (
@@ -11268,6 +11604,7 @@ mod face_up_order_tests {
     /// A liveliness subscription limited to one slot asks the node behind that link and not the
     /// other, a face that comes up later is asked only if its slot is named, and an
     /// unrestricted subscription asks both.
+    #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_liveliness_subscription_limited_to_one_link_asks_there_and_replays_only_there() {
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
@@ -11281,7 +11618,6 @@ mod face_up_order_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
         let sent = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
             pair.resp_driver.snapshot().sends.len()
         };
@@ -11293,12 +11629,11 @@ mod face_up_order_tests {
         );
         let (near_before, far_before) = (sent(&near), sent(&far));
         shared
-            .declare_liveliness_subscriber_on_links(
-                "wz/link/live".to_owned(),
-                WireKey::literal(),
-                LivelinessSubscriberOptions::default(),
+            .port_liveliness_subscriber(
+                "wz/link/live",
+                false,
                 LinkRestriction::only([2]).expect("one slot"),
-                sink.clone(),
+                |_| {},
             )
             .expect("declares");
         assert_eq!(
@@ -11321,11 +11656,9 @@ mod face_up_order_tests {
 
         // The same subscription without a restriction asks the first link too.
         let near_before = sent(&near);
-        shared.declare_liveliness_subscriber(
-            "wz/link/open".to_owned(),
-            LivelinessSubscriberOptions::default(),
-            sink,
-        );
+        shared
+            .port_liveliness_subscriber("wz/link/open", false, LinkRestriction::Any, |_| {})
+            .expect("declares");
         assert!(
             sent(&near) > near_before,
             "no restriction: the first link is asked as well"
@@ -11407,7 +11740,7 @@ mod face_up_order_tests {
             "slot 2"
         );
         shared
-            .declare_liveliness_token("wz/link/live".to_owned())
+            .port_token("wz/link/live", LinkRestriction::Any)
             .expect("a token");
 
         // `(legs issued on a face, replies of the session's own tokens)`.
@@ -11649,8 +11982,8 @@ mod aggregation_tests {
         .expect("test host entropy");
         assert!(control.face_up(1, &control_link.resp_actions, false));
         let before = control_link.resp_driver.snapshot().sends.len();
-        control.declare_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op());
-        control.declare_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op());
+        control.port_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op());
+        control.port_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op());
         let (declared, carried) = declarations_since(&control_link, before);
         assert_eq!(declared, 2, "CONTROL: one declaration per subscriber");
         assert!(names(&carried, "wz/agg/a") && names(&carried, "wz/agg/b"));
@@ -11678,10 +12011,10 @@ mod aggregation_tests {
         assert!(shared.face_up(1, &near.resp_actions, false));
         let before = near.resp_driver.snapshot().sends.len();
         let first = shared
-            .declare_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op())
+            .port_subscriber("wz/agg/a".to_owned(), Locality::Any, no_op())
             .expect("a session with ids left declares");
         let second = shared
-            .declare_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op())
+            .port_subscriber("wz/agg/b".to_owned(), Locality::Any, no_op())
             .expect("a session with ids left declares");
         let (declared, carried) = declarations_since(&near, before);
         assert_eq!(declared, 1, "one declaration for both subscribers");
@@ -11689,7 +12022,7 @@ mod aggregation_tests {
         assert!(!names(&carried, "wz/agg/a") && !names(&carried, "wz/agg/b"));
 
         let before = near.resp_driver.snapshot().sends.len();
-        shared.declare_subscriber("wz/other".to_owned(), Locality::Any, no_op());
+        shared.port_subscriber("wz/other".to_owned(), Locality::Any, no_op());
         let (declared, carried) = declarations_since(&near, before);
         assert_eq!(declared, 1);
         assert!(
@@ -11709,7 +12042,7 @@ mod aggregation_tests {
 
         let near_before = near.resp_driver.snapshot().sends.len();
         let late_before = late.resp_driver.snapshot().sends.len();
-        shared.undeclare_subscriber(first);
+        shared.port_retract(first);
         assert_eq!(
             (
                 declarations_since(&near, near_before).0,
@@ -11720,7 +12053,7 @@ mod aggregation_tests {
         );
         let near_before = near.resp_driver.snapshot().sends.len();
         let late_before = late.resp_driver.snapshot().sends.len();
-        shared.undeclare_subscriber(second);
+        shared.port_retract(second);
         assert_eq!(
             (
                 declarations_since(&near, near_before).0,
@@ -11851,6 +12184,41 @@ mod sink_release_tests {
             shared.lock().sink_releases.is_empty(),
             "the undeclare took its release"
         );
+    }
+
+    /// The port's undeclare that does not wait retracts the subscriber as the waiting one does:
+    /// the entry and its release are taken, and with no call in flight the callback is let go of
+    /// as it returns. Turned red by a detached undeclare that retracts nothing, or that leaves the
+    /// release behind for a later undeclare to wait on.
+    #[test]
+    fn the_ports_detached_undeclare_retracts_the_subscriber() {
+        use wz_capi_port::SessionEngine;
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x13; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let flag = Arc::new(AtomicBool::new(false));
+        let id = SessionEngine::declare_entity_on_wire(
+            &shared,
+            "wz/release/detached",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink: sink_dropping(&flag),
+            },
+        )
+        .expect("an open session declares")
+        .id;
+        assert!(!flag.load(Ordering::SeqCst), "CONTROL: held while declared");
+        SessionEngine::undeclare_entity_detached(&shared, id);
+        assert!(flag.load(Ordering::SeqCst), "no call held it: let go of");
+        let guard = shared.lock();
+        assert!(guard.subs.is_empty(), "the entry is taken");
+        assert!(guard.sink_releases.is_empty(), "and its release with it");
     }
 
     /// The port's one undeclaration retracts the entity of whichever kind its row names: the
@@ -12329,7 +12697,7 @@ mod send_deferral_tests {
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
                 let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-                shared.declare_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
+                shared.port_subscriber("wz/full/sub".to_owned(), Locality::Any, sink)
             })
         };
         shut.await_a_waiting_sender();
@@ -12474,7 +12842,7 @@ mod send_deferral_tests {
             std::thread::spawn(move || {
                 let _runtime = runtime.enter();
                 let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-                shared.declare_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
+                shared.port_subscriber("wz/group/sub".to_owned(), Locality::Any, sink)
             })
         };
         tap.await_a_waiting_push();
@@ -12804,14 +13172,14 @@ mod token_id_tests {
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         shared
-            .declare_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
+            .port_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         let replayed = shared
-            .declare_liveliness_token("wz/token/replayed".to_owned())
+            .port_token("wz/token/replayed", LinkRestriction::Any)
             .expect("the id space has room");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
         let walked = shared
-            .declare_liveliness_token("wz/token/walked".to_owned())
+            .port_token("wz/token/walked", LinkRestriction::Any)
             .expect("the id space has room");
         assert!(
             replayed != 1 && walked != 1,
@@ -12909,21 +13277,12 @@ mod token_id_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
         let replayed = shared
-            .declare_liveliness_subscriber(
-                "wz/live/replayed/**".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                Arc::clone(&sink),
-            )
+            .port_liveliness_subscriber("wz/live/replayed/**", false, LinkRestriction::Any, |_| {})
             .expect("the id space has room");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
         let walked = shared
-            .declare_liveliness_subscriber(
-                "wz/live/walked/**".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                sink,
-            )
+            .port_liveliness_subscriber("wz/live/walked/**", false, LinkRestriction::Any, |_| {})
             .expect("the id space has room");
         let session = shared
             .face_sessions()
@@ -12963,7 +13322,7 @@ mod plane_half_tests {
 
     /// A C subscription is one row of the plane's half, the registry entry's, and its
     /// undeclaration takes it out. Red when a face or the plane registers a row of its own beside
-    /// the entry's (two rows), or when `undeclare_subscriber` leaves the entry's row in.
+    /// the entry's (two rows), or when `retract_subscriber` leaves the entry's row in.
     #[tokio::test]
     async fn a_subscription_is_one_row_of_the_planes_half() {
         let shared = SharedSession::new(
@@ -12982,10 +13341,10 @@ mod plane_half_tests {
         let before = rows();
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         let id = shared
-            .declare_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
+            .port_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one subscription");
-        shared.undeclare_subscriber(id);
+        shared.port_retract(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -13019,7 +13378,7 @@ mod plane_half_tests {
         let before = rows(shared.local_session());
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
         shared
-            .declare_subscriber(
+            .port_subscriber(
                 "wz/flip/replayed".to_owned(),
                 Locality::Any,
                 Arc::clone(&sink),
@@ -13027,7 +13386,7 @@ mod plane_half_tests {
             .expect("the id space has room");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
         shared
-            .declare_subscriber("wz/flip/walked".to_owned(), Locality::Any, sink)
+            .port_subscriber("wz/flip/walked".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         let face = shared
             .face_sessions()
@@ -13066,14 +13425,21 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.queryables.len())
         };
         let before = rows();
-        let answer: QueryableSink = Arc::new(|_: &TokioQueryHolder| {
-            Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
-        });
-        let id = shared
-            .declare_queryable("wz/plane/qbl".to_owned(), false, Locality::Any, answer)
-            .expect("the id space has room");
+        let id = wz_capi_port::SessionEngine::declare_entity_on_wire(
+            &shared,
+            "wz/plane/qbl",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            },
+        )
+        .expect("the id space has room")
+        .id;
         assert_eq!(rows(), before + 1, "one row for the one queryable");
-        shared.undeclare_queryable(id);
+        wz_capi_port::SessionEngine::undeclare_entity(&shared, id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -13098,16 +13464,16 @@ mod plane_half_tests {
         };
         let before = rows();
         let id = shared
-            .declare_liveliness_token("wz/plane/token".to_owned())
+            .port_token("wz/plane/token", LinkRestriction::Any)
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one token");
-        shared.undeclare_liveliness_token(id);
+        shared.port_retract(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
     /// A C liveliness subscription is one row of the plane's half, as a subscription is. Red when
     /// a face or the plane registers a row of its own beside the entry's, or when
-    /// `undeclare_subscriber` leaves the entry's row in.
+    /// `retract_subscriber` leaves the entry's row in.
     #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_liveliness_subscription_is_one_row_of_the_planes_half() {
@@ -13125,20 +13491,15 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.liveliness_subscribers.slot_count())
         };
         let before = rows();
-        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
         let id = shared
-            .declare_liveliness_subscriber(
-                "wz/plane/live".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                sink,
-            )
+            .port_liveliness_subscriber("wz/plane/live", false, LinkRestriction::Any, |_| {})
             .expect("the id space has room");
         assert_eq!(
             rows(),
             before + 1,
             "one row for the one liveliness subscription"
         );
-        shared.undeclare_subscriber(id);
+        shared.port_retract(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 }

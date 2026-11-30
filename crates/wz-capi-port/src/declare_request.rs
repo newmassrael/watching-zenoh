@@ -18,9 +18,13 @@ use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::wire_id::EntityId;
 
+#[cfg(feature = "liveliness")]
+use crate::LivelinessSink;
+#[cfg(feature = "queryable")]
+use crate::QueryableSink;
 use crate::{
-    Declared, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, LivelinessSink, QueryableSink,
-    Refusal, SessionEngine, SubscriberSink, WireKey,
+    Declared, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, Refusal, SessionEngine,
+    SubscriberSink, WireKey,
 };
 
 /// How much of an entity's key the entity's own declaration covers.
@@ -80,6 +84,12 @@ pub struct HeldDeclaration {
 /// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
 /// the facts only that kind states: what a door states of the entity past its key
 /// ([`DeclareRequest::order`]) and what an engine records ([`SessionEngine::declare_entity_on_wire`]).
+///
+/// A kind beside the subscriber is a variant only in a build with its capability (`queryable`,
+/// `liveliness`), so an order no engine of the build serves cannot be made. A crate that matches
+/// an order keeps an arm for the kinds it does not serve, which another crate of the same build may
+/// have turned on.
+#[non_exhaustive]
 pub enum EntityOrder {
     /// A subscriber.
     Subscriber {
@@ -89,6 +99,7 @@ pub enum EntityOrder {
         sink: SubscriberSink,
     },
     /// A queryable.
+    #[cfg(feature = "queryable")]
     Queryable {
         /// Whether its declaration says it answers completely.
         complete: bool,
@@ -98,14 +109,30 @@ pub enum EntityOrder {
         sink: QueryableSink,
     },
     /// A liveliness token.
+    #[cfg(feature = "liveliness")]
     Token,
     /// A liveliness subscriber.
+    #[cfg(feature = "liveliness")]
     LivelinessSubscriber {
         /// Whether the tokens already alive are delivered first.
         history: bool,
         /// Its callback, let go of with its row, or with the refusal.
         sink: LivelinessSink,
     },
+}
+
+// The witness that a build with neither capability states a subscriber alone: the binding below is
+// irrefutable only while that holds, so such a build that could state another kind fails here.
+#[cfg(not(any(feature = "queryable", feature = "liveliness")))]
+impl EntityOrder {
+    /// The subscriber the order states: whose publications it receives, and its callback.
+    pub fn into_subscriber(self) -> (Locality, SubscriberSink) {
+        let Self::Subscriber {
+            allowed_origin,
+            sink,
+        } = self;
+        (allowed_origin, sink)
+    }
 }
 
 /// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]).
@@ -478,6 +505,41 @@ mod tests {
             5,
             "the declaration is still its own"
         );
+    }
+
+    /// A build with neither `queryable` nor `liveliness` orders a subscriber alone, and hands it back
+    /// whole: its origin, and its callback, let go of once with what holds it. Turned red by an order
+    /// that loses its origin or drops its callback on the way.
+    #[cfg(not(any(feature = "queryable", feature = "liveliness")))]
+    #[test]
+    fn a_build_without_the_other_kinds_orders_a_subscriber_alone() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::sink::SampleRef;
+
+        use super::EntityOrder;
+        use crate::SubscriberSink;
+
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn ignore(_context: *mut core::ffi::c_void, _sample: &SampleRef<'_>) {}
+        unsafe fn count_drop(_context: *mut core::ffi::c_void) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
+        let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
+        let order = EntityOrder::Subscriber {
+            allowed_origin: Locality::Remote,
+            sink,
+        };
+        let (origin, sink) = order.into_subscriber();
+        assert_eq!(origin, Locality::Remote);
+        assert_eq!(
+            DROPPED.load(Ordering::SeqCst),
+            0,
+            "the callback is handed on"
+        );
+        drop(sink);
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "and let go of once");
     }
 
     /// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the `/` before the

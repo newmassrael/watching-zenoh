@@ -34,7 +34,7 @@
 //! and copy-free and the handler depends on the two contracts rather
 //! than on `wz_codecs::query::Query` / the alloc-bound
 //! `crate::query::QueryResponder`. On the wire-dispatch path the reply
-//! accumulator [`crate::query::QueryResponder`] `impl`s [`ReplyOut`]
+//! accumulator `crate::query::QueryResponder` `impl`s [`ReplyOut`]
 //! directly and the dispatch builds a [`BorrowedQuery`] for the inbound
 //! [`QueryView`], so no intermediate wrapper sits on the seam.
 //!
@@ -123,7 +123,7 @@ pub trait QueryView {
     ///
     /// A value that arrived in a frame the link lent is answered too: it is the range of
     /// that frame, not a chunk of shared memory, so a caller that needs to know whether it
-    /// is shared MEMORY asks the bytes ([`RxBytes::is_shared_memory`](crate::link::RxBytes::is_shared_memory)).
+    /// is shared MEMORY asks the bytes (`RxBytes::is_shared_memory`).
     #[cfg(feature = "alloc")]
     fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
         None
@@ -721,7 +721,7 @@ pub trait ReplyOut {
     /// below carries alongside a timestamp), without one through
     /// [`Self::reply_keyed_attached`] / [`Self::reply_keyed_encoded`] (dropping
     /// the source_info, which no timestamp-less arm carries). An impl that
-    /// wants all four — [`crate::query::QueryResponder`] does — overrides this.
+    /// wants all four — `crate::query::QueryResponder` does — overrides this.
     ///
     /// R2596 — the same is now true of [`ReplyMeta::qos`], and for the same
     /// structural reason: every arm this default can chain to stages the

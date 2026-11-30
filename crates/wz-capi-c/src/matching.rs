@@ -191,13 +191,9 @@ pub unsafe extern "C" fn z_internal_closure_matching_status_null(
 /// The Rust-side wrapper a matching listener's callback holds.
 pub(crate) type CMatchClosure = FfiClosure<z_closure_matching_status_callback_t>;
 
-// SAFETY: the aggregated verdict is delivered from the drive task while the
-// registry holds the aggregate mutex across the C call, so `call` is never
-// re-entered concurrently on one context. `drop` runs only through the single
-// owner the registry keeps (R311y535 made the sink OWNED rather than cloned
-// precisely so that release is synchronous and single), which cannot overlap a
-// live `call` for the same reason.
-unsafe impl Sync for CMatchClosure {}
+// The aggregated verdict is delivered from the drive task while the registry holds the aggregate
+// mutex across the C call, so `call` is never re-entered on one context, and `drop` runs through
+// the single owner the registry keeps.
 
 /// Retires a background matching listener when its publisher drops.
 ///
@@ -448,11 +444,11 @@ unsafe fn adopt_matching_closure(
 /// The `MatchingSink` that forwards an aggregated verdict to a C closure.
 fn matching_sink(closure: Arc<CMatchClosure>) -> Arc<dyn Fn(bool) + Send + Sync> {
     Arc::new(move |matching: bool| {
-        let Some(call) = closure.call else {
+        let Some(call) = closure.callback() else {
             return;
         };
         let status = z_matching_status_t { matching };
-        let ctx = closure.context.0;
+        let ctx = closure.context();
         // SAFETY: `call` is the C callback and `status` outlives it. An unwind
         // out of the callback across `extern "C"` is UB, so it is caught.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
