@@ -15,11 +15,10 @@ use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 
 use crate::group_transport::EitherGroup;
-use crate::link_cells::{CellRc, CountKind};
+use crate::link_cells::CountKind;
 use crate::session_drive::{
-    CountedHandles, Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits,
-    Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake,
-    WaitOn,
+    Dialled, HandleKind, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator, OpenedLink,
+    PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake, WaitOn,
 };
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's.
@@ -69,29 +68,21 @@ pub enum EitherListener<A, B> {
 }
 
 /// `opened`, a link of the first stack, sent through behind the table as either stack's is.
-fn left_link<
-    P: SharedPump<N, Handles = CountedHandles>,
-    Q: SharedPump<N, Handles = CountedHandles>,
-    N: CountKind,
->(
+fn left_link<P: SharedPump<N>, Q: SharedPump<N, Handles = P::Handles>, N: CountKind>(
     opened: OpenedLink<P, N>,
 ) -> OpenedLink<EitherPump<P, Q>, N> {
     OpenedLink {
-        sink: <P::Sink as DynSink>::into_dyn_sink(opened.sink),
+        sink: <P::Handles as HandleKind>::owner_into_dyn_sink::<P::Sink, N>(opened.sink),
         pump: EitherPump::Left(opened.pump),
     }
 }
 
 /// `opened`, a link of the second stack, sent through behind the table as either stack's is.
-fn right_link<
-    P: SharedPump<N, Handles = CountedHandles>,
-    Q: SharedPump<N, Handles = CountedHandles>,
-    N: CountKind,
->(
+fn right_link<P: SharedPump<N>, Q: SharedPump<N, Handles = P::Handles>, N: CountKind>(
     opened: OpenedLink<Q, N>,
 ) -> OpenedLink<EitherPump<P, Q>, N> {
     OpenedLink {
-        sink: <Q::Sink as DynSink>::into_dyn_sink(opened.sink),
+        sink: <P::Handles as HandleKind>::owner_into_dyn_sink::<Q::Sink, N>(opened.sink),
         pump: EitherPump::Right(opened.pump),
     }
 }
@@ -179,21 +170,22 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 }
 
 /// A link of either stack is shared as its own stack shares it, and read and sent through behind
-/// the tables of its traits: the two stacks' links are of two types.
-impl<
-        P: SharedPump<N, Handles = CountedHandles>,
-        Q: SharedPump<N, Handles = CountedHandles>,
-        N: CountKind,
-    > SharedPump<N> for EitherPump<P, Q>
+/// the tables of its traits: the two stacks' links are of two types, held by handles of one kind.
+impl<P: SharedPump<N>, Q: SharedPump<N, Handles = P::Handles>, N: CountKind> SharedPump<N>
+    for EitherPump<P, Q>
 {
     type Link = dyn SessionDatagramLink;
     type Sink = dyn BoxedLinkDriver;
-    type Handles = CountedHandles;
+    type Handles = P::Handles;
 
-    fn share(self) -> Option<CellRc<dyn SessionDatagramLink, N>> {
+    fn share(self) -> Option<<P::Handles as HandleKind>::Of<dyn SessionDatagramLink, N>> {
         match self {
-            EitherPump::Left(pump) => pump.share().map(<P::Link as DynLink>::into_dyn),
-            EitherPump::Right(pump) => pump.share().map(<Q::Link as DynLink>::into_dyn),
+            EitherPump::Left(pump) => pump
+                .share()
+                .map(<P::Handles as HandleKind>::into_dyn::<P::Link, N>),
+            EitherPump::Right(pump) => pump
+                .share()
+                .map(<P::Handles as HandleKind>::into_dyn::<Q::Link, N>),
         }
     }
 }
@@ -201,8 +193,8 @@ impl<
 impl<P, Q, N, D, E> PendingDial<EitherPump<P, Q>, N>
     for EitherDial<D, E, Dialled<EitherPump<P, Q>, N>>
 where
-    P: SharedPump<N, Handles = CountedHandles>,
-    Q: SharedPump<N, Handles = CountedHandles>,
+    P: SharedPump<N>,
+    Q: SharedPump<N, Handles = P::Handles>,
     N: CountKind,
     D: PendingDial<P, N>,
     E: PendingDial<Q, N>,
@@ -217,7 +209,7 @@ where
 }
 
 /// A link made at once is a dial answered already.
-impl<D, E, P: SharedPump<N, Handles = CountedHandles>, N: CountKind> From<OpenedLink<P, N>>
+impl<D, E, P: SharedPump<N>, N: CountKind> From<OpenedLink<P, N>>
     for EitherDial<D, E, Dialled<P, N>>
 {
     fn from(opened: OpenedLink<P, N>) -> Self {
@@ -245,8 +237,8 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
 
 impl<P, Q, N, A, B> LinkListener<EitherPump<P, Q>, N> for EitherListener<A, B>
 where
-    P: SharedPump<N, Handles = CountedHandles>,
-    Q: SharedPump<N, Handles = CountedHandles>,
+    P: SharedPump<N>,
+    Q: SharedPump<N, Handles = P::Handles>,
     N: CountKind,
     A: LinkListener<P, N>,
     B: LinkListener<Q, N>,
@@ -271,12 +263,13 @@ where
     }
 }
 
-/// Either side serves the sessions whose handles are counted as `N` counts them, when both do.
+/// Either side serves the sessions whose handles are counted as `N` counts them, when both do and
+/// both hold their links by handles of one kind (`SharedPump::Handles`): counted, or one owner.
 impl<N, A, B> SessionLinks<N> for EitherLinks<A, B>
 where
     N: CountKind,
-    A: SessionLinks<N, Pump: SharedPump<N, Handles = CountedHandles>>,
-    B: SessionLinks<N, Pump: SharedPump<N, Handles = CountedHandles>>,
+    A: SessionLinks<N>,
+    B: SessionLinks<N, Pump: SharedPump<N, Handles = <A::Pump as SharedPump<N>>::Handles>>,
 {
     type Pump = EitherPump<A::Pump, B::Pump>;
 
@@ -392,7 +385,7 @@ mod tests {
     use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
 
-    use crate::link_cells::heap_sink;
+    use crate::link_cells::{heap_sink, CellRc};
     use crate::session_drive::Dialled;
 
     const AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 7447);
@@ -752,5 +745,82 @@ mod tests {
             left().open_group(group, &read),
             Err(LinkOpenError::Unsupported)
         ));
+    }
+
+    /// A link both reads and sends through, holding input exactly when the first stack opened it.
+    struct Held(u8);
+    impl SessionDatagramLink for Held {
+        fn service(&self) {}
+        fn try_recv(&self) -> Option<RxFrame> {
+            None
+        }
+        fn holds_input(&self) -> bool {
+            self.0 == LEFT
+        }
+    }
+    impl BoxedLinkDriver for Held {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close_blocking(&self) {}
+    }
+
+    type OwnedPump = crate::ip_link::OwnedLink<dyn SessionDatagramLink, crate::link_cells::OneTask>;
+
+    /// A stack whose links one owner holds, each a [`Held`] tagged `TAG`: it dials `udp/` alone.
+    struct OwnedSide<const TAG: u8>;
+    impl<const TAG: u8> SessionLinks for OwnedSide<TAG> {
+        type Pump = OwnedPump;
+        type Dial = Dialled<OwnedPump>;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = crate::session_drive::NoListener<OwnedPump>;
+        const IPV6: bool = false;
+        type Waits = Room<true>;
+        fn waits(&self) -> Room<true> {
+            Room
+        }
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedPump>, LinkOpenError> {
+            Err(LinkOpenError::AddressInUse)
+        }
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedPump>, LinkOpenError> {
+            let whole = CellRc::try_boxed(Held(TAG)).ok_or(LinkOpenError::Exhausted)?;
+            crate::ip_link::owned_behind_tables(whole).map_err(|_| LinkOpenError::Exhausted)
+        }
+        const LINK_CELL_BYTES: usize = 64;
+    }
+
+    /// Either of two stacks whose links one owner holds is a stack of owned links: a dial on either
+    /// hands the link's owner on as the sink, behind the driver's table, and a pump that reads the
+    /// link of the side that opened it, shared as a reference that counts nothing. Turned red, by
+    /// not compiling, by an either that asks its stacks for counted handles, or by a side's link
+    /// handed on as the other side's.
+    #[test]
+    fn either_of_two_owned_stacks_hands_each_link_on_owned() {
+        fn owner(sink: &crate::link_cells::CellOwner<dyn BoxedLinkDriver>) -> &dyn BoxedLinkDriver {
+            sink
+        }
+        for (links, tag) in [
+            (
+                EitherLinks::<OwnedSide<LEFT>, OwnedSide<RIGHT>>::Left(OwnedSide),
+                LEFT,
+            ),
+            (EitherLinks::Right(OwnedSide), RIGHT),
+        ] {
+            let opened = links.open_initiator(Locator::udp(AT)).expect("a link");
+            assert!(matches!(
+                owner(&opened.sink).send_blocking(&[], Reliability::Reliable),
+                LinkSendOutcome::Sent
+            ));
+            assert_eq!(
+                opened.pump.holds_input(),
+                tag == LEFT,
+                "the side that opened it"
+            );
+            let shared =
+                crate::session_drive::SharedPump::<crate::link_cells::OneTask>::share(opened.pump)
+                    .expect("a reference shares with no cell");
+            assert_eq!(shared.holds_input(), tag == LEFT);
+        }
     }
 }

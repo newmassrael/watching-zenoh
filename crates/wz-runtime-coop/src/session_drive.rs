@@ -1346,6 +1346,12 @@ pub trait HandleKind: 'static {
     fn counted<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
         owner: Self::Owner<T, N>,
     ) -> Option<crate::link_cells::CellRc<T, N>>;
+
+    /// `owner` sent through behind the table of [`BoxedLinkDriver`], as a set whose links are of
+    /// several types sends through each.
+    fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
+        owner: Self::Owner<T, N>,
+    ) -> Self::Owner<dyn BoxedLinkDriver, N>;
 }
 
 /// A value placed in a cell and kept as a kind of handles keeps it ([`HandleKind::keep`]): what
@@ -1403,6 +1409,12 @@ impl HandleKind for CountedHandles {
     ) -> Option<crate::link_cells::CellRc<T, N>> {
         Some(owner)
     }
+
+    fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
+        owner: crate::link_cells::CellRc<T, N>,
+    ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
+        T::into_dyn_sink(owner)
+    }
 }
 
 /// Handles of a link held by one owner, its sink ([`crate::link_cells::CellOwner`]), whose drop
@@ -1450,6 +1462,12 @@ impl HandleKind for OwnedHandles {
         drop(owner);
         None
     }
+
+    fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
+        owner: crate::link_cells::CellOwner<T, N>,
+    ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N> {
+        T::owner_into_dyn_sink(owner)
+    }
 }
 
 /// What a session's actions send through, as a handle on its cell, can be sent through behind the
@@ -1461,6 +1479,11 @@ pub trait DynSink: BoxedLinkDriver + 'static {
     fn into_dyn_sink<N: crate::link_cells::CountKind>(
         sink: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N>;
+
+    /// [`Self::into_dyn_sink`] for the one owner of the sink's cell.
+    fn owner_into_dyn_sink<N: crate::link_cells::CountKind>(
+        sink: crate::link_cells::CellOwner<Self, N>,
+    ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N>;
 }
 
 /// A driver of a type of its own is sent through behind its type's table.
@@ -1471,6 +1494,13 @@ impl<T: BoxedLinkDriver + 'static> DynSink for T {
     ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
         sink.into_sink()
     }
+
+    fn owner_into_dyn_sink<N: crate::link_cells::CountKind>(
+        sink: crate::link_cells::CellOwner<Self, N>,
+    ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N> {
+        // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+        unsafe { sink.unsize(|value| -> core::ptr::NonNull<dyn BoxedLinkDriver> { value }) }
+    }
 }
 
 /// A sink already behind the table is sent through so as it is.
@@ -1479,6 +1509,12 @@ impl DynSink for dyn BoxedLinkDriver {
     fn into_dyn_sink<N: crate::link_cells::CountKind>(
         sink: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
+        sink
+    }
+
+    fn owner_into_dyn_sink<N: crate::link_cells::CountKind>(
+        sink: crate::link_cells::CellOwner<Self, N>,
+    ) -> crate::link_cells::CellOwner<dyn BoxedLinkDriver, N> {
         sink
     }
 }
