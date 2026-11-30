@@ -117,7 +117,7 @@ measured size, which is what the step deletes). "Prerequisite" is what must be o
 | **C5** | declarations on their arm entries over `Layout`: `LentDeclaration` hands `DeclareEnvelopeParts` and the kind's body to `DeclareWire::write_codec_zenoh_decl_*` through `store_tx`; `WriteDeclaration`, `CountDeclaration` and the `TxSink` instances go | `DeclTokenWire`, `DeclKexprWire`, `DeclareWire::write_envelope`, `WireexprWire` over `TxSink` (842), the entry writers over `TxSink` (461) | -700 / -1,500 | -300 / -800 | C1, C4 | `lent_control::tests` (writer against builder for every kind), `the_one_writer_of_a_declaration_writes_its_kind_alone`; `it_zenoh_pico_sys` `layer3_declare` |
 | **C6** | the L3 parity lane's H2 and H2b: the Response's and the Request's entries kept by the one read | `hand_lent_reply`'s codec lines 2,273, `QueryExtEntryView::read_with::<()>` 855, `ExtEntryView::read_with::<()>` 152, `lent_projection` 156 | -2,500 / -3,400 | 0 / -150 | `l3-parity-1130` H2, H2b on main | that lane's `response_read` and `request_read` tests, `tests/in_place.rs` |
 | **C7** | the receive-walk lane's RD3: the Declare read as `DeclareView` with the one hook | of `read_declare` 3,358: the lent decode into node lists and the second walk | 0 / 0 (in the reading) | 0 / 0 | landed before `def2719abe` | `declare::lent_tests`, the control walk tests |
-| **C8** | the network message as a variant codec of the record's bodies (tag the MID with its flags masked, ADR 0100), its generated read the dispatch | `network_message::read_*` glue, seven `lend_body` (725), `walk_records`' hand dispatch | -1,200 / -2,500 | -800 / -1,500 | SR6, C4 | `network_message::record_walk_tests`, `codec_roundtrip`, `it_zenoh_pico_sys` |
+| **C8** | the network message as a peek-byte variant of the record's bodies (each arm the message's own codec, under its build feature), its generated read the dispatch of `pull::lend_next` | seven `lend_body` instances (725) against one generated variant read of the same arms; the `read_*` glue stays, since it is each kind's hook and admission | 0 / -700 | 0 / -300 | SR6, C4, and the owner of the receive walk (the L3 lanes' `RecordHand` and U1 S1 rewrite `pull` and `walk_records`) | `network_message::record_walk_tests`, `codec_roundtrip`, `it_zenoh_pico_sys` |
 | **C9** | the admission rule as data: `ChainAdmission` keeps entries and judges nothing | `judge_entry` 956, `show`'s rule 763, `show_query` 369, the carriers' arms in each reader | -1,500 / -2,500 | -1,200 / -2,000 | SR5, SR4 | `ext_admit::tests`, `mandatory_extension_rule_tests`, `repeated_extension_tests`, `it_zenoh_pico_sys` `layer3_inbound_ext_chain` |
 | **C10** | regenerate on SR3: every cold printed body reads and writes through the runtime's out-of-line forms | the inlined `reader`, `codec`, `bounded` lines of the cold bodies (of 11,994) | -2,000 / -4,000 | -1,000 / -2,000 | SR3, C4 | regen-diff; `wz-codecs` vectors; `it_zenoh_pico_sys`; `codec_roundtrip` |
 | **C11** | regenerate on SR1 and SR2: the Declare, the Interest, the Oam, the transport Init, Open, Close, KeepAlive, Join and Oam, the scouting messages as tables | their printed reads and writes (`read_declare`'s 2,400 B of generated and runtime lines, `read_control`'s 1,300, `InitBodyIn` 770, `JoinIn` 365, the declaration bodies' writers) | -2,300 / -5,000 | -1,200 / -2,700 | SR1, SR2, C4 | as C10; `inbound::control_read_tests`; `lent_control::tests` |
@@ -234,13 +234,15 @@ Every step keeps the bytes; these hold them, and the main session runs them on t
 |---|---:|---:|---:|---:|
 | wz alone, no prerequisite (C1 to C3) | -1,950 | -2,950 | -500 | -770 |
 | wz, after a lane or a generator run (C4 to C6) | -4,200 | -8,900 | -800 | -2,950 |
-| on SCE (C8 to C13) | -8,400 | -16,700 | -4,350 | -8,500 |
+| on SCE (C8 to C13) | -7,200 | -14,900 | -3,550 | -7,300 |
 | attribution (A1) | -2,485 | -2,485 | -1,304 | -1,304 |
-| **all** | **-17,035** | **-31,035** | **-6,954** | **-13,524** |
-| codec job after | 46,959 | 32,959 | 25,374 | 18,804 |
+| **all** | **-15,835** | **-29,235** | **-6,154** | **-12,324** |
+| codec job after | 48,159 | 34,759 | 26,174 | 20,004 |
 
-Parity needs -27,104. The midpoint of the ranges (-24,035) leaves the job at about 39,960, 3,070 B
-over; the high side reaches 32,959. The ranges overlap where two steps take the same lines (C10 and
+Parity needs -27,104. The midpoint of the ranges (-22,535) leaves the job at about 41,460, 4,570 B
+over; the high side reaches 34,759. C8 was re-priced once the dispatch was read: `pull::lend_next`
+is already one peek and one match, and the per-kind readers it calls are the kinds' hooks and
+admission, which a generated variant read does not replace. The ranges overlap where two steps take the same lines (C10 and
 C11 both take runtime lines of the cold codecs; C4 and C11 both take printed cold bodies), so the
 low side is the safer reading of their sum. What closes the rest if the steps land at their
 midpoints: the hand layouts of `lent_push` and `lent_response` described as parts once SR1 and
