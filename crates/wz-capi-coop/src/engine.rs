@@ -5930,32 +5930,30 @@ type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
 /// one for its gates and one for its actions with the two halves they hold beside them
 /// and the gate they send through (`TaskActionsCell`). None where the tables take
 /// their memory on use, whose links' parts are made on the heap ([`LinkCount`]).
-#[cfg(not(wz_on_use))]
+#[cfg(all(not(wz_on_use), wz_round))]
 pub(crate) fn link_cells<C: ClockSource + 'static, L: CoopLinks>(links: &L) -> LinkCells<usize> {
     cells_of::<C, SinkOf<L>>(links.link_cell_bytes())
 }
 
-/// The bytes of each link's cells a session on the clock `C` lays out, a cell of `driver` bytes
-/// for each link's driver among them: a `const fn`, as a region laid out when the build is
-/// compiled reads them off the links' type (`SessionLinks::LINK_CELL_BYTES`).
-#[cfg(not(wz_on_use))]
+/// See the task form's: the cells are the drivers' alone, whatever the clock.
+#[cfg(all(not(wz_on_use), not(wz_round)))]
+pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> LinkCells<usize> {
+    cells_of(links.link_cell_bytes())
+}
+
+/// The bytes of each link's cells a session on the clock `C` whose actions send as `D` lays
+/// out where each link runs as a task of one set, a cell of `driver` bytes for each link's driver
+/// among them: a `const fn`, as a region laid out when the build is compiled reads them off the
+/// links' type (`SessionLinks::LINK_CELL_BYTES`). A link's gates lie in a cell of their own and its
+/// actions and their halves, with the gate they send through, in another, each counted as the
+/// links are.
+#[cfg(all(not(wz_on_use), wz_round))]
 pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
     driver: usize,
 ) -> LinkCells<usize> {
     LinkCells {
         driver,
-        // A link's gates lie in a cell of their own, counted as the links are, where the round holds
-        // the links back. Where the read steps each face's link itself the link is its own gate
-        // (`LinkCalls::gate`), placed in no cell: no table of them.
-        #[cfg(wz_round)]
         gate: CellRc::<LinkGate<C, D>, LinkCount>::cell_bytes_of(),
-        #[cfg(not(wz_round))]
-        gate: 0,
-        // A link's actions and their halves lie with the gate they send through in a cell of their
-        // own where the links run as tasks of one set (`wz_round`). Where the read steps each
-        // face's link itself they lie in the face's row (`direct::ActionsRoom`), whatever the clock
-        // and the sink: no table of them.
-        #[cfg(wz_round)]
         actions: CellRc::<
             TaskActionsCell<
                 LinkRuntime<C, D>,
@@ -5964,7 +5962,18 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
             >,
             LinkCount,
         >::cell_bytes_of(),
-        #[cfg(not(wz_round))]
+    }
+}
+
+/// The bytes of each link's cells a session lays out where the read steps each face's link itself:
+/// a cell of `driver` bytes for each link's driver, and no table besides, whatever the clock and
+/// the sink. The link is its own gate (`LinkCalls::gate`), placed in no cell, and its actions lie
+/// in the face's row (`direct::ActionsRoom`).
+#[cfg(all(not(wz_on_use), not(wz_round)))]
+pub(crate) const fn cells_of(driver: usize) -> LinkCells<usize> {
+    LinkCells {
+        driver,
+        gate: 0,
         actions: 0,
     }
 }
@@ -6210,10 +6219,11 @@ mod link_cells_tests {
             dyn SessionDatagramLink,
             Sink,
         >>::GateOwner;
-        assert_eq!(
-            cells_of::<Clock, Sink>(64).gate,
-            <Owner as PlacedBytes>::BYTES
-        );
+        #[cfg(wz_round)]
+        let laid = cells_of::<Clock, Sink>(64);
+        #[cfg(not(wz_round))]
+        let laid = cells_of(64);
+        assert_eq!(laid.gate, <Owner as PlacedBytes>::BYTES);
     }
 }
 
@@ -8803,8 +8813,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(wz_on_use))] runtime: usize,
     ) -> OpenHolds<'_> {
         OpenHolds {
-            #[cfg(not(wz_on_use))]
+            #[cfg(all(not(wz_on_use), wz_round))]
             cells: cells_of::<C, SinkOf<L>>(driver),
+            #[cfg(all(not(wz_on_use), not(wz_round)))]
+            cells: cells_of(driver),
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             held,
@@ -8827,8 +8839,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// engine over the links its maker named (`Self::open_region_over`): those this open is
     /// handed.
     fn by_region<'r>(region: &'r ShapeRegion, #[cfg(not(wz_on_use))] links: &L) -> OpenFrom<'r> {
-        #[cfg(not(wz_on_use))]
+        #[cfg(all(not(wz_on_use), wz_round))]
         debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(links));
+        #[cfg(all(not(wz_on_use), not(wz_round)))]
+        debug_assert_eq!(region.cell_bytes(), link_cells(links));
         debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
         OpenFrom::Region(region)
     }

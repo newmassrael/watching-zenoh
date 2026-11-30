@@ -251,8 +251,12 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {
-            #[cfg(not(wz_on_use))]
+            #[cfg(all(not(wz_on_use), wz_round))]
             cells: crate::engine::cells_of::<C, crate::engine::SinkOf<L>>(
+                <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            ),
+            #[cfg(all(not(wz_on_use), not(wz_round)))]
+            cells: crate::engine::cells_of(
                 <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
             ),
             #[cfg(not(wz_on_use))]
