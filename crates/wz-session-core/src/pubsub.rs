@@ -1292,6 +1292,19 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         peer.dispatch_iteration_event(self, &mut (), event);
     }
 
+    /// [`SubscriberPeer::dispatch_record`] over this table, from `peer`, the side of the registry
+    /// the sending peer owns.
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record<Q: Storage>(
+        &mut self,
+        peer: &mut SubscriberPeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) where
+        C: SampleSink,
+    {
+        peer.dispatch_record(self, &mut (), record);
+    }
+
     /// [`SubscriberPeer::dispatch`] over this table, from `peer`, the side of the registry the
     /// sending peer owns.
     #[cfg(feature = "alloc")]
@@ -1979,8 +1992,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// they need not hand-write the `if let Poll(FramePayload { ... })`
     /// matcher at the integration site.
     ///
-    /// A Push the in-place receive path lends ([`IterationEvent::InPlace`]) is
-    /// delivered here too, as a borrowed sample over the frame's own bytes: the
+    /// A Push the in-place receive path lends is no event here: it is taken by its kind
+    /// ([`Self::dispatch_record`]), as a borrowed sample over the frame's own bytes: the
     /// same subscribers, the same projection, the same self-echo rule, and no
     /// heap for a Put whose keyexpr fits (see `pubsub::in_place`).
     ///
@@ -2003,29 +2016,26 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         event: IterationEvent<'_, '_>,
     ) -> usize {
-        // A build that delivers no sample reads no context, and one that reads no frame and lends
-        // no record reads no table.
+        // A build that delivers no sample reads no context, and one that reads no frame reads no
+        // table. A record lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
         let _ = (&subs, &cx);
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                messages, reliable, ..
-            }) => {
-                let mut untaken: usize = 0;
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    let reliability = Reliability::from_reliable_bool(*reliable);
-                    for message in messages {
-                        untaken =
-                            untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
-                    }
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
+            messages, reliable, ..
+        }) = event
+        {
+            let mut untaken: usize = 0;
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let reliability = Reliability::from_reliable_bool(*reliable);
+                for message in messages {
+                    untaken = untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
                 }
-                untaken
             }
-            // A record lent where its frame lies is taken by its kind.
-            #[cfg(wz_lent_records)]
-            IterationEvent::InPlace(record) => self.dispatch_record(subs, cx, &record),
-            _ => 0,
+            return untaken;
         }
+        let _ = event;
+        0
     }
 
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
@@ -5405,6 +5415,15 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         self.table.dispatch_iteration_event(&mut self.peer, event);
     }
 
+    /// [`SubscriberTable::dispatch_record`] for this registry's peer.
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record(&mut self, record: &crate::driver_loop::InPlaceRecord<'_, '_>)
+    where
+        C: SampleSink,
+    {
+        self.table.dispatch_record(&mut self.peer, record);
+    }
+
     /// [`SubscriberTable::dispatch`] for this registry's peer.
     #[cfg(feature = "alloc")]
     pub fn dispatch(&mut self, message: &NetworkMessage, reliability: Reliability)
@@ -7079,7 +7098,7 @@ mod tests {
         )
         .sent_by(3);
         let mut registry = SubscriberRegistry::new();
-        registry.dispatch_iteration_event(IterationEvent::InPlace(record.past_sender_bound()));
+        registry.dispatch_record(&record.past_sender_bound());
         assert_eq!(
             (
                 registry.peer().alias_count(),
@@ -7088,7 +7107,7 @@ mod tests {
             (0, 1),
             "past the member's bound: nothing bound, one refusal counted"
         );
-        registry.dispatch_iteration_event(IterationEvent::InPlace(record));
+        registry.dispatch_record(&record);
         let spaces = registry.mapping_spaces();
         assert_eq!(
             spaces.from_sender(3).peer().get(&7),

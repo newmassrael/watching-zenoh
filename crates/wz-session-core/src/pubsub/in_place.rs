@@ -523,7 +523,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
 #[cfg(all(test, feature = "alloc", feature = "pubsub-put", feature = "rx-push"))]
 mod tests {
     use super::*;
-    use crate::driver_loop::IterationEvent;
     use crate::locality::Locality;
     use crate::network_message::NetworkMessage;
     use crate::pubsub::InPlaceFallbacks;
@@ -622,7 +621,7 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        lent.dispatch_iteration_event(IterationEvent::InPlace(record));
+        lent.dispatch_record(&record);
 
         let (mut owned, owned_seen) = recording(pattern);
         prepare(&mut owned);
@@ -682,7 +681,7 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         record.set_effective_qos(given);
-        lent.dispatch_iteration_event(IterationEvent::InPlace(record));
+        lent.dispatch_record(&record);
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1, "the Put is delivered");
         assert_eq!(seen[0].qos, Some(given), "with the QoS the ingress gave it");
@@ -1150,7 +1149,7 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        table.dispatch_iteration_event(side, IterationEvent::InPlace(record));
+        table.dispatch_record(side, &record);
         let seen = seen.lock().unwrap();
         seen.iter().map(|s| s.keyexpr.clone()).collect()
     }
@@ -1427,7 +1426,7 @@ mod tests {
             7,
             crate::qos::Priority::DEFAULT,
         );
-        peer.dispatch_iteration_event(tables, &mut heard, IterationEvent::InPlace(record));
+        peer.dispatch_record(tables, &mut heard, &record);
         heard.0
     }
 

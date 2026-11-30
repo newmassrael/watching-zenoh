@@ -361,31 +361,25 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
     event: IterationEvent<'_, '_>,
     claimed: &dyn Fn(u64) -> bool,
 ) {
-    #[cfg(feature = "codec-declare")]
-    {
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                for message in crate::driver_loop::owned_records(messages)
-                    .into_iter()
-                    .flatten()
+    // A Declare lent where its frame lies is no event here: it is taken by its kind
+    // (`mark_history_of_record`).
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+        for message in crate::driver_loop::owned_records(messages)
+            .into_iter()
+            .flatten()
+        {
+            if let NetworkMessage::Declare(decl) = message {
+                let ends_history = matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_));
+                if let Some(interest_id) =
+                    decl.interest_id.filter(|id| ends_history && !claimed(*id))
                 {
-                    if let NetworkMessage::Declare(decl) = message {
-                        let ends_history =
-                            matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_));
-                        if let Some(interest_id) =
-                            decl.interest_id.filter(|id| ends_history && !claimed(*id))
-                        {
-                            subs.mark_history_complete(interest_id);
-                        }
-                    }
+                    subs.mark_history_complete(interest_id);
                 }
             }
-            IterationEvent::InPlace(record) => mark_history_of_record(subs, &record, claimed),
-            _ => {}
         }
     }
-    #[cfg(not(feature = "codec-declare"))]
+    #[cfg(not(all(feature = "codec-declare", feature = "alloc")))]
     let _ = (subs, event, claimed);
 }
 
@@ -1209,6 +1203,24 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
     ) {
         self.table
             .dispatch_iteration_event(&mut self.peer, event, peer_keyexpr_table);
+    }
+
+    /// One record lent where its frame lies, by its kind: a Declare told to this registry's
+    /// liveliness subscribers through its peer's tokens ([`PeerTokens::dispatch_record_unclaimed`]),
+    /// with no get claiming any, as [`Self::dispatch_iteration_event`] has none.
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        self.peer.dispatch_record_unclaimed(
+            &mut self.table,
+            &mut (),
+            record,
+            peer_keyexpr_table,
+            &|_| false,
+        );
     }
 
     /// [`LivelinessSubscriberTable::dispatch_iteration_event_unclaimed`] for this
@@ -2589,30 +2601,17 @@ impl<P: Storage> PeerTokens<P> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        // The two arms below consume the table, the peer and the claim filter; a
-        // build with neither (no owned frame, no lent Declare) reads none of them.
-        #[cfg(not(any(feature = "alloc", feature = "codec-declare")))]
-        let _ = (&subs, &cx, &peer_keyexpr_table, claimed);
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_unclaimed(
-                        subs,
-                        cx,
-                        messages,
-                        peer_keyexpr_table,
-                        claimed,
-                    );
-                }
+        // A Declare lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record_unclaimed`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_unclaimed(subs, cx, messages, spaces, claimed);
             }
-            #[cfg(feature = "codec-declare")]
-            IterationEvent::InPlace(record) => {
-                self.dispatch_record_unclaimed(subs, cx, &record, peer_keyexpr_table, claimed)
-            }
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (subs, cx, event, peer_keyexpr_table, claimed);
     }
 
     /// One record lent where its frame lies: a Declare judged by the same three rules as the

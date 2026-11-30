@@ -730,16 +730,17 @@ impl<P: Storage> TokenAnswers<P> {
         event: IterationEvent<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
+        // An Interest lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::answer_record`).
         #[cfg(feature = "alloc")]
         if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
             if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                self.answer_messages_in(held, messages, peer_keyexpr_table);
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.answer_messages_in(held, messages, spaces);
             }
         }
-        if let IterationEvent::InPlace(record) = event {
-            self.answer_record(held, &record, peer_keyexpr_table);
-        }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (held, event, peer_keyexpr_table);
     }
 
     /// One record lent where its frame lies: an Interest answered with the tokens of `held`, as

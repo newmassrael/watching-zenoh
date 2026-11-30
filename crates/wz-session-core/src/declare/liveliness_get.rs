@@ -894,18 +894,17 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         event: IterationEvent<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages(messages, peer_keyexpr_table);
-                }
+        // A Declare lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages(messages, spaces);
             }
-            #[cfg(feature = "codec-declare")]
-            IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (event, peer_keyexpr_table);
     }
 
     /// One record lent where its frame lies: a Declare that answers a pending get, read as

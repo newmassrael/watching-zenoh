@@ -698,6 +698,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
             local_matching,
         );
     }
+
+    /// One record lent where its frame lies, by its kind: a Declare through
+    /// [`RemoteQueryableTable::dispatch_record_of_kind`] for this registry's peer, with no
+    /// session-local half of the matching verdict, as [`Self::dispatch_iteration_event`] has none.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        self.table
+            .dispatch_record_of_kind(&mut self.peer, record, peer_keyexpr_table, &|_| false);
+    }
 }
 
 impl<D: DeclSink, U: UndeclSink> RemoteQueryableTable<D, U, Profile> {

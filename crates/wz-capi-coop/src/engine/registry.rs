@@ -2108,13 +2108,13 @@ impl Dispatch<'_> {
     /// nothing. A session whose read steps its one link itself hands a lent Push out one subscriber
     /// at a time instead (`Self::lend_push`).
     #[cfg(wz_round)]
-    pub(super) fn dispatch_push(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
+    pub(super) fn dispatch_push(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         #[cfg(all(test, feature = "std"))]
         let looked = self.registry.face_lookups;
         self.with_face(face, false, &mut |app, delivery, set, _, _| {
             set.peer
                 .subscribers
-                .dispatch_iteration_event(&mut app.tables, delivery, event);
+                .dispatch_record(&mut app.tables, delivery, record);
         });
         #[cfg(all(test, feature = "std"))]
         self.registry.counted_push(looked);
