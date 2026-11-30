@@ -93,9 +93,7 @@ pub use wz_session_core::scout_params::ScoutParams;
 #[cfg(test)]
 use wz_codecs::{scout::Scout, whatami::WhatAmI};
 #[cfg(test)]
-use wz_session_core::scouting::{
-    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingInject, ScoutingState,
-};
+use wz_session_core::scouting::{ScoutingEvent, ScoutingHelloReceivedRef, ScoutingState};
 pub use wz_session_core::scouting_host::{decode_scouted_hello, ScoutOutcome, ScoutedHello};
 use wz_session_core::scouting_host::{
     open_window, window_datagram, window_outcome, window_resolved, window_sent, window_tick,
