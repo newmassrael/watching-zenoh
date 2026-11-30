@@ -345,6 +345,11 @@ impl<T> GroupLink<T> {
         unsafe { self.0.as_ref() }
     }
 
+    /// Whether the session holds the transport open ([`GroupSender::is_open`]).
+    pub fn is_open(&self) -> bool {
+        self.cell().open.get()
+    }
+
     /// The side of the transport the group's driver sends through.
     pub fn sender(&self) -> GroupSender<T> {
         GroupSender(self.0)

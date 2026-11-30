@@ -1082,7 +1082,11 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.link.open()
     }
 
+    // Where the read steps the group's session itself, the send half is the row's send place's,
+    // let go of under that place, by the stop's own sends or as the read reads the session's end
+    // (`GroupTx::close_link`); where the session is a task, its step lets it go.
     fn close(&mut self) {
+        #[cfg(wz_round)]
         self.link.close();
         self.rx.close();
     }
@@ -1884,8 +1888,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         let outcome = local.block_on_local(task).ok();
         #[cfg(not(wz_round))]
         let outcome = self.cells().end.outcome.take();
+        // Where each face's session is a task, the face lets the link go; where the read steps the
+        // session, the read let its send half go under the row's send place as it read the end
+        // (`CoopEngine::group_turn`).
+        #[cfg(wz_round)]
         if let Some(mut link) = self.link.take() {
             link.close();
+        }
+        #[cfg(not(wz_round))]
+        {
+            self.link = None;
         }
         outcome
     }
@@ -1893,6 +1905,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Join the group again at `at_us`, on the session's clock.
     pub(super) fn wait_to_rejoin(&mut self, at_us: u64) {
         self.rejoin_at_us = Some(at_us);
+    }
+
+    /// Whether the read's turn of the group's row at `now_us` changes what the row's send place
+    /// reaches: a join to seat, whose session opens the group's link, or an end to read or a join
+    /// again, which places the next join's transport in the row (`CoopEngine::group_turn`).
+    #[cfg(not(wz_round))]
+    pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
+        self.seat.is_some() || self.finished() == Some(true) || self.rejoin_due(now_us)
     }
 
     /// Whether the group waits to be joined again and its time has come.
@@ -2300,6 +2320,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         GroupTx {
             stage: self.tx,
             declarations: self.declarations,
+            #[cfg(not(wz_round))]
+            link: self.link,
         }
     }
 
@@ -2323,6 +2345,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     stage: GroupStage<K, C, G>,
     declarations: GroupDeclarations,
+    /// The send half of the group's transport, which the row's send place owns where the read
+    /// steps each group's session itself: let go of under that place as the session's end is read
+    /// (`Self::close_link`). `None` for a join whose link went before it was seated.
+    #[cfg(not(wz_round))]
+    link: Option<FaceLink<G>>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
@@ -2360,6 +2387,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
 #[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
+    /// Let the group's link go, the send half of its transport, which the row's send place owns,
+    /// its holder the caller: what the driver is handed after it is lost with the link. A link let
+    /// go of already stays so.
+    pub(super) fn close_link(&self) {
+        if let Some(mut link) = self.link.filter(GroupLink::is_open) {
+            link.close();
+        }
+    }
+
     /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport).
     pub(super) fn batch_start(&self) {
         self.stage.batch_start();
@@ -2599,6 +2635,9 @@ trait StepSends {
     /// The step's beacon found no stage to leave through: owe it again at the next step.
     fn owe_join(&mut self);
 
+    /// Let the group's link go, the send half the stage sends on, as the stop's last send.
+    fn close_link(&mut self);
+
     /// The step's own sends are made: let go of what was held for them.
     fn let_go(&mut self);
 }
@@ -2661,6 +2700,7 @@ where
                 stats.datagram_sent(close.len(), 1);
             }
         });
+        self.0.close_link();
     }
 
     // What the stage holds, a batch window's open frames among them, leaves ahead of the Close.
@@ -2724,6 +2764,18 @@ where
 
     fn owe_join(&mut self) {
         self.shared.ask_join();
+    }
+
+    fn close_link(&mut self) {
+        if let Some(held) = self.held.as_mut() {
+            if let Some(tx) = held.tx() {
+                tx.close_link();
+            }
+            return;
+        }
+        if let Some(row) = self.row {
+            let _ = row.try_tx(&mut |tx| tx.close_link());
+        }
     }
 
     fn let_go(&mut self) {

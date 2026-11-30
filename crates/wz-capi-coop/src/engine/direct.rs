@@ -2111,6 +2111,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> GroupRowHold<'_, L, C> {
     pub(super) fn tx(&mut self) -> Option<&GroupTxOf<L, C>> {
         self.send.tx().and_then(|tx| tx.group())
     }
+
+    /// Put `tx`, the send part of a join of the group, in the held place, in the place of the join
+    /// before's.
+    pub(super) fn place_tx(&mut self, tx: GroupTxOf<L, C>) {
+        if let Some(parts) = self.send.tx() {
+            *parts = RowTx::Group(tx);
+        }
+    }
 }
 
 /// A step's own sends are made through the hold the read took of the group's row's send place.
@@ -4718,17 +4726,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         awaited_us: &mut Option<u64>,
     ) -> bool {
         let place = slot.at();
-        let (most, joined) = {
+        // What changes the group's send half (a join again, which places its transport in the
+        // row, and the seat of a join, whose session opens it) is changed with the row's send place
+        // held, taken before the session's lock as every send on the row takes them: a turn that
+        // owes such a change lets the session go and takes the place first. An empty place is one
+        // no join was seated in, whose parts no sender reaches.
+        let mut row: Option<GroupRowHold<'_, L, C>> = None;
+        let mut took_row = false;
+        let (most, joined) = loop {
             let mut held = self.core.lock();
             if self.closed.load(Ordering::Acquire) {
                 drop(held);
+                drop(row);
                 self.leave_group_row(face, slot);
                 return false;
             }
             let state = &mut held.0;
+            let read_us = now_us.unwrap_or_else(|| state.clock.now_us());
+            if !took_row
+                && state
+                    .transport
+                    .group_at(place)
+                    .is_some_and(|group| group.changes_send_half(read_us))
+            {
+                took_row = true;
+                drop(held);
+                row = face.group_place();
+                continue;
+            }
             // The row's upkeep comes first: the end of its last session read, and a join again
             // whose time came made, whose session this turn builds in the row below.
-            let read_us = now_us.unwrap_or_else(|| state.clock.now_us());
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
             // A group keeps its place across its joins.
@@ -4755,18 +4782,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The deploy's domain of the bound starts at one.
             let most = core::num::NonZeroUsize::new(state.config.limits.group_reads_per_move())
                 .unwrap_or(core::num::NonZeroUsize::MIN);
-            (most, joined)
+            break (most, joined);
         };
         // The join's send part goes into the row's send place with the session let go of and the
         // read slot held, in the order a link's parts are placed: a send that holds the place
-        // waits for the session, never for this slot.
+        // waits for the session, never for this slot. A place the turn holds takes it in the place
+        // of the join before's; an empty one is given parts.
         if let Some(tx) = joined {
-            let carried = OnThisThread(tx);
-            drop(
-                face.site
-                    .hold(FaceHeld::gather(move || DirectParts::group(carried.get()))),
-            );
+            match row.as_mut() {
+                Some(hold) => hold.place_tx(tx),
+                None => {
+                    let carried = OnThisThread(tx);
+                    drop(
+                        face.site
+                            .hold(FaceHeld::gather(move || DirectParts::group(carried.get()))),
+                    );
+                }
+            }
         }
+        drop(row);
         // The group's members are peers of its face: their chains lie in the face's Router.
         let DirectSlot {
             group, transport, ..
@@ -4807,6 +4841,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // What the session queued after the end of the step's last frame is sent before the slot
         // is let go of, with the row's send place waited for and the session taken after it.
         self.drain_group_replies(&pump.notes());
+        // A session that ended lets its link go: the send half of its transport is the row's send
+        // place's, closed under that place, taken before the session's lock, which the end's
+        // reading and a join again, which places the next join's transport in the row, hold too.
+        let mut row = if ended {
+            #[cfg(test)]
+            self.takes.group_end_waits.fetch_add(1, Ordering::Relaxed);
+            face.group_place()
+        } else {
+            None
+        };
+        if let Some(tx) = row.as_mut().and_then(|hold| hold.tx()) {
+            tx.close_link();
+        }
         // What the row shares with the group's face is let go of under the session's lock,
         // closed or not: a close let go of the face's handles under it.
         let mut held = self.core.lock();
@@ -4817,6 +4864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         if self.closed.load(Ordering::Acquire) {
             drop(held);
+            drop(row);
             self.leave_group_row(face, slot);
             return false;
         }
@@ -4834,6 +4882,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .group_at(place)
             .is_some_and(|group| group.owes_asks());
         drop(held);
+        drop(row);
         // What the group owes its members is asked with the row's send place waited for and the
         // session taken after it, in the order a send on the row takes them.
         if asks {
