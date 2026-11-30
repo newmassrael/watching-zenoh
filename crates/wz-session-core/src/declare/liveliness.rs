@@ -26,10 +26,6 @@ use crate::decl_sink::BorrowedDecl;
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
 use crate::decl_sink::{DeclObserverPair, DeclSink, DeclView, UndeclSink};
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-use crate::driver_loop::DriverLoopOutcome;
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-use crate::driver_loop::IterationEvent;
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
@@ -245,7 +241,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     }
 
     /// `Self::dispatch_declare` for a `Declare` the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
+    /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same two arms over the declaration as it
     /// is decoded where its frame lies, funnelled through the same no-heap fire
     /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_viewed`] into a bounded
     /// buffer; one past it is counted ([`Self::oversize`]) and not announced.
@@ -328,45 +324,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         }
     }
 
-    /// `IterationEvent` adapter; mirror of the other Remote* registries.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
-        self.dispatch_iteration_event_unclaimed(event, peer_keyexpr_table, &|_| false);
-    }
-
-    /// [`Self::dispatch_iteration_event`] with the claim filter of
-    /// `Self::dispatch_messages_unclaimed`.
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn dispatch_iteration_event_unclaimed<'a, PS: Storage, OS: Storage>(
-        &mut self,
-        event: IterationEvent<'_, '_>,
-        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        claimed: &dyn Fn(u64) -> bool,
-    ) {
-        // A Declare lent where its frame lies is no event here: it is taken by its kind
-        // (`Self::dispatch_record_unclaimed`).
-        #[cfg(feature = "alloc")]
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
-            if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-                self.dispatch_messages_unclaimed(messages, spaces, claimed);
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = (event, peer_keyexpr_table, claimed);
-    }
-
     /// One record lent where its frame lies: a Declare told to the listeners on a peer's tokens
     /// under the claim filter of [`Self::dispatch_messages_unclaimed`]; a record of any other kind
     /// is another plane's. What a dispatch that tells the record's kind hands a Declare to.
-    // Out of line, for the stack, as `Self::dispatch_iteration_event_unclaimed` is.
+    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
+    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_unclaimed<'a, PS: Storage, OS: Storage>(
@@ -464,7 +426,6 @@ mod tests {
     use hashbrown::HashMap;
     use wz_session_core_test_support::*;
 
-    use crate::lease::LeaseCheckOutcome;
     use crate::network_message::NetworkMessage;
 
     #[test]
@@ -554,18 +515,6 @@ mod tests {
             .expect("no quota is stated on this table");
         assert_eq!(reg.on_decl_len(), 0);
         assert_eq!(reg.on_undecl_len(), 1);
-    }
-
-    #[test]
-    fn dispatch_iteration_event_lease_branch_is_noop() {
-        // The Lease arm of IterationEvent does not produce a
-        // FramePayload, so dispatch_iteration_event short-circuits
-        // without touching the (empty) callback set.
-        let mut reg = LivelinessRegistry::new();
-        let event = IterationEvent::Lease(LeaseCheckOutcome::NoBaseline);
-        reg.dispatch_iteration_event(event, &HashMap::new());
-        assert_eq!(reg.on_decl_len(), 0);
-        assert_eq!(reg.on_undecl_len(), 0);
     }
 
     // ── R311ds — wider behavioural tests (migrated from the

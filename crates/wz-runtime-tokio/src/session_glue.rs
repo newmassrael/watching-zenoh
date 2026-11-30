@@ -1462,14 +1462,46 @@ impl<'s> DriveSink<'s> {
     }
 }
 
-/// The records `event` hands: one for a record lent, the messages of an owned batch, none for an
-/// event that carries no record.
+/// The records `event` hands: one for a record lent, none for an event that carries no record.
 fn records_of(event: &IterationEvent<'_, '_>) -> usize {
-    match event {
-        IterationEvent::InPlace(_) => 1,
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages.len(),
-        _ => 0,
+    usize::from(matches!(event, IterationEvent::InPlace(_)))
+}
+
+/// Hand `outcome`, a frame a test wrote as owned messages, to `on_event` as the receive hands a
+/// frame: each record lent where the frame lies (`driver_loop::lend_batch`). An outcome that
+/// carries no frame is handed as it is.
+#[cfg(test)]
+pub(crate) fn deliver_frame_for_test(
+    outcome: &DriverLoopOutcome,
+    mut on_event: impl FnMut(IterationEvent<'_, '_>),
+) {
+    if let DriverLoopOutcome::FramePayload {
+        messages,
+        reliable,
+        sn,
+        priority,
+        ..
+    } = outcome
+    {
+        let batch: Vec<u8> = messages
+            .iter()
+            .flat_map(|message| {
+                message
+                    .encode_to_vec()
+                    .expect("a message a test writes encodes")
+            })
+            .collect();
+        wz_session_core::driver_loop::lend_batch(
+            &batch,
+            *reliable,
+            *sn,
+            *priority,
+            &mut |event: IterationEvent<'_, '_>| on_event(event),
+        )
+        .expect("the frame walks");
+        return;
     }
+    on_event(IterationEvent::Poll(outcome));
 }
 
 impl EventSink for DriveSink<'_> {
@@ -2214,47 +2246,45 @@ mod turn_tests {
         );
     }
 
-    /// The units a read hands its events to a sink: the sink charges the records they carry.
-    fn charged(events: &[DriverLoopOutcome]) -> u32 {
+    /// The units a read of frames of `records` Pushes each costs its sink: the sink charges the
+    /// records the frames' walks lend it.
+    #[cfg(feature = "codec-push")]
+    fn charged(frames: &[usize]) -> u32 {
+        let push = NetworkMessage::Push(Box::new(
+            wz_session_core::push_build::build_push_literal("k", b"v").expect("a literal put"),
+        ))
+        .encode_to_vec()
+        .expect("a put encodes");
         let mut host = |_: IterationEvent<'_, '_>| {};
         let mut sink = DriveSink::new(&mut host);
-        for outcome in events {
-            sink.event(IterationEvent::Poll(outcome));
+        for &records in frames {
+            let batch = push.repeat(records);
+            wz_session_core::driver_loop::lend_batch(&batch, true, 0, Priority::DEFAULT, &mut sink)
+                .expect("the frame walks");
         }
         sink.units()
     }
 
-    /// A read is charged for the records its events carry, and a read whose events carry none,
-    /// or are not frames at all, is charged one. Red on a sink that charges per event, or that
-    /// charges a read with no record nothing.
+    /// A read is charged for the records its frames' walks lend, and a read that lends none, or
+    /// whose events are not frames at all, is charged one. Red on a sink that charges per event,
+    /// or that charges a read with no record nothing.
+    #[cfg(feature = "codec-push")]
     #[test]
     fn an_event_is_charged_the_records_it_carries() {
-        let frame = |records: usize| DriverLoopOutcome::FramePayload {
-            reliable: true,
-            sn: 0,
-            messages: (0..records)
-                .map(|_| NetworkMessage::Unknown {
-                    mid: 0,
-                    body: Vec::new(),
-                })
-                .collect(),
-            has_ext: false,
-            extensions: Vec::new(),
-            priority: Priority::DEFAULT,
-        };
-        assert_eq!(charged(&[frame(0)]), 1, "an empty batch still costs a read");
-        assert_eq!(charged(&[frame(1)]), 1);
-        assert_eq!(charged(&[frame(37)]), 37);
+        assert_eq!(charged(&[0]), 1, "an empty frame still costs a read");
+        assert_eq!(charged(&[1]), 1);
+        assert_eq!(charged(&[37]), 37);
         assert_eq!(
-            charged(&[frame(3), frame(4)]),
+            charged(&[3, 4]),
             7,
             "a read of two frames is charged the records of both"
         );
-        assert_eq!(
-            charged(&[DriverLoopOutcome::LinkLost(LostCause::PeerClosed)]),
-            1,
-            "an event that is not a frame costs one"
-        );
+        let mut host = |_: IterationEvent<'_, '_>| {};
+        let mut sink = DriveSink::new(&mut host);
+        sink.event(IterationEvent::Poll(&DriverLoopOutcome::LinkLost(
+            LostCause::PeerClosed,
+        )));
+        assert_eq!(sink.units(), 1, "an event that is not a frame costs one");
     }
 }
 
@@ -7746,7 +7776,9 @@ mod reconnect_tx_tests {
             has_ext: false,
             extensions: Vec::new(),
         };
-        observer.dispatch(IterationEvent::Poll(&outcome), &actions);
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            observer.dispatch(event, &actions)
+        });
 
         assert_eq!(finals.load(Ordering::SeqCst), 1, "the get terminated");
         let cache = actions.declaration_cache_snapshot();
@@ -8079,7 +8111,7 @@ mod reconnect_tx_tests {
         actions: &super::SessionLinkActions,
         outcome: &wz_session_core::driver_loop::DriverLoopOutcome,
     ) {
-        actions.note_declare_finals_in(wz_session_core::driver_loop::IterationEvent::Poll(outcome));
+        super::deliver_frame_for_test(outcome, |event| actions.note_declare_finals_in(event));
     }
 
     /// A session that sent no interest and replays nothing has nothing to wait for.

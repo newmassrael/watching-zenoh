@@ -2863,7 +2863,11 @@ mod multicast_peer_rows;
 #[cfg(all(
     feature = "session-multicast",
     feature = "alloc",
-    feature = "codec-declare"
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
 ))]
 mod multicast_member_scope;
 
