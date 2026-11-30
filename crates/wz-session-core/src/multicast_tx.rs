@@ -911,7 +911,7 @@ mod qos_framing_tests {
             seq_num_res: 0x02,
             req_id_res: 0x02,
             batch_size: 2_048,
-            is_qos: is_qos,
+            is_qos,
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(
                 &crate::policy::SessionPolicy::defaults(),
@@ -969,7 +969,7 @@ mod push_tests {
             join_interval_ms: 50,
             seq_num_res: 0x02,
             req_id_res: 0x02,
-            batch_size: batch_size,
+            batch_size,
             is_qos: false,
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(

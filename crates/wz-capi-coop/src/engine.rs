@@ -170,7 +170,8 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
 use wz_runtime_coop::session_drive::StackWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
+    CountedHandles, DynLink, DynSink, HandleKind, OpenedLink, SessionDatagramLink, SessionLinks,
+    SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -1926,7 +1927,7 @@ pub(crate) struct Takes {
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `read_pass`, `HandBack`): a form that keeps the round has no such read.
+    /// (`direct`'s `turn_rows`, `HandBack`): a form that keeps the round has no such read.
     #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
     /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
@@ -1947,7 +1948,7 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// The faces a read stepped with no look (`direct`, `CoopEngine::quiet_step`).
+    /// The faces a read stepped with no look (`direct`, `CoopEngine::row_step`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
@@ -3058,20 +3059,20 @@ enum PlainBy<'r> {
 /// What a publish that found no outbound slot for its put sends again after each wait
 /// (`CoopEngine::wait_for_slots`): the one thing its two waits differ in, so one loop serves both.
 #[cfg(feature = "listen")]
-enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink> {
+enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink, H: HandleKind = CountedHandles> {
     /// The fan-out of `put` from the face it stopped at, under the session, through `tx`, what
     /// the publish holds of the faces. A build that sends each face's leg alone makes none.
     #[cfg(not(wz_face_places))]
     Fan {
         put: &'a Publication<'p>,
-        tx: LinkTx<'a, C, D>,
+        tx: LinkTx<'a, C, D, H>,
     },
     /// One face's leg over `alone`, the one wire that face's held send place holds, with nothing
     /// of the session held (`CoopEngine::send_leg_alone`); `place` is the face's mark.
     #[cfg(not(wz_round))]
     Alone {
         leg: &'a LinkLeg<'p>,
-        alone: &'a Wire<C, D>,
+        alone: &'a Wire<C, D, H>,
         place: u64,
     },
 }
@@ -3234,7 +3235,7 @@ impl LinkLeg<'_> {
 #[inline(always)]
 fn publish_through<L: CoopLinks + 'static, C: ClockSource + 'static>(
     wire: &direct::DirectWire<L, C>,
-    tx: LinkTx<'_, C, SinkOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
     leg: &LinkLeg<'_>,
     how: FaceSend,
 ) -> Option<LegSent> {
@@ -3325,7 +3326,7 @@ impl<T> OnThisThread<T> {
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
 /// choice of lock reaches every stack the engine is built over. In a build that joins groups a
 /// stack also holds a group's driver as one of its links (`CoopLinks::hold_group`).
-pub trait CoopLinks: SessionLinks<LinkCount> {
+pub trait CoopLinks: FormLinks {
     /// `driver`, a group's, held as a link of these links in a cell of the heap: the sink of the
     /// type the links' sessions send through, which the group's stage sends through, and the driver
     /// as the stage reads it, on the one cell. `None` when the heap refuses the cell.
@@ -3336,12 +3337,46 @@ pub trait CoopLinks: SessionLinks<LinkCount> {
 }
 
 #[cfg(not(feature = "group"))]
-impl<L: SessionLinks<LinkCount> + ?Sized> CoopLinks for L {}
+impl<L: FormLinks + ?Sized> CoopLinks for L {}
+
+/// The stacks the engine's form opens its links over, as it holds their handles: where each link
+/// runs as a task (`wz_round`), a stack whose handles are counted, since a task's gates and its
+/// actions keep the link by counted handles of their own; where the read steps each link in its
+/// face's row, a stack of either kind, the closed set the engine composes being owned
+/// (`LinkHandles`).
+#[cfg(wz_round)]
+pub trait FormLinks:
+    SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = CountedHandles>>
+{
+}
+
+#[cfg(wz_round)]
+impl<
+        L: SessionLinks<LinkCount, Pump: SharedPump<LinkCount, Handles = CountedHandles>> + ?Sized,
+    > FormLinks for L
+{
+}
+
+/// See the task form's.
+#[cfg(not(wz_round))]
+pub trait FormLinks: SessionLinks<LinkCount> {}
+
+#[cfg(not(wz_round))]
+impl<L: SessionLinks<LinkCount> + ?Sized> FormLinks for L {}
+
+/// How the closed set the engine composes holds its links (`ComposedLinks::Closed`): counted
+/// where each link runs as a task, owned by its sink where the read steps it in its face's row,
+/// which lets it go in one known order (`direct::DirectParts`).
+#[cfg(wz_round)]
+pub type LinkHandles = CountedHandles;
+/// See the task form's.
+#[cfg(not(wz_round))]
+pub type LinkHandles = wz_runtime_coop::session_drive::OwnedHandles;
 
 /// A stack whose sink holds a group's driver beside its links: a closed set over the driver as the
 /// kind it adds (`ComposedLinks::Closed`), or the driver's table where the set is open.
 #[cfg(feature = "group")]
-impl<L: SessionLinks<LinkCount> + ?Sized> CoopLinks for L
+impl<L: FormLinks + ?Sized> CoopLinks for L
 where
     SinkOf<L>: HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>,
 {
@@ -4573,20 +4608,32 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionL
     }
 }
 
-/// One link of the session: its session half ([`LinkSession`]) and what the driver holds of it.
-type Wire<C, D> = wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount>;
+/// One link of the session: its session half ([`LinkSession`]) and what the driver holds of it,
+/// the link's facts held as its stack's handles are made (`H`).
+type Wire<C, D, H = CountedHandles> =
+    wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount, H>;
+
+/// The handles a stack `L` holds each of its links by (`SharedPump::Handles`).
+pub(crate) type HandlesOf<L> =
+    <<L as SessionLinks<LinkCount>>::Pump as SharedPump<LinkCount>>::Handles;
+
+/// [`Wire`] of a link of the stack `L`.
+type WireOf<C, L> = Wire<C, SinkOf<L>, HandlesOf<L>>;
+
+/// [`LinkTx`] of the links of the stack `L`.
+type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>, HandlesOf<L>>;
 
 /// What an operation that holds a face's send place sends through under the session's lock,
 /// taken inside that place (`CoopEngine::live_on_link`): the face held and its wire, while the
 /// place holds one; every other face is reached by a try of its own place.
 #[cfg(not(wz_round))]
-type LinkTx<'a, C, D> = direct::FaceTx<'a, C, D>;
+type LinkTx<'a, C, D, H = CountedHandles> = direct::FaceTx<'a, C, D, H>;
 
 /// What an operation sends through where each face's record holds its link: nothing beside the
 /// record, which the session's lock alone reaches. That form goes with the record that holds a
 /// link, and this with it.
 #[cfg(wz_round)]
-type LinkTx<'a, C, D> = core::marker::PhantomData<&'a Wire<C, D>>;
+type LinkTx<'a, C, D, H = CountedHandles> = core::marker::PhantomData<&'a Wire<C, D, H>>;
 
 /// What a face holds of its link while the link is up or in its handshake: the link's session
 /// itself where each link runs as a task, or a handle on the face's place that holds the session
@@ -4599,7 +4646,7 @@ trait HeldLink<C: ClockSource + 'static>: CoopLinks {
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> HeldLink<C> for L {
     #[cfg(wz_round)]
-    type Wire = Wire<C, SinkOf<L>>;
+    type Wire = WireOf<C, L>;
     #[cfg(not(wz_round))]
     type Wire = direct::DirectWire<L, C>;
 }
@@ -5023,7 +5070,7 @@ fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
 #[cfg(not(wz_round))]
 fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static>(
     wire: &direct::DirectWire<L, C>,
-    tx: LinkTx<'_, C, SinkOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
     send: &dyn SendTo<C, SinkOf<L>>,
 ) -> Option<bool> {
     match tx.held_wire(wire) {
@@ -5049,7 +5096,7 @@ fn send_through<C: ClockSource + 'static, D: ?Sized + DynSink>(
 #[cfg(all(feature = "liveliness-get", not(wz_round)))]
 fn lend_through<L: CoopLinks + 'static, C: ClockSource + 'static, U: Send>(
     wire: &direct::DirectWire<L, C>,
-    tx: LinkTx<'_, C, SinkOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
     f: impl FnOnce(&LinkActions<C, SinkOf<L>>) -> U + Send,
 ) -> Option<U> {
     match tx.held_wire(wire) {
@@ -6307,28 +6354,19 @@ struct LinkMaking<'a> {
     limits: &'a SessionLimits,
 }
 
-impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
-    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_>
-{
-    #[cfg(wz_round)]
-    type Gate = HeldGate<C, D>;
-    // The link is its own gate (`gate`), read as the type the stack's links are.
-    #[cfg(not(wz_round))]
-    type Gate = CellRc<L, LinkCount>;
-    #[cfg(wz_round)]
-    type Link = dyn SessionDatagramLink;
-    #[cfg(not(wz_round))]
-    type Link = L;
-    #[cfg(wz_round)]
-    type Dispatch = FaceDispatch<C, D>;
-    // What the read hands each step of the link it steps itself (`direct`).
-    #[cfg(not(wz_round))]
-    type Dispatch = direct::LinkRecords<C, D>;
-    type Session = LinkSession<C, D>;
+/// What a link's dispatch is in the engine's form: a task's (`wz_round`), or what the read hands
+/// each step of the link it steps itself (`direct`).
+#[cfg(wz_round)]
+type LinkDispatch<C, D> = FaceDispatch<C, D>;
+/// See the task form's.
+#[cfg(not(wz_round))]
+type LinkDispatch<C, D> = direct::LinkRecords<C, D>;
 
-    fn link_made(
+impl LinkMaking<'_> {
+    /// What the session's tables are told of the link whose actions are `actions`, made with the
+    /// key-wire form `key_form` (`LinkCalls::link_made`).
+    fn tell_made<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &mut self,
-        _face: FaceId,
         actions: &LinkHandle<C, D>,
         key_form: Option<KeyWireForm>,
     ) {
@@ -6355,63 +6393,13 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         let _ = key_form;
     }
 
-    // Each record is handed out as it is read, so nothing holds the link back: the link is its own
-    // gate, read as the stack's links are, and takes no cell of the gates.
-    #[cfg(not(wz_round))]
-    fn gate(
+    /// What the link's records are dispatched with and what its face keeps of it
+    /// (`LinkCalls::wire_parts`): its actions and, where each link runs as a task, its gates.
+    fn link_parts<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
-        pump: CellRc<L, LinkCount>,
-        _actions: &LinkHandle<C, D>,
-        _cells: &GateCells,
-    ) -> Option<CellRc<L, LinkCount>> {
-        Some(pump)
-    }
-
-    #[cfg(not(wz_round))]
-    fn gated_link(gate: &CellRc<L, LinkCount>) -> CellRc<L, LinkCount> {
-        gate.clone()
-    }
-
-    #[cfg(wz_round)]
-    fn gate(
-        &self,
-        pump: CellRc<L, LinkCount>,
-        actions: &LinkHandle<C, D>,
-        cells: &GateCells,
-    ) -> Option<HeldGate<C, D>> {
-        // The round's gates are one type for every stack, so they read the link behind its table.
-        let pump = L::into_dyn(pump);
-        // The session is handed a record of a link only while its round of deliveries has the room
-        // one record can take (decision Q4), and with `listen` only once the engine admitted it:
-        // the link gives the session nothing between its handshake and the face table's decision
-        // (`admit`), so a link that is refused has put nothing in the tables.
-        let record_room = crate::round::read_room::<
-            { caps::MAX_SUBSCRIPTIONS },
-            { caps::MAX_LIVELINESS_SUBSCRIPTIONS },
-        >(self.limits);
-        #[cfg(feature = "listen")]
-        let pump = AdmissionGate::new(pump, actions.clone());
-        #[cfg(not(feature = "listen"))]
-        let _ = actions;
-        // SAFETY: a link is made under the session's lock, and its gate asked by the step alone;
-        // the gate is held by the link's cells, which the session's transport holds, dropped
-        // before its state (`Core`'s fields), whose round's owner changes it no more.
-        let gate = unsafe { RoundGate::new(pump, self.session.lane.share(), record_room) };
-        CellRc::<_, LinkCount>::in_cells_of(cells, gate).ok()
-    }
-
-    // The gates' cell, read as the link it gates.
-    #[cfg(wz_round)]
-    fn gated_link(gate: &HeldGate<C, D>) -> CellRc<dyn SessionDatagramLink, LinkCount> {
-        gate.clone().into_link()
-    }
-
-    fn wire_parts(
-        &self,
-        _face: FaceId,
         actions: LinkHandle<C, D>,
-        gate: &Self::Gate,
-    ) -> (Self::Dispatch, LinkSession<C, D>) {
+        #[cfg(wz_round)] gate: &HeldGate<C, D>,
+    ) -> (LinkDispatch<C, D>, LinkSession<C, D>) {
         #[cfg(feature = "queryable")]
         let generation = self.session.plane.next_generation();
         // What the link's records are dispatched with: the registry is lent to a task's dispatch
@@ -6461,9 +6449,6 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
             #[cfg(wz_interest_future)]
             settled: 0,
         };
-        // The read keeps no handle on the link beside its pump's.
-        #[cfg(not(wz_round))]
-        let _ = gate;
         // The wire keeps a handle on the gates to admit the link through them, and to tell them
         // what each wait found in the link's stack.
         #[cfg(all(wz_round, not(any(feature = "listen", feature = "group"))))]
@@ -6478,6 +6463,112 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
                 generation,
             },
         )
+    }
+}
+
+/// The round's gates are one type for every stack, so they read the link behind its table, and
+/// a task's link is counted (`FormLinks`).
+#[cfg(wz_round)]
+impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
+    LinkCalls<C, SessionLock, L, D> for LinkMaking<'_>
+{
+    type Gate = HeldGate<C, D>;
+    type Link = dyn SessionDatagramLink;
+    type Dispatch = FaceDispatch<C, D>;
+    type Session = LinkSession<C, D>;
+
+    fn link_made(
+        &mut self,
+        _face: FaceId,
+        actions: &LinkHandle<C, D>,
+        key_form: Option<KeyWireForm>,
+    ) {
+        self.tell_made(actions, key_form);
+    }
+
+    fn gate(
+        &self,
+        pump: CellRc<L, LinkCount>,
+        actions: &LinkHandle<C, D>,
+        cells: &GateCells,
+    ) -> Option<HeldGate<C, D>> {
+        // The round's gates are one type for every stack, so they read the link behind its table.
+        let pump = L::into_dyn(pump);
+        // The session is handed a record of a link only while its round of deliveries has the room
+        // one record can take (decision Q4), and with `listen` only once the engine admitted it:
+        // the link gives the session nothing between its handshake and the face table's decision
+        // (`admit`), so a link that is refused has put nothing in the tables.
+        let record_room = crate::round::read_room::<
+            { caps::MAX_SUBSCRIPTIONS },
+            { caps::MAX_LIVELINESS_SUBSCRIPTIONS },
+        >(self.limits);
+        #[cfg(feature = "listen")]
+        let pump = AdmissionGate::new(pump, actions.clone());
+        #[cfg(not(feature = "listen"))]
+        let _ = actions;
+        // SAFETY: a link is made under the session's lock, and its gate asked by the step alone;
+        // the gate is held by the link's cells, which the session's transport holds, dropped
+        // before its state (`Core`'s fields), whose round's owner changes it no more.
+        let gate = unsafe { RoundGate::new(pump, self.session.lane.share(), record_room) };
+        CellRc::<_, LinkCount>::in_cells_of(cells, gate).ok()
+    }
+
+    // The gates' cell, read as the link it gates.
+    fn gated_link(gate: &HeldGate<C, D>) -> CellRc<dyn SessionDatagramLink, LinkCount> {
+        gate.clone().into_link()
+    }
+
+    fn wire_parts(
+        &self,
+        _face: FaceId,
+        actions: LinkHandle<C, D>,
+        gate: &Self::Gate,
+    ) -> (Self::Dispatch, LinkSession<C, D>) {
+        self.link_parts(actions, gate)
+    }
+}
+
+/// Each record is handed out as it is read, so nothing holds the link back: the link is its own
+/// gate, read as the stack's links are, by the handle the stack's links are held by (`H`), and
+/// takes no cell of the gates.
+#[cfg(not(wz_round))]
+impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, H: HandleKind>
+    LinkCalls<C, SessionLock, L, D, H> for LinkMaking<'_>
+{
+    type Gate = H::Of<L, LinkCount>;
+    type Link = L;
+    type Dispatch = direct::LinkRecords<C, D>;
+    type Session = LinkSession<C, D>;
+
+    fn link_made(
+        &mut self,
+        _face: FaceId,
+        actions: &LinkHandle<C, D>,
+        key_form: Option<KeyWireForm>,
+    ) {
+        self.tell_made(actions, key_form);
+    }
+
+    fn gate(
+        &self,
+        pump: H::Of<L, LinkCount>,
+        _actions: &LinkHandle<C, D>,
+        _cells: &GateCells,
+    ) -> Option<H::Of<L, LinkCount>> {
+        Some(pump)
+    }
+
+    fn gated_link(gate: &H::Of<L, LinkCount>) -> H::Of<L, LinkCount> {
+        gate.clone()
+    }
+
+    fn wire_parts(
+        &self,
+        _face: FaceId,
+        actions: LinkHandle<C, D>,
+        _gate: &Self::Gate,
+    ) -> (Self::Dispatch, LinkSession<C, D>) {
+        self.link_parts(actions)
     }
 }
 
@@ -6705,7 +6796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         opened: OpenedLink<L::Pump, LinkCount>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
-    ) -> Result<Wire<C, SinkOf<L>>, TransportRefusal> {
+    ) -> Result<WireOf<C, L>, TransportRefusal> {
         let wire = self.start_wire(face, opened, role, endpoint)?;
         self.run_tasks();
         Ok(wire)
@@ -6725,7 +6816,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         opened: OpenedLink<L::Pump, LinkCount>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
-    ) -> Result<Wire<C, SinkOf<L>>, TransportRefusal> {
+    ) -> Result<WireOf<C, L>, TransportRefusal> {
         let params = self.link_params()?;
         // The link's session is the transport's to make; what the session's tables keep of the
         // link, its gates and what its task hands its reads to are the session's (`LinkMaking`).
@@ -7254,7 +7345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// next pass over the faces takes it as lost (`poll_face`). `tx` is what the caller holds
     /// of the one link, taken with its place before the session's lock
     /// (`CoopEngine::live_on_link`), through which that link is told.
-    fn redeclare(&mut self, tx: LinkTx<'_, C, SinkOf<L>>) -> usize {
+    fn redeclare(&mut self, tx: LinkTxOf<'_, C, L>) -> usize {
         let now_ms = self.clock.now_us() / 1000;
         let places = self.transport.links.places();
         (0..places)
@@ -7265,7 +7356,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Tell the peer of the face at `at` everything the session holds again (`redeclare`),
     /// through `tx`: whether it was told, which a place with no face, or a face whose link is not
     /// up, is not.
-    fn redeclare_on(&mut self, at: usize, now_ms: u64, tx: LinkTx<'_, C, SinkOf<L>>) -> bool {
+    fn redeclare_on(&mut self, at: usize, now_ms: u64, tx: LinkTxOf<'_, C, L>) -> bool {
         let up = self
             .transport
             .links
@@ -7293,7 +7384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// `tx` is what the caller holds of a face, taken with its place before the session's lock
     /// (`CoopEngine::live_on_link`), through which that face is settled.
     #[cfg(wz_interest_answer)]
-    fn settle_faces(&mut self, tx: LinkTx<'_, C, SinkOf<L>>) {
+    fn settle_faces(&mut self, tx: LinkTxOf<'_, C, L>) {
         // A build that does not answer its links' Interests dropped each unread
         // (`lent_interest`), so no link holds one to settle.
         #[cfg(feature = "interest-answer")]
@@ -7328,7 +7419,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Interest is seen by its symbols to link none of it.
     #[cfg(all(wz_interest_answer, feature = "interest-answer"))]
     #[inline(never)]
-    fn settle_links(&mut self, tx: LinkTx<'_, C, SinkOf<L>>) {
+    fn settle_links(&mut self, tx: LinkTxOf<'_, C, L>) {
         #[cfg(wz_round)]
         let _ = tx;
         for at in 0..self.transport.links.places() {
@@ -7765,7 +7856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
     /// while it stands, then its row let go of, then the links told. The one body of a key's
     /// release, for a holder the program keeps and for a write filter's row alike.
-    fn let_go_of_keyexpr(&mut self, row: KeyexprHandle, tx: LinkTx<'_, C, SinkOf<L>>) {
+    fn let_go_of_keyexpr(&mut self, row: KeyexprHandle, tx: LinkTxOf<'_, C, L>) {
         let place = self.prefix_retraction(Some(row));
         let retracted = tables_mut(&mut self.session.app).undeclare_keyexpr(row);
         // The row went before the links are told: a send never finds the table borrowed.
@@ -7781,7 +7872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         place: Option<usize>,
         mapping_id: Option<ExprId>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) {
         let (Some(place), Some(mapping_id)) = (place, mapping_id) else {
             return;
@@ -7797,7 +7888,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn ask_liveliness_subscriber(
         &mut self,
         handle: LivelinessSubscriberHandle,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) {
         let stands = tables(&self.session.app)
             .liveliness_subscribers()
@@ -10446,7 +10537,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(wz_round)]
     fn live_on_link<U>(
         &self,
-        f: impl FnOnce(&mut Core<L, C>, LinkTx<'_, C, SinkOf<L>>) -> U,
+        f: impl FnOnce(&mut Core<L, C>, LinkTxOf<'_, C, L>) -> U,
     ) -> Option<U> {
         let mut guard = self.live()?;
         Some(f(&mut guard.0, core::marker::PhantomData))
@@ -10460,7 +10551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn on_faces(
         &self,
         _droppable: bool,
-        leg: impl FnOnce(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
+        leg: impl FnOnce(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         leg(core::marker::PhantomData)
     }
@@ -11225,7 +11316,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         put: &PutOn<'_>,
         asked: &Asked,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
             return Ok(0);
@@ -11525,7 +11616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
-        let deciding: LinkTx<'_, C, SinkOf<L>> = direct::FaceTx::deciding();
+        let deciding: LinkTxOf<'_, C, L> = direct::FaceTx::deciding();
         // The place the take is made at follows the put's destinations, never its faces' state
         // (`put_take_place`).
         #[cfg(feature = "group")]
@@ -11692,7 +11783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let groups: Result<usize, FanoutError> = Ok(0);
         drop(core);
         // A group that failed answers the put, as the faces' failure would.
-        let mut leg_on = |tx: LinkTx<'_, C, SinkOf<L>>| -> Result<usize, FanoutError> {
+        let mut leg_on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
             match tx.alone_wire() {
                 Some(alone) => self.send_leg_alone(&leg, alone, tx, true, run, Ok(0)),
                 None => Ok(0),
@@ -11713,7 +11804,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         put: &PutOn<'_>,
         epoch: u64,
         named: NamedKey<'_>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) {
         let Some(row) = Self::filter_row(core, put.filter) else {
             return;
@@ -11757,7 +11848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "listen")]
     fn wait_for_slots(
         &self,
-        again: Again<'_, '_, C, SinkOf<L>>,
+        again: Again<'_, '_, C, SinkOf<L>, HandlesOf<L>>,
         mut run: PublishRun,
         mut waits: OwingWaits,
         mut left_us: u64,
@@ -11866,7 +11957,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         put: &Publication<'_>,
         skip: Option<&DroppedOn>,
         pass: Pass,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) -> (Result<usize, FanoutError>, Option<u64>) {
         // An empty key names nothing a link carries.
         let Some(link_leg) = Self::leg_of(core, put) else {
@@ -11888,7 +11979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         leg: &LinkLeg<'_>,
         skip: Option<&DroppedOn>,
         pass: Pass,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) -> (Result<usize, FanoutError>, Option<u64>) {
         let (outcome, stuck) = self.send_on_links(core, leg, skip, pass, tx);
         if stuck.is_some() {
@@ -11944,7 +12035,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         put: &Publication<'_>,
         send: wz_session_core::session_actions::SendAs,
         skip: Option<&DroppedOn>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) -> Result<usize, FanoutError> {
         #[cfg(not(wz_round))]
         if !tx.reaches_groups() {
@@ -12045,8 +12136,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         core: LiveCore<'_, L, C>,
         put: &Publication<'_>,
-        alone: &Wire<C, SinkOf<L>>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        alone: &WireOf<C, L>,
+        tx: LinkTxOf<'_, C, L>,
         probe: bool,
     ) -> Result<usize, FanoutError> {
         let Some(leg) = Self::leg_of(&core.0, put) else {
@@ -12072,11 +12163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// link `tx` holds is up, as a fan-out sends only the faces that are, and the publish run its
     /// send is made in (`probe` as [`Self::publish_alone`] takes it).
     #[cfg(not(any(wz_round, wz_face_places)))]
-    fn alone_run(
-        core: &Core<L, C>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
-        probe: bool,
-    ) -> (bool, PublishRun) {
+    fn alone_run(core: &Core<L, C>, tx: LinkTxOf<'_, C, L>, probe: bool) -> (bool, PublishRun) {
         let up = core.up_wires_at().any(|(_, link)| tx.reaches(link));
         let run = PublishRun::new(
             false,
@@ -12096,8 +12183,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn send_leg_alone(
         &self,
         leg: &LinkLeg<'_>,
-        alone: &Wire<C, SinkOf<L>>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        alone: &WireOf<C, L>,
+        tx: LinkTxOf<'_, C, L>,
         up: bool,
         run: PublishRun,
         mut outcome: Result<usize, FanoutError>,
@@ -12147,7 +12234,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn send_alone(
         &self,
         leg: &LinkLeg<'_>,
-        alone: &Wire<C, SinkOf<L>>,
+        alone: &WireOf<C, L>,
         how: FaceSend,
         outcome: &mut Result<usize, FanoutError>,
     ) -> bool {
@@ -12179,7 +12266,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         leg: &LinkLeg<'_>,
         skip: Option<&DroppedOn>,
         pass: Pass,
-        tx: LinkTx<'_, C, SinkOf<L>>,
+        tx: LinkTxOf<'_, C, L>,
     ) -> (Result<usize, FanoutError>, Option<u64>) {
         let mut outcome = Ok(0);
         #[cfg(not(all(wz_round, any(feature = "listen", feature = "group"))))]
@@ -15131,7 +15218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             let _ = self.on_face_legs(
                 false,
                 take,
-                &mut |tx: LinkTx<'_, C, SinkOf<L>>| -> Result<usize, FanoutError> {
+                &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
                     if tx
                         .alone_wire()
                         .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
@@ -15797,7 +15884,7 @@ where
         G,
         N,
         W,
-        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
+        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K, LinkHandles>,
     >;
     #[cfg(feature = "group")]
     type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
@@ -15810,6 +15897,7 @@ where
         wz_runtime_coop::ip_link::ClosedSet<
             group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
             K,
+            LinkHandles,
         >,
     >;
 }

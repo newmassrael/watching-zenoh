@@ -2075,8 +2075,11 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 1);
         let mut io = Recording::<false>::over(link, 0);
+        // The face goes while its dial is made, after the look told the life the open: a face
+        // gone before the look is told nothing (`a_look_at_a_face_with_no_life_asks_nothing`).
+        let effects = io.life.input(LinkInput::Open, 0);
         io.gone = true;
-        assert_eq!(io.give(LinkInput::Open), Ok(None));
+        assert_eq!(carry(&mut io, effects, 0), Ok(None));
         assert_eq!(io.asked, [Asked::Dial(0), Asked::Now(10)]);
         assert_eq!(
             io.life.phase(),

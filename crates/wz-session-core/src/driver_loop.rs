@@ -2303,8 +2303,14 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     let mut member = walk.member;
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let counted = walk.counted;
+    // A walk the session names no namespace for is admitted by `()`, which keeps every record.
     #[cfg(feature = "routing-namespace")]
-    let mut admit = walk.admit;
+    let mut admit_all = ();
+    #[cfg(feature = "routing-namespace")]
+    let admit: &mut dyn crate::namespace::LentIngress = match walk.admit {
+        Some(admit) => admit,
+        None => &mut admit_all,
+    };
     let mut dispatched = false;
     let walked = try_for_each_record_while(
         payload,
@@ -2340,10 +2346,8 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,
-        // A walk the session names no namespace for is admitted by `()`, which keeps every
-        // record: a temporary of the call's own statement, so it outlives the walk.
         #[cfg(feature = "routing-namespace")]
-        admit.as_deref_mut().unwrap_or(&mut ()),
+        admit,
     );
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
@@ -2892,7 +2896,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
         #[cfg(feature = "routing-namespace")]
-        mut admit,
+        admit,
         ..
     } = face;
     let mut dropped_by_decode = None;
@@ -2903,6 +2907,15 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         if let ChainBytes::Kept(kept) = &chain {
             sink.lend_rejoined(kept);
         }
+        // A chain the session names no namespace for is admitted by `()`, which keeps every
+        // record: the one ingress either walk below is handed.
+        #[cfg(feature = "routing-namespace")]
+        let mut admit_all = ();
+        #[cfg(feature = "routing-namespace")]
+        let admit: &mut dyn crate::namespace::LentIngress = match admit {
+            Some(admit) => admit,
+            None => &mut admit_all,
+        };
         // Every face's records go through the walk of the session's sink where the build has it.
         #[cfg(any(
             all(
@@ -2955,10 +2968,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             ))]
             let walk = walk.with_member(member);
             #[cfg(feature = "routing-namespace")]
-            let walk = match admit.as_deref_mut() {
-                Some(admit) => walk.with_admission(admit),
-                None => walk,
-            };
+            let walk = walk.with_admission(admit);
             sink.walk_lent(walk)
         };
         // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
@@ -2994,7 +3004,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
             #[cfg(feature = "routing-namespace")]
-            admit.as_deref_mut().unwrap_or(&mut ()),
+            admit,
             &mut *sink,
         );
         dropped_by_decode = walked.err();

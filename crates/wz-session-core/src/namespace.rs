@@ -763,7 +763,13 @@ impl NamespaceIngress {
             let Some(tail) = strip_nonwild_prefix(&combined, self.namespace.as_nonwild()) else {
                 return false;
             };
-            let Some(at) = (combined.len() - tail.len()).checked_sub(head.len()) else {
+            // Where the relative part begins in the suffix: past the namespace in the combined key,
+            // less the parked head; one that begins inside the head is no range of the suffix.
+            let Some(at) = combined
+                .len()
+                .checked_sub(tail.len())
+                .and_then(|stripped| stripped.checked_sub(head.len()))
+            else {
                 return false;
             };
             return match suffix.get(at..) {
@@ -1547,6 +1553,7 @@ mod tests {
     /// and zenoh prefixes it
     /// (`handle_namespace_egress(&mut m.ext_wire_expr.wire_expr, false)`,
     /// `net/routing/namespace.rs:71-73`).
+    #[cfg(feature = "codec-declare")]
     #[test]
     fn a_sourced_undeclare_queryables_ext_keyexpr_is_decorated() {
         use crate::declare_ext_keyexpr::read_ext_keyexpr;
@@ -1574,6 +1581,7 @@ mod tests {
     ///
     /// It also names what it did NOT vary: the same namespace, the same builder
     /// shape, the same literal — only the retracted ENTITY differs.
+    #[cfg(feature = "codec-declare")]
     #[test]
     fn the_subscriber_and_token_ext_keyexprs_are_left_alone_as_upstream_leaves_them() {
         use crate::declare_ext_keyexpr::read_ext_keyexpr;

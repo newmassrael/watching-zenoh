@@ -163,10 +163,18 @@ impl<C: ClockSource> GroupTransmit<C> {
         }
     }
 
-    /// The driver the state sends through, resolved through its place's hold as each send of the
-    /// state resolves it; `None` once its link was retired.
-    fn driver(&self) -> Option<&LentDriver> {
-        <LentRuntime<C> as SessionRuntime>::hold_link(self.core.driver())
+    /// The driver the state sends through: the one in the cell (or, on the fixed-memory profile,
+    /// the place) the state's sink holds, which no row retires and which lives as long as the
+    /// state does.
+    fn driver(&self) -> &LentDriver {
+        #[cfg(not(feature = "session-slot"))]
+        {
+            self.core.driver()
+        }
+        #[cfg(feature = "session-slot")]
+        {
+            self.core.driver().driver()
+        }
     }
 
     /// `f` handed the transmit state with `transport` lent to its driver: what `f` sends through
@@ -176,22 +184,14 @@ impl<C: ClockSource> GroupTransmit<C> {
         transport: &mut T,
         f: impl FnOnce(&GroupTxCore<LentRuntime<C>, LentSink<C>>) -> U,
     ) -> U {
-        match self.driver() {
-            Some(driver) => driver.port().lend(transport, || f(&self.core)),
-            // A retired link is lent no transport: what `f` sends resolves no link either, and is
-            // answered as a send whose writer went.
-            None => f(&self.core),
-        }
+        self.driver().port().lend(transport, || f(&self.core))
     }
 
     /// Send the group's JOIN on `transport` as the state states it now, the open frames of a batch
     /// window handed over first ([`GroupTxAnswers::write_join`]), by the stack's send, which leaves
     /// whatever room the socket has: whether it encoded. Counted where the build counts.
     pub fn beacon<T: GroupTransport>(&self, transport: &mut T) -> bool {
-        let Some(driver) = self.driver() else {
-            return false;
-        };
-        let port = driver.port();
+        let port = self.driver().port();
         port.lend(transport, || {
             self.core.write_join(&mut |join| {
                 let sent = port.send_wait(join);

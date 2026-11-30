@@ -20,9 +20,11 @@ use crate::executor::SpawnRefusal;
 use crate::faces::{DialEndpoint, EndpointRole, FaceId, FaceSession, HandshakeEnd};
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
-use crate::link_cells::{CellRc, CountKind};
+use crate::link_cells::CountKind;
 use crate::locator_text::DialRefused;
-use crate::session_drive::{DynLink, LinkOpenError, LinkWait, SessionDatagramLink};
+use crate::session_drive::{
+    CountedHandles, DynLink, HandleKind, LinkOpenError, LinkWait, SessionDatagramLink,
+};
 use crate::session_runtime::SessionHandle;
 use crate::sync::LockKind;
 use crate::ClockSource;
@@ -283,12 +285,14 @@ pub trait TransportSession<
 /// the link's task hands its reads to and what its face keeps of the link. `L` is the type the
 /// stack's shared handle on a link reads it as (`crate::session_drive::SharedPump::Link`), and `D`
 /// the type the link's actions send through it as (`crate::session_drive::SharedPump::Sink`): each
-/// the stack's own type where its set of links is closed, the link's trait where it is open.
+/// the stack's own type where its set of links is closed, the link's trait where it is open. `H` is
+/// how the stack's handles on the link are made (`crate::session_drive::SharedPump::Handles`).
 pub trait LinkCalls<
     C: ClockSource + 'static,
     K: LockKind = crate::sync::Shared,
     L: ?Sized + DynLink = dyn SessionDatagramLink,
     D: ?Sized + BoxedLinkDriver + 'static = dyn BoxedLinkDriver,
+    H: HandleKind = CountedHandles,
 >
 {
     /// The gates the session puts a link's pump behind, as the link's session and its pump hold
@@ -322,14 +326,14 @@ pub trait LinkCalls<
     /// table of the gates over it.
     fn gate(
         &self,
-        pump: CellRc<L, K::LinkCount>,
+        pump: H::Of<L, K::LinkCount>,
         actions: &SessionHandle<C, D, K>,
         cells: &<K::LinkCount as CountKind>::Cells,
     ) -> Option<Self::Gate>;
 
     /// The link as it is read behind `gate`: what the pump of its session steps and what its face
     /// waits on.
-    fn gated_link(gate: &Self::Gate) -> CellRc<Self::Link, K::LinkCount>;
+    fn gated_link(gate: &Self::Gate) -> H::Of<Self::Link, K::LinkCount>;
 
     /// What the task of the link of face `face` hands its reads to, and what the face keeps of the
     /// link: its actions and its gates.

@@ -184,11 +184,26 @@ fn in_quiet_wait(session: &Engine) -> bool {
     begun > session.takes.quiet_waits_ended.load(Ordering::Acquire)
 }
 
-/// Whether the read task of `session` waits in a quiet read now for some time: a wait bounded at
-/// nothing is a look, which the task's whole turns follow at once, each holding a face's read
-/// slot, so a read made then finds the slot held and reads nothing rather than waiting behind.
-fn in_rest_wait(session: &Engine) -> bool {
-    in_quiet_wait(session) && session.takes.quiet_wait_bound_ms.load(Ordering::Acquire) > 0
+/// The least time a read task's quiet wait is to have before it a test's read is made behind it.
+const REST_LEFT_MS: usize = 1_000;
+
+/// Wait until the read task of `session` begins a quiet wait bounded at [`REST_LEFT_MS`] at least,
+/// after this call, and is in it: polled each millisecond, a read made at once then finds the task
+/// waiting with nearly all of that bound left. A wait already under way when the call is made may
+/// be about to end (its bound reached, a KeepAlive due), whose whole turn then holds the faces' read
+/// slots and hands the session's buffer back, so a read made then leads rather than waits behind;
+/// so may a short wait.
+fn until_fresh_rest_wait(session: &Engine) {
+    let before = begun(session);
+    until_reporting(
+        "a fresh rest wait of the read task",
+        &[("session", session)],
+        || {
+            begun(session) > before
+                && in_quiet_wait(session)
+                && session.takes.quiet_wait_bound_ms.load(Ordering::Acquire) >= REST_LEFT_MS
+        },
+    );
 }
 
 /// How many KeepAlives the faces of `session` sent.
@@ -280,7 +295,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
 /// A listener's read task reads its one quiet client face alone to the look's deadline: a run of
 /// puts, each its own batch, each read in a take of its own, costs the face a few turns, not one
 /// a batch. The CONTROL is the takes, one a put at least. Turned red by a read that never steps a
-/// quiet face with no look (`CoopEngine::quiet_step`), or a look that never marks its face quiet.
+/// quiet face with no look (`CoopEngine::row_step`), or a look that never marks its face quiet.
 #[test]
 fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;
@@ -913,11 +928,42 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
     drop(peer);
 }
 
+/// A link whose peer closes it while its face is quiet is looked at in the turn whose step read
+/// the close, not left to the next read. CONTROL: the face was quiet before the close. Turned red
+/// by a step that ends the link and leaves its look to the next read (`CoopEngine::row_step`
+/// answering the face as stepped with no look, or `CoopEngine::face_turn` without the look its
+/// step owes), which no look after a step counts (`walk_looks`).
+#[test]
+fn a_link_a_step_ends_is_looked_at_in_that_turn() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let peer = client(&endpoint, 0xc5);
+    until("the client's face", || listener.faces_up() == 1);
+    until_reporting(
+        "the listener's face found quiet",
+        &[("listener", &*listener)],
+        || listener.quiet_faces() == 1,
+    );
+    let looks = listener.takes.walk_looks.load(Ordering::SeqCst);
+    drop(peer);
+    until_reporting(
+        "the listener's face down",
+        &[("listener", &*listener)],
+        || listener.faces_up() == 0,
+    );
+    assert!(
+        listener.takes.walk_looks.load(Ordering::SeqCst) > looks,
+        "the step that read the close was followed by no look in its turn"
+    );
+}
+
 /// A program's read made while the read task waits leading the session's reads, holding the
 /// session's buffer of waits, waits behind it and is served by the task's next pass: woken as that
 /// pass ends, not at its bound, it gathers no wait of its own and reads nothing itself, and the put
 /// the pass took is heard by then. CONTROL: the put is heard. Turned red by a pass that ends
-/// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `read_pass`), which
+/// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `turn_rows`), which
 /// leaves the program's read asleep for its bound (`behind_woken` unmoved), or by a read that
 /// gathers a copy of the waits beside the task's (`behind_reads` unmoved).
 #[test]
@@ -948,11 +994,7 @@ fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
     until("the listener's face found quiet", || {
         listener.quiet_faces() == 1
     });
-    until_reporting(
-        "the read task waiting at rest",
-        &[("listener", &*listener)],
-        || in_rest_wait(&listener),
-    );
+    until_fresh_rest_wait(&listener);
     let behind = listener.takes.behind_reads.load(Ordering::SeqCst);
     let woken = listener.takes.behind_woken.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
@@ -986,7 +1028,7 @@ fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
 /// When the read task stops while a program's read waits behind it, the task's last pass hands
 /// the session's buffer of waits back and wakes that read, and a read after it leads: it gathers
 /// its own wait on the links, behind no read. CONTROL: the program's read waits behind the task
-/// before the stop. Turned red by a run that ends holding the buffer (`read_pass`'s hand-back
+/// before the stop. Turned red by a run that ends holding the buffer (`turn_rows`'s hand-back
 /// once `again` is false), which leaves the read asleep for its bound (`behind_woken` unmoved)
 /// and the next read behind a reader that no longer runs.
 #[test]
