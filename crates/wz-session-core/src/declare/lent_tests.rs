@@ -494,6 +494,8 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
     );
 }
 
+// A ResponseFinal is read off the wire, and so lent, only by a build that reads responses.
+#[cfg(feature = "rx-response")]
 #[test]
 fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
     use crate::reply::ReplyRegistry;
