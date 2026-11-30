@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
-use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey, TokenRef};
+use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -24,7 +24,7 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
-use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
+use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
@@ -37,8 +37,8 @@ use super::super::options::{
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
-    Callbacks, Declarer, EngineSubscriber, EntityRole, GetRows, HostError, LentCore, Literal,
-    RecoveryGet, Shared, SubscriberCore, TakenRow,
+    Callbacks, Declarer, EngineSubscriber, EntityRole, HostError, LentCore, Literal, Shared,
+    SubscriberCore,
 };
 use crate::test_alloc::allocations;
 use wz_capi_port::lodge::{ByFns, Lodging, Strong};
@@ -73,7 +73,9 @@ type LivelinessRecord = (
 );
 
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
-/// of the get's one callback, as an engine whose legs are queries of their own counts them.
+/// of the get's one callback, as an engine whose legs are queries of their own counts them; the
+/// owner it was asked for, which a cancellation of the owner's gets finds it by, and its callback,
+/// which goes with the last share.
 struct GetRecord {
     keyexpr: String,
     /// The parameters as the get sends them, the reply-keyexpr-any flag included.
@@ -82,15 +84,13 @@ struct GetRecord {
     stated: String,
     destination: Locality,
     legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
-    /// The key of the fan that cancels the get, when a token can.
-    fan: Option<FanKey>,
+    owner: Option<usize>,
+    callback: Weak<ReplyCallback>,
 }
 
 /// An engine that records and hands over.
 #[derive(Default)]
 struct Script {
-    /// What the fans it is attached to reach the script by.
-    canceller: Option<&'static ScriptCanceller>,
     next: AtomicU64,
     now: AtomicU64,
     closed: AtomicBool,
@@ -100,6 +100,10 @@ struct Script {
     ids_spent: AtomicBool,
     /// How many legs a get is issued as.
     legs: Mutex<usize>,
+    /// Whether the engine refuses every get, as one whose table of them is full does.
+    gets_refused: AtomicBool,
+    /// Whether each cancellation of an owner's gets was asked to wait, in order.
+    cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
     events: Mutex<Vec<String>>,
     subscriptions: Mutex<Vec<SubscriptionRecord>>,
@@ -114,17 +118,10 @@ struct Script {
 
 impl Script {
     fn new(legs: usize) -> Arc<Self> {
-        Arc::new_cyclic(|this| {
-            let script = Self {
-                // One for the script's life, left to the process: a fan's canceller stands for
-                // the whole process, and this one reaches nothing once the script is gone.
-                canceller: Some(Box::leak(Box::new(ScriptCanceller(Weak::clone(this))))),
-                ..Self::default()
-            };
-            *script.legs.lock().unwrap() = legs;
-            script.next.store(100, Ordering::SeqCst);
-            script
-        })
+        let script = Self::default();
+        *script.legs.lock().unwrap() = legs;
+        script.next.store(100, Ordering::SeqCst);
+        Arc::new(script)
     }
 
     /// The next id the script hands out, for every kind it records.
@@ -176,6 +173,23 @@ impl Script {
         let callback = slot.lock().unwrap().take();
         drop(callback);
     }
+
+    /// A share of the callback of leg `leg` of get `get`, as a call of it that runs holds one.
+    fn calling(&self, get: usize, leg: usize) -> Arc<ReplyCallback> {
+        let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
+        let callback = slot.lock().unwrap().clone();
+        callback.expect("the leg stands")
+    }
+
+    /// Whether get `get` is over: its callback was let go of, which ended it.
+    fn get_over(&self, get: usize) -> bool {
+        self.gets.lock().unwrap()[get].callback.strong_count() == 0
+    }
+
+    /// Whether every get asked is over.
+    fn gets_over(&self) -> bool {
+        (0..self.get_count()).all(|get| self.get_over(get))
+    }
 }
 
 impl wz_capi_port::KeyHolds for Script {
@@ -211,37 +225,6 @@ impl wz_capi_port::Tickers for Script {
     }
     fn stop_ticker(&self, _id: TickerId) {
         self.event("stop ticker");
-    }
-}
-
-/// The script as a fan's canceller reaches it: while it stands.
-struct ScriptCanceller(Weak<Script>);
-
-impl FanCanceller for ScriptCanceller {
-    fn cancel_fan(&self, key: FanKey) {
-        if let Some(script) = self.0.upgrade() {
-            script.cancel_fan(key);
-        }
-    }
-}
-
-/// What a cancelled get undoes: the script forgets each leg of the gets the fan tagged, dropping
-/// its callback, after letting go of its own lock.
-impl FanCanceller for Script {
-    fn cancel_fan(&self, key: FanKey) {
-        let forgotten: Vec<Arc<ReplyCallback>> = self
-            .gets
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|get| get.fan == Some(key))
-            .flat_map(|get| {
-                get.legs
-                    .iter()
-                    .filter_map(|slot| slot.lock().unwrap().take())
-            })
-            .collect();
-        drop(forgotten);
     }
 }
 
@@ -480,28 +463,24 @@ impl SessionEngine for Script {
     fn batch_all(&self, _step: BatchStep) -> usize {
         0
     }
-    fn get_on_wire(
+    fn get(
         &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        fan: Option<&CancellableFan>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        _fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
-        // The script is what ends the legs a cancelled fan tagged, as an engine is.
-        let tag = match fan {
-            Some(fan) => {
-                let canceller = self.canceller.expect("made by `Script::new`");
-                let key = FanKey::serial();
-                if !fan.attach(Canceller::Static(canceller), key) {
-                    return Ok(0);
-                }
-                Some(key)
-            }
-            None => None,
+        // The script asks queries alone, as the subscriber does.
+        let wz_capi_port::GetOf::Query(opts) = ask.of else {
+            return Err(Refusal::NotBuilt);
         };
+        if self.gets_refused.load(Ordering::SeqCst) {
+            return Err(Refusal::TableFull);
+        }
+        let keyexpr = ask.keyexpr;
+        let owner = callback.owner().map(|owner| owner as usize);
         // The get's callback goes with its last share: a get of no leg is over as this returns.
         let callback = Arc::new(callback);
+        let kept = Arc::downgrade(&callback);
         let mut legs = Vec::new();
         for _ in 0..*self.legs.lock().unwrap() {
             legs.push(Arc::new(Mutex::new(Some(Arc::clone(&callback)))));
@@ -516,9 +495,37 @@ impl SessionEngine for Script {
                 .expect("parameters are text"),
             destination: opts.allowed_destination,
             legs,
-            fan: tag,
+            owner,
+            callback: kept,
         });
         Ok(count)
+    }
+    /// The script forgets each leg of the owner's gets, dropping its callback after letting go of
+    /// its own lock; waiting, it returns once no call of them holds a share of a callback.
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        self.cancels.lock().unwrap().push(wait);
+        let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
+            let gets = self.gets.lock().unwrap();
+            let of_owner: Vec<&GetRecord> = gets
+                .iter()
+                .filter(|get| get.owner == Some(owner as usize))
+                .collect();
+            (
+                of_owner
+                    .iter()
+                    .flat_map(|get| get.legs.iter())
+                    .filter_map(|slot| slot.lock().unwrap().take())
+                    .collect(),
+                of_owner
+                    .iter()
+                    .map(|get| Weak::clone(&get.callback))
+                    .collect(),
+            )
+        };
+        drop(forgotten);
+        while wait && ending.iter().any(|callback| callback.strong_count() != 0) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -735,6 +742,83 @@ fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
     );
 }
 
+/// A recovery get whose call runs as the subscriber is undeclared ends once and hands nothing
+/// after: the teardown marks the subscriber closing and ends its gets by it, the reply the call
+/// hands after that reaches nothing, and the get's end, as the call lets its callback go, runs no
+/// finish (nothing held is flushed, no hole is reported). Turned red by a teardown that ends no
+/// get by its owner (`Rows`'s drop), whose leg would still stand, or by an end that runs its
+/// finish though the subscriber is closing (`finish_get`).
+#[test]
+fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let (subscriber, delivered, misses) = recording(&script, options);
+    let part = subscriber.shared.clone();
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(2, 12));
+    assert_eq!(script.get_count(), 1, "the gap asks the cache");
+    let call = script.calling(0, 0);
+
+    // The teardown waits for the call the test holds, so it runs on a thread of its own.
+    let tearing_down = std::thread::spawn(move || drop(subscriber));
+    while !part.is_closing() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    call.call(&reply(1, 11));
+    assert!(!script.get_over(0), "CONTROL: the call still holds the get");
+    drop(call);
+    tearing_down.join().expect("the teardown");
+
+    assert!(script.get_over(0), "the get ended as its call let it go");
+    assert!(
+        script.gets.lock().unwrap()[0].legs[0]
+            .lock()
+            .unwrap()
+            .is_none(),
+        "the teardown ended the get's leg"
+    );
+    assert_eq!(
+        *script.cancels.lock().unwrap(),
+        [true],
+        "outside a delivery"
+    );
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10],
+        "nothing after the undeclare"
+    );
+    assert!(misses.lock().unwrap().is_empty(), "no finish ran");
+}
+
+/// A teardown ends its own subscriber's gets and no other's: two subscribers on one engine each
+/// have a get in flight, and the first one's undeclare ends its get alone. The CONTROL is the
+/// second subscriber's get, standing until its own undeclare. Turned red by a get asked with no
+/// owner, or with another owner than the one its teardown names (`issue_get`, `Rows`'s drop).
+#[test]
+fn a_teardown_ends_its_own_subscribers_gets_and_no_others() {
+    let script = Script::new(1);
+    let options = || AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let (first, _, _) = recording(&script, options());
+    let (second, _, _) = recording(&script, options());
+    let (mut to_first, mut to_second) = (script.callback(0), script.callback(1));
+    to_first(&sample(0, 10));
+    to_first(&sample(2, 12));
+    to_second(&sample(0, 10));
+    to_second(&sample(2, 12));
+    assert_eq!(
+        script.get_count(),
+        2,
+        "each subscriber's gap asks the cache"
+    );
+
+    drop(first);
+    assert!(script.get_over(0), "the first subscriber's get ended");
+    assert!(!script.get_over(1), "CONTROL: the second's get stands");
+    drop(second);
+    assert!(script.get_over(1), "its own undeclare ends it");
+}
+
 /// How long a test waits for a call that must return; a call that waits for itself never does.
 const RETURNS_WITHIN: Duration = Duration::from_secs(10);
 
@@ -790,17 +874,11 @@ fn undeclaring(
     (delivered, part)
 }
 
-/// Whether every get of `part` is over: a get's fan stands on the token until its record is
-/// dropped with its row, so no fan on the token is no record left.
-fn no_get_stands(part: &Part) -> bool {
-    part.token.active() == 0
-}
-
 /// A program that undeclares the subscriber inside a sample one of its gets recovered has its
 /// call back: the teardown cancels the get and waits for none, and the get whose reply runs ends
 /// as the call does. Turned red by a teardown that waits for the gets from inside a delivery
-/// (`GetCancel`'s drop calling `cancel` there): it waits for the get whose reply it is inside of,
-/// and the call never returns.
+/// (`Rows`'s drop asking the engine to wait there): it waits for the get whose reply it is inside
+/// of, and the call never returns.
 #[test]
 fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
     let script = Script::new(1);
@@ -824,13 +902,18 @@ fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
             .is_none(),
         "the teardown cancelled the get"
     );
-    assert!(no_get_stands(&part), "the get ended as its call did");
+    assert_eq!(
+        *script.cancels.lock().unwrap(),
+        [false],
+        "a teardown inside a delivery asks the engine to wait for none"
+    );
+    assert!(script.gets_over(), "the get ended as its call did");
 }
 
 /// A program that undeclares the subscriber inside a sample its get's end flushes has its call
 /// back: the get that ends is the one whose end the teardown is inside of. Turned red by a get's
 /// end that reaches the program with no mark of the machine held (`finish_get` locking it plainly):
-/// the teardown then waits for that get's fan, which goes only after its end.
+/// the teardown then waits for that get's callback, which goes only after its end.
 #[test]
 fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
     let script = Script::new(1);
@@ -846,7 +929,8 @@ fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
         "the end that flushes into the undeclare returns"
     );
     assert_eq!(*delivered.lock().unwrap(), [10, 12]);
-    assert!(no_get_stands(&part));
+    assert!(script.gets_over());
+    assert!(part.is_closing());
 }
 
 /// A reply that passed its first look at the closing before a teardown made inside another
@@ -894,12 +978,13 @@ fn a_reply_waiting_behind_a_teardown_made_inside_a_delivery_delivers_nothing() {
         [10, 11],
         "nothing reached the program after its undeclare"
     );
-    assert!(no_get_stands(&part));
+    assert!(script.gets_over());
+    assert!(part.is_closing());
 }
 
 /// A teardown made outside every delivery waits until the call of a get that runs on another
-/// thread has ended, and returns then. Turned red by a teardown that never waits
-/// (`cancel_without_waiting` whatever the thread): it would return while the call still runs.
+/// thread has ended, and returns then. Turned red by a teardown that never waits (`Rows`'s drop
+/// asking the engine not to wait whatever the thread): it would return while the call still runs.
 #[test]
 fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
     let script = Script::new(1);
@@ -948,7 +1033,8 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
     replying.join().expect("the reply's call");
     tearing_down.join().expect("the teardown");
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
-    assert!(no_get_stands(&part));
+    assert!(script.gets_over());
+    assert!(part.is_closing());
 }
 
 /// A heartbeat beacon ahead of what was delivered asks for the bounded range.
@@ -1720,110 +1806,6 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
-    shared_on_rows(script, delivered, base, TestRows::leaked().rows())
-}
-
-/// The rows a test lends its subscriber's gets, as a host lends its session's: a table of
-/// [`TEST_ROWS`] places, each taken under its flag and given back by dropping its record there.
-struct TestRows {
-    taken: [AtomicBool; TEST_ROWS],
-    places: [std::cell::UnsafeCell<std::mem::MaybeUninit<RecoveryGet>>; TEST_ROWS],
-}
-
-/// The rows of a [`TestRows`].
-const TEST_ROWS: usize = 4;
-
-// SAFETY: a place is written only by the one that took its flag, and read by the get it holds.
-unsafe impl Sync for TestRows {}
-
-impl TestRows {
-    /// A table with every row free, standing for the rest of the process, as a session's rows
-    /// stand for its subscribers.
-    fn leaked() -> &'static Self {
-        Box::leak(Box::new(Self {
-            taken: std::array::from_fn(|_| AtomicBool::new(false)),
-            places: std::array::from_fn(|_| {
-                std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit())
-            }),
-        }))
-    }
-
-    /// The table as a subscriber's rows.
-    fn rows(&'static self) -> GetRows<Arc<dyn SessionEngine>> {
-        // SAFETY: `take_test_row` writes a record whole in a place whose flag it took, or hands it
-        // back; `give_back_test_row` drops it there and frees the flag, once, as it asserts; the
-        // table stands for the process, and its flags are atomic.
-        unsafe {
-            GetRows::lent(
-                take_test_row,
-                give_back_test_row,
-                std::ptr::from_ref(self).cast::<std::ffi::c_void>(),
-            )
-        }
-    }
-
-    /// How many rows hold a get.
-    fn taken(&self) -> usize {
-        self.taken
-            .iter()
-            .filter(|taken| taken.load(Ordering::SeqCst))
-            .count()
-    }
-}
-
-/// [`TestRows::rows`]' take: the first free place, the record written there.
-fn take_test_row(
-    context: *const std::ffi::c_void,
-    _engine: &Arc<dyn SessionEngine>,
-    record: RecoveryGet,
-) -> Option<TakenRow> {
-    // SAFETY: the context is a table that stands for the process (`TestRows::rows`).
-    let table = unsafe { &*context.cast::<TestRows>() };
-    let at = table.taken.iter().position(|taken| {
-        taken
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-    })?;
-    let place = table.places[at].get().cast::<RecoveryGet>();
-    // SAFETY: the place's flag was taken just above, so nothing else writes or reads it.
-    unsafe { place.write(record) };
-    let record = std::ptr::NonNull::new(place).expect("a place of the table");
-    Some(TakenRow {
-        record,
-        row: record.cast(),
-    })
-}
-
-/// [`TestRows::rows`]' give-back: the record dropped in its place, and the place's flag freed.
-///
-/// # Safety
-/// `row` is a place [`take_test_row`] wrote a record in.
-unsafe fn give_back_test_row(
-    context: *const std::ffi::c_void,
-    row: std::ptr::NonNull<std::ffi::c_void>,
-) {
-    // SAFETY: as `take_test_row`'s.
-    let table = unsafe { &*context.cast::<TestRows>() };
-    let at = table
-        .places
-        .iter()
-        .position(|place| place.get().cast::<std::ffi::c_void>() == row.as_ptr())
-        .expect("a place of the table");
-    // SAFETY: the caller's: the place holds a record, dropped once, here.
-    unsafe { row.cast::<RecoveryGet>().as_ptr().drop_in_place() };
-    assert!(
-        table.taken[at].swap(false, Ordering::SeqCst),
-        "a row is given back once"
-    );
-}
-
-/// [`shared_on_key`] keeping its gets' records in `rows`.
-fn shared_on_rows(
-    script: &Arc<Script>,
-    delivered: &Arc<Mutex<Vec<u8>>>,
-    base: &str,
-    rows: GetRows<Arc<dyn SessionEngine>>,
-) -> Strong<super::Shared<Arc<dyn SessionEngine>>, ByFns> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
         d.lock().unwrap().push(s.view().payload()[0])
@@ -1836,7 +1818,6 @@ fn shared_on_rows(
             super::Shared::write_in(
                 place,
                 handle,
-                rows,
                 // Written in its lock as the host writes it: retransmitting, the startup get in
                 // flight, no bound on the samples held back for it.
                 |cell| {
@@ -1859,165 +1840,63 @@ fn shared_on_rows(
     unsafe { Strong::try_boxed_own_in(make) }.expect("the test's heap")
 }
 
-/// A get's record lies in a row its host lends from its issue until the get is over: one row is
-/// taken while its leg stands, and the leg's end gives it back and lets go of the subscriber.
-/// Turned red by an end that leaves its row taken (`end_get`'s give-back), or by a get that keeps
-/// no row.
+/// A get's end runs the finish the tag its row kept names, which reads the same finish back for
+/// each kind, a source's tag kept whole. Turned red by a tag that drops the kind's bits or the
+/// source's, or reads them back at another place (`Finish::tag`, `Finish::of_tag`).
 #[test]
-fn a_get_lies_in_a_row_its_host_lends_until_it_is_over() {
-    let script = Script::new(1);
-    let delivered = Arc::new(Mutex::new(Vec::new()));
-    let table = TestRows::leaked();
-    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
-
-    super::issue_get(
-        &shared,
-        "demo/data/@adv/**",
-        &QueryOptions::get(),
+fn a_gets_end_runs_the_finish_its_tag_names() {
+    let source = super::super::state::SourceTag::of_word(3);
+    for finish in [
         super::Finish::History,
-    );
-    assert_eq!(script.get_count(), 1, "the get is asked of the engine");
-    assert_eq!(table.taken(), 1, "its record lies in one row");
-    assert_eq!(shared.token.active(), 1, "its fan stands on the token");
-
-    script.end_leg(0, 0);
-    assert_eq!(table.taken(), 0, "the get's end gave its row back");
-    assert_eq!(shared.token.active(), 0, "the fan went with the row");
-    assert_eq!(
-        Strong::strong_count(&shared),
-        1,
-        "the callback let go of the subscriber"
+        super::Finish::Sequenced(source),
+        super::Finish::Timestamped(source),
+    ] {
+        assert_eq!(super::Finish::of_tag(finish.tag()), finish);
+    }
+    assert_ne!(
+        super::Finish::Sequenced(source).tag(),
+        super::Finish::Timestamped(source).tag(),
+        "the kind is in the tag"
     );
 }
 
-/// A get the engine ends inside its own issue (one that reached nobody) keeps its row until the
-/// issue returns, which gives it back: the fan the engine was handed stands for the whole call.
-/// Turned red by an issue that does not give back a row its get's end left to it, or by a row
-/// given back twice (the table's give-back asserts it).
+/// A get's one callback, a reply keyed outside the subscription and the get's end take no memory:
+/// the callback names the subscriber and carries the finish as its tag, and its end runs the
+/// finish and lets go of the count of the subscriber the callback held. Turned red by an end that
+/// keeps the count (`end_get`'s let-go).
 #[test]
-fn a_get_ended_inside_its_issue_gives_its_row_back_as_the_issue_returns() {
-    let script = Script::new(0);
-    let delivered = Arc::new(Mutex::new(Vec::new()));
-    let table = TestRows::leaked();
-    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
-
-    super::issue_get(
-        &shared,
-        "demo/data/@adv/**",
-        &QueryOptions::get(),
-        super::Finish::History,
-    );
-    assert_eq!(script.get_count(), 1, "the get was asked");
-    assert_eq!(
-        table.taken(),
-        0,
-        "the issue gave the row back as it returned"
-    );
-    assert_eq!(shared.token.active(), 0, "the fan went with the row");
-    assert_eq!(
-        Strong::strong_count(&shared),
-        1,
-        "the callback let go of the subscriber"
-    );
-}
-
-/// A subscriber whose host lends no rows keeps each get's record in a box, dropped at the get's
-/// end with its fan. Turned red by a boxed give-back that does not drop the record (its fan stays
-/// on the token).
-#[test]
-fn a_subscriber_whose_host_lends_no_rows_keeps_each_get_in_a_box() {
+fn a_gets_callback_and_its_end_take_no_memory() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
-    let shared = shared_on_rows(&script, &delivered, "demo/data", GetRows::boxed());
-
-    super::issue_get(
-        &shared,
-        "demo/data/@adv/**",
-        &QueryOptions::get(),
-        super::Finish::History,
-    );
-    assert_eq!(
-        shared.token.active(),
-        1,
-        "the boxed get's fan stands on the token"
-    );
-    script.end_leg(0, 0);
-    assert_eq!(shared.token.active(), 0, "the box went with its fan");
-    assert_eq!(
-        Strong::strong_count(&shared),
-        1,
-        "the callback let go of the subscriber"
-    );
-}
-
-/// A get's row, its fan's registration, its one callback, a reply keyed outside the subscription
-/// and the get's end take no memory: the end leaves the row to the issue still under way, whose
-/// return gives it back, drops the fan from the token and lets go of the count of the subscriber
-/// the callback held. Turned red by an end that gives its row back while its issue runs.
-#[test]
-fn a_get_its_callback_and_its_end_take_no_memory() {
-    let script = Script::new(1);
-    let delivered = Arc::new(Mutex::new(Vec::new()));
-    let table = TestRows::leaked();
-    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
-    let engine = engine(&script);
+    let shared = shared_on(&script, &delivered);
     let outside = InboundReply {
         keyexpr_literal: "other/data".into(),
         ..reply(0, 10)
     };
 
     let before = allocations();
-    let record = RecoveryGet {
-        owner: Strong::as_raw(&shared),
-        finish: Some(super::Finish::History),
-        fan: CancellableFan::new(),
-        row: std::ptr::null_mut(),
-        one_done: AtomicBool::new(false),
+    let owner = Strong::into_raw(shared.clone());
+    // SAFETY: the owner is a count of the subscriber, let go of once by the end, as `issue_get`
+    // makes the callback.
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            super::on_reply::<Arc<dyn SessionEngine>>,
+            owner,
+            super::Finish::History.tag(),
+            super::end_get::<Arc<dyn SessionEngine>>,
+        )
     };
-    let Some(taken) = shared.rows.take(&engine, record) else {
-        panic!("a table with every row free takes the get");
-    };
-    let record = taken.record;
-    // SAFETY: the row was taken just above, and nothing else reaches it yet; the token lies in
-    // `shared`, which outlives the get, and the fan lies in the row, which stands until it goes
-    // back below.
-    let registered = unsafe {
-        (*record.as_ptr()).row = taken.row.as_ptr();
-        (*record.as_ptr())
-            .fan
-            .register(TokenRef::placed(&shared.token))
-    };
-    // SAFETY: the record lies in a row taken for a get of `shared`, and its callback is made once.
-    let callback = unsafe { super::get_callback(&shared, record) };
     callback.call(&outside);
-    let active = shared.token.active();
+    let held = Strong::strong_count(&shared);
     drop(callback);
-    let left_to_the_issue = table.taken();
-    // SAFETY: the issue's half of the handshake, as `issue_get` makes it after the engine returns.
-    unsafe {
-        if super::other_done(record) {
-            super::give_back_row::<Arc<dyn SessionEngine>>(record);
-        }
-    }
     let during = allocations() - before;
 
-    assert!(registered, "a token not cancelling takes the fan");
-    assert_eq!(active, 1, "the fan stands on the token while the get does");
-    assert_eq!(
-        left_to_the_issue, 1,
-        "the get's end leaves its row to the issue still under way"
-    );
-    assert_eq!(table.taken(), 0, "the issue's return gave the row back");
     assert_eq!(during, 0, "asking and ending a get allocates nothing");
-    assert_eq!(
-        shared.token.active(),
-        0,
-        "the row's give-back dropped its fan"
-    );
+    assert_eq!(held, 2, "the callback holds the subscriber");
     assert_eq!(
         Strong::strong_count(&shared),
         1,
-        "the callback let go of the subscriber"
+        "the callback's end let go of the subscriber"
     );
     assert!(
         delivered.lock().unwrap().is_empty(),
@@ -2051,15 +1930,14 @@ fn the_subscribers_own_callback_takes_no_memory_and_holds_it() {
     );
 }
 
-/// With every row its host lends holding a get, a get asked is over before it starts: nothing is
-/// asked of the engine and its end runs at once, which hands on what the history held back.
-/// Turned red by an issue that runs no finish for a get it found no row for.
+/// A get the engine refuses, as one whose table of gets is full, is over before it starts: its
+/// callback is let go of within the call, which runs the finish its tag names and hands on what
+/// the history held back. Turned red by a refused get whose end runs no finish.
 #[test]
-fn a_get_past_the_sessions_bound_ends_at_once() {
+fn a_get_the_engine_refuses_ends_at_once() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
-    let table = TestRows::leaked();
-    let shared = shared_on_rows(&script, &delivered, "demo/data", table.rows());
+    let shared = shared_on(&script, &delivered);
     assert!(
         shared.lock().handle_live(&sample(0, 10), 1).is_none(),
         "a live sample during the history asks nothing"
@@ -2068,9 +1946,7 @@ fn a_get_past_the_sessions_bound_ends_at_once() {
         delivered.lock().unwrap().is_empty(),
         "a live sample is held while the history is in flight"
     );
-    for taken in &table.taken {
-        taken.store(true, Ordering::SeqCst);
-    }
+    script.gets_refused.store(true, Ordering::SeqCst);
 
     super::issue_get(
         &shared,
@@ -2079,11 +1955,16 @@ fn a_get_past_the_sessions_bound_ends_at_once() {
         super::Finish::History,
     );
 
-    assert_eq!(script.get_count(), 0, "no get is asked of the engine");
+    assert_eq!(script.get_count(), 0, "no get is held by the engine");
     assert_eq!(
         *delivered.lock().unwrap(),
         [10],
         "the history's end handed on what it held"
+    );
+    assert_eq!(
+        Strong::strong_count(&shared),
+        1,
+        "the refused get let go of the subscriber"
     );
 }
 

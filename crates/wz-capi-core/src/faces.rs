@@ -8774,12 +8774,16 @@ mod matching_aggregate_tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
             let gone = Dropped(Arc::clone(&dropped));
-            SessionEngine::get_on_wire(
+            SessionEngine::get(
                 shared,
-                "wz/get/port",
-                &WireKey::literal(),
-                &QueryOptions::get()
-                    .with_allowed_destination(wz_session_core::locality::Locality::Remote),
+                wz_capi_port::GetAsk {
+                    keyexpr: "wz/get/port",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_allowed_destination(wz_session_core::locality::Locality::Remote),
+                    ),
+                },
                 None,
                 wz_capi_port::ReplyCallback::shared(
                     move |_view: &dyn wz_session_core::reply_sink::ReplyView| {
@@ -11880,13 +11884,15 @@ mod face_up_order_tests {
 
         let asked = |links: LinkRestriction| {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
-            SessionEngine::liveliness_get_on_link_set(
+            SessionEngine::get_on_link_set(
                 engine,
-                wz_capi_port::LivelinessGetAsk {
+                wz_capi_port::GetAsk {
                     keyexpr: "wz/link/live",
                     wire: &WireKey::literal(),
-                    timeout_ms: 1000,
-                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 1000,
+                        told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    },
                 },
                 links,
                 None,
@@ -12494,11 +12500,13 @@ mod sink_release_tests {
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal);
-        SessionEngine::get_on_wire(
+        SessionEngine::get(
             &*shared,
-            "wz/inside/qbl",
-            &WireKey::literal(),
-            &opts,
+            wz_capi_port::GetAsk {
+                keyexpr: "wz/inside/qbl",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
             None,
             wz_capi_port::ReplyCallback::shared(|_| {}),
         )

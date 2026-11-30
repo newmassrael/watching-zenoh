@@ -440,12 +440,14 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
     );
     let answered: Arc<Mutex<Vec<String>>> = Arc::default();
     let into = answered.clone();
-    let issued = engine.liveliness_get_on_wire(
-        wz_capi_port::LivelinessGetAsk {
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
             keyexpr: "demo/ls/**",
             wire: &WireKey::literal(),
-            timeout_ms: 0,
-            told: DeadlineTold::Reply,
+            of: wz_capi_port::GetOf::Tokens {
+                timeout_ms: 0,
+                told: DeadlineTold::Reply,
+            },
         },
         None,
         ReplyCallback::shared(move |view: &dyn ReplyView| {

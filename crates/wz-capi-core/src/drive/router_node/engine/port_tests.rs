@@ -252,10 +252,12 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
     let ask = |engine: &Arc<dyn SessionEngine>, key: &str| {
         let replies = Arc::clone(&replies);
         engine
-            .get_on_wire(
-                key,
-                &WireKey::literal(),
-                &QueryOptions::default(),
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+                },
                 None,
                 wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
                     if reply.kind() == ReplyKind::Put {
@@ -672,12 +674,14 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
             }
         });
         engine
-            .liveliness_get_on_wire(
-                wz_capi_port::LivelinessGetAsk {
+            .get(
+                wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &WireKey::literal(),
-                    timeout_ms: 0,
-                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 0,
+                        told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                    },
                 },
                 None,
                 callback,
@@ -1009,12 +1013,20 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
         ),
     ] {
         assert_eq!(
-            engine.get_on_wire(key, &WireKey::literal(), &stated, None, {
-                let into = Arc::clone(&called);
-                wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
-                    into.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
+            engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&stated)
+                },
+                None,
+                {
+                    let into = Arc::clone(&called);
+                    wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    })
+                }
+            ),
             Err(Refusal::NotHonoured(named)),
             "a get that states {named:?} is refused by that statement and asks no link"
         );
@@ -1025,10 +1037,12 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
         "no reply reached a get that states something"
     );
     assert_eq!(
-        engine.get_on_wire(
-            key,
-            &WireKey::literal(),
-            &QueryOptions::default(),
+        engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: key,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&QueryOptions::default())
+            },
             None,
             wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
         ),
@@ -1130,22 +1144,30 @@ fn ask_counting_legs(
     let legs = Arc::new(Legs::default());
     let options = QueryOptions::default().with_consolidation(consolidation);
     let issued = asker
-        .get_on_wire(key, &WireKey::literal(), &options, None, {
-            let end = LegEnd {
-                legs: Arc::clone(&legs),
-                answered: AtomicBool::new(false),
-            };
-            wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                if reply.kind() == ReplyKind::Put {
-                    end.answered.store(true, Ordering::SeqCst);
-                    end.legs
-                        .replies
-                        .lock()
-                        .unwrap()
-                        .push(reply.payload().to_vec());
-                }
-            })
-        })
+        .get(
+            wz_capi_port::GetAsk {
+                keyexpr: key,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&options),
+            },
+            None,
+            {
+                let end = LegEnd {
+                    legs: Arc::clone(&legs),
+                    answered: AtomicBool::new(false),
+                };
+                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                    if reply.kind() == ReplyKind::Put {
+                        end.answered.store(true, Ordering::SeqCst);
+                        end.legs
+                            .replies
+                            .lock()
+                            .unwrap()
+                            .push(reply.payload().to_vec());
+                    }
+                })
+            },
+        )
         .expect("the engine asks queries");
     (issued, legs)
 }
@@ -1701,7 +1723,7 @@ mod shared_memory {
     }
 
     /// A reply a client that negotiated shared memory makes with a chunk, to a get of the node's
-    /// own session through its port (`get_on_wire`), is handed to the get as the chunk: the node
+    /// own session through its port (`get`), is handed to the get as the chunk: the node
     /// reads it while it routes the reply, as it reads a value or a publication, since its own
     /// face negotiates nothing and would refuse the descriptor.
     #[test]
@@ -1744,10 +1766,12 @@ mod shared_memory {
         until_each_is_told(&[&got], || {
             let sink = Arc::clone(&got);
             engine
-                .get_on_wire(
-                    ASKED,
-                    &WireKey::literal(),
-                    &QueryOptions::default(),
+                .get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: ASKED,
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+                    },
                     None,
                     wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
                         if reply.kind() == ReplyKind::Put {
@@ -1778,10 +1802,12 @@ mod shared_memory {
     fn ask_keeping_replies(engine: &Arc<dyn SessionEngine>, got: &Got) {
         let sink = Arc::clone(got);
         engine
-            .get_on_wire(
-                ASKED,
-                &WireKey::literal(),
-                &QueryOptions::default(),
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+                },
                 None,
                 wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
                     if reply.kind() == ReplyKind::Put {

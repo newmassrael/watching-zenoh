@@ -558,7 +558,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
         gets: planned!(bounded(
-            cfg!(any(feature = "query", feature = "advanced")),
+            cfg!(feature = "query"),
             sessions,
             stated.gets,
             bounds.gets,
@@ -730,7 +730,7 @@ impl Plan {
         }
         plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
-        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
         {
             plan = plan.with::<crate::get_row::GetRecord>(Kind::Get, objects.gets);
         }
@@ -1409,7 +1409,7 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
             sessions,
         )),
         gets: planned!(entity_count::<{ caps::MAX_PENDING_QUERIES }>(
-            cfg!(any(feature = "query", feature = "advanced")),
+            cfg!(feature = "query"),
             limits.max_pending_queries(),
             sessions,
         )),
@@ -2473,7 +2473,7 @@ mod tests {
             Kind::Encoding,
             core::mem::size_of::<crate::encoding::HeldEncoding>(),
         );
-        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
         row(
             "get",
             Kind::Get,
@@ -2770,7 +2770,7 @@ mod tests {
         check(Kind::Querier);
         check(Kind::Keyexpr);
         check(Kind::Encoding);
-        #[cfg(all(feature = "engine-tokio", any(feature = "query", feature = "advanced")))]
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
         check(Kind::Get);
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         check(Kind::LivelinessGet);

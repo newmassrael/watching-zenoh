@@ -92,10 +92,12 @@ impl NodeCopy {
             .with_timeout_ms(MEMBER_QUERY_TIMEOUT_MS)
             .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         let copy = Arc::clone(self);
-        let _ = self.engine.get_on_wire(
-            &key,
-            &WireKey::literal(),
-            &options,
+        let _ = self.engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: &key,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&options),
+            },
             None,
             ReplyCallback::shared(move |reply: &dyn ReplyView| {
                 if let Ok(member) = decode_member(reply.payload()) {

@@ -14,9 +14,10 @@
 //! forgotten), and a serial is never named twice, so a key is never found standing for a later fan.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey};
+use wz_capi_port::ReplyCallback;
 
 /// A one-shot undo of one issued leg.
 pub type Undo = Box<dyn FnOnce() + Send>;
@@ -76,6 +77,80 @@ pub fn record(fan: &CancellableFan, undo: Undo) -> bool {
     }
 }
 
+/// The fans of the gets each owner asked with none of its own ([`ReplyCallback::of_owner`]),
+/// by the owner's address, each held weakly: what [`cancel_owned`] cancels, an entry going with
+/// its get ([`HeldFan`]).
+static OWNED: Mutex<Vec<(usize, Weak<CancellableFan>)>> = Mutex::new(Vec::new());
+
+/// Told, under [`OWNED`]'s lock, each time an owner's get lets its fan go: what a cancellation
+/// that waits ([`cancel_owned`]) waits on.
+static FAN_GONE: Condvar = Condvar::new();
+
+/// An owner's get's fan, as its callback holds it: its drop, the get's end, takes the get's
+/// entry out of [`OWNED`] and tells a cancellation waiting for it.
+struct HeldFan(Option<Arc<CancellableFan>>);
+
+impl Drop for HeldFan {
+    fn drop(&mut self) {
+        // The fan goes before the table is read, so the entry reads gone under the lock.
+        drop(self.0.take());
+        let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
+        owned.retain(|(_, fan)| fan.strong_count() != 0);
+        FAN_GONE.notify_all();
+    }
+}
+
+/// The get `callback` is asked under `fan`: an owner's get asked with no fan of its own is given
+/// one, kept under its owner ([`cancel_owned`]) and held by the get's callback, so it goes with the
+/// get, its undos forgotten. The fan the legs are recorded under, which the caller holds for the
+/// issue, and the callback to hand them.
+pub fn owned_get(
+    fan: Option<&CancellableFan>,
+    callback: ReplyCallback,
+) -> (Option<Arc<CancellableFan>>, ReplyCallback) {
+    let (None, Some(owner)) = (fan, callback.owner()) else {
+        return (None, callback);
+    };
+    let own = Arc::new(CancellableFan::new());
+    OWNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((owner as usize, Arc::downgrade(&own)));
+    let held = HeldFan(Some(Arc::clone(&own)));
+    let callback = ReplyCallback::shared(move |reply| {
+        let _held = &held;
+        callback.call(reply);
+    });
+    (Some(own), callback)
+}
+
+/// End every get `owner` asked with no fan of its own and that still stands, by its fan: each leg
+/// ended through the face that issued it, and the get's callback let go of with its last. With
+/// `wait`, returns once every such get's callback was let go of, so no call of one runs.
+pub fn cancel_owned(owner: *const core::ffi::c_void, wait: bool) {
+    // Taken out of the table first: a cancel runs the legs' undos, whose drops may re-enter.
+    let fans: Vec<Arc<CancellableFan>> = OWNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(of, _)| *of == owner as usize)
+        .filter_map(|(_, fan)| fan.upgrade())
+        .collect();
+    for fan in fans {
+        fan.cancel();
+    }
+    if !wait {
+        return;
+    }
+    let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
+    while owned
+        .iter()
+        .any(|(of, fan)| *of == owner as usize && fan.strong_count() != 0)
+    {
+        owned = FAN_GONE.wait(owned).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +199,63 @@ mod tests {
         drop(fan);
         assert_eq!(undone.load(Ordering::SeqCst), 0);
         assert_eq!(kept(key), None);
+    }
+
+    /// The ends the owners' gets of [`cancel_owned_ends_only_that_owners_gets`] ran, by owner and
+    /// tag.
+    static ENDED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+    fn ended(owner: usize, tag: u64) -> bool {
+        ENDED.lock().unwrap().contains(&(owner, tag))
+    }
+
+    /// An owner's get with no fan of its own, its one leg pending: the leg holds the get's callback
+    /// until it is undone, as a face's pending query does.
+    fn owned_leg(owner: *mut core::ffi::c_void, tag: u64) {
+        unsafe fn call(
+            _owner: *mut core::ffi::c_void,
+            _reply: &dyn wz_session_core::reply_sink::ReplyView,
+        ) {
+        }
+        unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
+            ENDED.lock().unwrap().push((owner as usize, tag));
+        }
+        // SAFETY: neither function reads the owner, which is only compared.
+        let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
+        let (own, callback) = owned_get(None, callback);
+        let own = own.expect("an owner's get with no fan is given one");
+        assert!(record(&own, Box::new(move || drop(callback))));
+    }
+
+    /// The cancellation of one owner's gets ends each of them, once, with the tag it kept, and
+    /// leaves another owner's get standing until its own. Turned red by `cancel_owned` reading
+    /// no owner (the control's get ends with the first), or by `owned_get` keeping no entry
+    /// (the first owner's get is never ended).
+    #[test]
+    fn cancel_owned_ends_only_that_owners_gets() {
+        let (mut first, mut second) = (0u8, 0u8);
+        let first = core::ptr::from_mut(&mut first).cast::<core::ffi::c_void>();
+        let second = core::ptr::from_mut(&mut second).cast::<core::ffi::c_void>();
+        owned_leg(first, 7);
+        owned_leg(second, 9);
+        cancel_owned(first, true);
+        assert!(
+            ended(first as usize, 7),
+            "the owner's get ended with its tag"
+        );
+        assert!(!ended(second as usize, 9), "another owner's get stands");
+        cancel_owned(second, true);
+        assert!(ended(second as usize, 9), "it ends with its own owner's");
+        let ends = ENDED.lock().unwrap().len();
+        assert_eq!(ends, 2, "each get ended once");
+    }
+
+    /// A get asked with a fan of its own keeps it, and its callback as it was: it is cancelled
+    /// through that fan, not by its owner.
+    #[test]
+    fn a_get_with_a_fan_of_its_own_is_given_none() {
+        let fan = CancellableFan::new();
+        let (own, _callback) = owned_get(Some(&fan), ReplyCallback::shared(|_| {}));
+        assert!(own.is_none());
     }
 }

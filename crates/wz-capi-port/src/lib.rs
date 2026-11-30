@@ -81,6 +81,8 @@ use wz_session_core::sink::{SampleRef, SampleView};
 pub mod cancellation;
 pub mod decl_watch;
 mod declare_request;
+// A subscriber's machine held as a column of its row and walked under the engine's lock.
+pub mod column;
 mod deliveries;
 mod drive;
 mod engine;
@@ -156,8 +158,7 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, IdentifiedLoan, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
-    Tickers,
+    EngineHolder, GetAsk, GetOf, IdentifiedLoan, KeyHolds, RedeclareRefusal, SessionEngine, Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};

@@ -160,10 +160,14 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
         let ended = Arc::new(AtomicUsize::new(0));
         let count = handed.clone();
         let gone = Dropped(ended.clone());
-        let issued = engine.get_on_wire(
-            "demo/lq/a",
-            &WireKey::literal(),
-            &get_for(Locality::SessionLocal).with_consolidation(mode),
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/lq/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(
+                    &get_for(Locality::SessionLocal).with_consolidation(mode),
+                ),
+            },
             None,
             ReplyCallback::shared(move |reply: &dyn ReplyView| {
                 let _ = &gone;
@@ -586,10 +590,12 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let gone = Dropped(dropped.clone());
     let asking = engine.clone();
     let refused = within_five_seconds("the refused get", move || {
-        asking.get_on_wire(
-            "demo/lq/b",
-            &WireKey::literal(),
-            &get_unconsolidated(),
+        asking.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/lq/b",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&get_unconsolidated()),
+            },
             None,
             ReplyCallback::shared(move |_view: &dyn ReplyView| {
                 let _ = &gone;

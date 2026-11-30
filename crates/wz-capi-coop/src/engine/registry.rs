@@ -93,16 +93,16 @@ use wz_session_core::session_state::{MatchingRead, SessionState};
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 
 use wz_session_core::declare::matching::MatchingSink;
+use wz_session_core::link_life::{LinkRole, LinkTimes};
 use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
 use crate::prelude::*;
 use core::mem::ManuallyDrop;
-#[cfg(any(wz_lent, wz_on_use))]
 use core::mem::MaybeUninit;
-#[cfg(not(wz_on_use))]
+#[cfg(wz_lent)]
 use core::ptr;
-#[cfg(any(not(wz_on_use), wz_round))]
+#[cfg(any(wz_lent, wz_round))]
 use core::ptr::NonNull;
 
 /// A face of the session, named for as long as the session holds it.
@@ -213,6 +213,24 @@ impl LegFaces<FaceId> for dyn FaceSets + '_ {
     }
 }
 
+/// The session's table of faces as the session core's legs reach it, as any face table does.
+#[cfg(feature = "query")]
+impl LegFaces<FaceId> for FaceTable {
+    type Heads = FaceLegs;
+
+    fn heads_of(&mut self, face: FaceId) -> Option<&mut FaceLegs> {
+        face_legs(self, face)
+    }
+
+    fn holds(&self, face: FaceId) -> bool {
+        self.set(FaceSets::held(self, face)).is_some()
+    }
+
+    fn is_own(face: FaceId) -> bool {
+        <dyn FaceSets as LegFaces<FaceId>>::is_own(face)
+    }
+}
+
 /// The legs of a session whose tables take their memory on use: no leg held, the queries' legs
 /// at most `rows.queries` and, with `liveliness-get`, the snapshots' at most
 /// `rows.liveliness_gets`, each taking its memory at its first leg. A leg keeps no key and states
@@ -233,12 +251,9 @@ pub(super) fn counted_legs(rows: wz_session_core::slot_observer::RequesterRows) 
 /// What builds each face's set where its record lies as the face is made, and how many places the
 /// session's faces take: from the span the open reserved for the face's place, its peer's rows in
 /// the session's pools, where the open lends the tables, or counted where they take their memory on
-/// use; a build whose region lays its one face's set out builds none. The session's state holds it
-/// as its sets' part (`SessionParts::Sets`), beside the faces' records.
-///
-/// The seam to the core's face table: [`Self::make_set`] and [`Self::face_places`] are what that
-/// table answers once each face's row holds the heads of its tables there, so their callers stay
-/// as they are when the part goes into it.
+/// use; a build whose region lays its one face's set out builds none. The session's table of faces
+/// holds it as its maker ([`FaceTable`]'s `maker`), which each taker of a place is handed to make
+/// the face's row there.
 pub(super) struct Sets {
     #[cfg(any(wz_lent, wz_on_use))]
     source: sets::SetSource,
@@ -268,7 +283,9 @@ impl Sets {
         self.source.build(at, place);
     }
 
-    /// How many places the session's faces take: the places of every table of the session's faces.
+    /// How many places the session's faces take: the places of every table of the session's faces,
+    /// as the table made by these sets has them (`FaceTable::places`).
+    #[cfg(test)]
     pub(super) fn face_places(&self) -> usize {
         #[cfg(any(wz_lent, wz_on_use))]
         {
@@ -597,50 +614,19 @@ pub(super) struct FaceLegs {
 #[cfg(not(feature = "query"))]
 pub(super) type FaceLegs = ();
 
-/// A face's row as its record holds it: a column of the face table. Where the session's tables are
-/// lent or take their memory on use it is the row itself, its set columns written where the record
-/// lies as the face is made ([`Sets::make_set`]), its number and life after
-/// ([`FaceRow::write_face`]), and released with the record ([`let_go_set`]).
-#[cfg(any(wz_lent, wz_on_use))]
+/// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
+/// columns written where the place lies as the face is made ([`Sets::make_set`], or the region's
+/// at the open), its number and life after ([`FaceRow::write_face`]), and released where it lies as
+/// the face goes ([`let_go_set`]).
 #[repr(transparent)]
 pub(super) struct RowHold(ManuallyDrop<FaceRow>);
 
-/// See the form of a build that makes its rows at run time: where the build lays its one face's
-/// row out in its region (`placed`), the place of that row there, whose set columns the region
-/// wrote and placed over their rows, and which the record releases where it lies.
-#[cfg(not(any(wz_lent, wz_on_use)))]
-pub(super) struct RowHold(NonNull<FaceRow>);
-
-#[cfg(not(any(wz_lent, wz_on_use)))]
 impl RowHold {
-    /// The row at `at`, whose one holder this is from now on.
-    ///
-    /// # Safety
-    /// `at` points at a row whose set columns are written, that nothing else reaches, and that
-    /// neither moves nor is given back before the value handed back is dropped.
-    pub(super) unsafe fn placed(at: NonNull<FaceRow>) -> Self {
-        Self(at)
-    }
-}
-
-impl RowHold {
-    /// The place of the row the hold at `at` holds: what the record that holds it writes the
-    /// face's number and life into ([`FaceRow::write_face`]) once the hold is made.
-    ///
-    /// # Safety
-    /// `at` points at a hold its maker wrote.
-    pub(super) unsafe fn row_at(at: *mut Self) -> *mut FaceRow {
-        // A hold of the inline forms is its row (`repr(transparent)` over `ManuallyDrop`, itself
-        // transparent).
-        #[cfg(any(wz_lent, wz_on_use))]
-        {
-            at.cast::<FaceRow>()
-        }
-        // SAFETY: the caller's contract: the hold is written, so its pointer is read.
-        #[cfg(not(any(wz_lent, wz_on_use)))]
-        unsafe {
-            (*at).0.as_ptr()
-        }
+    /// The place of the row the hold at `at` holds: what the face's maker writes the face's number
+    /// and life into ([`FaceRow::write_face`]) once the set columns are made.
+    pub(super) fn row_at(at: *mut Self) -> *mut FaceRow {
+        // A hold is its row (`repr(transparent)` over `ManuallyDrop`, itself transparent).
+        at.cast::<FaceRow>()
     }
 }
 
@@ -649,44 +635,27 @@ impl core::ops::Deref for RowHold {
 
     #[inline(always)]
     fn deref(&self) -> &FaceRow {
-        #[cfg(any(wz_lent, wz_on_use))]
-        {
-            &self.0
-        }
-        // SAFETY: the row lies whole at the pointer and is reached through this value alone
-        // (`Self::placed`), borrowed as it is.
-        #[cfg(not(any(wz_lent, wz_on_use)))]
-        unsafe {
-            self.0.as_ref()
-        }
+        &self.0
     }
 }
 
 impl core::ops::DerefMut for RowHold {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut FaceRow {
-        #[cfg(any(wz_lent, wz_on_use))]
-        {
-            &mut self.0
-        }
-        // SAFETY: as `deref`, borrowed alone as this value is.
-        #[cfg(not(any(wz_lent, wz_on_use)))]
-        unsafe {
-            self.0.as_mut()
-        }
+        &mut self.0
     }
 }
 
 impl Drop for RowHold {
     fn drop(&mut self) {
-        // SAFETY: the row is being dropped with its holder: it is not read again, and this is the
+        // SAFETY: the row is being dropped with its place: it is not read again, and this is the
         // one place it is released.
         unsafe { let_go_set(self) };
     }
 }
 
-/// Release a face's row where it lies, as its record goes: one body of this crate, never inlined,
-/// so the drop glue of a face's record, compiled in whichever crate names the engine's links,
+/// Release a face's row where it lies, as the face goes: one body of this crate, never inlined, so
+/// the drop glue of the session's state, compiled in whichever crate names the engine's links,
 /// carries no copy of the row's.
 ///
 /// Where faces beside the dial role's come and go and the arena lends the rows' tables (the lent
@@ -709,23 +678,216 @@ unsafe fn let_go_set(row: &mut RowHold) {
         unsafe { ptr::drop_in_place(&mut row.life) };
     }
     // SAFETY: the caller's contract.
-    #[cfg(any(
-        wz_on_use,
-        all(wz_lent, not(any(feature = "listen", feature = "group")))
-    ))]
+    #[cfg(not(all(wz_lent, any(feature = "listen", feature = "group"))))]
     unsafe {
         ManuallyDrop::drop(&mut row.0)
     };
-    // SAFETY: the caller's contract; the row lies whole at the pointer (`RowHold::placed`).
-    #[cfg(not(any(wz_lent, wz_on_use)))]
-    unsafe {
-        ptr::drop_in_place(row.0.as_ptr())
-    };
 }
 
-/// The face table as the registry's dispatch reaches it: each face's set where the face's record
-/// holds it, found by the face's place and id ([`HeldFace`]), and the faces held beside it. A face
-/// whose place is kept for its departure untold holds no set any walk or lookup reads.
+/// What a face's watchers are still to be told of it, a column of its place: its arrival and
+/// departure not told yet, which the hand-out tells in the session's order of its faces' changes,
+/// and whether the face went and its place is kept for its departure untold alone (`told`).
+pub(super) struct Told {
+    /// The face's arrival and departure its watchers are not told yet.
+    #[cfg(feature = "connectivity")]
+    pub(super) untold: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
+    /// The face went: its place is kept for its departure untold alone, and holds no face any walk
+    /// or lookup of the faces reads.
+    #[cfg(feature = "connectivity")]
+    pub(super) departed: bool,
+}
+
+impl Default for Told {
+    /// Nothing told yet of a face that has just come, and the face has not gone.
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "connectivity")]
+            untold: wz_session_core::face_plane::Untold::new(),
+            #[cfg(feature = "connectivity")]
+            departed: false,
+        }
+    }
+}
+
+impl Told {
+    /// Whether the face's place holds the departure of its lost link untold to the session's
+    /// watchers of its faces.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn owes_departure(&self) -> bool {
+        self.untold.owes_departure()
+    }
+
+    /// Whether the face went, its place kept for its departure untold alone.
+    fn departed(&self) -> bool {
+        #[cfg(feature = "connectivity")]
+        {
+            self.departed
+        }
+        #[cfg(not(feature = "connectivity"))]
+        {
+            false
+        }
+    }
+}
+
+/// One place of the session's face table: the face's row and what its watchers are still to be
+/// told of it.
+pub(super) type FacePlace = wz_session_core::face_table::FacePlace<RowHold, Told>;
+
+/// Where the places of the face table lie: a span of the session's arena for each place, lent at
+/// the open and written by nothing until a face takes it.
+#[cfg(wz_lent)]
+pub(super) type FacePlaceStore = wz_session_core::face_table::Strided<FacePlace>;
+/// See the lent form: an allocation of its own for each place, made at its first face.
+#[cfg(wz_on_use)]
+pub(super) type FacePlaceStore = wz_session_core::face_table::Allocated<FacePlace>;
+/// See the lent form: the array of places the build's region lays out (`placed`).
+#[cfg(not(any(wz_lent, wz_on_use)))]
+pub(super) type FacePlaceStore = wz_session_core::face_table::Strided<FacePlace>;
+
+/// The places the face table has at most.
+#[cfg(any(wz_lent, wz_on_use))]
+pub(super) const FACE_PLACES: usize = crate::arena::MAX_FACE_SETS;
+/// See the forms that make their rows at run time: the region's one face.
+#[cfg(not(any(wz_lent, wz_on_use)))]
+pub(super) const FACE_PLACES: usize = FACE_SETS;
+
+/// The session's table of its faces (`SessionParts::Faces`): each face's row by its place, the
+/// kind of face each place holds, and what its watchers are still to be told. Found by the face's
+/// place and id ([`HeldFace`]) by every dispatch, which reaches it through the face table's trait
+/// ([`FaceSets`]), and by the link machine, which reads each face's life by its place.
+pub(super) type FaceTable =
+    wz_session_core::face_table::FaceTable<FacePlace, FacePlaceStore, FACE_PLACES, Sets>;
+
+/// Write in `place` the place of face `id` of the face table: its row's set columns by `make_row`,
+/// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
+/// which make the row whole, and nothing told of the face yet. Each column is written where the
+/// place lies, so no frame holds the row.
+///
+/// # Safety
+/// `make_row` writes the set columns of the row it is handed whole, or they lie written there
+/// already (a region's row, written at the open), and nothing else reaches the place.
+pub(super) unsafe fn make_place(
+    place: &mut MaybeUninit<FacePlace>,
+    id: FaceId,
+    life: (LinkTimes, LinkRole, usize),
+    make_row: impl FnOnce(&mut MaybeUninit<RowHold>),
+) {
+    let (times, role, endpoints) = life;
+    let at = place.as_mut_ptr();
+    // A column added to the place and not written below would be read uninitialised. This names
+    // every column with no `..`, so adding one without naming it here does not compile.
+    let _every_column_is_written = |place: &FacePlace| {
+        let wz_session_core::face_table::FacePlace { row: _, told: _ } = place;
+    };
+    // SAFETY: the caller's contract; each column is written once through a pointer to it, the
+    // row's set columns by `make_row` (a `MaybeUninit<T>` has the layout of `T`), then its number
+    // and life by `write_face`, which make it whole.
+    unsafe {
+        let row = core::ptr::addr_of_mut!((*at).row);
+        make_row(&mut *row.cast::<MaybeUninit<RowHold>>());
+        FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
+        core::ptr::addr_of_mut!((*at).told).write(Told::default());
+    }
+}
+
+/// Whether the place `place` holds face `id` for it: a place kept for a departure untold holds
+/// none.
+fn holds(place: &FacePlace, id: FaceId) -> bool {
+    !place.told.departed() && place.row.id == id
+}
+
+/// The face table as a dispatch reaches it ([`FaceSets`]): each face's row at its place, where the
+/// place holds that face and was not kept for its departure untold.
+impl FaceSets for FaceTable {
+    #[cfg(any(
+        feature = "query",
+        feature = "liveliness",
+        feature = "declarations-synced-event",
+        not(wz_round)
+    ))]
+    fn set(&self, face: HeldFace) -> Option<&FaceRow> {
+        self.get(face.at())
+            .filter(|place| holds(place, face.id()))
+            .map(|place| &*place.row)
+    }
+
+    fn set_mut(&mut self, face: HeldFace) -> Option<&mut FaceRow> {
+        self.get_mut(face.at())
+            .filter(|place| holds(place, face.id()))
+            .map(|place| &mut *place.row)
+    }
+
+    fn split_with(
+        &mut self,
+        face: HeldFace,
+        with: &mut dyn FnMut(&mut FaceRow, &dyn OtherSets),
+    ) -> bool {
+        let Some((place, beside)) = self.split_mut(face.at()) else {
+            return false;
+        };
+        if !holds(place, face.id()) {
+            return false;
+        }
+        // A build that adds no face holds none beside the dial role's, and its verdicts count none.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let beside = BesideSets(beside);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let beside = {
+            let _ = beside;
+            NoOtherSets
+        };
+        with(&mut place.row, &beside);
+        true
+    }
+
+    fn held(&self, id: FaceId) -> HeldFace {
+        let at = self
+            .taken()
+            .find(|(at, _)| self.get(*at).is_some_and(|place| holds(place, id)))
+            .map(|(at, _)| at);
+        HeldFace::new(at.unwrap_or(usize::MAX), id)
+    }
+
+    fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
+        for (at, _) in self.taken() {
+            if let Some(place) = self.get(at).filter(|place| !place.told.departed()) {
+                each(place.row.id, &place.row);
+            }
+        }
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceRow) -> bool) {
+        for at in 0..self.places() {
+            if let Some(place) = self.get_mut(at).filter(|place| !place.told.departed()) {
+                if !each(place.row.id, &mut place.row) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
+#[cfg(any(feature = "listen", feature = "group"))]
+struct BesideSets<'a>(
+    wz_session_core::face_table::Beside<'a, FacePlace, FacePlaceStore, FACE_PLACES>,
+);
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl OtherSets for BesideSets<'_> {
+    fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool {
+        self.0
+            .clone()
+            .filter(|place| !place.told.departed())
+            .any(|place| holds(&place.row))
+    }
+}
+
+/// The face table as a dispatch reaches it: each face's row at its place, found by the face's place
+/// and id ([`HeldFace`]), and the faces held beside it. A face whose place is kept for its
+/// departure untold holds no row any walk or lookup reads.
 pub(super) trait FaceSets {
     /// The set of the face `face` names, while that face holds its place: read by the gets' legs
     /// (`query`), the tokens' history (`liveliness`), the synced event and the direct read's key
@@ -1027,22 +1189,19 @@ impl Drop for AppHold {
     }
 }
 
-/// What a dispatch of a face is handed: the session's state, whose application's half, gets,
-/// departed part, declaration watches and delivery it reaches, and the face table whose records
-/// hold each face's set, each borrowed for the dispatch: two borrows, however many of the state's
-/// parts it reads. One type, the engine's own state's, so its methods are compiled once, in this
-/// crate.
+/// What a dispatch of a face is handed: the session's state, whose table of faces, application's
+/// half, gets, departed part, declaration watches and delivery it reaches, borrowed for the
+/// dispatch: one borrow, however many of the state's parts it reads. One type, the engine's own
+/// state's, so its methods are compiled once, in this crate.
 pub(super) struct Dispatch<'a> {
     /// The session's state.
     pub(super) state: &'a mut super::SessionState,
-    /// The face table, its type erased so a dispatch names no type of the engine's links.
-    pub(super) faces: &'a mut dyn FaceSets,
 }
 
 impl<'a> Dispatch<'a> {
-    /// The dispatch of the session's state `state` and of the face table `faces`.
-    pub(super) fn over(state: &'a mut super::SessionState, faces: &'a mut dyn FaceSets) -> Self {
-        Self { state, faces }
+    /// The dispatch of the session's state `state`.
+    pub(super) fn over(state: &'a mut super::SessionState) -> Self {
+        Self { state }
     }
 }
 
@@ -1059,12 +1218,12 @@ pub(super) struct Peers<'a> {
 }
 
 impl<'a> Peers<'a> {
-    /// What the peers of the faces `faces` holds declared, as the session's state `state` reads
-    /// it: at its count of the faces' writes.
-    pub(super) fn of(state: &'a super::SessionState, faces: &'a dyn FaceSets) -> Self {
+    /// What the peers of the faces the session's state `state` holds declared, read at its count of
+    /// the faces' writes.
+    pub(super) fn of(state: &'a super::SessionState) -> Self {
         Self {
             matching: &state.matching,
-            faces,
+            faces: &state.faces,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
         }
@@ -1231,38 +1390,31 @@ impl DispatchCounts {
 }
 
 /// What a pass of the session's tasks lends the dispatch of its links and groups (`RegistryLend`):
-/// the session's state and the face table whose records hold each face's set, the table's type
-/// erased so a dispatch names no type of the engine's links.
+/// the session's state, its table of faces among it.
 #[cfg(wz_round)]
 pub(super) struct Registered {
     state: NonNull<super::SessionState>,
-    faces: NonNull<dyn FaceSets>,
 }
 
 #[cfg(wz_round)]
 impl Registered {
-    /// The session's state `state` and the face table `faces`, lent together.
+    /// The session's state `state`, lent.
     ///
     /// # Safety
-    /// The borrows stand for as long as the value handed back is used, and nothing else reaches
-    /// either meanwhile: it is made for the length of a lend (`StepLend::lend_for`) from borrows
+    /// The borrow stands for as long as the value handed back is used, and nothing else reaches the
+    /// state meanwhile: it is made for the length of a lend (`StepLend::lend_for`) from a borrow
     /// its maker holds across it.
-    pub(super) unsafe fn over(
-        state: &mut super::SessionState,
-        faces: &mut (dyn FaceSets + 'static),
-    ) -> Self {
+    pub(super) unsafe fn over(state: &mut super::SessionState) -> Self {
         Self {
             state: NonNull::from(state),
-            faces: NonNull::from(faces),
         }
     }
 
-    /// The two, apart, as one dispatch's.
+    /// The state, as one dispatch's.
     pub(super) fn parts(&mut self) -> Dispatch<'_> {
-        // SAFETY: the pointers are of borrows that stand while the value is used and that nothing
-        // else reaches (`Self::over`); they name two values apart, each lent once here, borrowed
-        // as this value is.
-        unsafe { Dispatch::over(self.state.as_mut(), self.faces.as_mut()) }
+        // SAFETY: the pointer is of a borrow that stands while the value is used and that nothing
+        // else reaches (`Self::over`), lent once here, borrowed as this value is.
+        unsafe { Dispatch::over(self.state.as_mut()) }
     }
 }
 
@@ -1278,14 +1430,14 @@ pub(super) struct RegistryRows {
 
 /// Where the parts of the session's state its one walk lends are written (`Self::init`): the
 /// application's half, the legs of the gets where the session asks them, what the faces that went
-/// owe, and what builds each face's set.
+/// owe, and the session's table of faces with what builds each face's row.
 #[cfg(wz_lent)]
 pub(super) struct PartsAt {
     pub(super) app: NonNull<AppHold>,
     #[cfg(feature = "query")]
     pub(super) gets: NonNull<Legs>,
     pub(super) departed: NonNull<Departed>,
-    pub(super) sets: NonNull<Sets>,
+    pub(super) faces: NonNull<FaceTable>,
 }
 
 #[cfg(wz_lent)]
@@ -1333,12 +1485,15 @@ impl PartsAt {
         // unresident. Every span an arena lends starts on one alignment, so the order the open
         // lends them in moves none of the bytes the plan counts.
         let sets = sets::SetSource::reserved(arena, keys, &rows.peers, *limits)?;
+        // The places of the session's table of faces: a span of one place's row and told column for
+        // each, written by nothing until a face takes the place.
+        let places = wz_session_core::face_table::Strided::lent(arena, rows.peers.sets(), 0)?;
         let PartsAt {
             app: app_at,
             #[cfg(feature = "query")]
                 gets: gets_at,
             departed: departed_at,
-            sets: sets_at,
+            faces: faces_at,
         } = self;
         // SAFETY: the caller's: each place of `self` is aligned and valid for writes, which nothing
         // else reaches, so the place of each field is too; each is written once below, whole,
@@ -1349,7 +1504,9 @@ impl PartsAt {
             #[cfg(feature = "query")]
             gets_at.as_ptr().write(Legs::default());
             departed_at.as_ptr().write(Departed::rowless());
-            sets_at.as_ptr().write(Sets::of(sets));
+            faces_at
+                .as_ptr()
+                .write(FaceTable::made_by(places, Sets::of(sets)));
         }
         // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
         let (app, departed) = unsafe { (&mut *app_at.as_ptr(), &mut *departed_at.as_ptr()) };
@@ -1377,7 +1534,7 @@ impl PartsAt {
                 #[cfg(feature = "query")]
                 ptr::drop_in_place(gets_at.as_ptr());
                 ptr::drop_in_place(departed_at.as_ptr());
-                ptr::drop_in_place(sets_at.as_ptr());
+                ptr::drop_in_place(faces_at.as_ptr());
             }
         }
         lent
@@ -1597,7 +1754,7 @@ impl Dispatch<'_> {
         #[cfg(feature = "declarations-synced-event")] was_final: bool,
     ) {
         #[cfg(feature = "declarations-synced-event")]
-        if !was_final && declarations_final(self.faces, face) {
+        if !was_final && declarations_final(&self.state.faces, face) {
             #[cfg(wz_round)]
             // SAFETY: a face's frame is dispatched under the session's lock.
             unsafe {
@@ -1645,14 +1802,14 @@ impl Dispatch<'_> {
         {
             self.state.delivery.counts.face_lookups += 1;
         }
-        let Self { state, faces } = self;
         let SessionState {
+            faces,
             app,
             #[cfg(feature = "liveliness-get")]
             gets,
             delivery,
             ..
-        } = &mut **state;
+        } = &mut *self.state;
         let app: &mut App = app;
         #[cfg(feature = "liveliness-get")]
         let legs: &Legs = gets;
@@ -1673,7 +1830,7 @@ impl Dispatch<'_> {
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
         #[cfg(feature = "query")]
-        if let Some(legs) = face_legs(&mut *self.faces, id) {
+        if let Some(legs) = face_legs(&mut self.state.faces, id) {
             let tables = &mut self.state.app.tables;
             self.state.gets.end_every_leg_of(legs, |get| {
                 // A get already ended or retired has no leg to end: nothing to say.
@@ -1681,7 +1838,7 @@ impl Dispatch<'_> {
             });
         }
         #[cfg(feature = "liveliness")]
-        self.state.departed.lose_tokens(self.faces, id);
+        self.state.departed.lose_tokens(&mut self.state.faces, id);
     }
 
     /// Fan one iteration's event of face `face` into the application layer, against that face's
@@ -1705,7 +1862,7 @@ impl Dispatch<'_> {
             "a lent record handed to the planes as an event"
         );
         #[cfg(feature = "declarations-synced-event")]
-        let was_final = declarations_final(self.faces, face);
+        let was_final = declarations_final(&self.state.faces, face);
         // A build that lends every record raises no other event a plane reads: its frames carry
         // no message (`OWNED_RECORDS`), and its records are handed by their kind.
         if wz_session_core::driver_loop::OWNED_RECORDS {
@@ -1781,7 +1938,7 @@ impl Dispatch<'_> {
             self.state.delivery.counts.pushes.2 += 1;
         }
         #[cfg(feature = "declarations-synced-event")]
-        let was_final = declarations_final(self.faces, face);
+        let was_final = declarations_final(&self.state.faces, face);
         self.with_face(face, true, &mut |app, delivery, set, asks, others| {
             let others = others_of(others);
             #[cfg(wz_round)]
@@ -1861,13 +2018,13 @@ impl Dispatch<'_> {
         peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
     ) {
         #[cfg(feature = "declarations-synced-event")]
-        let was_final = declarations_final(self.faces, face);
+        let was_final = declarations_final(&self.state.faces, face);
         self.state.decl_watches.hear_link(peer);
         self.with_face(face, true, &mut |app, _, set, asks, others| {
             app.dispatch_declare_message(&mut set.peer, &*asks, message, &others_of(others));
         });
         #[cfg(feature = "declarations-synced-event")]
-        if !was_final && declarations_final(self.faces, face) {
+        if !was_final && declarations_final(&self.state.faces, face) {
             self.state.decl_watches.heard_synced();
         }
         self.state.decl_watches.heard_all();
@@ -1882,7 +2039,7 @@ impl Dispatch<'_> {
     fn reconcile_subscribers(&mut self, face: HeldFace) {
         // Handed out to be written, as `Self::with_face` hands a face's tables out.
         self.state.matching.wrote();
-        if let Some(set) = self.faces.set_mut(face) {
+        if let Some(set) = self.state.faces.set_mut(face) {
             reconcile_face(&self.state.app, set);
         }
     }
@@ -2035,7 +2192,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         ) else {
@@ -2055,7 +2212,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         ) else {
@@ -2124,7 +2281,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         ) {
@@ -2155,7 +2312,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         );
@@ -2189,7 +2346,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             true,
         );
@@ -2259,7 +2416,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             true,
         )?;
@@ -2281,7 +2438,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2314,7 +2471,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         ) {
@@ -2346,7 +2503,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2373,7 +2530,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2398,7 +2555,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2452,7 +2609,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2485,7 +2642,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2525,7 +2682,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?;
@@ -2551,7 +2708,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             false,
         )?
@@ -2576,18 +2733,18 @@ impl Dispatch<'_> {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        let Self { state, faces } = self;
         let SessionState {
+            faces,
             app,
             delivery,
             matching,
             ..
-        } = &mut **state;
+        } = &mut *self.state;
         if let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
             matching,
-            &mut **faces,
+            faces,
             face,
             false,
         ) {
@@ -2646,18 +2803,18 @@ impl Dispatch<'_> {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        let Self { state, faces } = self;
         let SessionState {
+            faces,
             app,
             delivery,
             matching,
             ..
-        } = &mut **state;
+        } = &mut *self.state;
         if let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
             matching,
-            &mut **faces,
+            faces,
             face,
             false,
         ) {
@@ -2669,7 +2826,7 @@ impl Dispatch<'_> {
     /// and the matching listeners are told what that makes of them, the other faces' peers
     /// counting as they do.
     pub(super) fn flush_declarations_on_link_loss(&mut self, id: FaceId) -> usize {
-        let face = self.faces.held(id);
+        let face = self.state.faces.held(id);
         let mut flushed = 0;
         self.with_face(face, true, &mut |app, _, set, _, others| {
             flushed = app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
@@ -2684,14 +2841,14 @@ impl Dispatch<'_> {
     #[cfg(all(feature = "liveliness", wz_round))]
     pub(super) fn retract_owed(&mut self, room: &mut dyn FnMut() -> bool) -> bool {
         self.state.matching.wrote();
-        let Self { state, faces } = self;
         let SessionState {
+            faces,
             app,
             #[cfg(any(feature = "listen", feature = "group"))]
             departed,
             delivery,
             ..
-        } = &mut **state;
+        } = &mut *self.state;
         let app: &mut App = app;
         #[cfg(any(feature = "listen", feature = "group"))]
         let owed = &mut departed.owed;
@@ -2734,7 +2891,7 @@ impl Dispatch<'_> {
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
-            self.faces,
+            &mut self.state.faces,
             face,
             true,
         ) else {
@@ -2886,7 +3043,7 @@ unsafe fn let_go(app: &mut ManuallyDrop<App>) {
 #[cfg(all(test, any(wz_lent, wz_on_use)))]
 pub(super) mod test_faces {
     use super::*;
-    use wz_session_core::link_life::{LinkRole, LinkTimes};
+    use wz_session_core::face_table::FaceKind;
 
     /// The times the life of a test's face is counted in: nothing steps it.
     const TIMES: LinkTimes = LinkTimes {
@@ -2958,8 +3115,8 @@ pub(super) mod test_faces {
         crate::engine::NoDeclWatches
     }
 
-    /// A session's state of `app`, what the faces that went owe `departed`, what builds each
-    /// face's set `sets`, the key store `keys` and the legs of its gets `gets`, as the engine's
+    /// A session's state of `app`, what the faces that went owe `departed`, the table of its faces
+    /// `faces`, the key store `keys` and the legs of its gets `gets`, as the engine's
     /// state is made: its round and its queryables' plane, and a delivery of the two before them,
     /// the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
@@ -2974,7 +3131,7 @@ pub(super) mod test_faces {
     pub(in crate::engine) fn state_of(
         app: super::super::AppStore,
         departed: Departed,
-        sets: Sets,
+        faces: FaceTable,
         keys: super::super::KeyStore,
         gets: super::super::GetsStore,
     ) -> super::super::SessionState {
@@ -3013,6 +3170,7 @@ pub(super) mod test_faces {
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
         SessionState {
+            faces,
             decl_watches: watches_beside(&delivery),
             app,
             departed,
@@ -3044,6 +3202,85 @@ pub(super) mod test_faces {
             #[cfg(not(wz_round))]
             lane: (),
         }
+    }
+
+    /// The table of the faces of `sets`'s places, made by `sets`, over memory the test leaks or
+    /// taken on use.
+    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable {
+        let places = sets.face_places();
+        #[cfg(wz_lent)]
+        let store = {
+            let leaked: &'static mut [MaybeUninit<FacePlace>] =
+                Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
+            // SAFETY: the places are a leaked array of places, aligned for one each and a place's
+            // size apart, reached by the table alone and never given back.
+            unsafe {
+                wz_session_core::face_table::Strided::over(
+                    core::ptr::NonNull::from(leaked).cast::<u8>(),
+                    core::mem::size_of::<FacePlace>(),
+                    places,
+                )
+            }
+        };
+        #[cfg(wz_on_use)]
+        let store = wz_session_core::face_table::Allocated::counted(places)
+            .expect("the host has the memory");
+        FaceTable::made_by(store, sets)
+    }
+
+    /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
+    /// as the engine makes a face's: the key it is found by.
+    pub(in crate::engine) fn put_in(
+        state: &mut super::super::SessionState,
+        at: usize,
+        id: FaceId,
+    ) -> HeldFace {
+        let (kind, role) = if id == DIAL_FACE {
+            (FaceKind::Dial, LinkRole::Dial)
+        } else {
+            (FaceKind::Taken, LinkRole::Taken)
+        };
+        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
+        let made = unsafe {
+            state.faces.take(at, kind, |place, sets| {
+                make_place(place, id, (TIMES, role, 0), |row| sets.make_set(at, row));
+            })
+        };
+        assert!(made.is_some(), "a free place");
+        HeldFace::new(at, id)
+    }
+
+    /// Face `id` at the first free place of `state`'s table of faces: `None` past every place.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(in crate::engine) fn add_in(
+        state: &mut super::super::SessionState,
+        id: FaceId,
+    ) -> Option<HeldFace> {
+        let at = (0..state.faces.places()).find(|at| state.faces.kind(*at).is_none())?;
+        Some(put_in(state, at, id))
+    }
+
+    /// The face `face` names goes from `state`'s table of faces, as the engine takes a face out:
+    /// what it still owes kept in `state`'s departed part first, then its place with its row.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState, face: HeldFace) {
+        // The legs of a test's gets are its own, held apart from what its faces hold.
+        state.departed.remove_face(
+            #[cfg(feature = "query")]
+            &mut Legs::default(),
+            &MatchingRead::default(),
+            &mut state.faces,
+            face,
+        );
+        if face.at() != 0 {
+            state.faces.let_go(face.at());
+        }
+    }
+
+    /// The row of face `id`, which `faces` holds.
+    pub(in crate::engine) fn row_in(faces: &mut FaceTable, id: FaceId) -> &mut FaceRow {
+        let held = faces.held(id);
+        faces.set_mut(held).expect("the table holds the face")
     }
 
     /// See the module documentation. Dropped before the registry whose sets it holds.
@@ -3598,7 +3835,7 @@ mod tests {
         #[cfg(feature = "query")]
         let mut gets = MaybeUninit::<Legs>::uninit();
         let mut departed = MaybeUninit::<Departed>::uninit();
-        let mut sets = MaybeUninit::<Sets>::uninit();
+        let mut table = MaybeUninit::<FaceTable>::uninit();
         // SAFETY: the places are this frame's, aligned and valid for writes, and nothing else
         // reaches them; on `Ok` a whole value lies in each, read out of it once.
         let state = unsafe {
@@ -3607,7 +3844,7 @@ mod tests {
                 #[cfg(feature = "query")]
                 gets: NonNull::from(&mut gets).cast::<Legs>(),
                 departed: NonNull::from(&mut departed).cast::<Departed>(),
-                sets: NonNull::from(&mut sets).cast::<Sets>(),
+                faces: NonNull::from(&mut table).cast::<FaceTable>(),
             }
             .init(
                 &SessionLimits::defaults(),
@@ -3626,7 +3863,7 @@ mod tests {
             super::test_faces::state_of(
                 app.assume_init(),
                 departed.assume_init(),
-                sets.assume_init(),
+                table.assume_init(),
                 keys,
                 gets,
             )
@@ -3794,10 +4031,10 @@ mod tests {
             interests: 16,
         };
         let mut held = held_with(1, pools);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         let counts = test_peers(1, pools, true).rows.counts();
         if let Some(row) = first_row(faces.of(DIAL_FACE), &counts) {
-            assert_eq!(Some(row), held.state.sets.source.span_start(0));
+            assert_eq!(Some(row), held.state.faces.maker().source.span_start(0));
         }
         holds_one_final(faces.of(DIAL_FACE));
         drop(faces);
@@ -3997,23 +4234,24 @@ mod tests {
         for dial in [true, false] {
             let mut held = held_as(3, pools, dial);
             let peers = test_peers(3, pools, dial);
-            let places = held.state.sets.face_places();
+            let places = held.state.faces.maker().face_places();
             assert_eq!(places, peers.sets(), "the plan's places, dial {dial}");
             assert_eq!(
-                held.state.sets.source.span_start(0).is_some(),
+                held.state.faces.maker().source.span_start(0).is_some(),
                 dial,
                 "the dial role's place has a span where the session dials"
             );
             let first = usize::from(!dial);
             let start = held
                 .state
-                .sets
+                .faces
+                .maker()
                 .source
                 .span_start(first)
                 .expect("a place whose face has a peer");
             let last = places - 1;
-            let mut faces = TestFaces::with_dial(&mut held.state.sets);
-            let face = faces.put(&mut held.state.sets, last, 5);
+            let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+            let face = faces.put(held.state.faces.maker_mut(), last, 5);
             assert_eq!(face.at(), last, "CONTROL: the last place");
             if let Some(row) = first_row(faces.of(5), &peers.rows.counts()) {
                 assert_eq!(
@@ -4065,7 +4303,7 @@ mod tests {
     #[test]
     fn a_faces_record_gives_back_the_keys_its_set_held() {
         let mut held = held(1);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         declare_on(
             &mut held.state.app,
             faces.of(DIAL_FACE),
@@ -4150,10 +4388,10 @@ mod tests {
         };
         let mut held = held_with(3, pools);
         let counts = test_peers(3, pools, true).rows.counts();
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         let lent = held.arena.arena_mut().high_water();
-        let late = faces.put(&mut held.state.sets, 2, 6);
-        let early = faces.put(&mut held.state.sets, 1, 5);
+        let late = faces.put(held.state.faces.maker_mut(), 2, 6);
+        let early = faces.put(held.state.faces.maker_mut(), 1, 5);
         assert_eq!(
             held.arena.arena_mut().high_water(),
             lent,
@@ -4163,7 +4401,7 @@ mod tests {
             if let Some(row) = first_row(faces.of(id), &counts) {
                 assert_eq!(
                     Some(row),
-                    held.state.sets.source.span_start(at),
+                    held.state.faces.maker().source.span_start(at),
                     "face {id} at its place's span"
                 );
             }
@@ -4171,19 +4409,19 @@ mod tests {
         }
         faces.remove(&mut held.state.departed, early);
         let next = faces
-            .add(&mut held.state.sets, 7)
+            .add(held.state.faces.maker_mut(), 7)
             .expect("the place the face left");
         assert_eq!(next.at(), 1, "the first free place");
         if let Some(row) = first_row(faces.of(7), &counts) {
             assert_eq!(
                 Some(row),
-                held.state.sets.source.span_start(1),
+                held.state.faces.maker().source.span_start(1),
                 "the same span again"
             );
         }
         holds_one_final(faces.of(7));
         assert!(
-            faces.add(&mut held.state.sets, 8).is_none(),
+            faces.add(held.state.faces.maker_mut(), 8).is_none(),
             "every place held"
         );
         faces.remove(&mut held.state.departed, late);
@@ -4201,9 +4439,13 @@ mod tests {
         use wz_session_core::key_arena::block_bytes;
 
         let mut held = held(3);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let five = faces.add(&mut held.state.sets, 5).expect("a free place");
-        faces.add(&mut held.state.sets, 6).expect("a free place");
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let five = faces
+            .add(held.state.faces.maker_mut(), 5)
+            .expect("a free place");
+        faces
+            .add(held.state.faces.maker_mut(), 6)
+            .expect("a free place");
         let key = "demo/declared/k";
         let block = block_bytes(key.len()).expect("a short key");
         for (held_before, id) in [DIAL_FACE, 5, 6].into_iter().enumerate() {
@@ -4228,19 +4470,19 @@ mod tests {
                 .used
         };
         assert_eq!(
-            used(&held.state.sets),
+            used(held.state.faces.maker()),
             3,
             "CONTROL: a row for each face's subscriber"
         );
         faces.remove(&mut held.state.departed, five);
         assert_eq!(
-            used(&held.state.sets),
+            used(held.state.faces.maker()),
             2,
             "the face that went gave back its row alone"
         );
         assert_eq!(held.state.keys.counts().used, 2 * block);
         drop(faces);
-        assert_eq!(used(&held.state.sets), 0);
+        assert_eq!(used(held.state.faces.maker()), 0);
     }
 
     /// The tokens of the faces that went are owed apart, their rows kept in the session's token
@@ -4266,7 +4508,7 @@ mod tests {
         use wz_session_core::session_tables::KeyForm;
 
         let mut held = held(3);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        put_in(&mut held.state, 0, DIAL_FACE);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
         held.state
@@ -4290,11 +4532,11 @@ mod tests {
             .map_err(|refused| refused.why)
             .expect("the subscriber is declared");
         for id in [5, 6] {
-            faces.add(&mut held.state.sets, id).expect("a free place");
+            add_in(&mut held.state, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
             let delivery = &mut held.state.delivery;
-            let peer = &mut faces.of(id).peer;
+            let peer = &mut row_in(&mut held.state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
@@ -4319,9 +4561,9 @@ mod tests {
         let tokens_used =
             |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
         for id in [5, 6] {
-            held.state.departed.lose_tokens(&mut faces, id);
-            let face = faces.held(id);
-            faces.remove(&mut held.state.departed, face);
+            held.state.departed.lose_tokens(&mut held.state.faces, id);
+            let face = held.state.faces.held(id);
+            remove_in(&mut held.state, face);
         }
         assert_eq!(
             held.state.departed.owed.len(),
@@ -4329,34 +4571,32 @@ mod tests {
             "each face's tokens owed apart"
         );
         assert_eq!(
-            tokens_used(&held.state.sets),
+            tokens_used(held.state.faces.maker()),
             4,
             "their rows kept in the session's pool"
         );
         #[cfg(wz_round)]
         assert!(
-            !Dispatch::over(&mut held.state, &mut faces).retract_owed(&mut || false),
+            !Dispatch::over(&mut held.state).retract_owed(&mut || false),
             "CONTROL: no room, so still owed"
         );
         #[cfg(not(wz_round))]
         assert!(
-            held.state.departed.retracting(&faces),
+            held.state.departed.retracting(&held.state.faces),
             "CONTROL: the faces that went still owe their tokens"
         );
         assert!(heard.lock().unwrap().is_empty(), "CONTROL: nothing handed");
-        let next = faces
-            .add(&mut held.state.sets, 7)
-            .expect("the place a face left");
+        let next = add_in(&mut held.state, 7).expect("the place a face left");
         assert_eq!(next.at(), 1, "the first place a face left");
         assert_eq!(
-            faces.of(7).peer.tokens.count(),
+            row_in(&mut held.state.faces, 7).peer.tokens.count(),
             0,
             "the face that comes holds none of the tokens owed"
         );
         #[cfg(wz_round)]
         {
             assert!(
-                Dispatch::over(&mut held.state, &mut faces).retract_owed(&mut || true),
+                Dispatch::over(&mut held.state).retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
@@ -4368,11 +4608,11 @@ mod tests {
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while held
-                .state
-                .departed
-                .take_lost_token(&held.state.matching, &mut faces, &mut news)
-            {
+            while held.state.departed.take_lost_token(
+                &held.state.matching,
+                &mut held.state.faces,
+                &mut news,
+            ) {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,
@@ -4384,7 +4624,7 @@ mod tests {
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
             assert!(
-                !held.state.departed.retracting(&faces),
+                !held.state.departed.retracting(&held.state.faces),
                 "every token retracted"
             );
         }
@@ -4402,8 +4642,11 @@ mod tests {
             held.state.departed.owed.is_empty(),
             "nothing is owed any more"
         );
-        assert_eq!(tokens_used(&held.state.sets), 0, "and their rows went back");
-        drop(faces);
+        assert_eq!(
+            tokens_used(held.state.faces.maker()),
+            0,
+            "and their rows went back"
+        );
     }
 
     /// The faces other than the one a call acts on, which its matching verdicts count, are the
@@ -4414,15 +4657,20 @@ mod tests {
     #[test]
     fn the_other_faces_of_a_call_are_the_other_faces_held() {
         let mut held = held(3);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let five = faces.add(&mut held.state.sets, 5).expect("a free place");
-        let six = faces.add(&mut held.state.sets, 6).expect("a free place");
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let five = add_in(&mut held.state, 5).expect("a free place");
+        let six = add_in(&mut held.state, 6).expect("a free place");
         for (id, key) in [(DIAL_FACE, "demo/dial"), (5, "demo/5"), (6, "demo/6")] {
-            declare_on(&mut held.state.app, faces.of(id), 1, key);
+            declare_on(
+                &mut held.state.app,
+                row_in(&mut held.state.faces, id),
+                1,
+                key,
+            );
         }
-        let others_of_face = |held: &mut Held, faces: &mut TestFaces, face| {
+        let others_of_face = |held: &mut Held, face| {
             let mut seen = None;
-            let mut hand = Dispatch::over(&mut held.state, faces);
+            let mut hand = Dispatch::over(&mut held.state);
             hand.with_face(face, false, &mut |_, _, _, _, others| {
                 let has = |key: &str| {
                     others.any(&mut |set| set.peer.remote_subscribers.has_matching(key))
@@ -4431,27 +4679,20 @@ mod tests {
             });
             seen
         };
+        assert_eq!(others_of_face(&mut held, five), Some([true, false, true]));
+        let dial = held.state.faces.held(DIAL_FACE);
+        assert_eq!(others_of_face(&mut held, dial), Some([false, true, true]));
+        remove_in(&mut held.state, six);
         assert_eq!(
-            others_of_face(&mut held, &mut faces, five),
-            Some([true, false, true])
-        );
-        let dial = faces.held(DIAL_FACE);
-        assert_eq!(
-            others_of_face(&mut held, &mut faces, dial),
-            Some([false, true, true])
-        );
-        faces.remove(&mut held.state.departed, six);
-        assert_eq!(
-            others_of_face(&mut held, &mut faces, five),
+            others_of_face(&mut held, five),
             Some([true, false, false]),
             "a face that went is counted no more"
         );
         assert_eq!(
-            others_of_face(&mut held, &mut faces, six),
+            others_of_face(&mut held, six),
             None,
             "the key of a face that went finds nothing"
         );
-        drop(faces);
     }
 
     /// A dispatch tells the declaration watches it is handed, the ones the session's state holds
@@ -4462,8 +4703,8 @@ mod tests {
     #[test]
     fn a_dispatch_tells_the_watches_held_beside_the_registry() {
         let mut held = held(1);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        Dispatch::over(&mut held.state, &mut faces)
+        put_in(&mut held.state, 0, DIAL_FACE);
+        Dispatch::over(&mut held.state)
             .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
         let sink = wz_capi_port::DeclWatchSink::shared(|_: wz_capi_port::DeclWatchEvent<'_>| {});
         held.state
@@ -4476,7 +4717,7 @@ mod tests {
             .map_err(|(refused, _)| refused)
             .expect("the session's watches have room for one");
         let read = core::cell::Cell::new(false);
-        Dispatch::over(&mut held.state, &mut faces).hear_decl_link(|| {
+        Dispatch::over(&mut held.state).hear_decl_link(|| {
             read.set(true);
             None
         });
@@ -4484,7 +4725,6 @@ mod tests {
             read.get(),
             "the watch held beside the registry hears the link"
         );
-        drop(faces);
     }
 
     /// A dispatch hands its planes the delivery it borrows, the one the session's state holds, and
@@ -4493,11 +4733,11 @@ mod tests {
     #[test]
     fn a_dispatch_hands_its_planes_the_states_own_delivery() {
         let mut held = held(1);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let dial = faces.held(DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let dial = held.state.faces.held(DIAL_FACE);
         let own = core::ptr::addr_of!(held.state.delivery);
         let mut handed = None;
-        let mut hand = Dispatch::over(&mut held.state, &mut faces);
+        let mut hand = Dispatch::over(&mut held.state);
         assert!(
             hand.with_face(dial, false, &mut |_, delivery, _, _, _| {
                 handed = Some(core::ptr::eq(&*delivery, own));
@@ -4505,7 +4745,6 @@ mod tests {
             "CONTROL: the dial role's face is held"
         );
         assert_eq!(handed, Some(true), "the state's own delivery");
-        drop(faces);
     }
 
     /// A dispatch counts its lookups of a face's set in the delivery of the state it borrows, and a
@@ -4517,15 +4756,11 @@ mod tests {
     #[test]
     fn the_dispatch_counts_lie_in_the_delivery_the_dispatch_borrows() {
         let mut held = held(1);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let dial = faces.held(DIAL_FACE);
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let dial = held.state.faces.held(DIAL_FACE);
         let looked = held.state.delivery.counts.face_lookups;
         assert!(
-            Dispatch::over(&mut held.state, &mut faces).with_face(
-                dial,
-                false,
-                &mut |_, _, _, _, _| {}
-            ),
+            Dispatch::over(&mut held.state).with_face(dial, false, &mut |_, _, _, _, _| {}),
             "CONTROL: the dial role's face is held"
         );
         assert_eq!(
@@ -4535,7 +4770,7 @@ mod tests {
         );
         let searched = held.state.delivery.counts.peer_looks();
         assert!(
-            !Peers::of(&held.state, &faces).declares(Plane::Subscribers, "demo/none"),
+            !Peers::of(&held.state).declares(Plane::Subscribers, "demo/none"),
             "no peer declares it"
         );
         assert_eq!(
@@ -4543,7 +4778,93 @@ mod tests {
             searched + 1,
             "one search, counted in the state's delivery"
         );
-        drop(faces);
+    }
+
+    /// A face's row lies in the session's table of faces at the face's place, of the kind its
+    /// maker names, found by its place and id and by no other id; the place it leaves holds
+    /// nothing after. The CONTROL is the dial role's face, which stays. Turned red by a row kept
+    /// anywhere but its place of the table, a place taken with no kind, or a row found under an
+    /// id that is not its face's.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_faces_row_lies_in_the_tables_place_of_its_face() {
+        use wz_session_core::face_table::FaceKind;
+        let mut held = held(2);
+        let dial = put_in(&mut held.state, 0, DIAL_FACE);
+        let five = add_in(&mut held.state, 5).expect("a free place");
+        assert_eq!(held.state.faces.kind(0), Some(FaceKind::Dial));
+        assert_eq!(held.state.faces.kind(five.at()), Some(FaceKind::Taken));
+        let place: *const FaceRow = &*held
+            .state
+            .faces
+            .get(five.at())
+            .expect("the place is held")
+            .row;
+        let found: *const FaceRow = held.state.faces.set_mut(five).expect("its row");
+        assert_eq!(found, place, "the row found is the one its place holds");
+        assert!(
+            held.state
+                .faces
+                .set_mut(HeldFace::new(five.at(), 6))
+                .is_none(),
+            "another id finds nothing at the place"
+        );
+        remove_in(&mut held.state, five);
+        assert!(
+            held.state.faces.kind(five.at()).is_none(),
+            "the place is free"
+        );
+        assert!(held.state.faces.set_mut(five).is_none());
+        assert!(held.state.faces.set_mut(dial).is_some(), "CONTROL");
+    }
+
+    /// What a face's watchers are still to be told of it is a column of its place in the table: a
+    /// departure held there is the place's, read through the table, and a place marked departed
+    /// holds no face any lookup or walk finds, while the place stays held. The CONTROL is the same
+    /// place before anything is held untold in it. Turned red by an untold change kept anywhere
+    /// but the place's told column, or a departed place still found as its face.
+    #[cfg(all(feature = "connectivity", any(feature = "listen", feature = "group")))]
+    #[test]
+    fn a_departure_untold_is_held_in_the_places_told_column() {
+        use wz_session_core::face::{FaceLinkRow, FaceSnapshot, LinkSnapshot};
+        use wz_session_core::face_plane::FaceReports;
+        let face = FaceSnapshot {
+            zid: [5; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 512)],
+        };
+        let (row, _) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let five = add_in(&mut held.state, 5).expect("a free place");
+        let told = |held: &Held| {
+            let place = held
+                .state
+                .faces
+                .get(five.at())
+                .expect("the place stays held");
+            (place.told.owes_departure(), place.told.departed)
+        };
+        assert_eq!(told(&held), (false, false), "CONTROL: nothing untold");
+        {
+            let SessionState {
+                faces, watchers, ..
+            } = &mut held.state;
+            let place = faces.get_mut(five.at()).expect("held");
+            watchers.went(&mut place.told.untold, row);
+            place.told.departed = true;
+        }
+        assert_eq!(told(&held), (true, true), "the departure is the place's");
+        assert!(
+            held.state.faces.set_mut(five).is_none(),
+            "a departed place holds no face"
+        );
+        let mut walked = 0;
+        held.state.faces.each(&mut |_, _| walked += 1);
+        assert_eq!(walked, 1, "the dial role's face alone");
     }
 
     /// A session that dials nothing builds its dial role's face a set of no rows, which takes no span
@@ -4560,24 +4881,24 @@ mod tests {
         };
         let mut held = held_as(1, pools, false);
         assert_eq!(
-            held.state.sets.face_places(),
+            held.state.faces.maker().face_places(),
             2,
             "the dial role's place and the face's"
         );
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         assert!(
             !faces.of(DIAL_FACE).peer.finals.has_room(),
             "the dial role's set has no rows"
         );
         let face = faces
-            .add(&mut held.state.sets, 5)
+            .add(held.state.faces.maker_mut(), 5)
             .expect("the place kept for it");
         assert_eq!(face.at(), 1);
         let counts = test_peers(1, pools, false).rows.counts();
         if let Some(row) = first_row(faces.of(5), &counts) {
             assert_eq!(
                 Some(row),
-                held.state.sets.source.span_start(1),
+                held.state.faces.maker().source.span_start(1),
                 "the first span"
             );
         }
@@ -4600,8 +4921,10 @@ mod tests {
         let fewer = MaxPeerKeyexprAliasesHeld::select(Quota::at_most(2))
             .expect("two is inside the domain where a group's quota is");
         let mut held = held(2);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let face = faces.add(&mut held.state.sets, 5).expect("a free place");
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let face = faces
+            .add(held.state.faces.maker_mut(), 5)
+            .expect("a free place");
         let quota = |set: &FaceRow| set.peer.subscribers.alias_quota().get();
         let one_peer = quota(&*faces.of(5));
         faces.of(5).peer.subscribers.limit_aliases_to(fewer);
@@ -4616,7 +4939,7 @@ mod tests {
         );
         faces.remove(&mut held.state.departed, face);
         faces
-            .add(&mut held.state.sets, 6)
+            .add(held.state.faces.maker_mut(), 6)
             .expect("the place the group left");
         assert_eq!(
             quota(&*faces.of(6)),

@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! A subscriber whose callbacks share one machine (an advanced subscriber's ordering of its
+//! sources), held by the engine as a column of the subscriber's row ([`Column`]): every way into
+//! the machine ([`Entry`]: a sample of its subscription or of a side subscription, a liveliness
+//! token, a reply or the end of one of its gets, a run of one of its jobs) is walked by the engine
+//! under the lock its deliveries to the row are serialized by (the session's lock on the
+//! cooperative engine, the row's own elsewhere), so the machine keeps no lock of its own. What the
+//! walk hands the program, the holes it reports and the gets it asks are staged ([`Staged`]), and
+//! the engine makes them after that lock in the order staged, so a callback that calls its own
+//! session runs with no lock of it held and the samples keep their order across every entry.
+
+use core::ffi::c_void;
+use core::ptr::NonNull;
+
+#[cfg(feature = "liveliness")]
+use wz_session_core::declare::liveliness_sample::LivelinessSample;
+use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::sample::EntityGlobalId;
+use wz_session_core::sink::SampleRef;
+
+/// A side subscription of a subscriber whose samples its machine reads, apart from its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The publishers' heartbeats.
+    Heartbeat,
+    /// The publishers' liveliness, which detects a late one.
+    LatePublishers,
+}
+
+/// A periodic job of a subscriber's machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    /// The periodic ask of each source for what followed its last sample.
+    Periodic,
+    /// The sweep of the sources nobody heard from.
+    Retention,
+}
+
+/// One way into a subscriber's machine, which the engine walks the column with.
+pub enum Entry<'a> {
+    /// A sample of the subscriber's own subscription, lent where it lies.
+    Sample(&'a SampleRef<'a>),
+    /// A sample of one of its side subscriptions.
+    Side(Side, &'a SampleRef<'a>),
+    /// A liveliness token of the publishers it detects, told as it comes or goes.
+    #[cfg(feature = "liveliness")]
+    Token(&'a LivelinessSample<'a>),
+    /// A reply of one of its gets, the get named by the tag it was asked with.
+    Reply {
+        /// The get's tag ([`Ask::tag`]).
+        tag: u64,
+        /// The reply, lent where it lies.
+        reply: &'a dyn ReplyView,
+    },
+    /// The end of one of its gets, the get named by its tag.
+    GetEnd {
+        /// The get's tag ([`Ask::tag`]).
+        tag: u64,
+    },
+    /// A run of one of its jobs.
+    Tick(Job),
+}
+
+/// Where a get the machine asks is asked.
+#[derive(Clone, Copy)]
+pub enum AskOn {
+    /// The subscriber's history: every cache of its key.
+    History,
+    /// One source's cache.
+    Source(EntityGlobalId),
+    /// The key of the entry walked, a token's own: asked before the entry ends.
+    Entry,
+}
+
+/// A get the machine asks, issued after the lock: where, the range of sequence numbers it asks
+/// for (none for a history get), and the tag the get's replies and its end are walked with.
+#[derive(Clone, Copy)]
+pub struct Ask {
+    /// The tag the get's replies and its end carry back ([`Entry::Reply`], [`Entry::GetEnd`]).
+    pub tag: u64,
+    /// Where it is asked.
+    pub on: AskOn,
+    /// The first sequence number asked for, and the last when bounded; `None` for a history get.
+    pub range: Option<(u32, Option<u32>)>,
+}
+
+/// What a walk stages for the engine to make after its lock, in the order staged.
+pub trait Staged {
+    /// Hand the program the sample of the entry walked, as it lies.
+    fn hand_entry(&mut self);
+    /// Hand the program the record the machine holds at `at` of its span: the machine keeps it,
+    /// marked handed, until the engine has made the call, and lets it go at its next walk.
+    fn hand_held(&mut self, at: usize);
+    /// Tell the miss listeners that `nb` samples of `source` were lost.
+    fn tell_miss(&mut self, source: EntityGlobalId, nb: u32);
+    /// Ask a get.
+    fn ask(&mut self, ask: Ask);
+}
+
+/// A subscriber's machine as its row holds it: where it lies and how it is walked, type-erased so
+/// the engine stores one column whatever the machine.
+pub struct Column {
+    at: NonNull<c_void>,
+    walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged),
+}
+
+// SAFETY: made only by `Column::new`, whose caller promises the machine may be walked from any
+// thread, one walk at a time.
+unsafe impl Send for Column {}
+// SAFETY: as `Send`.
+unsafe impl Sync for Column {}
+
+impl Column {
+    /// The machine at `at`, walked by `walk`.
+    ///
+    /// # Safety
+    /// `at` stands while the column is attached to a row, and `walk(at, ..)` may be called on
+    /// any thread, never by two at once.
+    pub const unsafe fn new(
+        at: NonNull<c_void>,
+        walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged),
+    ) -> Self {
+        Self { at, walk }
+    }
+
+    /// Where the machine lies: what an engine finds a column of an owner by.
+    pub fn at(&self) -> *const c_void {
+        self.at.as_ptr().cast_const()
+    }
+
+    /// Walk the machine with `entry`, what it hands on staged into `staged`.
+    ///
+    /// # Safety
+    /// Under the lock the engine serializes this column's walks by, with the column attached.
+    pub unsafe fn walk(&self, entry: Entry<'_>, staged: &mut dyn Staged) {
+        // SAFETY: the caller's, and `Self::new`'s.
+        unsafe { (self.walk)(self.at.as_ptr(), entry, staged) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    /// What a walk staged, in order.
+    #[derive(Default)]
+    struct Recorded(Vec<&'static str>);
+
+    impl Staged for Recorded {
+        fn hand_entry(&mut self) {
+            self.0.push("entry");
+        }
+        fn hand_held(&mut self, _at: usize) {
+            self.0.push("held");
+        }
+        fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) {
+            self.0.push("miss");
+        }
+        fn ask(&mut self, _ask: Ask) {
+            self.0.push("ask");
+        }
+    }
+
+    /// A machine that counts its walks and stages by its entry: a job's run asks, a get's end
+    /// hands a held record and then its own entry.
+    unsafe fn walk_counting(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged) {
+        // SAFETY: the column's place is the test's counter.
+        unsafe { *at.cast::<u32>() += 1 };
+        match entry {
+            Entry::Tick(_) => staged.ask(Ask {
+                tag: 7,
+                on: AskOn::History,
+                range: None,
+            }),
+            Entry::GetEnd { .. } => {
+                staged.hand_held(3);
+                staged.hand_entry();
+            }
+            _ => {}
+        }
+    }
+
+    /// A column walks the machine it was made over, at its place, and what the walk stages is
+    /// staged in the walk's own order. Turned red by a walk that reaches another place or reorders
+    /// what it was handed.
+    #[test]
+    fn a_column_walks_its_machine_and_stages_in_the_walks_order() {
+        let mut walks = 0u32;
+        // SAFETY: the counter stands for the test, and the walks are made one at a time.
+        let column =
+            unsafe { Column::new(NonNull::from(&mut walks).cast::<c_void>(), walk_counting) };
+        let mut staged = Recorded::default();
+        // SAFETY: one walk at a time, on this thread.
+        unsafe {
+            column.walk(Entry::Tick(Job::Periodic), &mut staged);
+            column.walk(Entry::GetEnd { tag: 7 }, &mut staged);
+        }
+        assert_eq!(staged.0, ["ask", "held", "entry"]);
+        assert_eq!(column.at(), core::ptr::from_ref(&walks).cast::<c_void>());
+        assert_eq!(walks, 2);
+    }
+}

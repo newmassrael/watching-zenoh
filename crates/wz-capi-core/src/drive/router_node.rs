@@ -71,7 +71,7 @@ pub struct RouterState {
     /// The node's own face, for liveliness: what the program is told of the tokens of the other
     /// faces, and where its own tokens are counted.
     ///
-    /// Counted, so that what ends a query of the node (the cancellation the port's `get_on_wire`
+    /// Counted, so that what ends a query of the node (the cancellation the port's `get`
     /// records) can hold the face on its own.
     liveliness: Arc<LocalLiveliness>,
     /// What the node keeps to be the port's engine (`SessionEngine`): its clock, its ids, the

@@ -135,19 +135,34 @@ pub trait Tickers: Send + Sync {
     }
 }
 
-/// What a liveliness get is asked with ([`SessionEngine::liveliness_get_on_wire`]), built by the
-/// door that asks it and carried whole by every engine's issue of the get.
+/// What one get asks of the faces it reaches, whichever its kind ([`SessionEngine::get`]): the key
+/// it asks on, how the wire names it, and the get's kind as data. Built by the door that asks it
+/// and carried whole by every engine's one issue of a get.
 #[derive(Clone, Copy)]
-pub struct LivelinessGetAsk<'a> {
-    /// The key expression the alive tokens are asked on.
+pub struct GetAsk<'a, 'o> {
+    /// The key expression asked on.
     pub keyexpr: &'a str,
     /// How the wire names `keyexpr`.
     pub wire: &'a WireKey,
-    /// How long the get stands, in milliseconds: `0` is the platform default, never none.
-    pub timeout_ms: u32,
-    /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by its end
-    /// alone.
-    pub told: DeadlineTold,
+    /// What kind of get it is, and what that kind is asked with.
+    pub of: GetOf<'a, 'o>,
+}
+
+/// The kind of a get ([`GetAsk`]), with what it is asked with.
+#[derive(Clone, Copy)]
+pub enum GetOf<'a, 'o> {
+    /// A query, by its options: the selector's parameters, the target, the consolidation, the
+    /// destination and the timeout.
+    Query(&'a QueryOptionsOf<'o>),
+    /// The liveliness tokens alive on the key, each reply a token's declaration under the token's
+    /// key.
+    Tokens {
+        /// How long the get stands, in milliseconds: `0` is the platform default, never none.
+        timeout_ms: u32,
+        /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
+        /// its end alone.
+        told: DeadlineTold,
+    },
 }
 
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
@@ -808,17 +823,34 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     fn release_held(&self, id: HeldQueryId) {
         let _ = id;
     }
-    /// Ask which liveliness tokens are alive on the key `ask` names (on the wire as its `wire`):
-    /// one leg per peer the engine reaches, each ended by its peer's DeclFinal, its `timeout_ms`
-    /// or the loss of its link. Its replies are token declarations, with the token's key as the
-    /// reply's; a get its timeout ended is told so as its `told` says. `callback` and `fan` are
-    /// as [`Self::get_on_wire`]'s: the get's one callback, dropped once when the get is over, and
-    /// the fan its legs are tagged with. The number of legs issued, `0` for a get that reached
-    /// nobody; refused as [`Self::get_on_wire`] is, and with [`Refusal::NotBuilt`] by an engine
-    /// with no liveliness get in this build, which is the provided answer.
-    fn liveliness_get_on_wire(
+    /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
+    /// for a query, one to the session's own queryables where its options admit them; for the
+    /// liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the loss of its
+    /// link, and its replies token declarations under the token's key, a get its timeout ended told
+    /// as it says. `callback` is the get's one [`ReplyCallback`], which every leg hands its replies
+    /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
+    /// issue returned, or within this call for a get that reached nobody or was refused; a get is
+    /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
+    /// asked of each face apart) counts its legs itself, as what holds the one. `fan`, when the get
+    /// can be cancelled, has the engine attached as what ends the get it names
+    /// ([`CancellableFan::attach`]), and a fan cancelled while the legs are issued stops the
+    /// issuing. The engine reads `fan` only while it holds `callback`, so the caller may keep the
+    /// fan where the callback's drop lets it go.
+    ///
+    /// The number of legs issued, `0` for a get that reached nobody (its destination admits
+    /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
+    /// nothing, and answers why: the session is closed; a peer or queryable it had to ask found no
+    /// room in the table that holds the session's pending gets ([`Refusal::TableFull`]; where some
+    /// found room, the legs that found it are issued); a query states what this engine does not
+    /// carry out ([`Refusal::NotHonoured`]: a set of links, or the one node it is addressed to,
+    /// which asked of every link would widen it); or the engine has no requesting end of the get's
+    /// kind in this build ([`Refusal::NotBuilt`], the provided answer). A get whose request no link
+    /// took, where a link was up to send it on, issued no leg either: its legs were ended at once,
+    /// and it answers [`Refusal::Unavailable`], or [`Refusal::ExceedsCapacity`] for a request
+    /// larger than the session sends.
+    fn get(
         &self,
-        ask: LivelinessGetAsk<'_>,
+        ask: GetAsk<'_, '_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -826,42 +858,37 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Err(Refusal::NotBuilt)
     }
 
-    /// Ask a query on `keyexpr` (named on the wire as `wire`) with `opts`: one leg per peer the
-    /// engine reaches, and one to the session's own queryables where `opts` admits them.
-    /// `callback` is the get's one [`ReplyCallback`], which every leg hands its replies to: the
-    /// engine drops it once, when the get is over, which is once its last leg ended and its issue
-    /// returned, or within this call for a get that reached nobody or was refused; a get is over
-    /// exactly when its callback is dropped. An engine that holds a callback per leg (a query
-    /// asked of each face apart) counts its legs itself, as what holds the one. `fan`, when the
-    /// get can be cancelled, has the engine attached as what ends the legs it tags with the fan's
-    /// key ([`CancellableFan::attach`]), and a fan cancelled while the legs are issued stops the
-    /// issuing. The engine reads `fan` only while it holds `callback`, so the caller may keep the
-    /// fan where the callback's drop lets it go.
-    ///
-    /// The number of legs issued, `0` for a get that reached nobody (its destination admits
-    /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
-    /// nothing, and answers why: the session is closed; a peer or queryable it
-    /// had to ask found no room in the table that holds the session's pending gets
-    /// ([`Refusal::TableFull`]; where some found room, the legs that found it are issued); the
-    /// query states what this engine does not carry out ([`Refusal::NotHonoured`]: a set of links,
-    /// or the one node it is addressed to, which asked of every link would widen it); or the engine
-    /// has no requesting end in this build ([`Refusal::NotBuilt`], the provided answer). A get
-    /// whose request no link took, where a link was up to send it on, issued no leg either: its
-    /// legs were ended at once, and it answers [`Refusal::Unavailable`], or
-    /// [`Refusal::ExceedsCapacity`] for a request larger than the session sends.
-    fn get_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        let _ = (keyexpr, wire, opts, fan, callback);
+    /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
+    /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
+    /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
+    /// undeclaration does; without, a call that runs ends them as it ends, for an owner that
+    /// cancels from inside one of its own calls, which holds what another call of them waits for.
+    /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
+    /// provided answer ends none: an engine that finds no get by its owner lets each run to its
+    /// end, which its owner reads closing.
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        let _ = (owner, wait);
+    }
+
+    /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
+    /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
+    /// their owner) and its jobs is walked through it under the lock the engine serializes the
+    /// row's deliveries by, and what a walk stages is made after that lock in the order staged
+    /// ([`crate::column`]). The column stands until the row is retracted. The provided answer
+    /// holds none: an engine without columns refuses it as not built.
+    fn attach_column(&self, row: EntityRow, column: crate::column::Column) -> Result<(), Refusal> {
+        let _ = (row, column);
         Err(Refusal::NotBuilt)
     }
 
-    /// [`Self::get_on_wire`] for a query whose VALUE is a buffer of shared memory some owner of a
+    /// Walk the column of the subscriber `row` names with `entry`, one the engine does not
+    /// dispatch through the row itself, as [`Self::attach_column`] walks those it does. Nothing
+    /// for a row with no column, the provided answer's.
+    fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
+        let _ = (row, entry);
+    }
+
+    /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
     /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
     /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this
     /// session is handed the buffer. The value is `value` under the encoding `opts` name, and not
@@ -878,7 +905,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let opts = opts.clone().with_payload_lent(value.bytes());
-        self.get_on_wire(keyexpr, wire, &opts, fan, callback)
+        let of = GetOf::Query(&opts);
+        self.get(GetAsk { keyexpr, wire, of }, fan, callback)
     }
 
     // The operations below state a set of links (policy `entity-link-restriction`), which each
@@ -903,18 +931,18 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
     }
-    /// [`Self::liveliness_get_on_wire`] limited to the links of `links`: asked of the nodes behind
-    /// those links only. A set the engine cannot honour is refused as that statement
-    /// ([`Refusal::NotHonoured`]), no leg is issued and `callback` is dropped.
-    fn liveliness_get_on_link_set(
+    /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
+    /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
+    /// is issued and `callback` is dropped.
+    fn get_on_link_set(
         &self,
-        ask: LivelinessGetAsk<'_>,
+        ask: GetAsk<'_, '_>,
         links: LinkRestriction,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.liveliness_get_on_wire(ask, fan, callback)
+        self.get(ask, fan, callback)
     }
 }
 

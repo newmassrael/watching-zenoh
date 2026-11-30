@@ -249,7 +249,7 @@ impl Drop for QueryableSink {
 
 /// The one callback of a get: it reads each reply any leg of the get delivers, and dropping it is
 /// the get's end (its last leg's final, its timeout, the loss of its faces, its cancellation, with
-/// its issue returned), whichever comes last ([`crate::SessionEngine::get_on_wire`]). Called
+/// its issue returned), whichever comes last ([`crate::SessionEngine::get`]). Called
 /// through a shared borrow, from any thread and at any depth, as a subscriber's callback is
 /// ([`crate::SubscriberSink`]).
 pub enum ReplyCallback {
@@ -258,6 +258,9 @@ pub enum ReplyCallback {
     Raw(RawReplyCallback),
     /// A Rust program's closure, shared ([`Self::shared`]).
     Shared(Arc<SharedReplyFn>),
+    /// A get of an owner the engine finds its gets by, with the tag its end hands back
+    /// ([`Self::of_owner`]).
+    Owned(OwnedReplyCallback),
 }
 
 /// A Rust program's reply callback, as [`ReplyCallback::Shared`] shares it.
@@ -271,8 +274,20 @@ pub struct RawReplyCallback {
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
 }
 
-// SAFETY: as `SubscriberSink`'s: a raw callback is made only by `ReplyCallback::raw`, whose
-// caller promises what the marker traits ask of it.
+/// The parts of an owner's get an engine calls ([`ReplyCallback::Owned`]): the owner, which a
+/// cancellation of every get it asked finds the get by ([`crate::SessionEngine::cancel_gets_of`]),
+/// and the caller's tag, which the get's row keeps and its end hands back.
+#[derive(Clone, Copy)]
+pub struct OwnedReplyCallback {
+    call: unsafe fn(owner: *mut core::ffi::c_void, reply: &dyn ReplyView),
+    owner: *mut core::ffi::c_void,
+    tag: u64,
+    end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
+}
+
+// SAFETY: as `SubscriberSink`'s: a raw callback is made only by `ReplyCallback::raw`, and an
+// owner's only by `ReplyCallback::of_owner`, whose callers promise what the marker traits ask of
+// it.
 unsafe impl Send for ReplyCallback {}
 // SAFETY: as `Send`.
 unsafe impl Sync for ReplyCallback {}
@@ -300,26 +315,65 @@ impl ReplyCallback {
         Self::Shared(Arc::new(call))
     }
 
+    /// A get of `owner`: `call` with `owner` for each reply, and `end` with `owner` and `tag`
+    /// once, at the get's end, which hands back the tag its row kept. Every get of `owner` is ended
+    /// at once by [`crate::SessionEngine::cancel_gets_of`].
+    ///
+    /// # Safety
+    /// As [`crate::SubscriberSink::raw`]'s, `owner` as its context.
+    pub unsafe fn of_owner(
+        call: unsafe fn(owner: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        owner: *mut core::ffi::c_void,
+        tag: u64,
+        end: unsafe fn(owner: *mut core::ffi::c_void, tag: u64),
+    ) -> Self {
+        Self::Owned(OwnedReplyCallback {
+            call,
+            owner,
+            tag,
+            end,
+        })
+    }
+
+    /// The owner the get was asked for, which [`crate::SessionEngine::cancel_gets_of`] finds it
+    /// by; `None` for a get of no owner.
+    pub fn owner(&self) -> Option<*const core::ffi::c_void> {
+        match self {
+            Self::Owned(owned) => Some(owned.owner.cast_const()),
+            _ => None,
+        }
+    }
+
     /// Hand `reply` to the callback.
     pub fn call(&self, reply: &dyn ReplyView) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, reply) },
             Self::Shared(call) => call(reply),
+            // SAFETY: `Self::of_owner`'s contract, as the raw form's.
+            Self::Owned(owned) => unsafe { (owned.call)(owned.owner, reply) },
         }
     }
 }
 
 impl Drop for ReplyCallback {
     fn drop(&mut self) {
-        if let Self::Raw(RawReplyCallback {
-            context,
-            drop: Some(drop),
-            ..
-        }) = *self
-        {
-            // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
-            unsafe { drop(context) };
+        match *self {
+            Self::Raw(RawReplyCallback {
+                context,
+                drop: Some(drop),
+                ..
+            }) => {
+                // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
+                unsafe { drop(context) };
+            }
+            Self::Owned(OwnedReplyCallback {
+                owner, tag, end, ..
+            }) => {
+                // SAFETY: `Self::of_owner`'s contract: this is its one end, with the tag it kept.
+                unsafe { end(owner, tag) };
+            }
+            _ => {}
         }
     }
 }

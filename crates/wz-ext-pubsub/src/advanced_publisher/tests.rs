@@ -283,7 +283,7 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
     let sent = Sent::default();
     let put = |time: Result<u64, PublishError>| {
         publish_sample(
-            OnePut {
+            &OnePut {
                 keyexpr: "demo/ordered",
                 payload: SamplePayload::Bytes(b"x"),
                 options: AdvancedPutOptions::default(),
@@ -366,7 +366,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
     let sent = Sent::default();
     let put = |restamp: Option<u64>| {
         publish_sample(
-            OnePut {
+            &OnePut {
                 keyexpr: "demo/kept",
                 payload: SamplePayload::Bytes(b"x"),
                 options: AdvancedPutOptions::default(),

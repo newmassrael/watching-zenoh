@@ -911,7 +911,15 @@ mod asked {
                 view.payload().to_vec(),
             ));
         });
-        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, callback);
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
+            None,
+            callback,
+        );
         (issued, seen)
     }
 
@@ -1366,10 +1374,12 @@ mod mapped {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = Locality::Remote;
         opts.timeout_ms = 500;
-        let issued = first.get_on_wire(
-            "demo/mapped/q",
-            &WireKey::aliased(id, None),
-            &opts,
+        let issued = first.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/mapped/q",
+                wire: &WireKey::aliased(id, None),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
             None,
             ReplyCallback::shared(|_view: &dyn ReplyView| {}),
         );
