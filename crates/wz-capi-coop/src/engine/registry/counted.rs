@@ -363,9 +363,9 @@ mod tests {
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry) = many(&limits, keys, 3, true);
-        // Where the session's state would have the registry's dispatch hand what its tables match.
-        let mut delivery = crate::engine::RoundDelivery {
+        let (app, registry) = many(&limits, keys, 3, true);
+        // Where the session's state has the registry's dispatch hand what its tables match.
+        let delivery = crate::engine::RoundDelivery {
             #[cfg(wz_round)]
             round: crate::round::leaked(4),
             #[cfg(feature = "queryable")]
@@ -373,10 +373,13 @@ mod tests {
                 crate::engine::query::leaked_plane(1),
             )),
         };
-        let mut faces = TestFaces::with_dial(&mut registry);
+        let mut state = super::super::test_faces::state_of(app, registry, keys, delivery);
+        let mut faces = TestFaces::with_dial(&mut state.registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
-        app.tables
+        state
+            .app
+            .tables
             .declare_liveliness_subscriber(
                 "demo/**",
                 false,
@@ -397,20 +400,20 @@ mod tests {
         let subscribed = budget.counts().used;
         for id in [5, 6] {
             assert!(
-                registry.admits_face(&faces),
+                state.registry.admits_face(&faces),
                 "CONTROL: nothing is owed, so the face is admitted"
             );
-            faces.add(&mut registry, id).expect("a free place");
+            faces.add(&mut state.registry, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
             let peer = &mut faces.of(id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
-                let (_, subscribers) = app.tables.liveliness_mut();
+                let (_, subscribers) = state.app.tables.liveliness_mut();
                 peer.tokens.dispatch_declare_historical(
                     subscribers,
-                    &mut delivery,
+                    &mut state.delivery,
                     &declare.body,
                     peer.subscribers.mapping_spaces(),
                     false,
@@ -422,17 +425,17 @@ mod tests {
         #[cfg(wz_round)]
         {
             // SAFETY: this thread is the round's one writer.
-            unsafe { delivery.round.seal() };
-            assert!(delivery.round.deliver(), "the appearances");
+            unsafe { state.delivery.round.seal() };
+            assert!(state.delivery.round.deliver(), "the appearances");
         }
         let held_keys = budget.counts().used;
         for id in [5, 6] {
-            registry.lose_tokens(&mut faces, id);
+            state.registry.lose_tokens(&mut faces, id);
             let face = faces.held(id);
-            faces.remove(&mut registry, face);
+            faces.remove(&mut state.registry, face);
         }
         assert_eq!(
-            registry.owed.len(),
+            state.registry.owed.len(),
             4,
             "each token owed as a row of its own"
         );
@@ -442,33 +445,25 @@ mod tests {
             "the keys of the tokens owed stay counted"
         );
         assert!(
-            !registry.admits_face(&faces),
+            !state.registry.admits_face(&faces),
             "the tokens owed hold the rows a new face would need"
         );
         #[cfg(wz_round)]
         {
-            let watches = super::super::test_faces::watches_beside(&delivery);
             assert!(
-                super::super::Dispatch::of(
-                    &mut app,
-                    &mut registry,
-                    &watches,
-                    &mut delivery,
-                    &mut faces
-                )
-                .retract_owed(&mut || true),
+                super::super::Dispatch::over(&mut state, &mut faces).retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
-            unsafe { delivery.round.seal() };
-            assert!(delivery.round.deliver(), "the retractions");
+            unsafe { state.delivery.round.seal() };
+            assert!(state.delivery.round.deliver(), "the retractions");
         }
         // The read hands each token it takes to the subscribers itself; here the test is that
         // read, and the subscriber's sink is told nothing.
         #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while registry.take_lost_token(&mut faces, &mut news) {
+            while state.registry.take_lost_token(&mut faces, &mut news) {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,
@@ -479,7 +474,7 @@ mod tests {
                     .unwrap()
                     .push((sample.keyexpr.to_owned(), sample.token_id));
             }
-            assert!(!registry.retracting(&faces), "every token retracted");
+            assert!(!state.registry.retracting(&faces), "every token retracted");
         }
         assert_eq!(
             *heard.lock().unwrap(),
@@ -491,18 +486,17 @@ mod tests {
             ],
             "in the order the faces went, each face's in ascending id"
         );
-        assert!(registry.owed.is_empty(), "nothing is owed any more");
+        assert!(state.registry.owed.is_empty(), "nothing is owed any more");
         assert_eq!(
             budget.counts().used,
             subscribed,
             "every owed key's bytes back with its row"
         );
         assert!(
-            registry.admits_face(&faces),
+            state.registry.admits_face(&faces),
             "with nothing owed, a face is admitted again"
         );
         drop(faces);
-        drop(app);
-        drop(registry);
+        drop(state);
     }
 }

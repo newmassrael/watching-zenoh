@@ -413,7 +413,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event_to(face, event, planes);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(hand.registry, hand.faces);
+        self.owe_finals(&mut hand.state.registry, hand.faces);
     }
 
     /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
@@ -430,7 +430,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(face, record);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(hand.registry, hand.faces);
+        self.owe_finals(&mut hand.state.registry, hand.faces);
     }
 
     /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
