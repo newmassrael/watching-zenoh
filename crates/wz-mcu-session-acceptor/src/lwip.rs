@@ -11,13 +11,14 @@
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
-use wz::link_lwip::rx_sockets::{bind_session_rx, SESSION_RX_SLOT_SIZE};
+use wz::link_lwip::rx_sockets::SESSION_RX_SLOT_SIZE;
 use wz::link_lwip::{ipv4_addr_loopback, LwipLink, LwipUdpSocket};
-use wz::session_lwip::driver::SharedSessionSocket;
-use wz::session_lwip::{LwipSessionLink, LwipUdpDriver};
-use wz_session_core::link::BoxedLinkDriver;
+use wz::runtime_coop::ip_link::OwnedLink;
+use wz::runtime_coop::link_cells::OneTask;
+use wz::runtime_coop::session_drive::{OpenedLink, SessionLinks};
+use wz::session_lwip::owned_links::{LwipOwnedLink, OwnedLwipLinks};
+use wz::session_lwip::LwipLinks;
 
 use crate::{
     run_acceptor_e2e_on, run_acceptor_e2e_on_with_progress, AcceptorE2eReport, AcceptorTopology,
@@ -34,33 +35,16 @@ const PEER_RX_SLOTS: usize = 4;
 
 /// The acceptor and the crafted peer as two sockets on one lwIP loopback.
 pub struct LwipTopology {
-    link: Rc<LwipLink>,
-    driver: wz_runtime_coop::link_cells::CellRc<LwipUdpDriver>,
+    /// The links the acceptor's is opened from, each owned by its session.
+    links: OwnedLwipLinks,
     peer: LwipUdpSocket<SESSION_RX_SLOT_SIZE, PEER_RX_SLOTS>,
 }
 
 impl LwipTopology {
-    /// Bring lwIP up and bind both endpoints.
+    /// Bring lwIP up and bind the peer; the acceptor's socket is bound when its session asks
+    /// for its link (`AcceptorTopology::acceptor_link`).
     pub fn new() -> Self {
         let link = Rc::new(LwipLink::init());
-
-        // ── The acceptor: a session rx socket wrapped in the MCU
-        //    BoxedLinkDriver, with no peer until the crafted peer's InitSyn
-        //    binds it (the acceptor-reply path).
-        //
-        //    R2915 — it once named PEER_PORT up front, so the reply path was
-        //    never exercised: with the retarget removed from the drive loop's
-        //    lwIP link, this whole e2e still reached Established. An acceptor
-        //    cannot know its peer before the InitSyn, and this one does not;
-        //    its link's endpoints are unrecorded until then.
-        let acceptor_sock: SharedSessionSocket = Rc::new(RefCell::new(
-            bind_session_rx(&link, SESSION_PORT).expect("bind acceptor session rx"),
-        ));
-        // Made in its cell: the driver carries its link's outbound slot, which made here
-        // and moved there would be a datagram's width of this frame.
-        let driver = wz_runtime_coop::link_cells::CellRc::<LwipUdpDriver>::claim(None)
-            .and_then(|cell| cell.made(|place| LwipUdpDriver::accepting_in(place, acceptor_sock)))
-            .expect("a cell of the heap for the acceptor's driver");
 
         // ── The reactive crafted peer: a second real loopback endpoint. Sized
         //    off the ACTIVE session-rx slot size (SESSION_RX_SLOT_SIZE: 1536
@@ -72,7 +56,10 @@ impl LwipTopology {
         //    microbit's 16 KB SRAM.
         let peer = LwipUdpSocket::bind(&link, PEER_PORT).expect("bind peer socket");
 
-        Self { link, driver, peer }
+        Self {
+            links: LwipLinks::new(link).owned(),
+            peer,
+        }
     }
 }
 
@@ -83,14 +70,17 @@ impl Default for LwipTopology {
 }
 
 impl AcceptorTopology for LwipTopology {
-    type Link = LwipSessionLink<Rc<LwipLink>>;
+    type Link = LwipOwnedLink<Rc<LwipLink>>;
 
-    fn acceptor_sink(&self) -> wz_runtime_coop::link_cells::CellRc<dyn BoxedLinkDriver> {
-        self.driver.clone().into_sink()
-    }
-
-    fn acceptor_link(&self) -> Self::Link {
-        LwipSessionLink::new(self.link.clone(), self.driver.clone())
+    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<Self::Link, OneTask>>> {
+        // The acceptor's session socket with no peer until the crafted peer's InitSyn binds it
+        // (the acceptor-reply path), made in the link's cell with the driver around it.
+        //
+        // R2915 — it once named PEER_PORT up front, so the reply path was never exercised: with
+        // the retarget removed from the drive loop's lwIP link, this whole e2e still reached
+        // Established. An acceptor cannot know its peer before the InitSyn, and this one does
+        // not; its link's endpoints are unrecorded until then.
+        self.links.open_acceptor(SESSION_PORT).ok()
     }
 
     fn peer_send(&mut self, bytes: &[u8]) {
@@ -100,7 +90,7 @@ impl AcceptorTopology for LwipTopology {
     fn peer_try_recv(&mut self) -> Option<Vec<u8>> {
         // Pull what the acceptor enqueued this iteration through the loopback
         // netif; `poll_loopback` is idempotent (the drive loop pumps it too).
-        self.link.poll_loopback();
+        self.links.links().link().poll_loopback();
         self.peer.try_recv().map(|dg| dg.data.as_slice().to_vec())
     }
 }
@@ -115,7 +105,7 @@ pub fn run_acceptor_e2e<C, E, H>(
     on_fragment: H,
 ) -> AcceptorE2eReport
 where
-    C: ClockSource,
+    C: ClockSource + 'static,
     E: wz_session_core::entropy::EntropySource + Send + 'static,
     H: FnMut(),
 {
@@ -140,7 +130,7 @@ pub fn run_acceptor_e2e_with_progress<C, E, H, S>(
     on_stage: S,
 ) -> AcceptorE2eReport
 where
-    C: ClockSource,
+    C: ClockSource + 'static,
     E: wz_session_core::entropy::EntropySource + Send + 'static,
     H: FnMut(),
     S: FnMut(crate::AcceptorStage),

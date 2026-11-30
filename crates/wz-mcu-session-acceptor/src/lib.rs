@@ -7,7 +7,7 @@
 //!
 //! `run_acceptor_e2e_on` drives the acceptor half of the zenoh unicast
 //! handshake to `Established` and then dispatches one application Frame,
-//! through the cooperative drive loop's `SessionPump` — the same sequence
+//! through the cooperative drive loop's `OwnedPump` — the same sequence
 //! `run_session` runs. The session machinery is the shared
 //! [`wz_session_core`] SSOT; this crate is only the e2e TOPOLOGY + verdict,
 //! factored into one `ClockSource`-generic function so the host integration
@@ -58,8 +58,8 @@
 // Fixed-memory step S9c -- under `fixed-memory` the crate does not link `alloc` at all
 // (its frames are written into buffers on the stack, its session state is in statics
 // the image declares), so a use that crept back would be a compile error and not a
-// silent allocation. The heap form (the topology trait, the lwIP topology, the `Rc`
-// sink) is this profile's absence.
+// silent allocation. The heap form (the topology trait, the lwIP topology, the
+// acceptor's link in a cell of the heap) is this profile's absence.
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 extern crate alloc;
 
@@ -67,9 +67,17 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz::runtime_coop::ip_link::OwnedLink;
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz::runtime_coop::link_cells::OneTask;
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz::runtime_coop::owned_session::{owned_actions, OwnedPump};
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz::runtime_coop::session_drive::{
-    SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
+    OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionRole,
 };
+#[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+use wz::runtime_coop::sync::Shared;
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 use wz::runtime_coop::{CoopRuntime, CoopTime};
 use wz_session_wire_fixtures::fixed as wires;
@@ -181,26 +189,32 @@ impl wz_session_core::entropy::EntropySource for FixtureEntropy {
 
 /// The two endpoints of the e2e, on one network stack.
 ///
-/// R2917. The acceptor's link has two faces, handed out separately because a
-/// network stack may keep them as separate objects (lwIP's driver and its
-/// input pump) or as one (a Zephyr socket link): the session's outbound sink,
-/// and the drive loop's inbound [`SessionDatagramLink`]. The crafted peer is
-/// a plain socket on the same stack.
+/// R2917. The acceptor's link is of the stack's own type, which is both the
+/// session's outbound sink and the drive loop's inbound
+/// [`SessionDatagramLink`], whether the stack keeps those as one object (a
+/// Zephyr socket link) or as two in one cell (lwIP's driver and the input path
+/// it pumps). The session owns it and lets it go as it ends; nothing on it is
+/// counted. The crafted peer is a plain socket on the same stack.
 ///
-/// Absent under `fixed-memory`: its acceptor sink is a `CellRc<dyn BoxedLinkDriver>` and
-/// its peer's receive a `Vec`. The profile's e2e is `run_acceptor_e2e_fixed`, over
+/// Absent under `fixed-memory`: its link is a cell of the heap and its peer's
+/// receive a `Vec`. The profile's e2e is `run_acceptor_e2e_fixed`, over
 /// statics.
 #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
 pub trait AcceptorTopology {
-    /// The acceptor's link as the drive loop reads it.
-    type Link: SessionDatagramLink;
+    /// The acceptor's link, of the stack's own type.
+    type Link: SessionDatagramLink + BoxedLinkDriver + 'static;
 
-    /// The acceptor's outbound sink, which the session's action bundle keeps.
-    fn acceptor_sink(&self) -> wz_runtime_coop::link_cells::CellRc<dyn BoxedLinkDriver>;
+    /// The acceptor's link as its session holds it
+    /// (`wz::runtime_coop::ip_link::owned_link`): its owner, which the session
+    /// keeps and lets go as it ends, and the reference the drive loop reads it
+    /// through. Asked once, before the peer speaks. `None` when the stack or
+    /// the heap has no room for it: the acceptor is never established.
+    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<Self::Link, OneTask>>>;
 
-    /// The acceptor's inbound face, which the drive loop owns. It must share
-    /// its socket with [`Self::acceptor_sink`].
-    fn acceptor_link(&self) -> Self::Link;
+    /// The acceptor's link once its session ended, while it still stands: what
+    /// the topology reads off it for its caller (its locators, a fault it
+    /// kept), which nothing can read after. Nothing, by default.
+    fn session_ended(&mut self, _link: &Self::Link) {}
 
     /// Send one datagram from the peer to the acceptor's [`SESSION_PORT`].
     fn peer_send(&mut self, bytes: &[u8]);
@@ -643,7 +657,7 @@ pub fn run_acceptor_e2e_on<T, C, E, H>(
 ) -> AcceptorE2eReport
 where
     T: AcceptorTopology,
-    C: ClockSource,
+    C: ClockSource + 'static,
     E: wz_session_core::entropy::EntropySource + Send + 'static,
     H: FnMut(),
 {
@@ -680,7 +694,7 @@ pub fn run_acceptor_e2e_on_with_progress<T, C, E, H, S>(
 ) -> AcceptorE2eReport
 where
     T: AcceptorTopology,
-    C: ClockSource,
+    C: ClockSource + 'static,
     E: wz_session_core::entropy::EntropySource + Send + 'static,
     H: FnMut(),
     S: FnMut(AcceptorStage),
@@ -703,12 +717,14 @@ where
     // `new_session_actions` draws from `getrandom`.
     let mut entropy = entropy;
     let params = acceptor_params(&mut entropy, &resolve_policy(), &resolve_limits());
-    // A bundle the heap has no room for runs no session: the acceptor is never established.
-    let Ok(actions) = wz::runtime_coop::session_runtime::new_session_actions(
-        topology.acceptor_sink(),
-        params,
-        clock.clone(),
-    ) else {
+    // A link or a bundle there is no room for runs no session: the acceptor is never
+    // established. The link is the session's, and its actions send through a gate beside them,
+    // which a handle on the actions kept past the session finds retired.
+    let Some(opened) = topology.acceptor_link() else {
+        return Run::new(data_mode).report(false, 0, 0);
+    };
+    let Ok((actions, link)) = owned_actions::<C, T::Link, Shared>(opened, params, clock.clone())
+    else {
         return Run::new(data_mode).report(false, 0, 0);
     };
 
@@ -728,12 +744,12 @@ where
     let Ok(entropy) = wz::runtime_coop::session_runtime::SessionEntropy::try_new(entropy) else {
         return run.report(false, 0, 0);
     };
-    let Some(mut pump) = SessionPump::try_new(
-        runtime.clone(),
-        topology.acceptor_link(),
+    let Some(mut pump) = OwnedPump::try_new(
+        runtime.with_driver(),
+        link,
         actions.clone(),
         entropy,
-        clock.clone(),
+        clock,
         SessionDriveConfig {
             timeouts: SessionTimeouts::from_build(),
             role: SessionRole::Acceptor,
@@ -762,6 +778,8 @@ where
             break;
         }
     }
+    // The link stands until the pump goes: the topology reads it now, the last time anything can.
+    topology.session_ended(pump.link());
 
     let trace = actions.trace_snapshot();
     run.report(
@@ -858,6 +876,87 @@ mod tests {
             built += 1;
         }
         assert!(built >= 1, "the build's domain holds at least its default");
+    }
+
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    #[derive(Clone, Copy, Default)]
+    struct Stopped;
+
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    impl ClockSource for Stopped {
+        fn now_us(&self) -> u64 {
+            0
+        }
+    }
+
+    /// The link of a topology that never opens one.
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    struct Unopened;
+
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    impl SessionDatagramLink for Unopened {
+        fn service(&self) {}
+        fn try_recv(&self) -> Option<wz_session_core::link::RxFrame> {
+            None
+        }
+        fn take_rx_dropped(&self) -> usize {
+            0
+        }
+    }
+
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    impl BoxedLinkDriver for Unopened {
+        fn send_blocking(
+            &self,
+            _bytes: &[u8],
+            _reliability: wz_session_core::reliability::Reliability,
+        ) -> wz_session_core::link::LinkSendOutcome {
+            wz_session_core::link::LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close_blocking(&self) {}
+    }
+
+    /// A topology whose stack has no room for the acceptor's link, which counts what its peer
+    /// sends.
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    struct NoRoom {
+        peer_sent: u32,
+    }
+
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    impl AcceptorTopology for &mut NoRoom {
+        type Link = Unopened;
+
+        fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<Unopened, OneTask>>> {
+            None
+        }
+
+        fn peer_send(&mut self, _bytes: &[u8]) {
+            self.peer_sent += 1;
+        }
+
+        fn peer_try_recv(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// An acceptor whose stack has no room for its link runs no session: the verdict is that it
+    /// was never established, and the peer is never asked to speak. Turned red by an e2e that
+    /// opens the handshake before it holds the acceptor's link, or reads a refused link as one.
+    #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
+    #[test]
+    fn an_acceptor_with_no_room_for_its_link_is_never_established_and_its_peer_is_silent() {
+        let mut topology = NoRoom { peer_sent: 0 };
+        let report = run_acceptor_e2e_on(
+            &mut topology,
+            Stopped,
+            FixtureEntropy,
+            DataMode::WholeFrame,
+            || {},
+        );
+        assert_eq!(report.outcome, AcceptorE2eOutcome::NotEstablished);
+        assert_eq!(topology.peer_sent, 0, "the peer opened no handshake");
     }
 }
 

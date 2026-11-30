@@ -38,7 +38,9 @@ use alloc::vec::Vec;
 // R311y32 — the Zephyr profile seams arrive through the wz facade's
 // `platform-zephyr` gate (this deploy is the consumer that proves it), not a
 // direct wz-runtime-zephyr dep — mirroring mcu-freertos-demo's wz::runtime_freertos.
-use wz::runtime_coop::link_cells::CellRc;
+use wz::runtime_coop::ip_link::{owned_link, OwnedLink};
+use wz::runtime_coop::link_cells::{CellRc, OneTask};
+use wz::runtime_coop::session_drive::OpenedLink;
 use wz::runtime_zephyr::glue::{log, log_line};
 use wz::runtime_zephyr::net::{ZephyrUdpDriver, ZephyrUdpSocket};
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy, ZephyrEpoch};
@@ -47,7 +49,7 @@ use wz_mcu_session_acceptor::{
     SESSION_PORT,
 };
 use wz_session_core::epoch::EpochSource;
-use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
+use wz_session_core::link::LinkEndsText;
 
 /// 2020-01-01T00:00:00Z: an epoch reading below this is not the time.
 const EARLIEST_PLAUSIBLE_UNIX_SECS: u64 = 1_577_836_800;
@@ -74,22 +76,36 @@ extern "C" {
 
 /// The e2e's two endpoints on Zephyr's net stack: the acceptor's socket link
 /// and a plain socket for the crafted peer, both on the loopback interface.
+/// What the image checks of the acceptor's link is read off it as its session
+/// ends, the session owning the link until then.
 struct ZephyrTopology {
-    driver: CellRc<ZephyrUdpDriver>,
+    /// The acceptor's link in its cell, until its session takes it.
+    driver: Option<CellRc<ZephyrUdpDriver>>,
     peer: ZephyrUdpSocket,
     rx: Vec<u8>,
+    /// The link's receive failed: read as its session ended.
+    rx_failed: bool,
+    /// The link's two locators are its two sockets: read as its session ended, `None` when
+    /// the link has none or no session ended over it.
+    learnt: Option<bool>,
 }
 
-impl AcceptorTopology for ZephyrTopology {
+// By reference, so the image reads what `session_ended` kept once the e2e is done.
+impl AcceptorTopology for &mut ZephyrTopology {
     // One object is both faces: the session's sink and the loop's link.
-    type Link = CellRc<ZephyrUdpDriver>;
+    type Link = ZephyrUdpDriver;
 
-    fn acceptor_sink(&self) -> CellRc<dyn BoxedLinkDriver> {
-        self.driver.clone().into_sink()
+    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<ZephyrUdpDriver, OneTask>>> {
+        // The cell was made with one handle, so the session is its owner.
+        owned_link(self.driver.take()?).ok()
     }
 
-    fn acceptor_link(&self) -> Self::Link {
-        self.driver.clone()
+    fn session_ended(&mut self, link: &ZephyrUdpDriver) {
+        self.rx_failed = link.rx_error().is_some();
+        // The link learnt its two locators from the InitSyn it answered.
+        self.learnt = link
+            .link_endpoints()
+            .map(|e| e.src == "udp/127.0.0.1:7460" && e.dst == "udp/127.0.0.1:7461");
     }
 
     fn peer_send(&mut self, bytes: &[u8]) {
@@ -133,10 +149,12 @@ pub extern "C" fn wz_app_main() -> i32 {
         log(c"wz: FAIL - the heap has no room for the session link's cell");
         return 1;
     };
-    let topology = ZephyrTopology {
-        driver: driver.clone(),
+    let mut topology = ZephyrTopology {
+        driver: Some(driver),
         peer,
         rx: vec![0u8; 2048],
+        rx_failed: false,
+        learnt: None,
     };
 
     // R2918 — the session's secrets come through the profile's entropy seam,
@@ -146,7 +164,7 @@ pub extern "C" fn wz_app_main() -> i32 {
     // a boot that stops making progress leaves the stage it stalled in as its
     // last console line instead of only the `starting` line above.
     let report = run_acceptor_e2e_on_with_progress(
-        topology,
+        &mut topology,
         ZephyrClock::<TICK_HZ>,
         ZephyrEntropy,
         DataMode::WholeFrame,
@@ -154,7 +172,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         |stage| log_line(alloc::format!("wz: stage {}", stage.name())),
     );
 
-    if driver.rx_error().is_some() {
+    if topology.rx_failed {
         log(c"wz: FAIL - the session socket failed to receive");
         return 1;
     }
@@ -170,11 +188,7 @@ pub extern "C" fn wz_app_main() -> i32 {
     }
     log(c"wz: session Established over Zephyr sockets, cookie round-tripped, Frame dispatched");
 
-    // The link learnt its two locators from the InitSyn it answered.
-    let learnt = driver
-        .link_endpoints()
-        .map(|e| e.src == "udp/127.0.0.1:7460" && e.dst == "udp/127.0.0.1:7461");
-    if learnt != Some(true) {
+    if topology.learnt != Some(true) {
         log(c"wz: FAIL - the link's locators are not its two sockets");
         return 1;
     }
