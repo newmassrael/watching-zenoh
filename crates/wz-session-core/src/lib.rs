@@ -853,6 +853,10 @@ pub mod face_table;
 // What a subscriber's machine, walked as a column of its row, hands on after the session's lock.
 pub mod column_out;
 
+// The identity of one entity of a session: allocates nothing, so ungated, and a sample's source
+// and a column's hole name it in every build (`sample::EntityGlobalId` re-exports it).
+pub mod entity_global_id;
+
 // The session's round of deliveries: what the session hands its callbacks under its lock, held
 // until the lock is let go and handed to them after it, with the calls it owes and the kinds of
 // record it keeps named by the engine. Its rows are shared with the deliveries across threads,

@@ -6,7 +6,7 @@
 //! session's round keeps each as a record of no bytes, so what the machine hands on keeps one order
 //! with the samples of the round ([`crate::round`]).
 
-use crate::sample::EntityGlobalId;
+use crate::entity_global_id::EntityGlobalId;
 
 /// Where a get a subscriber's machine asks is asked.
 #[derive(Clone, Copy, Debug)]
