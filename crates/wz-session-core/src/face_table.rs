@@ -651,6 +651,15 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize>
         self.peers.free(at, id)
     }
 
+    /// The standing peer of the face place `at` holds that speaks from `addr`: what a datagram
+    /// from that address is read as.
+    pub fn peer_by_addr(&self, at: usize, addr: SocketAddr) -> Option<PeerId> {
+        self.peers
+            .chain(at)
+            .find(|(_, facts)| facts.addr == addr)
+            .map(|(id, _)| id)
+    }
+
     /// What the peer `id` said of itself, while it stands.
     pub fn peer(&self, id: PeerId) -> Option<&PeerFacts> {
         self.peers.row(id).map(|row| &row.facts)

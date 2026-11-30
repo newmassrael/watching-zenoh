@@ -400,3 +400,35 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
         "a key of a peer that went names nothing"
     );
 }
+
+/// A face's standing peer is found by the address it speaks from, on that face alone: another
+/// face's peer of the same address, and one that went, are not found there. Turned red by a find
+/// that reads every face's peers, or one that finds a peer after it went.
+#[test]
+fn a_faces_peer_is_found_by_its_address_on_that_face_alone() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 3, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(1, facts(2)).expect("a free row");
+    let other = table.add_peer(2, facts(1)).expect("a free row");
+    let addr = facts(1).addr;
+    assert_eq!(table.peer_by_addr(1, addr), Some(a));
+    assert_eq!(table.peer_by_addr(2, addr), Some(other), "each face's own");
+    assert_eq!(table.peer_by_addr(1, facts(2).addr), Some(b));
+    assert_eq!(
+        table.peer_by_addr(1, facts(9).addr),
+        None,
+        "an address no peer speaks from"
+    );
+    assert!(table.drop_peer(1, a));
+    assert_eq!(table.peer_by_addr(1, addr), None, "a peer that went");
+    assert_eq!(
+        table.peer_by_addr(2, addr),
+        Some(other),
+        "CONTROL: the other face's stays"
+    );
+}
