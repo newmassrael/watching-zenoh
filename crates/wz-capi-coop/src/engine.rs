@@ -7084,7 +7084,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         for (_, group) in self
             .transport
             .groups
-            .iter()
+            .placed()
             .filter(|(_, group)| !group.has_ended())
         {
             #[cfg(not(wz_round))]
@@ -12999,7 +12999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(group) = core
                 .transport
                 .groups
-                .iter()
+                .placed()
                 .map(|(_, group)| group)
                 .find(|group| group.id() == face)
             else {
