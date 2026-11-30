@@ -4996,6 +4996,9 @@ mod listen_host;
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
 mod local;
+// A subscriber's machine held as a column of its row, in a build that keeps the round.
+#[cfg(all(feature = "advanced", wz_round))]
+mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;
 // A session whose tables take their memory at their first row.
