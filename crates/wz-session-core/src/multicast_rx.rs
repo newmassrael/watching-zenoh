@@ -33,10 +33,10 @@
 //! completed chain where they lie and lend each record, as the unicast receive does: nothing of
 //! the batch is decoded into an owned message. The counters of `transport-stats` read each record
 //! lent by the class read off it, as they read an owned message by its own, so they keep a build in
-//! that form, and so does the host's admission gate (`multicast-ingress-gate`), asked of each
-//! record's facts before it is handed. A heap build that strips a namespace (`routing-namespace`)
-//! or resolves a member's aliases (`multicast-declarations`) reads owned messages, and decodes the
-//! batch owned. A datagram whose transport keeps it is read
+//! that form, and so do the host's admission gate (`multicast-ingress-gate`), asked of each
+//! record's facts before it is handed, and the member's namespace (`routing-namespace`), which
+//! strips each record's key where it lies. A heap build that resolves a member's aliases
+//! (`multicast-declarations`) reads owned messages, and decodes the batch owned. A datagram whose transport keeps it is read
 //! by `dispatch_multicast_inbound_kept` (`reassembly`), which stops before a record the host has
 //! no room for, and lends its records in every build that has it.
 
@@ -46,21 +46,13 @@ use core::net::SocketAddr;
 // no owned batch: the owned decode, its outcome and its counting are the other heap builds'.
 #[cfg(all(
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 use crate::driver_loop::DriverLoopOutcome;
 use crate::driver_loop::IterationEvent;
 #[cfg(all(
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 use crate::inbound::{parse_inbound, parse_inbound_consuming_in, InboundFrame};
 #[cfg(feature = "alloc")]
@@ -76,11 +68,7 @@ use crate::multicast_peer_arrived::MulticastPeerArrived;
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
 #[cfg(all(
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 use crate::network_message::admit_frame_payload_in;
 use crate::wire_const;
@@ -90,32 +78,20 @@ use wz_codecs::whatami::WhatAmI;
 // loop layers onto the classify. Gated like ingest_multicast_fragment.
 #[cfg(all(
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 use crate::multicast_dispatch::count_received_network_messages;
 #[cfg(all(
     feature = "reassembly",
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 use crate::multicast_dispatch::ingest_multicast_fragment_counted;
 #[cfg(all(
     feature = "reassembly",
     any(
         not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-        )
+        all(feature = "session-unicast", not(feature = "multicast-declarations"),)
     )
 ))]
 use crate::multicast_dispatch::ingest_multicast_fragment_in_place;
@@ -124,11 +100,7 @@ use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key, LapseWal
 use crate::multicast_stats::MulticastStatsRecorder;
 #[cfg(all(
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 use crate::network_message::NetworkMessage;
 #[cfg(feature = "reassembly")]
@@ -141,7 +113,6 @@ const WHOLE_WALK_LENDS: bool = cfg!(any(
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     )
 ));
@@ -548,7 +519,6 @@ where
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     ))]
     let _ = origin;
@@ -700,11 +670,7 @@ where
         // (`dispatch_multicast_frame_in_place`); any other heap build decodes an owned batch.
         #[cfg(any(
             not(feature = "alloc"),
-            all(
-                feature = "session-unicast",
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-            )
+            all(feature = "session-unicast", not(feature = "multicast-declarations"),)
         ))]
         Some(wire_const::T_MID_FRAME) => {
             dispatch_multicast_frame_in_place(
@@ -719,11 +685,7 @@ where
         }
         #[cfg(all(
             feature = "alloc",
-            not(all(
-                feature = "session-unicast",
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-            ))
+            not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
         ))]
         Some(wire_const::T_MID_FRAME) => {
             // A1b data plane: decode, admit against the sender's per-channel SN
@@ -888,11 +850,7 @@ where
 /// where in the message that record starts.
 #[cfg(any(
     not(feature = "alloc"),
-    all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    )
+    all(feature = "session-unicast", not(feature = "multicast-declarations"),)
 ))]
 struct FrameRead {
     next: MulticastRxNext,
@@ -921,11 +879,7 @@ struct FrameRead {
 /// batch it hands over.
 #[cfg(any(
     not(feature = "alloc"),
-    all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    )
+    all(feature = "session-unicast", not(feature = "multicast-declarations"),)
 ))]
 fn dispatch_multicast_frame_in_place<
     F,
@@ -1003,7 +957,6 @@ where
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     ))]
     let mut scope = dispatcher.get().member_scope(src);
@@ -1011,10 +964,17 @@ where
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     ))]
     let walk = walk.with_member(scope.as_deref_mut());
+    // The member's namespace strips each record's key, or drops the record, before it is lent.
+    #[cfg(feature = "routing-namespace")]
+    let mut namespace = dispatcher.get().namespace_scope(src);
+    #[cfg(feature = "routing-namespace")]
+    let walk = match namespace.as_deref_mut() {
+        Some(ingress) => walk.with_admission(ingress),
+        None => walk,
+    };
     let walked = on_event.walk_lent(walk);
     // Only a datagram a transport keeps is walked on from where the walk stopped.
     #[cfg(not(feature = "reassembly"))]
@@ -1310,11 +1270,7 @@ fn reassembling_tail<
     // A walk that lends counts a record of a chain only where the counters are kept.
     #[cfg(any(
         not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-        )
+        all(feature = "session-unicast", not(feature = "multicast-declarations"),)
     ))]
     let _ = stats;
     match next {
@@ -1335,11 +1291,7 @@ fn reassembling_tail<
             // records of a completed chain (`ingest_multicast_fragment_in_place`).
             #[cfg(any(
                 not(feature = "alloc"),
-                all(
-                    feature = "session-unicast",
-                    not(feature = "routing-namespace"),
-                    not(feature = "multicast-declarations"),
-                )
+                all(feature = "session-unicast", not(feature = "multicast-declarations"),)
             ))]
             if LENT {
                 if let Some(Ok((head, payload_at))) = crate::inbound::parse_fragment_in_place(msg) {
@@ -1366,11 +1318,7 @@ fn reassembling_tail<
             }
             #[cfg(all(
                 feature = "alloc",
-                not(all(
-                    feature = "session-unicast",
-                    not(feature = "routing-namespace"),
-                    not(feature = "multicast-declarations"),
-                ))
+                not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
             ))]
             if !LENT {
                 // SN-gate per peer, reassemble per (slot, channel) chain; a
@@ -1458,11 +1406,7 @@ fn retract_departed<
 ) where
     F: crate::driver_loop::EventSink + ?Sized,
 {
-    #[cfg(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))]
+    #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
     if LENT {
         // Each departed member's declarations are taken out of the table, and only then handed:
         // SAFETY (`exclusive`): no hand-out is made while the table is changed.
@@ -1481,11 +1425,7 @@ fn retract_departed<
             }
         }
     }
-    #[cfg(not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    )))]
+    #[cfg(not(all(feature = "session-unicast", not(feature = "multicast-declarations"),)))]
     if !LENT {
         // SAFETY: the batch is taken out of the table before it is handed.
         let retracted = unsafe { dispatcher.exclusive() }.take_member_retractions();
@@ -1578,11 +1518,7 @@ where
     let GroupWalk { resume, may_stop } = walk;
     #[cfg(all(
         feature = "alloc",
-        not(all(
-            feature = "session-unicast",
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-        ))
+        not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
     ))]
     {
         let _ = (resume, may_stop);
@@ -1599,11 +1535,7 @@ where
     }
     #[cfg(any(
         not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-        )
+        all(feature = "session-unicast", not(feature = "multicast-declarations"),)
     ))]
     {
         // The batch of a group that compresses is the buffer it was decompressed into, which no
@@ -1645,11 +1577,7 @@ where
     feature = "reassembly",
     any(
         not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-        )
+        all(feature = "session-unicast", not(feature = "multicast-declarations"),)
     )
 ))]
 fn walk_kept<
@@ -1870,11 +1798,7 @@ where
     feature = "session-multicast",
     feature = "codec-join",
     feature = "alloc",
-    not(all(
-        feature = "session-unicast",
-        not(feature = "routing-namespace"),
-        not(feature = "multicast-declarations"),
-    ))
+    not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
 ))]
 mod batch_walk_tests {
     use super::*;
@@ -3119,7 +3043,6 @@ mod control_extent_tests {
     feature = "codec-push",
     feature = "alloc",
     feature = "session-unicast",
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
 ))]
 mod counted_lent_tests {
@@ -3244,7 +3167,6 @@ mod counted_lent_tests {
     feature = "codec-push",
     feature = "alloc",
     feature = "session-unicast",
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations")
 ))]
 mod gated_lent_tests {
@@ -3344,5 +3266,121 @@ mod gated_lent_tests {
     fn a_gated_groups_records_are_lent_and_the_refused_one_is_handed_nowhere() {
         assert_eq!(lent_with(false), (2, 0), "CONTROL: both lent, none owned");
         assert_eq!(lent_with(true), (1, 0), "the refused one handed nowhere");
+    }
+}
+
+/// A group's records stripped by the member's namespace where the walk lends them.
+#[cfg(all(
+    test,
+    feature = "routing-namespace",
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-push",
+    feature = "rx-push",
+    feature = "session-unicast",
+    not(feature = "multicast-declarations")
+))]
+mod namespaced_lent_tests {
+    use super::*;
+    use crate::multicast_dispatch::MulticastConfig;
+    use crate::multicast_join::encode_join;
+    use crate::sn::{self, MulticastTxConduits};
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_codecs::whatami::WhatAmI;
+    use wz_codecs_test_support::TestWire as _;
+
+    const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
+
+    fn params(zid: &[u8]) -> MulticastParams {
+        MulticastParams {
+            whatami: WhatAmI::Peer,
+            zid: crate::session_zid::SessionZid::new(zid)
+                .expect("a 1 to 16 byte zid, not all zero"),
+            lease_ms: 5_000,
+            join_interval_ms: 1,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos: false,
+            compression: false,
+            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+            link_rx: crate::session_init_params::LinkRxConf::default(),
+            join_rule: GroupJoinRule::Pico,
+            max_sessions: None,
+            policy: crate::policy::SessionPolicy::defaults(),
+            limits: crate::limits::SessionLimits::BUILD,
+        }
+    }
+
+    /// The keys of the Pushes the walk lends of a member's beacon and a frame of `myns/a` and
+    /// `other/b`, and the owned batches it hands, under the namespace `myns` or none.
+    fn lent_keys(namespaced: bool) -> (Vec<String>, usize) {
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        if namespaced {
+            d.set_namespace(
+                crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+            );
+        }
+        let member = params(&[0x22; 4]);
+        let mut unit = encode_join(
+            &member,
+            &MulticastTxConduits::new(sn::mask_from_res(member.seq_num_res)),
+        );
+        unit.extend_from_slice(&[
+            wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
+            0x00,
+        ]);
+        for key in ["myns/a", "other/b"] {
+            unit.extend(
+                crate::push_build::build_push_literal(key, b"v")
+                    .expect("a literal put")
+                    .encode_to_vec(),
+            );
+        }
+        let (mut keys, mut owned) = (Vec::new(), 0usize);
+        dispatch_multicast_inbound(
+            &mut d,
+            &params(&[0x11; 4]),
+            &unit,
+            PEER,
+            1_000,
+            &mut |event| match event {
+                IterationEvent::InPlace(record) => {
+                    if let Some(crate::judged::JudgedKey::Wire {
+                        suffix: Some(key), ..
+                    }) = crate::judged::JudgedFacts::of_record(&record).key()
+                    {
+                        keys.push(key.to_string());
+                    }
+                }
+                IterationEvent::Poll(_) => owned += 1,
+                _ => {}
+            },
+            &(),
+        );
+        (keys, owned)
+    }
+
+    /// Under the namespace `myns` the member's `myns/a` is lent as `a` and `other/b`, outside it,
+    /// is handed nowhere, with no owned batch made; the CONTROL is the same datagram with no
+    /// namespace, both lent as they were sent. Turned red by a namespaced build that decodes a
+    /// group's frame owned, or a lent walk not handed the member's namespace (`namespace_scope`).
+    #[test]
+    fn a_namespaced_groups_records_are_lent_stripped_and_the_foreign_one_dropped() {
+        let (plain, plain_owned) = lent_keys(false);
+        assert_eq!(
+            (plain, plain_owned),
+            (["myns/a".to_string(), "other/b".to_string()].to_vec(), 0),
+            "CONTROL"
+        );
+        let (keys, owned) = lent_keys(true);
+        assert_eq!((keys, owned), (["a".to_string()].to_vec(), 0));
     }
 }

@@ -2077,7 +2077,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
             ))]
             if record.is_past_sender_bound() {
@@ -7038,7 +7037,6 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     ))]
     #[test]

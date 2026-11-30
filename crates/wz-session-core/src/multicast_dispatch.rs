@@ -589,8 +589,11 @@ struct PeerSlot<W: WordCell> {
     /// chains). Lazily seeded from [`MulticastDispatcher::namespace`] at the
     /// first strip for this peer and CLEARED on [`Self::evict`] so a recycled
     /// slot never inherits a dead peer's blocked-id state.
+    ///
+    /// In a cell, as the member's declarations are, so the walk of a lent frame reads it through
+    /// the table it holds shared while it hands records out.
     #[cfg(feature = "routing-namespace")]
-    namespace_ingress: Option<NamespaceIngress>,
+    namespace_ingress: core::cell::RefCell<Option<NamespaceIngress>>,
     /// §5.21 router-multicast-faces (I3a) — this peer's `id -> literal` keyexpr
     /// alias table, populated from the `DeclKexpr` declarations it sends over
     /// the group and read to resolve its aliased `Push`es to literal BEFORE the
@@ -709,7 +712,7 @@ impl<W: WordCell> PeerSlot<W> {
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
             #[cfg(feature = "routing-namespace")]
-            addr_of_mut!((*at).namespace_ingress).write(None);
+            addr_of_mut!((*at).namespace_ingress).write(core::cell::RefCell::new(None));
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).keyexpr_table).write(hashbrown::HashMap::new());
             #[cfg(feature = "multicast-declarations")]
@@ -912,7 +915,7 @@ impl<W: WordCell> PeerSlot<W> {
         // reassembly-chain reset above gives).
         #[cfg(feature = "routing-namespace")]
         {
-            self.namespace_ingress = None;
+            *self.namespace_ingress.get_mut() = None;
         }
         // §5.21 router-multicast-faces (I3a) — drop this peer's keyexpr aliases
         // with the slot so a recycled index can never resolve a new peer's
@@ -1386,7 +1389,6 @@ pub type MulticastIngressGate =
 #[cfg(all(
     feature = "multicast-ingress-gate",
     feature = "session-unicast",
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     feature = "codec-join",
     feature = "codec-frame",
@@ -1401,7 +1403,6 @@ pub(crate) struct GatedSink<'a, F: ?Sized> {
 #[cfg(all(
     feature = "multicast-ingress-gate",
     feature = "session-unicast",
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     feature = "codec-join",
     feature = "codec-frame",
@@ -1419,7 +1420,6 @@ impl<'a, F: crate::driver_loop::EventSink + ?Sized> GatedSink<'a, F> {
 #[cfg(all(
     feature = "multicast-ingress-gate",
     feature = "session-unicast",
-    not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     feature = "codec-join",
     feature = "codec-frame",
@@ -1691,7 +1691,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
@@ -1715,7 +1714,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
@@ -1748,7 +1746,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "multicast-ingress-gate",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         feature = "codec-join",
         feature = "codec-frame",
@@ -1967,9 +1964,35 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         {
             let ingress = peer
                 .namespace_ingress
+                .get_mut()
                 .get_or_insert_with(|| NamespaceIngress::new(ns.clone()));
             crate::namespace::strip_outcome(ingress, outcome);
         }
+    }
+
+    /// The namespace ingress of the member at `src`, seeded from the session's namespace the first
+    /// time, which the walk of a frame it sent asks of each record before it is lent: `None` on a
+    /// dispatcher with no namespace, or for an address no member holds. Through the table held
+    /// shared, as the member's scope is (`member_scope`).
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "session-unicast",
+        not(feature = "multicast-declarations"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn namespace_scope(
+        &self,
+        src: SocketAddr,
+    ) -> Option<core::cell::RefMut<'_, NamespaceIngress>> {
+        let ns = self.namespace.as_ref()?;
+        let idx = self.find_by_src(src)?;
+        let ingress = self.peers.get(idx)?.namespace_ingress.borrow_mut();
+        Some(core::cell::RefMut::map(ingress, |ingress| {
+            ingress.get_or_insert_with(|| NamespaceIngress::new(ns.clone()))
+        }))
     }
 
     /// §5.21 router-multicast-faces (I3a) — resolve this peer's inbound aliased
@@ -2513,7 +2536,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // namespace correlation must follow the same identity-reset rule.)
             #[cfg(feature = "routing-namespace")]
             if !peer.matches_zid(&zid) {
-                peer.namespace_ingress = None;
+                *peer.namespace_ingress.get_mut() = None;
             }
             // §5.21 router-multicast-faces — the SAME in-place recycle hazard for the
             // per-peer DECLARATION state (I3a keyexpr aliases + the S2 remote-sub
@@ -3537,11 +3560,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
     feature = "codec-close",
     any(
         not(feature = "alloc"),
-        all(
-            feature = "session-unicast",
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-        )
+        all(feature = "session-unicast", not(feature = "multicast-declarations"),)
     )
 ))]
 pub(crate) fn ingest_multicast_fragment_in_place<
@@ -3601,7 +3620,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     ))]
     let mut scope = dispatcher.get().member_scope(src);
@@ -3624,10 +3642,17 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
     ))]
     let face = face.with_member(scope.as_deref_mut());
+    // The member's namespace strips each record of the chain, as a `Frame`'s.
+    #[cfg(feature = "routing-namespace")]
+    let mut namespace = dispatcher.get().namespace_scope(src);
+    #[cfg(feature = "routing-namespace")]
+    let face = match namespace.as_deref_mut() {
+        Some(ingress) => face.with_admission(ingress),
+        None => face,
+    };
     // The records of a completed chain are asked of the gate as a `Frame`'s are.
     #[cfg(feature = "multicast-ingress-gate")]
     let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
@@ -3675,11 +3700,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             feature = "codec-join",
             feature = "codec-frame",
             feature = "codec-close",
-            not(all(
-                feature = "session-unicast",
-                not(feature = "routing-namespace"),
-                not(feature = "multicast-declarations"),
-            ))
+            not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
         )
     )
 ))]

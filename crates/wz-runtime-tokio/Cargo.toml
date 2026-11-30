@@ -1510,8 +1510,8 @@ live-capture = [
 # it (the drive loop's task or a face's own thread). Every record is lent, the control records
 # too, of every kind a node reads (`rx-push`, `rx-response`, `rx-control`), and a host
 # that reads a record's message makes it of the record it is handed
-# (`InPlaceRecord::to_message`). The namespace strip of `routing-namespace`
-# still reads owned records, and a build with it decodes them owned.
+# (`InPlaceRecord::to_message`). The namespace strip of `routing-namespace` is asked of each
+# record where it lies, and a build with it lends its records all the same.
 transport-unicast = [
     "wz-session-core/session-unicast",
     "wz-session-core/rx-in-place",
