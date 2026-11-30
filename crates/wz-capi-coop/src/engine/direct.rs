@@ -2335,8 +2335,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
 
     /// Drop the link whole, as the session's record of the link goes: its pump, then its wire in
     /// `site`. Never inside a lend of the place. Never inlined: a link goes at its handshake's
-    /// end, at its loss and before the next is placed, and each of those carries a call to one
-    /// body rather than a copy of the drop of the pump's and the wire's parts.
+    /// end, at its loss, before the next is placed and where the read lets go of it
+    /// (`Self::let_go`), and each of those carries a call to one body rather than a copy of the
+    /// drop of the pump's and the wire's parts.
     #[inline(never)]
     fn drop_link(&mut self, face: &DirectFace<L, C>) {
         self.drop_pump(face);
@@ -2428,19 +2429,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// life of the face's record was closed, and a dial under way in it let go of, by the
     /// session's end of its links (`end_links`).
     fn let_go(&mut self, face: &DirectFace<L, C>) {
-        self.let_go_receive(face);
-        self.empty_site(&face.site);
+        self.let_go_opened();
+        self.drop_link(face);
     }
 
     /// Let go of the receive half of the link: the link a dial made, with any handshake owed it,
     /// and the pump. The parts in the face's place are left there, for the face's drop.
     fn let_go_receive(&mut self, face: &DirectFace<L, C>) {
+        self.let_go_opened();
+        self.drop_pump(face);
+    }
+
+    /// Let go of the link a dial made, with any handshake owed it.
+    fn let_go_opened(&mut self) {
         self.opened = None;
         #[cfg(feature = "threads")]
         {
             self.handshake_owed = false;
         }
-        self.drop_pump(face);
     }
 
     /// Build the group's session in the row from `seat`, what a join of the group owed it, on
