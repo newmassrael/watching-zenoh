@@ -74,6 +74,57 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// What `side`'s read task counted of itself, for a STALL to name the loop it was in: its quiet
+/// waits begun and ended and the bound of the last, how they ended, its passes on the kept set,
+/// its quiet steps and whole turns, its takes, and what its faces' facts say now.
+fn read_state(side: &Engine) -> String {
+    let takes = &side.takes;
+    let load = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    format!(
+        "quiet waits {}/{} (last bound {} ms, {} at nothing, {} ended ready, {} at bound), \
+         kept {}, polls {}, quiet steps {}, face turns {}, walk looks {}, pump reads {}, \
+         quiet faces {}, faces up {}, holds input {}, owes write {}, due word {}",
+        load(&takes.quiet_waits_begun),
+        load(&takes.quiet_waits_ended),
+        load(&takes.quiet_wait_bound_ms),
+        load(&takes.quiet_zero_waits),
+        load(&takes.quiet_ends_ready),
+        load(&takes.quiet_ends_at_deadline),
+        load(&takes.kept_waits),
+        load(&takes.polls),
+        load(&takes.quiet_steps),
+        load(&takes.face_turns),
+        load(&takes.walk_looks),
+        load(&takes.pump_reads),
+        side.quiet_faces(),
+        side.faces_up(),
+        side.holds_input(),
+        side.owes_write(),
+        side.quiet_due_word(),
+    )
+}
+
+/// [`until`] for an event of both read tasks: past [`STALL`] the run stalled, and the message
+/// carries what each task counted of itself ([`read_state`]), twice a second apart, so a stall
+/// names whether a task waits on and on or spins.
+fn until_both(what: &str, ping: &Engine, pong: &Engine, mut done: impl FnMut() -> bool) {
+    let stalled = Instant::now() + STALL;
+    while !done() {
+        if Instant::now() >= stalled {
+            let first = (read_state(ping), read_state(pong));
+            std::thread::sleep(Duration::from_millis(500));
+            panic!(
+                "STALL: waiting for {what}\n ping: {}\n   then {}\n pong: {}\n   then {}",
+                first.0,
+                read_state(ping),
+                first.1,
+                read_state(pong)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The key the listeners' subscribers hear and the clients put on.
 const QUIET: &str = "demo/quiet/x";
 
@@ -685,7 +736,7 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
     let answers = heard.load(Ordering::SeqCst);
     put_on(ping, PING);
     until("the answer", || heard.load(Ordering::SeqCst) > answers);
-    until("both read tasks waiting again", || {
+    until_both("both read tasks waiting again", ping, pong, || {
         begun(ping) > ping_begun
             && in_quiet_wait(ping)
             && begun(pong) > pong_begun
@@ -776,7 +827,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     until("both faces found quiet", || {
         pong.quiet_faces() == 1 && ping.quiet_faces() == 1
     });
-    until("both read tasks waiting", || {
+    until_both("both read tasks waiting", &ping, &pong, || {
         in_quiet_wait(&ping) && in_quiet_wait(&pong)
     });
     // What the open and the declarations left owed is settled by the first trips: the first that
