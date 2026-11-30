@@ -179,6 +179,7 @@ use wz_runtime_coop::session_drive::{
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
+use wz_runtime_coop::sync::{HoldRank, RankHeld};
 // The cell a link's actions are placed in with their two halves, laid out where the arena holds
 // the links' cells and the links run as tasks.
 #[cfg(wz_round)]
@@ -2514,9 +2515,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         // Marked before the take, so a take on the thread that holds the lock already fails a
         // debug build instead of waiting on itself.
         let held = wz_capi_port::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
+        let rank = crate::form::rank_waited(HoldRank::Session);
         CoreGuard::taken(
             <CoopForm as LockForm>::lock(&self.0),
             held,
+            rank,
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -2532,6 +2535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         Some(CoreGuard::taken(
             guard,
             held,
+            crate::form::rank_tried(HoldRank::Session),
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -2565,9 +2569,10 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
     _held: wz_capi_port::sync::SessionHeld,
-    // A read waits for this lock inside its face's lend, so a face is only tried under it, never
-    // waited on: the mark fails a debug build on such a wait (`FacePlace::lend`).
-    _no_face_wait: wz_runtime_coop::sync::NoFaceWait,
+    // The last of the session's locks (`HoldRank::Session`): a read waits for it inside its face's
+    // slot and its lend of the face's place, so under it a face's slot and place are only tried,
+    // never waited on, and the mark fails a debug build on such a wait.
+    _rank: RankHeld,
     /// The session's due the hold writes as it lets go.
     #[cfg(all(
         not(wz_round),
@@ -2591,6 +2596,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     fn taken(
         guard: StateGuard<'a, Confined<Core<L, C>>>,
         held: wz_capi_port::sync::SessionHeld,
+        rank: RankHeld,
         #[cfg(all(
             not(wz_round),
             feature = "threads",
@@ -2602,7 +2608,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
         Self {
             guard,
             _held: held,
-            _no_face_wait: wz_runtime_coop::sync::NoFaceWait::enter(),
+            _rank: rank,
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -3828,7 +3834,9 @@ fn cancel_next_get(
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
         tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    hand.state.gets.forget(handle, &mut hand.state.faces);
+    hand.state
+        .gets
+        .forget(handle, &mut hand.state.faces as &mut dyn FaceSets);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -3838,7 +3846,9 @@ fn cancel_next_get(
 #[cfg(feature = "query")]
 fn cancel_get_in(hand: Dispatch<'_>, get: PendingGetHandle) -> Option<Removal<ReplyRow>> {
     let retired = tables_mut(&mut hand.state.app).cancel_get(get, ReplyRow::cancel)?;
-    hand.state.gets.forget(get, &mut hand.state.faces);
+    hand.state
+        .gets
+        .forget(get, &mut hand.state.faces as &mut dyn FaceSets);
     Some(retired.map(CoopGet::into_callback))
 }
 
@@ -5579,11 +5589,11 @@ impl LegRid {
 /// asker's own leg keeping the get standing.
 #[cfg(feature = "query")]
 fn forget_unsent_leg(hand: Dispatch<'_>, kind: GetKind, face: FaceId, get: PendingGetHandle) {
-    let forgot = hand
-        .state
-        .gets
-        .forget_on(kind, &mut hand.state.faces, face, get)
-        > 0;
+    let forgot =
+        hand.state
+            .gets
+            .forget_on(kind, &mut hand.state.faces as &mut dyn FaceSets, face, get)
+            > 0;
     if forgot {
         let _ = tables_mut(&mut hand.state.app).end_leg(get);
     }
@@ -7182,7 +7192,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// node shares, which its tables read from then on. Before the link carries anything.
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
-        if let Some(set) = self.transport.links.set_mut(face) {
+        if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
@@ -11415,7 +11425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
             // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                gets.forget(handle, faces);
+                gets.forget(handle, faces as &mut dyn FaceSets);
             }
             drop(core);
             current = None;
@@ -11550,11 +11560,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// `None` once it holds none, or the session is closed.
     fn listener_of(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
         let guard = self.live()?;
-        tables(&guard.0.session.app)
+        // Bound before the guard drops: the walk's temporaries borrow the state it holds.
+        let found = tables(&guard.0.session.app)
             .matching_listeners()
             .iter()
             .find(|(_, row)| row.filter() == filter)
-            .map(|(handle, _)| handle)
+            .map(|(handle, _)| handle);
+        found
     }
 
     /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
@@ -14181,10 +14193,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return LegHeld::NoRoom;
         }
         let rid = rid.of(get);
-        let held = hand
-            .state
-            .gets
-            .hold(ask.kind, &mut hand.state.faces, face, rid, get, finals);
+        let held = hand.state.gets.hold(
+            ask.kind,
+            &mut hand.state.faces as &mut dyn FaceSets,
+            face,
+            rid,
+            get,
+            finals,
+        );
         if !held {
             // A leg counted beside the asker's goes with it; the asker's own leg, still the
             // asker's, keeps the get standing.

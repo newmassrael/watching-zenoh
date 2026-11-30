@@ -127,9 +127,10 @@ impl<Pl> Strided<Pl> {
         if at >= self.places {
             return None;
         }
+        let offset = at.checked_mul(self.stride)?;
         // SAFETY: `at` is short of the places, each `stride` bytes after the base inside the
         // memory the store was made over, which is not null.
-        Some(unsafe { NonNull::new_unchecked(self.base.as_ptr().add(at * self.stride)).cast() })
+        Some(unsafe { NonNull::new_unchecked(self.base.as_ptr().add(offset)).cast() })
     }
 }
 
@@ -397,8 +398,8 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Beside<'a, Pl, 
         let places = self.store.places().min(N);
         while self.next < places {
             let at = self.next;
-            self.next += 1;
-            if at == self.at || self.kinds[at].is_none() {
+            self.next = self.next.saturating_add(1);
+            if at == self.at || self.kinds.get(at).is_none_or(|kind| kind.is_none()) {
                 continue;
             }
             if let Some(place) = self.store.made(at) {
@@ -561,12 +562,13 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
     /// A row of face `face`'s peer `facts`, last of the face's chain: `None` where every row is
     /// held or past the places.
     fn add(&mut self, face: usize, facts: PeerFacts) -> Option<PeerId> {
-        let chain = *self.chains.get(face)?;
+        let chain = self.chains.get_mut(face)?;
         let at = self.rows.iter().position(Option::is_none)?;
         let row = u32::try_from(at).ok().filter(|row| *row != NO_PEER)?;
+        let free = self.rows.get_mut(at)?;
         self.arrivals = self.arrivals.wrapping_add(1);
         let arrival = self.arrivals;
-        self.rows[at] = Some(PeerRow {
+        *free = Some(PeerRow {
             face,
             facts,
             arrival,
@@ -579,9 +581,9 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
         });
         match self.rows.get_mut(chain.last as usize) {
             Some(Some(last)) => last.next = row,
-            _ => self.chains[face].first = row,
+            _ => chain.first = row,
         }
-        self.chains[face].last = row;
+        chain.last = row;
         Some(PeerId { row, arrival })
     }
 
@@ -604,12 +606,18 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN> {
             if walk == id.row {
                 match self.rows.get_mut(before as usize) {
                     Some(Some(prior)) => prior.next = next,
-                    _ => self.chains[face].first = next,
+                    _ => {
+                        if let Some(held) = self.chains.get_mut(face) {
+                            held.first = next;
+                        }
+                    }
                 }
-                if chain.last == walk {
-                    self.chains[face].last = before;
+                if let Some(held) = self.chains.get_mut(face).filter(|_| chain.last == walk) {
+                    held.last = before;
                 }
-                self.rows[walk as usize] = None;
+                if let Some(freed) = self.rows.get_mut(walk as usize) {
+                    *freed = None;
+                }
                 return true;
             }
             before = walk;
