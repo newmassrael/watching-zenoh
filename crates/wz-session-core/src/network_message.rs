@@ -1640,20 +1640,26 @@ pub(crate) enum WalkedRecord<'r, 'f> {
 /// walk. A lent record is judged by the same rule as an owned one (`judge_push_chains`,
 /// `judge_request_chains`, `judge_response_chains`), so an extension a participant must refuse
 /// ends the walk at the record the batch decode refuses.
-// Read by the walk tests, each of which needs records to lend and a heap to keep what it saw.
+// Read by the walk tests, each of which needs records to lend and a heap to keep what it saw: the
+// chain tests where Pushes are read off the wire (`rx-push`), and the record walk's
+// (`rx-control`) where it lends a Request and its Response or the control kinds.
 #[cfg(all(
     feature = "codec-frame",
     test,
     feature = "alloc",
     any(
-        feature = "codec-push",
-        all(feature = "codec-request", feature = "codec-response"),
+        all(feature = "codec-push", feature = "rx-push"),
         all(
             feature = "rx-control",
             feature = "rx-response",
-            feature = "codec-declare",
-            feature = "declare-final",
-            feature = "codec-response-final"
+            any(
+                all(feature = "codec-request", feature = "codec-response"),
+                all(
+                    feature = "codec-declare",
+                    feature = "declare-final",
+                    feature = "codec-response-final"
+                )
+            )
         )
     )
 ))]
@@ -1693,8 +1699,8 @@ pub(crate) fn is_transport_mid(mid: u8) -> bool {
 /// needs when handing a record over can itself fail (the owned extension chain
 /// of the `Frame` it came in, made only when an owned record needs it).
 // Its test readers are the heap profile's: the record walk's (`record_walk_tests`, which reads
-// control records) and `for_each_record`'s, which a build of a Push or of a Request and its
-// Response reads.
+// control records) and `for_each_record`'s, which reads the walk where Pushes are read off the
+// wire (`rx-push`) or where the record walk does.
 #[cfg(all(
     feature = "codec-frame",
     any(
@@ -1702,8 +1708,7 @@ pub(crate) fn is_transport_mid(mid: u8) -> bool {
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1745,8 +1750,7 @@ pub(crate) fn try_for_each_record<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1801,8 +1805,7 @@ pub(crate) fn try_for_each_record_while<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1825,8 +1828,7 @@ struct Admitting<'c, E> {
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1875,8 +1877,7 @@ where
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1911,8 +1912,7 @@ trait EachRecord<'f> {
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1946,8 +1946,7 @@ where
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1971,8 +1970,7 @@ fn walk_records<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -1990,8 +1988,7 @@ mod pull;
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2069,8 +2066,7 @@ mod response_read;
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2117,8 +2113,7 @@ fn read_push<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2147,8 +2142,7 @@ fn read_request<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2176,8 +2170,7 @@ fn read_response<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2208,8 +2201,7 @@ fn read_response_final<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2258,8 +2250,7 @@ fn read_declare<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
@@ -2288,8 +2279,7 @@ fn read_interest<'f>(
             test,
             feature = "alloc",
             any(
-                feature = "codec-push",
-                all(feature = "codec-request", feature = "codec-response"),
+                all(feature = "codec-push", feature = "rx-push"),
                 feature = "rx-control"
             )
         ),
