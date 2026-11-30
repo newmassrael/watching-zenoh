@@ -24,7 +24,7 @@
 //! (which has no such knob today) and is deferred.
 //!
 //! wz models a unicast `Session` as exactly ONE peer (its engine is an
-//! `Engine<SessionFsmUnicastPolicy>`) and holds N peers as N sessions
+//! `SessionFsmUnicastMachine`) and holds N peers as N sessions
 //! multiplexed on one accept loop ([`wz_runtime_tokio::accept_loop`]). So the
 //! C handle cannot BE a wz session; it is a REGISTRY of per-face wz sessions
 //! plus the C-declared subscription SSOT replayed onto each face as it comes

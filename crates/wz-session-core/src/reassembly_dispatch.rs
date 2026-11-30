@@ -9,7 +9,7 @@
 //! TimedOut), codegen'd engine-free from
 //! `sources/network/reassembly_slot.scxml`. This module is the Rust
 //! *Router* the scxml header describes: it holds the N slot
-//! [`Engine`] instances and owns everything the
+//! machines ([`ReassemblySlotMachine`]) and owns everything the
 //! engine-free FSM cannot — the stateful SN-consecutiveness arithmetic,
 //! the per-peer quota, the staging arena, and the deadline clock.
 //!
@@ -109,10 +109,11 @@
 
 use crate::chain_staging::{BuildsOwnStorage, ChainStaging, HeapStaging};
 use crate::qos::Priority;
-use crate::reassembly_slot::{ReassemblySlotActions, ReassemblySlotEvent, ReassemblySlotPolicy};
+use crate::reassembly_slot::{
+    ReassemblySlotActions, ReassemblySlotEvent, ReassemblySlotMachine, ReassemblySlotPolicy,
+};
 use core::sync::atomic::{AtomicU8, Ordering};
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 /// The id every reassembly slot machine is built under (SCE ADR 0045: the host gives a machine
 /// its id, and the generated constructor refuses a text that is not an XML Nmtoken). A constant,
@@ -829,7 +830,7 @@ struct Slot<
     S: ChainStaging<SLOTS, CAP>,
     P: ChainPeers = ManyPeers,
 > {
-    engine: Engine<ReassemblySlotPolicy<SlotBinding>>,
+    engine: ReassemblySlotMachine<SlotBinding>,
     /// `Some` while the slot holds a chain (FSM in `Receiving`, or in
     /// `Complete` until the delivery's release); `None` when free (FSM ==
     /// Empty).
@@ -837,7 +838,7 @@ struct Slot<
 }
 
 /// A slot's machine.
-type SlotEngine = Engine<ReassemblySlotPolicy<SlotBinding>>;
+type SlotEngine = ReassemblySlotMachine<SlotBinding>;
 
 /// Build a slot machine in `cell` and enter its initial `Empty` leaf (W3C SCXML 3.3).
 ///
@@ -846,7 +847,7 @@ type SlotEngine = Engine<ReassemblySlotPolicy<SlotBinding>>;
 /// where the slot keeps it rather than built on a stack and moved there.
 #[inline(never)]
 fn start_slot_engine(cell: &mut core::mem::MaybeUninit<SlotEngine>) {
-    Engine::new_in_place(
+    ReassemblySlotMachine::new_in_place(
         cell,
         ReassemblySlotPolicy::new_with_checked_session_id(
             REASSEMBLY_SLOT_SESSION_ID,
@@ -868,8 +869,7 @@ fn start_slot_engine(cell: &mut core::mem::MaybeUninit<SlotEngine>) {
 /// input meets a stopped one.
 #[inline(never)]
 fn turn_slot_engine(engine: &mut SlotEngine, event: ReassemblySlotEvent) -> u8 {
-    engine.raise_external_typed(event, ());
-    engine.step();
+    engine.process_event(event);
     engine.policy().actions().take()
 }
 

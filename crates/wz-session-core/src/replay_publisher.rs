@@ -40,10 +40,11 @@
 //! machine says only when sends are held and when they are released.
 
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
-use crate::replay_serving::{ReplayServingActions, ReplayServingEvent, ReplayServingPolicy};
+use crate::replay_serving::{
+    ReplayServingActions, ReplayServingEvent, ReplayServingMachine, ReplayServingPolicy,
+};
 
 /// Where the cache stands: Idle, Serving an answer, or Releasing the sends it held.
 pub use crate::replay_serving::ReplayServingState as Phase;
@@ -269,7 +270,7 @@ pub struct ReplayPublisher<'a> {
     answers_in_progress: usize,
     next_seq: u64,
     counts: Counts,
-    engine: Engine<ReplayServingPolicy<ServingBinding>>,
+    engine: ReplayServingMachine<ServingBinding>,
 }
 
 impl<'a> ReplayPublisher<'a> {
@@ -299,12 +300,13 @@ impl<'a> ReplayPublisher<'a> {
             return Err(CreateRefused::StorageShort);
         };
         area.fill(0);
-        let mut engine = Engine::new(ReplayServingPolicy::new_with_checked_session_id(
-            SERVING_SESSION_ID,
-            ServingBinding {
-                duties: DutyOutbox::default(),
-            },
-        ));
+        let mut engine =
+            ReplayServingMachine::new(ReplayServingPolicy::new_with_checked_session_id(
+                SERVING_SESSION_ID,
+                ServingBinding {
+                    duties: DutyOutbox::default(),
+                },
+            ));
         // W3C SCXML 3.3: enter the initial `Idle` leaf, which asks for nothing.
         engine.initialize().unwrap_or_else(|never| match never {});
         let _ = engine.policy().actions().duties.take();

@@ -231,6 +231,7 @@ pub fn attach_query_value_shm(
 ) -> Result<(), CodecError> {
     use crate::ext_header::{body_ext_id, EXT_ENC_ZBUF, EXT_FLAG_Z};
     use crate::wire::parts::{QueryExtEntryOwned, QueryExtEntryOwnedVariant};
+    use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
     use wz_codecs::ext_unit::ExtUnit;
     use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufOwned};
 
@@ -251,10 +252,12 @@ pub fn attach_query_value_shm(
     let declared = (encoding_codec.encode_to_vec().len() as u64)
         .saturating_add(1)
         .saturating_add(u64::from(descriptor.data_len));
-    let marker = QueryExtEntryOwned {
-        header: body_ext_id::QUERY_SHM,
-        body: QueryExtEntryOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
-    };
+    // The marker is a unit of an identity no arm of the Query's entry names.
+    let marker =
+        crate::ext_view::query_ext_from_generic(ExtEntryOwned::<crate::wire::WireStorage> {
+            header: body_ext_id::QUERY_SHM,
+            body: ExtEntryOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
+        })?;
     let value = QueryExtEntryOwned {
         header: EXT_ENC_ZBUF | body_ext_id::QUERY_BODY,
         body: QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(QueryValueZbufOwned {
@@ -428,13 +431,15 @@ pub fn relay_query_value_shm(
     let QueryValueZbufAfterShm::AfterShm { encoding, .. } = &value.after_shm else {
         return Err(RelayFault::Unrepresentable);
     };
-    let mut body = encoding.as_borrowed().encode_to_vec();
-    body.extend(join_slices(remade));
+    let payload = join_slices(remade);
     let plain = QueryExtEntryOwned {
         header: EXT_ENC_ZBUF | body_ext_id::QUERY_BODY,
         body: QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(QueryValueZbufOwned {
             after_shm: QueryValueZbufAfterShm::NotAfterShm {
-                value: crate::wire::wire_bytes(&body).map_err(unrepresentable)?,
+                value: wz_codecs::query_value::QueryValueOwned {
+                    encoding: encoding.clone(),
+                    payload: crate::wire::wire_bytes(&payload).map_err(unrepresentable)?,
+                },
             },
             slice_count: None,
         }),
@@ -759,7 +764,7 @@ impl QueryBuilder {
                 query_exts
                     .into_iter()
                     .map(crate::ext_view::query_ext_from_generic)
-                    .collect(),
+                    .collect::<Result<Vec<_>, _>>()?,
             )?)?);
         }
         Ok(query)
@@ -2134,12 +2139,14 @@ mod tests {
                     "ExtEntry.header = ENC_ZBUF(0x40) | id_attachment(0x05)"
                 );
                 match &exts[0].body {
-                    crate::wire::parts::QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(zb) => {
-                        use wz_codecs::query_value_zbuf::QueryValueZbufAfterShm;
-                        let QueryValueZbufAfterShm::NotAfterShm { value } = &zb.after_shm else {
-                            panic!("an attachment is the plain shape, never the sliced one");
+                    // An attachment's identity is no arm's: it is read by its encoding, a ZBuf.
+                    crate::wire::parts::QueryExtEntryOwnedVariant::Default(arm) => {
+                        let wz_codecs::query_ext_body::QueryExtBodyVariantIn::CodecZenohExtZbuf(z) =
+                            &arm.body().body
+                        else {
+                            panic!("an attachment is a plain ZBuf");
                         };
-                        assert_eq!(value.as_slice(), b"hi".as_slice());
+                        assert_eq!(z.value.as_slice(), b"hi".as_slice());
                     }
                     _ => panic!("attachment ext body must be a ZBuf"),
                 }
@@ -3526,23 +3533,24 @@ mod shm_value_build_tests {
     /// `query_value_shm_descriptors` looks for either.
     #[test]
     fn an_extension_of_the_values_id_is_not_a_value() {
-        use crate::wire::parts::{QueryExtEntryOwned, QueryExtEntryOwnedVariant};
-        use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufOwned};
+        use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
+        use wz_codecs::ext_zbuf::ExtZbufOwned;
         let mut request = build_request_query(
             1,
             crate::wire_key::WireKey::literal("k").expect("a literal key"),
         )
         .unwrap();
         let query = query_of(&mut request);
-        let lookalike = QueryExtEntryOwned {
-            header: 0x53,
-            body: QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(QueryValueZbufOwned {
-                after_shm: QueryValueZbufAfterShm::NotAfterShm {
+        // A ZBuf of id 3 with the mandatory bit set: an identity no arm names, read as plain.
+        let lookalike =
+            crate::ext_view::query_ext_from_generic(ExtEntryOwned::<crate::wire::WireStorage> {
+                header: 0x53,
+                body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
+                    value_len: 1,
                     value: crate::wire::wire_bytes(&[0xAB]).unwrap(),
-                },
-                slice_count: None,
-            }),
-        };
+                }),
+            })
+            .expect("a ZBuf of an identity no arm names is an entry of the Query's chain");
         query.extensions = Some(
             query_chain(alloc::vec![lookalike]).unwrap_or_else(|_| panic!("the chain builds")),
         );

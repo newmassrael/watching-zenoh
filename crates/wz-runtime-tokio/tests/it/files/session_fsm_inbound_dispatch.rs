@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! R69b integration test — drives the Initiator path through a real
-//! `Engine<SessionFsmUnicastPolicy>`, then routes a wire-equivalent
+//! `SessionFsmUnicastMachine`, then routes a wire-equivalent
 //! InitAck through `parse_inbound + inbound_to_fsm_event` to advance
 //! the FSM from `Opening` to `GotInitAck`. Closes the loop opened
 //! by R68a (inbound parse) + R68c (ext decode): the parsed inbound

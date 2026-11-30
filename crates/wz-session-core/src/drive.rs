@@ -15,8 +15,6 @@
 //! out of the session's facts (`inbound_peer_zid`) before the pool is driven,
 //! so the pool's machine never runs under the facts' lock.
 
-use sce_rust_runtime::Engine;
-
 use wz_runtime_core::TimeSource;
 
 use crate::driver_loop::DriverLoopOutcome;
@@ -25,7 +23,9 @@ use crate::lease::LeaseCheckOutcome;
 use crate::link::BoxedLinkDriver;
 use crate::link::SessionRuntime;
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
-use crate::session_fsm_unicast::{SessionFsmUnicastActions, SessionFsmUnicastPolicy};
+use crate::session_fsm_unicast::{
+    SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
+};
 // `InboundFrame` is named by the `Unknown` match arm; the codec-gated arms
 // (`Frame` / `KeepAlive` / `Fragment` / `Init` / `Open` / `Close`) reuse it.
 #[cfg(all(
@@ -3370,7 +3370,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
 ///
 /// R2364 — the alias exists because a driver that wants to STORE the engine
 /// (rather than hold it in a local of an inference-typed `let`) has to write
-/// the type out, and writing it out names `sce_rust_runtime::Engine`. That is
+/// the type out, and writing it out names the generated machine. That is
 /// a dependency the AP profile happens to carry and the MCU session shell
 /// (`wz-session-lwip`) does not: it reaches the engine only through this
 /// crate's factory. Adding the sce dep to a crate that names no other sce
@@ -3381,13 +3381,13 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
 ///
 /// It is also the one name the transport gives its session machine: every function of the receive
 /// takes the machine as this type, and reaches it by the calls a step of any form answers
-/// (`process_event`, `get_current_state`, `is_in_final_state`, `initialize`). A form of the
-/// machine the generator writes as a step over the same actions trait
-/// ([`SessionFsmUnicastActions`], which [`SessionActionsBinding`] implements) replaces this
-/// definition and the two constructors below, and nothing else.
-pub type SessionEngine<R, T> = Engine<SessionFsmUnicastPolicy<SessionActionsBinding<R, T>>>;
+/// (`process_event`, `get_current_state`, `is_in_final_state`, `initialize`). It is the form
+/// the generator prints as the document's own transition body, over the same actions trait
+/// ([`SessionFsmUnicastActions`], which [`SessionActionsBinding`] implements), so what runs is
+/// the compiled machine and not the table engine over the same policy.
+pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R, T>>;
 
-/// Build a session [`Engine`] over the generated engine-free
+/// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
 /// [`SessionFsmUnicastPolicy`], parameterised over a [`SessionActionsBinding`]
 /// wrapping a clone of `actions`. Generic over `R: SessionRuntime` so the AP
 /// tokio loop and the lwIP MCU sync loop construct the FSM engine the same way
@@ -3409,7 +3409,7 @@ pub fn new_session_engine<R: SessionRuntime, T: TimeSource>(
     // `SessionActionsBinding.inner` is private to this crate; construct through
     // the pub `::new` constructor (mirrors the AP `new_session_engine`).
     let binding = SessionActionsBinding::new(actions.clone(), entropy);
-    Engine::new(PolicyConstructor::<BINDING_PERFORMS>.build(binding))
+    SessionFsmUnicastMachine::new(PolicyConstructor::<BINDING_PERFORMS>.build(binding))
 }
 
 /// [`new_session_engine`] built inside `slot`: the same engine, written where it will live, so a
@@ -3421,7 +3421,10 @@ pub fn new_session_engine_in<'s, R: SessionRuntime, T: TimeSource>(
     entropy: R::EntropyDraw,
 ) -> &'s mut SessionEngine<R, T> {
     let binding = SessionActionsBinding::new(actions.clone(), entropy);
-    Engine::new_in_place(slot, PolicyConstructor::<BINDING_PERFORMS>.build(binding))
+    SessionFsmUnicastMachine::new_in_place(
+        slot,
+        PolicyConstructor::<BINDING_PERFORMS>.build(binding),
+    )
 }
 
 /// The events that start the session machine in its accepting role: `inbound.start` in a build with

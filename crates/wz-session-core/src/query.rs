@@ -488,16 +488,16 @@ fn extract_query_attachment_shared(query: &QueryOwned) -> Option<crate::link::Rx
     #[cfg(all(feature = "query-attachment", feature = "rx-shared-bytes"))]
     {
         use crate::wire::parts::QueryExtEntryOwnedVariant;
-        use wz_codecs::query_value_zbuf::QueryValueZbufAfterShm;
+        use wz_codecs::query_ext_body::QueryExtBodyVariantIn;
         // The entry `decode_attachment_ext` reads: the one of the attachment's
         // identity, with a plain ZBuf body.
         let ext = crate::ext_view::last_by_eid(
             query.extensions.as_deref()?,
             crate::ext_header::body_eid::QUERY_ATTACHMENT,
         )?;
-        if let QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) = &ext.body {
-            if let QueryValueZbufAfterShm::NotAfterShm { value } = &z.after_shm {
-                let bytes = value.as_rx_bytes();
+        if let QueryExtEntryOwnedVariant::Default(arm) = &ext.body {
+            if let QueryExtBodyVariantIn::CodecZenohExtZbuf(z) = &arm.body().body {
+                let bytes = z.value.as_rx_bytes();
                 return bytes.is_shared().then(|| bytes.clone());
             }
         }
@@ -532,15 +532,14 @@ fn extract_query_value_shared(
         )?;
         if let QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) = &ext.body {
             if let QueryValueZbufAfterShm::NotAfterShm { value } = &z.after_shm {
-                let whole = value.as_rx_bytes();
-                if !whole.is_shared() {
+                // The payload the value's codec read after its encoding, held as the range of
+                // the frame it lies in: the bytes `decode_query_value_ext` lends.
+                let payload = value.payload.as_rx_bytes();
+                if !payload.is_shared() {
                     return None;
                 }
-                // The same split `decode_query_value_ext` makes, so the bytes
-                // lent and the bytes borrowed are one run.
-                let (encoding, payload) = crate::encoding::split_value_body(whole.as_slice())?;
-                let range = sce_forge_runtime::codec::subrange_of(whole.as_slice(), payload)?;
-                return Some((encoding, whole.subslice(range)?));
+                let encoding = crate::sample::EncodingHint::from_codec(&value.encoding);
+                return Some((encoding, payload.clone()));
             }
         }
         None
@@ -4501,7 +4500,8 @@ mod tests {
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-                ),
+                )
+                .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
         );
@@ -5055,7 +5055,8 @@ mod tests {
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-                ),
+                )
+                .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
         );
@@ -7926,7 +7927,8 @@ mod tests {
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-                ),
+                )
+                .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
         );
@@ -8182,7 +8184,8 @@ mod request_decode_isolation_tests {
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-                ),
+                )
+                .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
         );
@@ -8313,7 +8316,8 @@ mod request_decode_isolation_tests {
             crate::held_list::lawful(crate::held_list::one_entry(
                 crate::ext_view::query_ext_from_generic(
                     ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-                ),
+                )
+                .expect("a test's entry is an entry of the Query's chain"),
             ))
             .expect("a chain of one entry follows its law"),
         );

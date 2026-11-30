@@ -2422,22 +2422,21 @@ fn measured_payload(
 /// unmeasurable was a limit of this reader rather than of the wire.
 ///
 /// `None` keeps the R311y637 behaviour for every body this cannot resolve — a
-/// truncated ext, an encoding this build's codec cannot read, a declared length
-/// that disagrees with the bytes present. The last is deliberate and matches
+/// truncated ext, a declared length that disagrees with the bytes present. The
+/// encoding in front of them is the Query's codec's, read with the value's
+/// entry, so what reaches here is the payload after it. The last is deliberate and matches
 /// [`KeyexprCounts::payload_bytes`]'s own rule: a record whose z32 prefix claims
 /// more (or fewer) bytes than follow it is lying or truncated, and a total must
 /// not be inflated by a number no bytes back. Unmeasurable is the honest answer
 /// there, not the declared figure.
 /// R311y646 (§4.28) — every failing arm now carries a BOUND rather than a bare
 /// absence. The bytes are in the capture whatever went wrong reading them, and
-/// the enclosing structure says how many there are at most: the ext body itself
-/// when the encoding will not decode, and what remains after the encoding when
-/// the length prefix will not read or disagrees with the bytes behind it. Each
-/// arm bounds with what it has actually reached, so the ceiling tightens as the
-/// decode gets further rather than being one loose number for all three.
+/// the enclosing structure says how many there are at most: what follows the
+/// encoding, whether the length prefix will not read or disagrees with the
+/// bytes behind it.
 #[cfg(feature = "network-codecs")]
-fn query_value_bytes(body: &[u8]) -> PayloadSize {
-    match query_value_payload(body) {
+fn query_value_bytes(payload: &[u8]) -> PayloadSize {
+    match query_value_payload(payload) {
         Ok(payload) => PayloadSize::Measured(payload.len() as u64),
         Err(unresolved) => unresolved,
     }
@@ -2446,19 +2445,11 @@ fn query_value_bytes(body: &[u8]) -> PayloadSize {
 /// The application bytes of a `Query`'s VALUE ext, or the bound that says why
 /// they could not be told. [`query_value_bytes`] is its size and the `value`
 /// term reads its content, so the layout is decoded in ONE place and the two
-/// cannot disagree about which queries carry a readable payload.
+/// cannot disagree about which queries carry a readable payload. `payload` is
+/// what follows the value's encoding, which the Query's codec has read.
 #[cfg(feature = "network-codecs")]
-fn query_value_payload(body: &[u8]) -> Result<&[u8], PayloadSize> {
-    let mut cursor = wz_codecs::SceCursor::new(body);
-    // The encoding prefix is CONSUMED rather than inspected: its only job here
-    // is to move the cursor to the length prefix. Reading it through the codec
-    // instead of skipping a guessed width is what makes a schema-carrying
-    // encoding (`packed_id & 1`, a name of its own length) come out right.
-    if wz_codecs::encoding::Encoding::decode(&mut cursor).is_err() {
-        return Err(PayloadSize::Unresolved {
-            at_most: body.len() as u64,
-        });
-    }
+fn query_value_payload(payload: &[u8]) -> Result<&[u8], PayloadSize> {
+    let mut cursor = wz_codecs::SceCursor::new(payload);
     // Snapshotted BEFORE the read: a VLE that runs out of bytes may leave the
     // cursor part-way through its own prefix, and a bound read off a cursor a
     // failed decode moved is a number about this reader's progress rather than
@@ -2473,7 +2464,7 @@ fn query_value_payload(body: &[u8]) -> Result<&[u8], PayloadSize> {
     if declared == present {
         // The payload is what remains: the length prefix was the last thing
         // read, so these are the final `present` bytes of the ext body.
-        Ok(&body[body.len() - cursor.remaining()..])
+        Ok(&payload[payload.len() - cursor.remaining()..])
     } else {
         Err(PayloadSize::Unresolved { at_most: present })
     }
@@ -2581,7 +2572,8 @@ fn query_body_bytes<E: wz_session_core::ext_view::ExtEntryView>(
         extensions?,
         wz_session_core::ext_header::body_eid::QUERY_VALUE,
     )?
-    .plain_zbuf()
+    .value_parts()
+    .map(|value| value.payload)
 }
 
 /// R311y644 (§1.1p) — the SOURCE timestamp a record carries, if it carries one.
@@ -3388,7 +3380,8 @@ pub(crate) mod tests {
                                     .expect("the fixture value is within the owned bound"),
                             },
                         ),
-                    }),
+                    })
+                    .expect("the fixture value is an encoding and a payload"),
                 ))
                 .expect("a chain of one entry follows its law"),
             );
@@ -6594,11 +6587,13 @@ mod query_body_identity_tests {
                         .expect("the fixture value is within the owned bound"),
                 }),
             })
+            .expect("a ZBuf of any identity is an entry of the Query's chain")
         };
         for header in [body_eid::QUERY_VALUE, body_eid::QUERY_VALUE | EXT_FLAG_Z] {
+            // The value's encoding (0, no schema) is read by the codec: the payload follows it.
             assert_eq!(
                 query_body_bytes(Some(&[entry(header)][..])),
-                Some(&[0x00u8, 0xAB][..]),
+                Some(&[0xABu8][..]),
                 "{header:#04x} is the value"
             );
         }

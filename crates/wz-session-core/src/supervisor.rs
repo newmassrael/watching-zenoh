@@ -33,11 +33,9 @@
 //! [`AfterExpiry::Latch`], the default and the behaviour of a watchdog, it stays expired until it
 //! is stopped and started.
 
-use sce_rust_runtime::Engine;
-
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::supervision::{
-    SupervisionActions, SupervisionEvent, SupervisionPolicy, SupervisionState,
+    SupervisionActions, SupervisionEvent, SupervisionMachine, SupervisionPolicy, SupervisionState,
 };
 use sce_rust_runtime::helpers::session_id::SessionId;
 
@@ -158,14 +156,14 @@ impl SupervisionActions for DeadlineBinding {
 }
 
 struct Checkpoint {
-    engine: Engine<SupervisionPolicy<DeadlineBinding>>,
+    engine: SupervisionMachine<DeadlineBinding>,
     last_feed: u32,
     timeout: u32,
 }
 
 impl Checkpoint {
     fn new() -> Self {
-        let mut engine = Engine::new(SupervisionPolicy::new_with_checked_session_id(
+        let mut engine = SupervisionMachine::new(SupervisionPolicy::new_with_checked_session_id(
             SUPERVISION_SESSION_ID,
             DeadlineBinding {
                 duties: DutyOutbox::default(),

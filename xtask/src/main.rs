@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 use sce_build::{
     compile_forge_with_imports,
-    forge::body_reads::{BodyReadSites, InlineDecode},
+    forge::body_reads::{BodyReadSites, ColdCodecs, InlineDecode},
     generator::Language,
     DocumentLabel, ForgeCompileOptions,
 };
@@ -133,7 +133,9 @@ const CODECS: &[&str] = &[
     "wireexpr",
     // R3044 -- the Query's own extension entry and the ZBuf body it hands the
     // marker to, ahead of `query`, which imports the entry.
+    "query_value",
     "query_value_zbuf",
+    "query_ext_body",
     "query_ext_entry",
     "query",
     "request",
@@ -210,15 +212,21 @@ fn regen_codecs(root: &Path) {
         .collect();
     let body_reads = BodyReadSites::of_documents(&documents, &[], |_| views);
     // The receive path's codecs, read for every message a session hands out: their body reads
-    // are inlined at every site (docs/adr/0139 of the pinned SCE), every other read keeps the
-    // placement by its sites. Measured on the receive window harness, which judges this set.
-    let _ = HOT_DECODE_CODECS;
-    let inline_decode = InlineDecode::None;
+    // are inlined at every site (docs/adr/0139 and 0140 of the pinned SCE). Every other codec is
+    // read once per event (a declaration, an interest, a handshake, a join) and, where its fields
+    // allow it, is read and written by the runtime's one walker over a table of its fields
+    // (docs/adr/0155) rather than printed with the runtime's reads inlined at every field.
+    let inline_decode = InlineDecode::Codecs(
+        body_reads
+            .hot_codecs(HOT_DECODE_CODECS)
+            .unwrap_or_else(|e| panic!("the hot roots name codecs of the set: {e}")),
+    );
     let options = ForgeCompileOptions {
         owned_origin: true,
         views,
         body_reads,
         inline_decode,
+        cold_codecs: ColdCodecs::Tables,
         ..ForgeCompileOptions::default()
     };
     // Two phases, so that a refused generation leaves `out/` as it was: every codec is generated
@@ -378,7 +386,9 @@ const CODEC_GATES: &[(&str, &str)] = &[
     ("scouting_hello", "codec-hello"),
     ("push", "codec-push"),
     ("response_final", "codec-response-final"),
+    ("query_value", "codec-request"),
     ("query_value_zbuf", "codec-request"),
+    ("query_ext_body", "codec-request"),
     ("query_ext_entry", "codec-request"),
     ("query", "codec-request"),
     ("request", "codec-request"),

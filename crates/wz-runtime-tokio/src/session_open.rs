@@ -28,7 +28,6 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use tokio::net::{TcpListener, TcpStream};
 
 use wz_runtime_core::TimeSource;
@@ -99,7 +98,7 @@ use crate::link_pipeline::{
 ))]
 use crate::link_pipeline::{first_reachable, resolve_locator_addrs};
 use crate::runtime_impl::TokioTime;
-use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy};
+use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastMachine};
 use crate::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
     DriverLoopOutcome, LinkRxConf, SessionActionsBinding, SessionInitParams, SessionLinkActions,
@@ -4574,7 +4573,7 @@ pub fn wire_dialed_link_with_lowlatency(
 /// monotonic epoch (Copy) the open phase used, returned so the steady-state
 /// loop and any lease comparator stay on the same epoch.
 pub struct OpenedSession {
-    pub engine: Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    pub engine: SessionFsmUnicastMachine<SessionActionsBinding>,
     pub actions: Arc<SessionLinkActions>,
     pub inbound: InboundLink,
     /// The outbound writer's lifecycle handle — a LIVENESS TOKEN, not a
@@ -4648,7 +4647,7 @@ impl Drop for OpenedSession {
 /// caller that takes a session apart is deciding the fate of the liveness token,
 /// and `parts.writer_handle` says which one where `parts.3` would not.
 pub struct OpenedSessionParts {
-    pub engine: Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    pub engine: SessionFsmUnicastMachine<SessionActionsBinding>,
     pub actions: Arc<SessionLinkActions>,
     pub inbound: InboundLink,
     /// The liveness token ([`OpenedSession::writer_handle`]). Dropping it seals
@@ -5007,11 +5006,12 @@ impl From<wz_session_core::link::HeapRefused> for OpenError {
 /// Build the session action layer + SCE engine for an open path, ready for
 /// role activation. Shared by [`connect_and_open_session`] (Initiator) and
 /// [`accept_and_open_session`] (Accepting): both wire the same
-/// [`SessionLinkActions`] + engine-free [`SessionFsmUnicastPolicy`] and
+/// [`SessionLinkActions`] + engine-free
+/// [`SessionFsmUnicastPolicy`](crate::session_fsm_unicast::SessionFsmUnicastPolicy) and
 /// differ only in the role-start event they dispatch afterwards.
 ///
-/// R311il — the engine is the engine-free
-/// `SessionFsmUnicastPolicy<SessionActionsBinding>` built by
+/// R311il — the engine is the compiled
+/// `SessionFsmUnicastMachine<SessionActionsBinding>` built by
 /// [`new_session_engine`]; no `LuaEngine` / `IScriptEngine` is involved
 /// (the 18 actions are native trait methods on the binding).
 #[cfg(feature = "session-unicast-accept")]
@@ -5022,7 +5022,7 @@ fn wire_session_engine(
 ) -> Result<
     (
         Arc<SessionLinkActions>,
-        Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+        SessionFsmUnicastMachine<SessionActionsBinding>,
     ),
     OpenError,
 > {
@@ -5063,7 +5063,7 @@ fn wire_session_engine(
 pub(crate) async fn drive_open_loop(
     inbound: InboundLink,
     actions: Arc<SessionLinkActions>,
-    engine: Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: SessionFsmUnicastMachine<SessionActionsBinding>,
     writer_handle: WriterHandle,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -5090,7 +5090,7 @@ pub(crate) async fn drive_open_loop(
 pub(crate) async fn drive_open_loop_within(
     mut inbound: InboundLink,
     actions: Arc<SessionLinkActions>,
-    mut engine: Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    mut engine: SessionFsmUnicastMachine<SessionActionsBinding>,
     writer_handle: WriterHandle,
     clock: TokioTime,
     max_iters: Option<usize>,

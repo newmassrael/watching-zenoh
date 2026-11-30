@@ -29,7 +29,7 @@ use sce_forge_runtime::codec::VecSink;
 pub struct TempPayloadSensorIdField;
 
 impl ::sce_forge_runtime::codec::HoldsStr<TempPayloadSensorIdField> for ::sce_forge_runtime::codec::Inline {
-    type Str = ::sce_forge_runtime::codec::InlineStr<64>;
+    type Str = ::sce_forge_runtime::codec::SceString<64, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// The field `raw` of `TempPayload`, which a storage profile
@@ -38,7 +38,7 @@ impl ::sce_forge_runtime::codec::HoldsStr<TempPayloadSensorIdField> for ::sce_fo
 pub struct TempPayloadRawField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<TempPayloadRawField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::InlineBytes<64>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<64, ::sce_forge_runtime::portable::Inline>;
 }
 
 /// What `TempPayloadIn` and the codecs it holds ask of a storage profile.
@@ -345,7 +345,7 @@ impl TempPayloadWire {
         w.write_vle_u64(_d_sensor_id_len)?;
         w.write_bytes(src.sensor_id().into_inner().as_bytes())?;
         w.write_vle_u64(_d_raw_len)?;
-        w.write_bytes(src.raw().into_inner())?;
+        src.raw().write_to(w)?;
         Ok(())
     }
 
