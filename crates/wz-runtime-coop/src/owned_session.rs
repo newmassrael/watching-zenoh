@@ -45,11 +45,34 @@ pub struct GatedActions<C: ClockSource + 'static, D: BoxedLinkDriver + 'static, 
 pub type OwnedLinkHold<D, K> =
     RowCell<D, <K as LockKind>::LinkCount, <K as LockKind>::Word, OwnedHandles>;
 
-/// What a session's task keeps of its link ([`spawn_owned_session`]): the reference its pump
-/// reads the link through, and the link's hold, which lets the link go after the pump.
-pub struct OwnedLinkParts<D: BoxedLinkDriver + 'static, K: LockKind> {
-    pump: OwnedLink<D, K::LinkCount>,
+/// What a session's task keeps of its link ([`spawn_owned_session`]): the pump that reads the
+/// link, the reference [`owned_actions`] made or what [`Self::wrap_pump`] put around it, and
+/// the link's hold, which lets the link go after the pump.
+pub struct OwnedLinkParts<
+    D: BoxedLinkDriver + 'static,
+    K: LockKind,
+    L = OwnedLink<D, <K as LockKind>::LinkCount>,
+> {
+    pump: L,
     held: OwnedLinkHold<D, K>,
+}
+
+impl<D: BoxedLinkDriver + 'static, K: LockKind, L> OwnedLinkParts<D, K, L> {
+    /// The parts with the pump read through what `wrap` makes of it (a gate that holds its
+    /// input back): made of the pump by value, so the session reads the link its hold owns
+    /// through it.
+    pub fn wrap_pump<P>(self, wrap: impl FnOnce(L) -> P) -> OwnedLinkParts<D, K, P> {
+        let Self { pump, held } = self;
+        OwnedLinkParts {
+            pump: wrap(pump),
+            held,
+        }
+    }
+
+    /// The pump the session will read the link through.
+    pub fn pump(&self) -> &L {
+        &self.pump
+    }
 }
 
 /// The actions of a session over `opened`, a link of a closed set its sink owns, opened with
@@ -115,28 +138,30 @@ where
 /// another link. Dropped in the order declared, the pump first, then the hold, whether the session
 /// ended or its caller let it go before. A debug build checks it besides: each read through the
 /// pump's reference asserts the owner it was made from still lives (`CellRef`).
-pub struct OwnedPump<C, D, K>
+pub struct OwnedPump<C, D, K, L = OwnedLink<D, <K as LockKind>::LinkCount>>
 where
     C: ClockSource,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
+    L: SessionDatagramLink,
 {
-    pump: SessionPump<C, OwnedLink<D, K::LinkCount>, D, DefaultRouter, K>,
+    pump: SessionPump<C, L, D, DefaultRouter, K>,
     held: OwnedLinkHold<D, K>,
 }
 
-impl<C, D, K> OwnedPump<C, D, K>
+impl<C, D, K, L> OwnedPump<C, D, K, L>
 where
     C: ClockSource,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
+    L: SessionDatagramLink,
 {
     /// The session over `link`, the parts of a link [`owned_actions`] made with `actions`, as
     /// `SessionPump::try_new` builds it. `None` when the pump is refused room, the link let go
     /// of then, after the pump's reference.
     pub fn try_new(
         runtime: CoopRuntime<C, D, K>,
-        link: OwnedLinkParts<D, K>,
+        link: OwnedLinkParts<D, K, L>,
         actions: SessionHandle<C, D, K>,
         entropy: EntropyOf<C, D, K>,
         clock: CoopTime<C>,
@@ -169,9 +194,9 @@ where
 /// The steps of the session over `link`, as `session_drive::session_task` makes them, for a
 /// session of any driver and lock kind. The pump is built here, in the task, so a dialling
 /// session speaks only once the task that steps it exists.
-async fn owned_session_steps<C, D, K, F>(
+async fn owned_session_steps<C, D, K, L, F>(
     runtime: CoopRuntime<C, D, K>,
-    link: OwnedLinkParts<D, K>,
+    link: OwnedLinkParts<D, K, L>,
     actions: SessionHandle<C, D, K>,
     entropy: EntropyOf<C, D, K>,
     clock: CoopTime<C>,
@@ -182,6 +207,7 @@ where
     C: ClockSource,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
+    L: SessionDatagramLink,
     F: FnMut(IterationEvent<'_, '_>),
 {
     let Some(mut pump) = OwnedPump::try_new(runtime, link, actions, entropy, clock, config) else {
@@ -199,9 +225,9 @@ where
 /// `local`: the task holds the link's hold and lets the link go as it ends, after the session's
 /// pump. A handle on the actions the program keeps past the session sends nothing, the gate
 /// retired. The form of `session_drive::spawn_session` for a closed set whose links are owned.
-pub fn spawn_owned_session<C, D, K, F>(
+pub fn spawn_owned_session<C, D, K, L, F>(
     local: &CoopLocalSet<C>,
-    link: OwnedLinkParts<D, K>,
+    link: OwnedLinkParts<D, K, L>,
     actions: SessionHandle<C, D, K>,
     entropy: EntropyOf<C, D, K>,
     clock: CoopTime<C>,
@@ -212,6 +238,7 @@ where
     C: ClockSource + 'static,
     D: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: LockKind,
+    L: SessionDatagramLink + 'static,
     F: FnMut(IterationEvent<'_, '_>) + 'static,
 {
     let runtime: CoopRuntime<C, D, K> = local.runtime().retyped();

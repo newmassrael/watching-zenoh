@@ -29,7 +29,8 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::net::{IpAddr, SocketAddr};
 
-use wz_runtime_coop::link_cells::CellRc;
+use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
+use wz_runtime_coop::link_cells::{CellRc, OneTask};
 use wz_runtime_coop::link_storage::{TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
     LinkOpenError, LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
@@ -322,6 +323,24 @@ impl MemoryLinks {
             pump: end,
         }
     }
+
+    /// The end of a link dialled to `to`, on a port nobody holds. The network carries datagrams,
+    /// as the UDP link it stands in for does: any other locator is refused.
+    fn dial_end(&self, to: Locator) -> Result<CellRc<MemoryEnd>, LinkOpenError> {
+        let Some(ip) = to.as_ip() else {
+            return Err(LinkOpenError::Unsupported);
+        };
+        if ip.proto != LinkProto::Udp {
+            return Err(LinkOpenError::Unsupported);
+        }
+        self.net.bind_ephemeral(self.host, Some(ip.at))
+    }
+
+    /// The same host's links as a closed set whose links one owner holds: the form a session
+    /// spawned with `wz_runtime_coop::owned_session::spawn_owned_session` opens over.
+    pub fn owned(self) -> OwnedMemoryLinks {
+        OwnedMemoryLinks(self)
+    }
 }
 
 impl SessionLinks for MemoryLinks {
@@ -349,15 +368,56 @@ impl SessionLinks for MemoryLinks {
     }
 
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        // The network carries datagrams, as the UDP link it stands in for does.
-        let Some(ip) = to.as_ip() else {
-            return Err(LinkOpenError::Unsupported);
-        };
-        if ip.proto != LinkProto::Udp {
-            return Err(LinkOpenError::Unsupported);
+        Ok(Self::opened(self.dial_end(to)?))
+    }
+}
+
+/// The links of a [`MemoryLinks`] host as a closed set one owner holds
+/// ([`MemoryLinks::owned`]): each end opened as itself, its session's sink its owner and its
+/// pump a reference that counts nothing, so its session counts nothing on it.
+pub struct OwnedMemoryLinks(MemoryLinks);
+
+impl OwnedMemoryLinks {
+    /// The links as their open set.
+    pub fn links(&self) -> &MemoryLinks {
+        &self.0
+    }
+
+    fn opened(
+        end: CellRc<MemoryEnd>,
+    ) -> Result<OpenedLink<OwnedLink<MemoryEnd, OneTask>>, LinkOpenError> {
+        // An end the network made just now has no handle but this one, so it is its owner's
+        // alone; a shared one is refused as a link the network has no room for.
+        owned_link(end).map_err(|_| LinkOpenError::Exhausted)
+    }
+}
+
+// The open set's seam, each end opened as the network's own type.
+impl SessionLinks for OwnedMemoryLinks {
+    type Pump = OwnedLink<MemoryEnd, OneTask>;
+
+    type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
+
+    // A memory link joins no group and listens on no port.
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // Its links name no handle a thread outside them could wait on.
+        type Waits = wz_runtime_coop::session_drive::NoWaits;
+
+        fn waits(&self) -> wz_runtime_coop::session_drive::NoWaits {
+            wz_runtime_coop::session_drive::NoWaits
         }
-        let end = self.net.bind_ephemeral(self.host, Some(ip.at))?;
-        Ok(Self::opened(end))
+    }
+
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
+        Self::opened(self.0.net.bind(SocketAddr::new(self.0.host, port), None)?)
+    }
+
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
+        Self::opened(self.0.dial_end(to)?)
     }
 }
 
@@ -626,5 +686,43 @@ mod tests {
             FIRST_EPHEMERAL_PORT + 1,
             "back to the start of the range, past the port still taken there"
         );
+    }
+
+    /// An end of the owned set is held by its session's sink alone: the pump reads the end the
+    /// sink owns, and the port is free again once the sink goes, the pump holding nothing.
+    /// CONTROL: a second bind of the port while the end stands is refused. A stream is refused
+    /// as the open set refuses it. Turned red by an owned set that counts its pump, or an owner
+    /// that leaves its port bound.
+    #[test]
+    fn an_owned_end_is_let_go_by_its_sink_and_frees_its_port() {
+        let net = MemoryNetwork::new();
+        let links = MemoryLinks::new(net, HOST_A).owned();
+        let held = links.open_acceptor(7449).expect("the first bind");
+        std::assert!(
+            matches!(links.open_acceptor(7449), Err(LinkOpenError::Exhausted)),
+            "CONTROL: a second bind of the same port"
+        );
+        std::assert!(
+            core::ptr::eq(
+                wz_runtime_coop::link_cells::CellRef::as_ptr(&held.pump.reference()),
+                core::ptr::from_ref(&*held.sink)
+            ),
+            "the pump reads the end the sink owns"
+        );
+        // The pump, a reference, goes with the rest of the opened link here; the sink is kept.
+        let OpenedLink { sink, .. } = held;
+        std::assert!(
+            matches!(links.open_acceptor(7449), Err(LinkOpenError::Exhausted)),
+            "the pump's reference let nothing go"
+        );
+        drop(sink);
+        std::assert!(
+            links.open_acceptor(7449).is_ok(),
+            "the port is free once the sink is dropped"
+        );
+        std::assert!(matches!(
+            links.open_initiator(Locator::tcp(SocketAddr::from((HOST_B, 7447)))),
+            Err(LinkOpenError::Unsupported)
+        ));
     }
 }
