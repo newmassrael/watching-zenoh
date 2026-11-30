@@ -149,6 +149,13 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
         GroupTxAnswers::write_join(self.core(), send)
     }
 
+    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to the
+    /// socket through the driver now, without waiting and holding nothing: whether the socket took
+    /// it ([`HeldFrame::send_unframed`]).
+    pub fn send_unframed(&self, datagram: &[u8]) -> bool {
+        self.core().driver().send_unframed(datagram)
+    }
+
     /// What the state counts and tells of itself, which a holder that sends nothing reads.
     pub fn counts(&self) -> &'t GroupTxCounts<R> {
         self.core().counts()
@@ -336,6 +343,11 @@ impl<T> GroupLink<T> {
         // SAFETY: the cell lies whole at the pointer while the handle is reachable (`Self::at`),
         // reached through shared references alone.
         unsafe { self.0.as_ref() }
+    }
+
+    /// Whether the session holds the transport open ([`GroupSender::is_open`]).
+    pub fn is_open(&self) -> bool {
+        self.cell().open.get()
     }
 
     /// The side of the transport the group's driver sends through.

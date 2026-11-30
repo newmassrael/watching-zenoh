@@ -669,6 +669,42 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
     assert_eq!(closes(), 1, "the Close left once the place was let go of");
 }
 
+/// A session whose link was lost lets the link go, and its group is joined again, under the group
+/// row's send place, which the read takes before the session as it reads the end: while another
+/// thread holds the place, the read waits there and no join again is made. Turned red by an end
+/// read, and a join again placed in the row, with the row's place not held
+/// (`CoopEngine::group_turn`, `GroupFace::changes_send_half`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
+    let network = Arc::new(Network::default());
+    // No beacon falls due while the test runs: the step that finds the link lost waits for
+    // nothing before it reads.
+    let mut config = member_config(1, GROUP);
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+    let member = open_member(&network, 1, config).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) == 1);
+    member
+        .holding_the_group_place(|| {
+            network.cut(1);
+            eventually("the read to wait for the group's place at the end", || {
+                member.takes.group_end_waits.load(Ordering::Relaxed) > 0
+            });
+            assert_eq!(
+                network.joins_of(1),
+                1,
+                "no join again while the group's place is held"
+            );
+        })
+        .expect("the group's row holds its send part");
+    eventually("the group joined again once the place is let go of", || {
+        network.joins_of(1) == 2
+    });
+    SessionDrive::close(&*member);
+}
+
 /// An operation reaches each group through the group row's send place its hold keeps: a member
 /// that declares a subscriber tells its group through that place. Turned red by an operation's
 /// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's

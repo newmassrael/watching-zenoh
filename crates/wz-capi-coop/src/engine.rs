@@ -1999,6 +1999,10 @@ pub(crate) struct Takes {
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
+    /// The ends of a group's session a read took the group's row's send place for, before the
+    /// session, to let the session's link go and read the end (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_end_waits: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
