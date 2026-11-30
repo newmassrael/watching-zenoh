@@ -480,9 +480,10 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
 - **H1.** Removed: `CoopEngine::hand_lent` (its `Lent` match and per-kind glue), `Registry`'s
   `Dispatch::lend_record` with the `Lent`, `LentFor` and `RecordRoom` types it answered through,
   and `DirectSink::dispatch_under_lock`; the Interest drop moved out of both
-  `RecordsLent::dispatch_record` bodies. Written: `DirectSink::KINDS`, one entry per
-  `RecordKind` (`hand_push`, `hand_request`, `hand_response`, `hand_response_final`,
-  `hand_declare`, `hand_interest`, `hand_control`, `drop_record`), each reading its kind alone
+  `RecordsLent::dispatch_record` bodies. Written: `DirectSink::entry_of`, one entry per
+  `RecordKind`, chosen by an exhaustive match, since release code may not index (`hand_push`,
+  `hand_request`, `hand_response`, `hand_response_final`, `hand_declare`, `hand_interest`,
+  `hand_control`, `drop_record`), each reading its kind alone
   through a lender of its own (`Dispatch::pin_request`, `Dispatch::lend_reply`, now in every
   build with `query`, `Dispatch::lend_token`) and taking the session once; an Interest a link
   drops and an Oam take no lock. Left: the lookup-once half (the `Dispatch` helpers

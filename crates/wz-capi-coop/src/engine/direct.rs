@@ -681,7 +681,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     }
 
     /// Hand `record`, a record of a frame lent where it lies, through the one entry its kind names
-    /// (`Self::KINDS`), as zenoh-pico's dispatch switches on the record's tag once
+    /// (`Self::entry_of`), as zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): the kind is read once, the
     /// entry reads the record as that kind alone and takes the session at most once for it, and
     /// what the session owes after it is handed out where the entry says so.
@@ -693,12 +693,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         if kind != RecordKind::Push {
             self.drain_pushes(true);
         }
-        let kinds = &Self::KINDS;
-        let entry = &kinds[kind as usize];
-        debug_assert!(entry.kind == kind, "the entries out of the kinds' order");
         #[cfg(test)]
         let before = self.engine.takes.core.load(Ordering::Relaxed);
-        let handed = (entry.apply)(self, &record);
+        let handed = Self::entry_of(kind)(self, &record);
         #[cfg(test)]
         {
             let took = self
@@ -716,40 +713,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
     }
 
-    /// The entry of each kind of record, in the order `RecordKind` declares the kinds. A kind the
-    /// build reads into no plane of its own is the general dispatch's (`Self::hand_control`), and
-    /// one no plane reads at all is dropped unread (`Self::drop_record`).
-    const KINDS: [KindEntry<'a, L, C>; RECORD_KINDS] = [
-        KindEntry {
-            kind: RecordKind::Push,
-            apply: Self::hand_push,
-        },
-        KindEntry {
-            kind: RecordKind::Request,
-            apply: Self::REQUEST,
-        },
-        KindEntry {
-            kind: RecordKind::Response,
-            apply: Self::RESPONSE,
-        },
-        KindEntry {
-            kind: RecordKind::ResponseFinal,
-            apply: Self::RESPONSE_FINAL,
-        },
-        KindEntry {
-            kind: RecordKind::Declare,
-            apply: Self::DECLARE,
-        },
-        KindEntry {
-            kind: RecordKind::Interest,
-            apply: Self::hand_interest,
-        },
-        // A mesh's topology is the routing host's, which reads it beside the session.
-        KindEntry {
-            kind: RecordKind::Oam,
-            apply: Self::drop_record,
-        },
-    ];
+    /// The entry a record of `kind` is handed through, one for each kind, every kind named: a kind
+    /// the build reads into no plane of its own is the general dispatch's (`Self::hand_control`),
+    /// and one no plane reads at all is dropped unread (`Self::drop_record`).
+    fn entry_of(kind: RecordKind) -> KindHand<'a, L, C> {
+        match kind {
+            RecordKind::Push => Self::hand_push,
+            RecordKind::Request => Self::REQUEST,
+            RecordKind::Response => Self::RESPONSE,
+            RecordKind::ResponseFinal => Self::RESPONSE_FINAL,
+            RecordKind::Declare => Self::DECLARE,
+            RecordKind::Interest => Self::hand_interest,
+            // A mesh's topology is the routing host's, which reads it beside the session.
+            RecordKind::Oam => Self::drop_record,
+        }
+    }
 
     #[cfg(feature = "queryable")]
     const REQUEST: KindHand<'a, L, C> = Self::hand_request;
@@ -926,20 +904,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     }
 }
 
-/// How many kinds of record there are (`RecordKind`), one entry each in `DirectSink::KINDS`.
+/// How many kinds of record there are (`RecordKind`): what the tests count the hands of each by.
+#[cfg(test)]
 pub(super) const RECORD_KINDS: usize = 7;
 
-/// How one entry of `DirectSink::KINDS` hands a record of its kind.
+/// How the entry of one kind (`DirectSink::entry_of`) hands a record of it.
 type KindHand<'a, L, C> = fn(&mut DirectSink<'a, L, C>, &InPlaceRecord<'_, '_>) -> RecordHanded;
 
-/// One entry of `DirectSink::KINDS`: the kind it is for, which its place in the table names
-/// and a debug build checks, and how a record of it is handed.
-struct KindEntry<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    kind: RecordKind,
-    apply: KindHand<'a, L, C>,
-}
-
-/// What an entry of `DirectSink::KINDS` left after the record it handed.
+/// What an entry (`DirectSink::entry_of`) left after the record it handed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RecordHanded {
     /// Nothing to hand out after it: a record dropped unread, a closed session, a Push whose run

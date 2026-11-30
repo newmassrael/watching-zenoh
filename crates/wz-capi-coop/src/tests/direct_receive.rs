@@ -194,7 +194,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// One session's read hands a peer's reply, a peer's query and a peer's token each to what it
 /// reaches through the one hand-off of a lent record, by the record's kind: the reply to its get,
 /// the query to the queryable, the token to the liveliness subscriber, none to another's plane.
-/// The CONTROL is each count before the records. Turned red by an entry of `DirectSink::KINDS`
+/// The CONTROL is each count before the records. Turned red by an entry of `DirectSink::entry_of`
 /// that hands a kind to another kind's plane, or reads one as nothing.
 #[cfg(all(
     feature = "query",
