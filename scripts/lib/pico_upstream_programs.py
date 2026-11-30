@@ -301,8 +301,27 @@ PROGRAMS = {p.path: p for p in PROGRAM_LIST}
 _SINGLE_THREAD = ("a program of zenoh-pico's single-threaded arm (`Z_FEATURE_MULTI_THREAD 0`); the library "
                   "run here is the multi-threaded one, so its header compiles the program to its stub")
 _TLS = "a program of the TLS link, which the library run here does not carry"
+# A program that reads zenoh-pico's private structs as members or links its `_z_*` helpers measures zenoh-pico's
+# internals, not the public C ABI that is the contract of a drop-in: it is run on neither library, and the
+# completeness scoreboard counts it on neither (`private_internals`). Each reason names the private reads.
 _PRIVATE = ("reaches zenoh-pico's private layer, which a drop-in whose handles are opaque does not have; the "
             "integration lane pins the symbols it lacks")
+
+
+def _private(reads: str) -> str:
+    return f"{_PRIVATE}: {reads}"
+
+
+_PRIVATE_SOURCE_INFO = _private(
+    "its callback takes each sample as `_z_sample_t *` and reads `sample->kind`, `sample->payload` and "
+    "`sample->source_info` as members, the payload with `_z_bytes_len` and `_z_bytes_to_buf`")
+_PRIVATE_ADMIN_SPACE = _private(
+    "it reads `_Z_RC_IN_VAL(zs)->_tp`, `->_mode`, `->_local_zid` and `->_admin_space_queryable_id` off the "
+    "session struct, builds its keys with `_z_keyexpr_append_substr` and keeps its replies with `_z_list_*`, "
+    "`_z_slist_*` and `_z_strstr`")
+_PRIVATE_TIMESTAMP = _private(
+    "it builds a `_z_session_t` with `_z_session_init`, `_z_session_generate_zid` and `_z_session_clear`, "
+    "and compares stamps with `_z_timestamp_cmp` and `_z_timestamp_ntp64_from_time`")
 _LOCAL = ("session-local delivery (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) is off in the "
           "release profile, as in zenoh-pico's default build; the integration lane runs it on its local arm")
 # A ping that puts the moment it declares its publisher, then waits for the echo with no bound. zenoh-pico's
@@ -324,12 +343,17 @@ NOT_RUN = {
     "examples/windows/z_sub_st.c": _SINGLE_THREAD,
     "examples/unix/c11/z_pub_tls.c": _TLS,
     "examples/unix/c11/z_sub_tls.c": _TLS,
-    "tests/z_api_admin_space_test.c": _PRIVATE,
-    "tests/z_api_source_info_test.c": _PRIVATE,
-    "tests/z_api_timestamp_test.c": _PRIVATE,
+    "tests/z_api_admin_space_test.c": _PRIVATE_ADMIN_SPACE,
+    "tests/z_api_source_info_test.c": _PRIVATE_SOURCE_INFO,
+    "tests/z_api_timestamp_test.c": _PRIVATE_TIMESTAMP,
     "tests/z_api_local_queryable_test.c": _LOCAL,
     "tests/z_api_local_subscriber_test.c": _LOCAL,
 }
+
+
+def private_internals() -> set[str]:
+    """The programs left out because they reach zenoh-pico's private layer (`_PRIVATE`)."""
+    return {path for path, why in NOT_RUN.items() if why.startswith(_PRIVATE)}
 
 
 def population(pico: pathlib.Path) -> set[str]:
@@ -1529,6 +1553,9 @@ def selftest() -> int:
 
     findings = table_findings(PICO)
     expect("the table holds against the vendored tree", findings == [], findings)
+    expect("the programs left out for zenoh-pico's private layer are the three API tests that read it",
+           private_internals() == {"tests/z_api_admin_space_test.c", "tests/z_api_source_info_test.c",
+                                   "tests/z_api_timestamp_test.c"}, private_internals())
     arms = Runner(Linux(), Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
                   pathlib.Path("zenohd"), pathlib.Path("."), True).libs
     expect("a runner holds the library under test and the reference by their two letters",

@@ -33,8 +33,25 @@ does). The lane's whole-file count guard (`wz_test_args wz-integration-tests <fi
 refused: the guard is what makes the lane red when one of those programs stops passing.
 
 - **wz passes**: the programs the files run on wz. A record that may not fall.
-- **original passes**: those, and every pinned program the control runs.
+- **original passes**: those, and every pinned program the control runs that does not reach the
+  original's private layer.
 - **shortfall**: original passes minus wz passes. The criterion is met at 0.
+
+wz's contract is zenoh-pico's public C ABI, not its private struct layouts or its `_z_*`
+internals. A program that reads them (`z_api_source_info_test`: `sample->kind` and
+`sample->source_info` off a `_z_sample_t *`, `_z_bytes_len`; `z_api_admin_space_test`:
+`_Z_RC_IN_VAL(zs)->_tp` and the `_z_keyexpr_*`, `_z_list_*`, `_z_slist_*` helpers;
+`z_api_timestamp_test`: a `_z_session_t` built by hand) measures the original's internals. The
+program lane leaves each out with its reason (`NOT_RUN` in `scripts/lib/pico_upstream_programs.py`,
+`_PRIVATE`, read by `private_internals()`), and this board counts it the same way: in the
+declared population and its pin, in neither count. A file that runs a program so classified is
+refused. The behaviour such a program aims at is held by programs of public calls (the source-info
+and admin-space interop legs, `docs/design/pico-api-completeness.md`).
+
+On 2026-11-30 this moved `a.pico-api.shortfall` from 2 to 0 and locked it: the two were
+`z_api_source_info_test` and `z_api_admin_space_test`, which the control ran and wz could not
+link, both by private reads; `z_api_timestamp_test` was already counted on neither. wz passes
+stays 16 of 18.
 
 Where the tree holds upstream's programs (`vendor/zenoh-pico/tests/z_api_*_test.c`), the files'
 declarations must cover them exactly: a program upstream adds at a pin bump has to be classified

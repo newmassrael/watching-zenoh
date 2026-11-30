@@ -2,12 +2,12 @@
   "about": "The completeness ratchet (docs/completeness-scoreboard.md). Each figure is read by scripts/lib/completeness_gate.py; a row moves only in the commit that moves its figure, and --check prints the row to write when a figure gets better.",
   "figures": {
     "a.pico-api.shortfall": {
-      "state": "ratchet",
+      "state": "locked",
       "better": "lower",
-      "value": 2,
+      "value": 0,
       "target": 0,
-      "read": "2026-11-21",
-      "debt": "debt-completeness-pico-api-shortfall"
+      "read": "2026-11-30",
+      "debt": null
     },
     "a.pico-api.wz-passes": {
       "state": "ratchet",

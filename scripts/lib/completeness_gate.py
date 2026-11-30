@@ -20,7 +20,11 @@ board with `--report`. `docs/completeness-scoreboard.md` is the reader's page.
     what the control (the original library) does with each pinned one; the lane's count guard
     in `scripts/run-ci.sh` must agree with the file, or the reading is refused. Two figures
     per suite: the SHORTFALL (programs the original passes and wz does not; the criterion is
-    met at 0) and the programs wz passes (a record that may not fall).
+    met at 0) and the programs wz passes (a record that may not fall). wz's contract is the
+    public C ABI, so a pinned program that reaches the original's private layer (its structs
+    read as members, its `_z_*` helpers) is counted on neither library, as the program lane
+    leaves it out (`pico_upstream_programs.private_internals`, its `_PRIVATE` reason): it
+    stays in the declared population and its pin, and in neither count.
 (b) A deployment's feature catalogue accepted as default-off switches. The catalogue is a
     document outside this repository, given by path in `WZ_FEATURE_CATALOGUE`; each feature
     names the switch of `deploy/wz-config.toml` that carries it. A feature is accepted when
@@ -98,12 +102,16 @@ class Suite:
     files: tuple[str, ...]
     upstream_dir: str
     upstream_globs: tuple[str, ...]
+    # Whether the program lane's private-internals classification applies to the suite
+    # (`private_internal_programs`).
+    private_internals: bool = False
 
 
 SUITES: tuple[Suite, ...] = (
     Suite("pico-api", "zenoh-pico API tests",
           ("pico_upstream_api_tests_on_wz", "pico_local_delivery_upstream_tests_on_wz"),
-          "vendor/zenoh-pico/tests", ("z_api_*_test.c", "z_client_test.c")),
+          "vendor/zenoh-pico/tests", ("z_api_*_test.c", "z_client_test.c"),
+          private_internals=True),
     Suite("zenoh-c", "zenoh-c tests", ("zenoh_c_upstream_api_tests_on_wz",), "", ()),
 )
 
@@ -182,10 +190,22 @@ class SuiteReading:
         return max(0, self.control_passes - self.wz_passes)
 
 
+def private_internal_programs() -> frozenset[str]:
+    """The zenoh-pico programs the program lane leaves out because they reach zenoh-pico's private
+    layer (`pico_upstream_programs.NOT_RUN`, the `_PRIVATE` reason), by name."""
+    import pico_upstream_programs
+
+    return frozenset(pathlib.PurePosixPath(path).stem
+                     for path in pico_upstream_programs.private_internals())
+
+
 def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
-               upstream: list[str] | None) -> SuiteReading:
+               upstream: list[str] | None,
+               private: frozenset[str] = frozenset()) -> SuiteReading:
     """The figures of one suite. `sources` maps a file stem to its text; `upstream` is the
-    list of upstream program names when the tree holds them, else None."""
+    list of upstream program names when the tree holds them, else None; `private` names the
+    programs that reach the original's private layer, which a file may pin and no file may run,
+    and which neither count holds."""
     runs: set[str] = set()
     control: set[str] = set()
     everything: set[str] = set()
@@ -201,8 +221,12 @@ def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
             raise Fatal(f"{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares "
                         f"{decl.tests()}; `count_guard_lint.py` names which side moved")
         lanes |= set(lanes_of_line(line))
+        stray = sorted(set(decl.runs) & private)
+        if stray:
+            raise Fatal(f"{stem}.rs runs {', '.join(stray)} on wz, which the program lane leaves "
+                        f"out as reaching the original's private layer; classify it once")
         runs |= set(decl.runs)
-        control |= set(decl.runs) | set(decl.pinned_control_runs)
+        control |= set(decl.runs) | (set(decl.pinned_control_runs) - private)
         everything |= set(decl.runs) | set(decl.pinned_control_runs) | set(decl.pinned_neither)
     checked = False
     if upstream:
@@ -539,7 +563,8 @@ def read_board() -> Board:
             vendored = ROOT / suite.upstream_dir
             found = {p.stem for glob in suite.upstream_globs for p in vendored.glob(glob)}
             upstream = sorted(found) or None
-        suites.append(read_suite(suite, runci, sources, lanes_of_line, upstream))
+        private = private_internal_programs() if suite.private_internals else frozenset()
+        suites.append(read_suite(suite, runci, sources, lanes_of_line, upstream, private))
     try:
         partial = sorted(depth_axis_census.partial_atoms())
     except depth_axis_census.Fatal as exc:
@@ -763,6 +788,13 @@ def selftest() -> int:
     expect("wz passes the programs it runs", got.wz_passes, 2)
     expect("the original also passes the pinned program it runs", got.control_passes, 3)
     expect("the shortfall is what the original passes and wz does not", got.shortfall, 1)
+    private = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, frozenset({"z_c"}))
+    expect("a pinned program that reaches the private layer is counted on neither library",
+           (private.wz_passes, private.control_passes, private.shortfall, private.population),
+           (2, 2, 0, 3))
+    expect("a program classified private and run on wz is refused",
+           "private layer" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three},
+                                                        lanes, None, frozenset({"z_a"}))), True)
     expect("the suite's lane is the lane of its guard", got.lanes, ["X"])
     expect("a guard that disagrees with the file is refused",
            "guards 3" in raises(lambda: read_suite(suite, RUNCI_SAMPLE,
