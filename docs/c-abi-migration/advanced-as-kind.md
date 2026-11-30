@@ -461,3 +461,36 @@ its last reach whatever the order (undeclare, a get's end, a job's last run), re
 counts the shared part. S5b is the entity table's row kind (u1 K1 and K3, the session state's tables)
 and is written on them once they have merged, in those files' owner's order. The client links
 neither step.
+
+**S5a withdrawn: its premise does not hold.** Read on `0ac50f22fb` before anything was written. Three
+retraction paths return while a reach of the shared part still runs:
+
+1. A job's stop does not wait for its run. The port states it (`wz-capi-port/src/engine.rs`
+   124-125: a tick already running is not interrupted, and none starts after the stop returns), and
+   the cooperative engine's table hands a running job to its runner, which lets it go once the run
+   is over (`wz-capi-coop/src/engine/ticker.rs` 106-116). On the multi-threaded arm the read task
+   runs the tick while the program retracts, so the job's context must outlive `stop_ticker`:
+   today `job_subscriber` upgrades a weak count (`host.rs` 1639).
+2. A retraction from inside a callback of the session returns at once (`engine.rs` 487-496), and
+   the gets' teardown cancels without waiting there (`GetCancel`'s drop, `host.rs` 752;
+   `wz-capi-port/src/cancellation.rs` 168-176: what the get reaches stands by a count of its own).
+3. A background subscriber is never retracted (`Rows::let_stand`, `host.rs` 703): its part goes
+   with whichever row, job or get the session's close lets go of last.
+
+So the part lives as long as the last of its handle, its callbacks, its jobs and its gets: a count,
+as zenoh-pico's state is (section 2.3). The count is already the place's own: `SubscriberCore` is
+the lodging in the place the host lends (`host.rs` 774, `Strong::lodge_in` at 1048). No second
+holder stands to be removed; AS7's +2,523 B came from adding one.
+
+**S5b's ground.** The count goes when the session owns the part's life, which needs:
+
+- **(a)** a stop of a periodic job that waits for a run in flight on another thread, as an
+  undeclare waits for a callback, and returns at once only from inside that run;
+- **(b)** a retraction made inside a delivery whose free the session defers to the delivery's end:
+  one deferred-free list of the session, run where the delivery returns;
+- **(c)** a background subscriber held by the session as a kind of its rows, freed by the close once
+  every row is down.
+
+(a) and (b) are the session's own mechanisms and serve every kind, so they are built ahead of S5b.
+(c) and the count's removal are S5b, written on the entity table's row kind after u1 K1 and K3. Until
+then the lodge's 1,136 B are the count zenoh-pico pays too.
