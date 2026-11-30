@@ -88,6 +88,13 @@ impl Registry {
             ))]
             decl_watches,
             faces_written: 0,
+            #[cfg(all(
+                feature = "liveliness",
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            retractions_moved: 0,
             #[cfg(all(test, feature = "std"))]
             face_lookups: 0,
             #[cfg(test)]
