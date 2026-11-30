@@ -217,10 +217,10 @@ pub struct SealedCommands<E, S, K> {
 #[cfg(feature = "sealed-commands")]
 impl<E, S, K: seal::Es256Signer> SealedCommands<E, S, K> {
     /// The sealed commands of the node `node`, verified with `es256`, answered under `key`, fresh
-    /// as `fresh` says: after a start, [`seal::Freshness::started`] with a slot for each granted
+    /// as `fresh` says: after a start, `seal::Freshness::started` with a slot for each granted
     /// commander and an echo drawn from the host's entropy.
     ///
-    /// Refused as [`seal::SealError::WrongNode`] when `key` is not the key of `node`'s zid (the
+    /// Refused as `seal::SealError::WrongNode` when `key` is not the key of `node`'s zid (the
     /// first sixteen bytes of the SHA-256 of its SubjectPublicKeyInfo): a commander takes a reply
     /// only under the key of the node it sealed for, so a node with another key could answer no
     /// command it verified.

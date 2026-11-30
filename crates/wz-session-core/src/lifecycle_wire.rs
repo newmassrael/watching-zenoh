@@ -324,7 +324,7 @@ pub struct SessionLinks {
 
 /// One machine a node works to hold a peer by, as the status query shows it.
 ///
-/// The state is in words ([`crate::peer_table::StateWords`], read off the machine
+/// The state is in words (`crate::peer_table::StateWords`, read off the machine
 /// by the host), because the host that keeps the machines may publish them to the
 /// answerer as plain data: the face loop of AP does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +337,7 @@ pub struct MachineReport<'a> {
     /// For a refusal, its cause.
     pub cause: Option<&'a str>,
     /// Whether the machine holds the peer in the node's intent
-    /// ([`crate::peer_connection::PeerConnectionState::in_intent`]).
+    /// (`crate::peer_connection::PeerConnectionState::in_intent`).
     pub in_intent: bool,
 }
 

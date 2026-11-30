@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers, queryables and liveliness tokens a peer declares, as one row
-//! ([`PeerDeclaration`](crate::id_map::PeerDeclaration)), one peer
+//! ([`PeerDeclaration`]), one peer
 //! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
 //! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
 //! types wrap these and pass their kind, so a body has one instance per storage policy.
@@ -64,7 +64,7 @@ pub enum DeclKind {
     /// The queryables the peer declared.
     Queryable,
     /// The liveliness tokens the peer declared, one row each, held by their own id: a token is
-    /// told per token, so it keeps no repeats ([`Self::repeats`]).
+    /// told per token, so it keeps no repeats (`Self::repeats`).
     Token,
 }
 

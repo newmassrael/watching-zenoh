@@ -35,7 +35,7 @@
 //! delete the analyzer's answer to buy the participant's.
 //!
 //! So the rule lives here as a PREDICATE over header bytes, the participant
-//! seam ([`crate::inbound::inbound_to_fsm_event`]) consults it, and the decode
+//! seam (`crate::inbound::inbound_to_fsm_event`) consults it, and the decode
 //! is unchanged.
 //!
 //! ## The reading zenoh-pico's reader also does, and the rules it does not have

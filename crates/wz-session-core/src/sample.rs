@@ -661,7 +661,7 @@ impl QosLevel {
     /// (`congestion == Block`) at bit 3, `express` at bit 4. zenoh
     /// `QoSType::new` packs the identical layout
     /// (`commons/zenoh-protocol/src/network/mod.rs`).
-    /// [`crate::request_build::RequestQueryBuilder::request_qos_typed`]
+    /// `crate::request_build::RequestQueryBuilder::request_qos_typed`
     /// delegates here so the layout lives once (no drift between the
     /// Push-side and Request-side QoS setters).
     ///

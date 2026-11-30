@@ -811,7 +811,7 @@ impl TokenHolders {
 /// The keys some face's peer holds a token on, read from the half the faces share: what a history
 /// subscriber registered in the half is replayed, whichever face holds each key. Keys and not
 /// tokens: a face's token id names a token only on the link it came over, and a key several faces
-/// hold is one token present to the subscribers ([`TokenHolders`]).
+/// hold is one token present to the subscribers (`TokenHolders`).
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
 #[derive(Clone, Copy)]
 pub struct TokenPresence<'a> {
@@ -2116,7 +2116,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
     /// side of it (`SubscriberPeer::dispatch_record`), then the one plane its kind names
-    /// ([`Self::planes_of_record`]). Returns one when the record is a Push no subscription took,
+    /// (`Self::planes_of_record`). Returns one when the record is a Push no subscription took,
     /// else none.
     #[inline(never)]
     #[cfg(wz_lent_records)]

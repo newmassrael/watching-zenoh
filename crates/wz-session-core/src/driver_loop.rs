@@ -480,7 +480,7 @@ pub enum IterationEvent<'a, 'f> {
     /// Carries the same ungated [`MulticastPeerId`] the departure does. `Copy`.
     MulticastSource(MulticastPeerId),
     /// The application layer's own deadline has come due: the moment it stated through
-    /// [`SessionLinkActions::set_app_wake_deadline_ms`](crate::session_actions::SessionLinkActions::set_app_wake_deadline_ms)
+    /// `SessionLinkActions::set_app_wake_deadline_ms`
     /// is now or past.
     ///
     /// A session's steady state is event-free: the loop raises an event for a datagram, for the
@@ -992,8 +992,8 @@ pub struct OwedToProjection;
 /// frame's own reliability, SN and priority: what [`IterationEvent::InPlace`]
 /// carries.
 ///
-/// Three kinds travel this way on every build: a Push ([`Self::push`]), a
-/// Request ([`Self::request`]) and a Response ([`Self::response`]), each read by
+/// Three kinds travel this way on every build: a Push (`Self::push`), a
+/// Request (`Self::request`) and a Response (`Self::response`), each read by
 /// the registry that consumes it (the subscribers, the queryables, the pending
 /// gets); a record of any other kind is decoded into its owned message and
 /// reported as `Poll(FramePayload)`.

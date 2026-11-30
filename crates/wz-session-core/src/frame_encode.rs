@@ -857,7 +857,7 @@ pub fn encode_frame_with_declare(sn: u64, declare: DeclareOwned, reliable: bool)
 
 /// R279 — build the wire bytes for a `Frame` transport-message
 /// carrying a single `Interest` network-message in its payload.
-/// Mirror of [`encode_frame_with_declare`] for the INTEREST outbound
+/// Mirror of `encode_frame_with_declare` for the INTEREST outbound
 /// path (declarations-discovery / liveliness-subscriber registration).
 ///
 /// `parent_flags` carries `FLAG_T_FRAME_R (0x20)` when `reliable`,
@@ -1847,7 +1847,7 @@ pub fn build_frame_wire(
 /// twin of `TxRoute::emit_frame_or_fragments`, hosted here
 /// (pure, driver-free) so the AP drive loop and a future MCU multicast
 /// loop share one egress SSOT — the TX mirror of
-/// [`crate::multicast_dispatch::ingest_multicast_fragment`].
+/// `crate::multicast_dispatch::ingest_multicast_fragment`.
 ///
 /// SN policy (pico parity, `_z_transport_tx_send_fragment_inner`): the
 /// oversize frame's already-minted `sn` IS the first fragment SN, and

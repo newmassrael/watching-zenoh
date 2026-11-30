@@ -201,7 +201,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// R311gb (Track 2) — no-heap token-declaration fire: hand each
     /// installed `on_decl` observer the borrowed [`DeclView`]. The MCU
     /// no-heap fan-out SSOT; the wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) funnels through here.
+    /// (`dispatch_declare`) funnels through here.
     /// Returns the count fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
         self.observers.fire_declared(view)

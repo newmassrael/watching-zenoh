@@ -8,8 +8,8 @@
 //!
 //! # What this replaces
 //!
-//! The `build_*` families ([`crate::declare_build`], [`crate::interest_build`],
-//! [`crate::response_final_build`]) make the codec's OWNED mirror of each message:
+//! The `build_*` families (`crate::declare_build`, [`crate::interest_build`],
+//! `crate::response_final_build`) make the codec's OWNED mirror of each message:
 //! a `DeclareOwned` whose keyexpr suffix is a `String`, whose envelope extension
 //! chain is a `Vec`, which is then encoded and dropped. That is one to four
 //! allocations per control message sent, measured by
@@ -26,11 +26,11 @@
 //! A writer here and the owned builder it mirrors must put the same bytes on the
 //! wire for every input, and nothing but a test can say so, so each constant that
 //! both read is shared rather than restated: the Declare envelope header
-//! ([`crate::declare_build`]), the `Interest` and `InterestBody` header composition
+//! (`crate::declare_build`), the `Interest` and `InterestBody` header composition
 //! ([`crate::interest_build`]), the `ext_qos` entry and the declare QoS
 //! ([`crate::declare_ext_qos`]), the queryable-info packing
-//! ([`crate::queryable_info`]) and the `ext_keyexpr` inner header
-//! ([`crate::declare_ext_keyexpr`]). What is restated is only what the owned
+//! (`crate::queryable_info`) and the `ext_keyexpr` inner header
+//! (`crate::declare_ext_keyexpr`). What is restated is only what the owned
 //! builders themselves state inline (the `N` flag on a declaration with a suffix,
 //! the message ids), and the `lent_control` tests hold every writer byte-equal to
 //! its builder across the inputs the builders accept.
@@ -41,7 +41,7 @@
 //! and holds its (fixed) extension chain inline; it is encoded with
 //! `encode(sink)` and carries `MAX_ENCODED_BYTES` like every borrowed codec. The
 //! one writer that needs a buffer of its own is the retraction that NAMES its
-//! keyexpr ([`NamedKeyexpr`](crate::lent_control::NamedKeyexpr)): the extension's
+//! keyexpr (`NamedKeyexpr`): the extension's
 //! body is `[inner header | VLE id |
 //! suffix]`, bytes that are not contiguous in anything the caller holds, so the
 //! caller makes the body first, in an array on its stack, and the writer borrows
