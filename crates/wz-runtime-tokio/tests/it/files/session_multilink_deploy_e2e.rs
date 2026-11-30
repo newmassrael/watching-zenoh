@@ -53,8 +53,7 @@ use wz_runtime_tokio::session_open::{
 };
 use wz_runtime_tokio::session_open::{SessionOffer, TransportMode};
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
-use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent, OwnedFrames};
-use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::qos::Priority;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -88,8 +87,8 @@ struct CapState {
     /// segregation witness is unaffected — the joined->primary resolution is the
     /// REAL RouterForwarder's concern, tested directly in its lib units).
     joined_calls: Vec<(u64, u64)>,
-    /// R311y221 — the delivered band per received Push, read off the new
-    /// `FramePayload.priority` field. The app-observability witness: a prioritized
+    /// R311y221 — the delivered band per received Push, read off the record's
+    /// frame (`InPlaceRecord::priority`). The app-observability witness: a prioritized
     /// Put must surface at B with its REAL decoded band (not DEFAULT), proving the
     /// unicast Frame producer (`drive.rs`) threads the decoded ext_qos onto the
     /// delivered outcome rather than re-clamping to DEFAULT.
@@ -104,16 +103,6 @@ struct CapturingForwarder {
 }
 
 impl FaceForwarder for CapturingForwarder {
-    // The capture reads each record as the owned message it decodes to.
-    fn read_unit(
-        &self,
-        _id: FaceId,
-        host: &mut dyn EventSink,
-        read: &mut dyn FnMut(&mut dyn EventSink),
-    ) {
-        read(&mut OwnedFrames::new(host));
-    }
-
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
         let mut s = self.state.lock().unwrap();
         // The FIRST link to a peer is the session's primary and the only face
@@ -142,27 +131,18 @@ impl FaceForwarder for CapturingForwarder {
             .push((joined_id.0, primary_id.0));
     }
 
+    // Each Push is lent where its frame lies, with its frame's reliability, SN and band.
     fn forward(&self, id: FaceId, event: IterationEvent<'_, '_>) {
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            priority,
-            ..
-        }) = event
-        {
-            if messages
-                .iter()
-                .any(|m| matches!(m, NetworkMessage::Push(_)))
-            {
-                let mut s = self.state.lock().unwrap();
-                s.deliveries.push((id.0, *reliable, *sn));
-                // R311y221 — record the delivered band alongside the per-face
-                // segregation witness (a separate vec, so the committed
-                // `deliveries` tuple and its assertions are untouched).
-                s.band_deliveries.push(*priority);
-            }
+        let IterationEvent::InPlace(record) = event else {
+            return;
+        };
+        if record.push().is_none() {
+            return;
         }
+        let mut s = self.state.lock().unwrap();
+        s.deliveries.push((id.0, record.reliable(), record.sn()));
+        // The delivered band, beside the per-face segregation witness.
+        s.band_deliveries.push(record.priority());
     }
 }
 

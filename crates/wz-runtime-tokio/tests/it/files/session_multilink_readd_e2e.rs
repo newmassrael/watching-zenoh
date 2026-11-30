@@ -52,8 +52,7 @@ use wz_runtime_tokio::session_open::{
     DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
-use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent, OwnedFrames};
-use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 8192;
@@ -76,16 +75,6 @@ struct CapturingForwarder {
 }
 
 impl FaceForwarder for CapturingForwarder {
-    // The capture reads each record as the owned message it decodes to.
-    fn read_unit(
-        &self,
-        _id: FaceId,
-        host: &mut dyn EventSink,
-        read: &mut dyn FnMut(&mut dyn EventSink),
-    ) {
-        read(&mut OwnedFrames::new(host));
-    }
-
     fn register(&self, _id: FaceId, actions: &Arc<SessionLinkActions>) {
         let mut s = self.state.lock().unwrap();
         if s.primary.is_none() {
@@ -98,24 +87,17 @@ impl FaceForwarder for CapturingForwarder {
         self.state.lock().unwrap().deregistered += 1;
     }
 
+    // Each Push is lent where its frame lies, with its frame's reliability and SN.
     fn forward(&self, id: FaceId, event: IterationEvent<'_, '_>) {
-        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        }) = event
-        {
-            if messages
-                .iter()
-                .any(|m| matches!(m, NetworkMessage::Push(_)))
-            {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .deliveries
-                    .push((id.0, *reliable, *sn));
-            }
+        let IterationEvent::InPlace(record) = event else {
+            return;
+        };
+        if record.push().is_some() {
+            self.state
+                .lock()
+                .unwrap()
+                .deliveries
+                .push((id.0, record.reliable(), record.sn()));
         }
     }
 }

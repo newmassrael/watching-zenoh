@@ -748,7 +748,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 
 // The receive of a unicast session is the session core's (`UnicastRx`): every loop here hands it
 // what its link returned and the time, and it walks the unit where the link read it.
-use wz_session_core::driver_loop::{Admission, EventSink, OwnedFrames};
+use wz_session_core::driver_loop::{Admission, EventSink};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::UnicastRx;
@@ -1437,21 +1437,6 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
 
 /// The host that states nothing of the records it is handed.
 impl RecordIntake for () {}
-
-/// A host that reads each record as the owned message it decodes to and judges none: one whose
-/// own tables or checks take owned messages. Each record lent where its frame lies is made its
-/// owned message here, by this host ([`OwnedFrames`]).
-pub struct OwnedRecords;
-
-impl RecordIntake for OwnedRecords {
-    fn read_unit(
-        &mut self,
-        on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-        read: &mut dyn FnMut(&mut dyn EventSink),
-    ) {
-        read(&mut OwnedFrames::new(&mut HostSink::new(on_event, self)));
-    }
-}
 
 /// The sink of one read of the drive loop: each event and record handed to the host's sink of the
 /// read ([`RecordIntake::read_unit`]), which answers for the records, and the records handed
@@ -2553,13 +2538,12 @@ mod tests {
     }
 
     /// The drive loop reads a frame where the link returned it: its Push is lent to the observer
-    /// and no owned batch carries it; a host that reads owned messages (`OwnedRecords`) is
-    /// handed the same Push owned; and a host whose ingress refuses it is asked once and hands
-    /// nothing on. Red on a loop that decodes every frame into an owned batch (the copying
-    /// receive), on one that ignores the host's form, and on one that asks no ingress.
+    /// and no owned batch carries it, whatever host reads it; and a host whose ingress refuses it
+    /// is asked once and hands nothing on. Red on a loop that decodes every frame into an owned
+    /// batch (the copying receive), and on one that asks no ingress.
     #[cfg(feature = "codec-push")]
     #[tokio::test]
-    async fn the_drive_loop_lends_a_frames_push_owns_it_on_request_and_asks_its_ingress() {
+    async fn the_drive_loop_lends_a_frames_push_and_asks_its_ingress() {
         /// An ingress that refuses every record, counting the records it is asked about.
         struct Refuses<'a>(&'a core::cell::Cell<usize>);
         impl RecordIntake for Refuses<'_> {
@@ -2575,11 +2559,6 @@ mod tests {
             pushes_handed(()).await,
             (1, 0),
             "the Push is lent where its frame lies"
-        );
-        assert_eq!(
-            pushes_handed(OwnedRecords).await,
-            (0, 1),
-            "a host that reads owned messages is handed it owned"
         );
         let asked = core::cell::Cell::new(0);
         assert_eq!(
