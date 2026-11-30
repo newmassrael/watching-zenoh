@@ -168,6 +168,10 @@ BARE_NAME = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_:.]*\s*,?\s*$")
 GUARDED_ARM = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_:]*(?:\s*\([^)]*\))?\s+if\b")
 # A match arm that binds what it matches, `name @ Pattern =>`: a pattern, which no item starts with.
 BOUND_ARM = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*@")
+# A field a destructuring pattern binds by its own name with a mode, `mut name,` or `ref mut name,`
+# (`let Waited { mut wait, #[cfg(..)] mut awaited_us, } = waited;`): a pattern, and no item starts
+# with `mut` or `ref`. A bare `name,` is `BARE_NAME`'s and a `mut name: T,` parameter `FIELD`'s.
+BOUND_FIELD = re.compile(r"^\s*(?:ref\s+mut|ref|mut)\s+[A-Za-z_][A-Za-z0-9_]*\s*,?\s*$")
 # A gated lifetime parameter of a generic list, `'c,` or `'a: 'b,`: no item starts with a lifetime.
 LIFETIME_PARAM = re.compile(r"^\s*'[A-Za-z_][A-Za-z0-9_]*\s*(?::[^,>]*)?[,>]?\s*$")
 # A foreign block that declares nothing: an item with no visibility whose only effect is the
@@ -2125,6 +2129,8 @@ def classify(following: str) -> str:
     if GUARDED_ARM.match(following):
         return "not-an-item"
     if BOUND_ARM.match(following) or LIFETIME_PARAM.match(following):
+        return "not-an-item"
+    if BOUND_FIELD.match(following):
         return "not-an-item"
     return "UNCLASSIFIED"
 
@@ -4446,6 +4452,11 @@ def attribute_selftest() -> int:
         ("a gated lifetime parameter", "'c,", "not-an-item"),
         ("a gated bounded lifetime parameter", "'a: 'b,", "not-an-item"),
         ("an item whose generics hold a lifetime", "pub fn f<'a>(x: &'a u8) {}", "public-item"),
+        ("a field a destructuring binds mutably", "mut awaited_us,", "not-an-item"),
+        ("a field a destructuring binds by mutable reference", "ref mut held,", "not-an-item"),
+        ("the last field a destructuring binds by reference", "ref held", "not-an-item"),
+        ("a mutable static is still an item", "pub static mut COUNT: u8 = 0;", "public-item"),
+        ("`mut` before more than one name binds nothing", "mut a b,", "UNCLASSIFIED"),
     ]
     for label, line, want in foreign + macros + patterns:
         if classify(line) != want:
