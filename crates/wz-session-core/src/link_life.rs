@@ -936,6 +936,25 @@ pub fn carry<I: LinkIo>(
     }
 }
 
+/// A look at a face's life: `input`, what the face brings at `now_us`, told to the life `io` holds,
+/// and its effects carried out with `io` ([`carry`]): when the life is next to be looked at,
+/// `None` for no time of its own or a face that holds no life (gone, or taken out by the look).
+/// [`SessionEnded`] once the life ends the session. The one body every owner's look at a life
+/// runs, under whatever lock the owner keeps the life under.
+// Always inlined, as `carry` is: each owner has one look of its own, out of line.
+#[inline(always)]
+pub fn look<I: LinkIo>(
+    io: &mut I,
+    input: LinkInput,
+    now_us: u64,
+) -> Result<Option<u64>, SessionEnded> {
+    let Some(life) = io.life() else {
+        return Ok(None);
+    };
+    let effects = life.input(input, now_us);
+    carry(io, effects, now_us)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1767,8 +1786,7 @@ mod tests {
         /// Tell the life `input` at the owner's clock and carry out what it answers.
         fn give(&mut self, input: LinkInput) -> Result<Option<u64>, SessionEnded> {
             let now_us = self.clock_us;
-            let effects = self.life.input(input, now_us);
-            carry(self, effects, now_us)
+            look(self, input, now_us)
         }
     }
 
@@ -1827,6 +1845,23 @@ mod tests {
             let held = self.held;
             self.life.read_departure(|| held)
         }
+    }
+
+    /// A look at a face whose owner holds no life tells nothing and asks no I/O: the face has no
+    /// time of its own. Turned red by a look that carries effects of a life it could not reach.
+    #[test]
+    fn a_look_at_a_face_with_no_life_asks_nothing() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        let mut io = Recording::<false>::over(link, 0);
+        io.gone = true;
+        assert_eq!(look(&mut io, LinkInput::Open, 0), Ok(None));
+        assert!(io.asked.is_empty(), "no I/O: {:?}", io.asked);
+        assert_eq!(
+            io.life.phase(),
+            LinkPhase::Idle,
+            "the life was told nothing"
+        );
     }
 
     /// The carrier feeds what each I/O came to back to the life as its next input, at the time

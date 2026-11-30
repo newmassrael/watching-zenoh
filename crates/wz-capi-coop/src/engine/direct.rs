@@ -79,7 +79,7 @@ use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_life::{carry, LinkInput, LinkIo, Refused, SessionEnded};
+use wz_session_core::link_life::{look, LinkInput, LinkIo, Refused, SessionEnded};
 
 use super::registry::Planes;
 #[cfg(any(
@@ -5064,9 +5064,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// Tell the link's life `input` at `now_us` and carry out its effects (`link_life::carry`)
-    /// with what the read holds of the face's link (`DirectLinkIo`), then note when the life is
-    /// next to be looked at. `Err` with why the last endpoint came to no link when the life ends
+    /// The look at the face's life (`link_life::look`): `input` told at `now_us`, its effects carried
+    /// out with what the read holds of the face's link (`DirectLinkIo`), then when the life is
+    /// next to be looked at noted in the face's row. `Err` with why the last endpoint came to no link when the life ends
     /// the session. Out of line: the open's first input and each look at the life carry the
     /// effects out through one body.
     #[inline(never)]
@@ -5078,22 +5078,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         input: LinkInput,
         now_us: u64,
     ) -> Result<(), OpenError> {
-        let Some(record) = core.transport.links.face_mut(slot.at()) else {
-            face.read.due.set_life_us(u64::MAX);
-            return Ok(());
-        };
         // A close is told to the life by the slot alone, which lets go of what it holds itself
         // (`DirectSlot::let_go`): no input told here asks for that.
-        let effects = record.row.life.input(input, now_us);
         let mut io = DirectLinkIo {
             engine: self,
             face,
             core,
             slot,
         };
-        // The life's next look is the wake its last answer named: the wait-set entry is written
-        // from the answer, with no second ask of the life.
-        match carry(&mut io, effects, now_us) {
+        // The life's next look is the wake its last answer named, none for a face with no
+        // record: the wait-set entry is written from the answer, with no second ask of the life.
+        match look(&mut io, input, now_us) {
             Ok(wake_us) => {
                 face.read.due.set_life_us(wake_us.unwrap_or(u64::MAX));
                 Ok(())
