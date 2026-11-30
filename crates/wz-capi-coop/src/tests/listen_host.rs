@@ -948,7 +948,7 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// session's buffer of waits, waits behind it and is served by the task's next pass: woken as that
 /// pass ends, not at its bound, it gathers no wait of its own and reads nothing itself, and the put
 /// the pass took is heard by then. CONTROL: the put is heard. Turned red by a pass that ends
-/// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `read_pass`), which
+/// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `turn_rows`), which
 /// leaves the program's read asleep for its bound (`behind_woken` unmoved), or by a read that
 /// gathers a copy of the waits beside the task's (`behind_reads` unmoved).
 #[test]
@@ -1017,7 +1017,7 @@ fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
 /// When the read task stops while a program's read waits behind it, the task's last pass hands
 /// the session's buffer of waits back and wakes that read, and a read after it leads: it gathers
 /// its own wait on the links, behind no read. CONTROL: the program's read waits behind the task
-/// before the stop. Turned red by a run that ends holding the buffer (`read_pass`'s hand-back
+/// before the stop. Turned red by a run that ends holding the buffer (`turn_rows`'s hand-back
 /// once `again` is false), which leaves the read asleep for its bound (`behind_woken` unmoved)
 /// and the next read behind a reader that no longer runs.
 #[test]
