@@ -1126,8 +1126,9 @@ pub(crate) enum RecordView<'a, 'f> {
     /// A Request: its view, its extension chains as the bytes they occupy.
     Request(&'a wz_codecs::request::RequestView<'f>),
     #[cfg(all(feature = "codec-response", feature = "rx-response"))]
-    /// A Response: its view.
-    Response(&'a wz_codecs::response::ResponseView<'f>),
+    /// A Response: its view, and the extensions its delivery reads, picked out as they were
+    /// decoded.
+    Response(&'a crate::network_message::ResponseRead<'f>),
     #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
     /// A Declare, where control records are lent.
     Declare(&'a wz_codecs::declare::DeclareView<'f>),
@@ -1473,6 +1474,16 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// Always `None` in a build that reads no Response off the wire (`rx-response`).
     #[cfg(feature = "codec-response")]
     pub fn response(&self) -> Option<&'a wz_codecs::response::ResponseView<'f>> {
+        self.response_read().map(|response| &response.view)
+    }
+
+    /// The Response as the reader read it: its view, and the extensions its delivery reads, picked
+    /// out of its chains as the reader decoded them, so the delivery walks no chain again. `None`
+    /// when the record is of another kind.
+    ///
+    /// Always `None` in a build that reads no Response off the wire (`rx-response`).
+    #[cfg(feature = "codec-response")]
+    pub fn response_read(&self) -> Option<&'a crate::network_message::ResponseRead<'f>> {
         match self.record {
             #[cfg(feature = "rx-response")]
             RecordView::Response(response) => Some(response),

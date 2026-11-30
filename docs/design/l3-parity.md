@@ -493,3 +493,15 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   `tests/direct_receive.rs` @ `a_reply_its_final_and_a_declaration_each_take_the_session_once`
   and `an_interest_a_link_drops_is_handed_with_the_session_not_taken`, over the engine's
   `Takes::record_hands` and `record_holds`.
+- **H2 (the Response).** Removed: the Response's chain walks in `reply/in_place.rs` (the own
+  chain's `last_of_each_in` over `walked`, and `lent_chain_fields`, `lent_attachment`,
+  `lent_source_info` and `AttachmentOf` over the body's chain). Written: `ResponseRead` and
+  `ResponseExts` (`network_message.rs`), kept by the reader's one decode through the chain hook
+  (`ChainAdmission::response`, `ResponseExts::keep_own_entry`, `keep_body_entry`) as a Push's
+  already were; the record lends them (`InPlaceRecord::response_read`) and `lend_response`,
+  `dispatch_response_in_place` read the responder, QoS, timestamp stack, attachment and source
+  info off them. Left: the Request (`pin_request_in_place`, `InPlaceQuery::of`,
+  `read_envelope_extensions` still walk the envelope's and the Query's chains) and the token's claim
+  and take, which read no chain. Tests: `network_message/response_read.rs` @
+  `the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find`; `reply/in_place.rs`'s
+  tests now hand the delivery the walked entries (`ResponseExts::walked`).

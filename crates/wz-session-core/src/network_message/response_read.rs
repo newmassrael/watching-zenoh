@@ -13,16 +13,64 @@
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::response::ResponseView;
 
-use crate::ext_admit::{ChainAdmission, ExtAdmission, ExtCarrier, NetworkEnvelope};
+use super::ResponseExts;
+use crate::ext_admit::{ChainAdmission, ExtAdmission};
+
+/// What the chain hook keeps of a Response's chains for its delivery: of the entries it is shown,
+/// each the last of its identity, as a later entry of an identity replaces an earlier one
+/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Response ([`read_response_view`]).
+impl<'f> ResponseExts<'f> {
+    /// The next entry of the Response's own chain.
+    #[inline(always)]
+    pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
+        let eid = crate::ext_header::ext_eid(entry.header);
+        if eid == crate::ext_header::network_eid::RESPONDER {
+            self.responder = Some(entry.clone());
+        }
+        if eid == crate::ext_header::network_eid::QOS {
+            self.qos = Some(entry.clone());
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
+            self.ts_stack = true;
+        }
+    }
+
+    /// The next entry of a Reply's body's chain, whose attachment is of the identity `attachment`.
+    #[inline(always)]
+    pub(crate) fn keep_body_entry(
+        &mut self,
+        entry: &wz_codecs::ext_entry::ExtEntryView<'f>,
+        attachment: u8,
+    ) {
+        let eid = crate::ext_header::ext_eid(entry.header);
+        #[cfg(feature = "pubsub-attachment")]
+        if eid == attachment {
+            self.attachment = Some(entry.clone());
+        }
+        #[cfg(feature = "reply-source-info")]
+        if eid == crate::ext_header::body_eid::SOURCE_INFO {
+            self.source_info = Some(entry.clone());
+        }
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let _ = attachment;
+        #[cfg(not(any(feature = "pubsub-attachment", feature = "reply-source-info")))]
+        let _ = eid;
+    }
+}
 
 /// The Response at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. The cursor is past the record on success; on an error `out` is not to be read.
+/// body's. The entries the delivery reads are kept in `exts` from the read's one decode of each.
+/// The cursor is past the record on success; on an error neither `out` nor `exts` is to be
+/// read.
 pub(super) fn read_response_view<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut ResponseView<'f>,
+    exts: &mut ResponseExts<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Response));
+    let mut hook = ChainAdmission::response();
     ResponseView::decode_with(cursor, out, &mut hook)?;
+    *exts = hook.take_response_exts();
     Ok(hook.verdict())
 }
 
@@ -34,7 +82,7 @@ mod tests {
     fn reading(bytes: &[u8]) -> Result<(ResponseView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
         let mut view = ResponseView::default();
-        let admission = read_response_view(&mut cursor, &mut view)?;
+        let admission = read_response_view(&mut cursor, &mut view, &mut ResponseExts::default())?;
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -189,14 +237,48 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut view = ResponseView::default();
-                let read = read_response_view(&mut SceCursor::new(first), &mut view);
+                let mut exts = ResponseExts::default();
+                let read = read_response_view(&mut SceCursor::new(first), &mut view, &mut exts);
                 assert!(read.is_ok(), "{first:02x?}: {read:?}");
-                let again = read_response_view(&mut SceCursor::new(second), &mut view)
+                let again = read_response_view(&mut SceCursor::new(second), &mut view, &mut exts)
                     .map(|verdict| (view.clone(), verdict));
                 let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
         }
+    }
+
+    /// Over every shape, the entries the reader keeps for the delivery are those walks of the
+    /// view's chains find after the reading, each the last of its identity, whichever order the
+    /// chain holds them in, and a chain the rule refuses included; a binding that held another
+    /// Response's entries keeps this one's alone. Turned red by an entry kept from another chain
+    /// (the Reply's own, an Err's) or kept first rather than last (`ResponseExts::keep_own_entry`).
+    #[test]
+    fn the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find() {
+        let all = shapes();
+        let mut kept_any = 0usize;
+        for shape in &all {
+            let mut view = ResponseView::default();
+            let mut exts = ResponseExts::default();
+            let read = read_response_view(&mut SceCursor::new(shape), &mut view, &mut exts);
+            assert!(read.is_ok(), "{shape:02x?}: {read:?}");
+            assert_eq!(exts, ResponseExts::walked(&view), "{shape:02x?}");
+            if exts != ResponseExts::default() {
+                kept_any += 1;
+            }
+            for first in &all {
+                let mut again = ResponseExts::default();
+                let mut held = ResponseView::default();
+                let _ = read_response_view(&mut SceCursor::new(first), &mut held, &mut again);
+                let read = read_response_view(&mut SceCursor::new(shape), &mut held, &mut again);
+                assert!(read.is_ok(), "{first:02x?} then {shape:02x?}");
+                assert_eq!(again, exts, "{first:02x?} then {shape:02x?}");
+            }
+        }
+        assert!(
+            kept_any >= 2,
+            "the corpus carries entries the delivery reads: {kept_any}"
+        );
     }
 
     /// Cut anywhere, a Response is refused with the codec's error, and with any one byte changed to

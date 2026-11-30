@@ -182,10 +182,10 @@ enum ResponseBody {}
 
 #[cfg(all(feature = "codec-response", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseBody {
-    type View = wz_codecs::response::ResponseView<'f>;
+    type View = super::ResponseRead<'f>;
     #[cfg(feature = "routing-namespace")]
     fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
-        ingress.keyed(&mut view.keyexpr)
+        ingress.keyed(&mut view.view.keyexpr)
     }
     fn read(
         cursor: &mut SceCursor<'f>,

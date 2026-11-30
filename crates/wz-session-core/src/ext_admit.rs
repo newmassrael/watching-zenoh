@@ -873,6 +873,19 @@ pub(crate) struct ChainAdmission<'a> {
         )
     ))]
     push: Option<crate::network_message::PushExts<'a>>,
+    /// The entries a Response's delivery reads, kept as the read decodes them; `None` for a read
+    /// that keeps none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        feature = "rx-response",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    response: Option<crate::network_message::ResponseExts<'a>>,
     /// Whether the entries the read shows now are the message's own chain's. A Declare carries a
     /// second chain, its declaration's, read after its own closes at the entry whose `Z` bit is
     /// clear; that one is judged against the declaration's space once the read tells its kind.
@@ -1176,6 +1189,17 @@ impl<'a> ChainAdmission<'a> {
             push: None,
             #[cfg(all(
                 feature = "codec-frame",
+                feature = "codec-response",
+                feature = "rx-response",
+                any(
+                    test,
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ))]
+            response: None,
+            #[cfg(all(
+                feature = "codec-frame",
                 feature = "codec-declare",
                 feature = "rx-control",
                 any(
@@ -1308,6 +1332,41 @@ impl<'a> ChainAdmission<'a> {
     ))]
     pub(crate) fn take_push_exts(&mut self) -> crate::network_message::PushExts<'a> {
         self.push.take().unwrap_or_default()
+    }
+
+    /// The chains of a Response, its own and its Reply's body's, keeping the entries its delivery
+    /// reads ([`Self::take_response_exts`]).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        feature = "rx-response",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    pub(crate) fn response() -> Self {
+        Self {
+            response: Some(crate::network_message::ResponseExts::default()),
+            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Response))
+        }
+    }
+
+    /// The entries a Response's delivery reads, as the read kept them; none for a read that keeps
+    /// none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-response",
+        feature = "rx-response",
+        any(
+            test,
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    pub(crate) fn take_response_exts(&mut self) -> crate::network_message::ResponseExts<'a> {
+        self.response.take().unwrap_or_default()
     }
 
     /// The rule's verdict on the chains the read showed: the first that is not admissible, each
@@ -1617,6 +1676,28 @@ impl<'a> ChainAdmission<'a> {
         if let Some(kept) = self.push.as_mut() {
             match self.current {
                 Some(ExtCarrier::Network(NetworkEnvelope::Push)) => kept.keep_push_entry(entry),
+                Some(ExtCarrier::Zenoh(ZenohBody::Put)) if marker.is_none() => {
+                    kept.keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT)
+                }
+                Some(ExtCarrier::Zenoh(ZenohBody::Del)) => {
+                    kept.keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT)
+                }
+                _ => {}
+            }
+        }
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                test,
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ))]
+        if let Some(kept) = self.response.as_mut() {
+            match self.current {
+                Some(ExtCarrier::Network(NetworkEnvelope::Response)) => kept.keep_own_entry(entry),
                 Some(ExtCarrier::Zenoh(ZenohBody::Put)) if marker.is_none() => {
                     kept.keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT)
                 }

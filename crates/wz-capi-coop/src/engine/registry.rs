@@ -2332,7 +2332,7 @@ impl Dispatch<'_> {
         record: &InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
     ) -> wz_session_core::reply::LentResponse<'s, 'f> {
-        let Some(response) = record.response() else {
+        let Some(response) = record.response_read() else {
             return Ok(None);
         };
         // Handed to the gets alone, as a ResponseFinal is (`Self::dispatch_reply`).

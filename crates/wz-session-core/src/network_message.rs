@@ -1584,6 +1584,138 @@ pub(crate) struct PushExts<'f> {
     _frame: core::marker::PhantomData<&'f [u8]>,
 }
 
+/// A Response as its reader read it: the codec's view, and the extensions its delivery reads,
+/// kept from the read's one decode of each chain ([`ResponseExts`]), so the delivery walks no
+/// chain again.
+#[cfg(feature = "codec-response")]
+#[derive(Debug, Default)]
+pub struct ResponseRead<'f> {
+    /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
+    pub view: wz_codecs::response::ResponseView<'f>,
+    /// What the delivery reads of its chains.
+    pub exts: ResponseExts<'f>,
+}
+
+/// The extensions of a Response its delivery reads, each the LAST entry of its identity in its
+/// chain, as [`crate::ext_view::last_of_each_in`] picks it out of a walk of the chain: the
+/// responder, the QoS and whether a timestamp stack is carried, of the Response's own chain; the
+/// attachment (of the identity of the body that carries it) and the source info, of a Reply's Put
+/// or Del. A body's entry is kept by a build whose delivery reads it.
+#[cfg(feature = "codec-response")]
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ResponseExts<'f> {
+    /// The responder entry of the Response's own chain.
+    pub responder: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// The QoS entry of the Response's own chain.
+    pub qos: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// Whether the Response's own chain carries a timestamp stack.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub ts_stack: bool,
+    /// The attachment entry of a Reply's body's chain, of the Put's identity on a Put and the
+    /// Del's on a Del.
+    #[cfg(feature = "pubsub-attachment")]
+    pub attachment: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// The source-info entry of a Reply's body's chain.
+    #[cfg(feature = "reply-source-info")]
+    pub source_info: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+}
+
+#[cfg(all(test, feature = "codec-response"))]
+impl<'f> ResponseExts<'f> {
+    /// The extensions walks of `view`'s chains find after its reading, each the last entry of its
+    /// identity: what the reader keeps, for a test that holds the reader to it or that decodes a
+    /// Response with the codec alone.
+    pub fn walked(view: &wz_codecs::response::ResponseView<'f>) -> Self {
+        use crate::ext_header::network_eid;
+        use crate::ext_view::{last_by_eid_in, walked};
+        let own = || walked(view.extensions.as_ref());
+        let (attachment, source_info) = response_body_entries(view);
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let _ = attachment;
+        #[cfg(not(feature = "reply-source-info"))]
+        let _ = source_info;
+        Self {
+            responder: last_by_eid_in(own(), network_eid::RESPONDER),
+            qos: last_by_eid_in(own(), network_eid::QOS),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: last_by_eid_in(
+                own(),
+                crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER),
+            )
+            .is_some(),
+            #[cfg(feature = "pubsub-attachment")]
+            attachment,
+            #[cfg(feature = "reply-source-info")]
+            source_info,
+        }
+    }
+}
+
+/// The last attachment entry (of the body's own identity) and the last source-info entry of the
+/// chain of the Put or the Del a Response's Reply carries, found by walks of the chain; none for
+/// any other body. The entries other than a Put's shared-memory marker are walked, as the reader
+/// shows them to its hook.
+#[cfg(all(test, feature = "codec-response"))]
+fn response_body_entries<'f>(
+    view: &wz_codecs::response::ResponseView<'f>,
+) -> (
+    Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+) {
+    use wz_codecs::response::ResponseViewVariant;
+    let ResponseViewVariant::CodecZenohReply(reply) = &view.body else {
+        return (None, None);
+    };
+    match &reply.body {
+        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
+        wz_codecs::reply::ReplyViewVariant::CodecZenohMsgPut(put) => {
+            use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
+            let chain = match &put.extensions_has_0x12 {
+                MsgPutExtensionsHas0x12::Has0x12 { extensions, .. } => Some(extensions.rest()),
+                MsgPutExtensionsHas0x12::NotHas0x12 { extensions, .. } => {
+                    extensions.as_ref().map(|chain| chain.inner())
+                }
+            };
+            let body = || crate::ext_view::walked_from(chain.map(put_entries_of));
+            (
+                crate::ext_view::last_by_eid_in(
+                    body(),
+                    crate::ext_header::body_eid::PUT_ATTACHMENT,
+                ),
+                crate::ext_view::last_by_eid_in(body(), crate::ext_header::body_eid::SOURCE_INFO),
+            )
+        }
+        #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
+        wz_codecs::reply::ReplyViewVariant::CodecZenohMsgDel(del) => {
+            let body = || crate::ext_view::walked(del.extensions.as_ref());
+            (
+                crate::ext_view::last_by_eid_in(
+                    body(),
+                    crate::ext_header::body_eid::DEL_ATTACHMENT,
+                ),
+                crate::ext_view::last_by_eid_in(body(), crate::ext_header::body_eid::SOURCE_INFO),
+            )
+        }
+        _ => (None, None),
+    }
+}
+
+/// The entries of a Put's chain other than the shared-memory marker, walked from the frame they
+/// lie in, for as long as the frame: a function of its own, as the trait's method handed to
+/// `Option::map` by path is asked for every borrow of the list at once.
+#[cfg(all(
+    test,
+    feature = "codec-response",
+    any(feature = "pubsub-put", feature = "query-reply")
+))]
+fn put_entries_of<'f>(
+    rest: &sce_forge_runtime::codec::Without<
+        sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,
+    >,
+) -> impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'f>> {
+    sce_forge_runtime::codec::Entries::entries(rest)
+}
+
 /// One record the walk hands over: a record read where the payload lies, or a record no reader
 /// reads further.
 ///
@@ -2153,10 +2285,12 @@ fn read_request<'f>(
 #[inline(never)]
 fn read_response<'f>(
     cursor: &mut SceCursor<'f>,
-    response: &mut wz_codecs::response::ResponseView<'f>,
+    response: &mut ResponseRead<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, each chain judged as the read shows it.
-    let admission = response_read::read_response_view(cursor, response)
+    // Read as its view, each chain judged as the read shows it and the entries its delivery reads
+    // kept from that one decode.
+    let ResponseRead { view, exts } = response;
+    let admission = response_read::read_response_view(cursor, view, exts)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
 }
@@ -3853,7 +3987,7 @@ impl<'k> RecordClass<'k> {
             }
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
-                Some(lent_response_class(response))
+                Some(lent_response_class(&response.view))
             }
             #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(declare)) => {
@@ -5002,7 +5136,7 @@ mod record_walk_tests {
                 seen.push('q');
             }
             WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
-                assert_eq!(response.request_id, 3);
+                assert_eq!(response.view.request_id, 3);
                 seen.push('r');
             }
             WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(_)) => seen.push('o'),
