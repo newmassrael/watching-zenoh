@@ -205,6 +205,30 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
     );
 }
 
+/// An open taken only as far as its first dial returns with no link up, having waited for nothing,
+/// and the program's steps complete the handshake: the stand-in answers only when the world turns,
+/// which no call of the open does. The CONTROL is the link down at the open's return. Turned red by
+/// an open that waits for the handshake (the world never turns inside it, so it would end with its
+/// open deadline, not with the link up), and by steps that do not finish a dial the open began.
+#[test]
+fn an_open_that_only_begins_its_dial_leaves_the_handshake_to_the_steps() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    assert_eq!(
+        engine.faces_up(),
+        0,
+        "CONTROL: the open returned before the link was up"
+    );
+    assert!(
+        !SessionDrive::read_task_is_running(&*engine),
+        "the open starts no read task"
+    );
+    sim.steps_until(&engine, 0, "the steps to bring the link up", || {
+        engine.faces_up() == 1
+    });
+}
+
 /// A step is refused while the read task runs, and steps again once it is stopped; a step of a
 /// closed session is refused as closed. The CONTROL is the step before the task starts.
 #[cfg(feature = "threads")]

@@ -3701,9 +3701,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Open the session's one link: the first endpoint dialled, and the link stepped on this thread
     /// until it is up, or the life ends the session with why the last endpoint came to no link. A
     /// session with no endpoint to dial is open at once. Never inlined, as the open of a build
-    /// whose links are tasks is not.
+    /// whose links are tasks is not. With [`OpenUntil::DialBegun`] the open returns once the
+    /// first endpoint is dialled, and the steps that follow complete the handshake as a read
+    /// completes a dial begun again after a loss.
     #[inline(never)]
-    pub(super) fn open_links(&self) -> Result<(), OpenError> {
+    pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
@@ -3752,6 +3754,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.drive_link(face, core, slot, LinkInput::Open, now_us)?;
         }
         slot.pay_site(&face.site);
+        if until == OpenUntil::DialBegun {
+            return Ok(());
+        }
         // The handshake's turns, each the turn a read makes of a face (`Self::face_turn`): its look
         // where due, the step of the pump, and the look the step owes where it moved the link; and
         // a wait for the link's next input or deadline after each that left the link down, handed

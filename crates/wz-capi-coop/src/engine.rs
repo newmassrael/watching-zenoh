@@ -706,6 +706,19 @@ impl CoopConfig {
     }
 }
 
+/// How far an open takes the first dial of its session before it returns
+/// ([`CoopEngine::open_assembled_until`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenUntil {
+    /// Until the dial's link is up, the session stepped on the opening thread meanwhile: the open
+    /// of a session its read task or a program's steps drive from then on.
+    LinkUp,
+    /// Until the dial is begun: the handshake is completed by the steps that follow, made by the
+    /// program on its own thread. For a session whose link calls are all made inside the
+    /// program's calls, whose events the program may hand in only after the open has returned.
+    DialBegun,
+}
+
 /// The program's word that a clock it moves has moved on, as a read of this engine waits on it
 /// ([`CoopConfig::clock_moves`]).
 #[cfg(feature = "time-base")]
@@ -9641,7 +9654,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Open the links of `engine`, which [`Self::assemble`] built: an open that fails here ends
     /// what it began as a dropped session does.
     pub fn open_assembled(engine: EngineHold<Self>) -> Result<EngineHold<Self>, OpenError> {
-        engine.open_links()?;
+        Self::open_assembled_until(engine, OpenUntil::LinkUp)
+    }
+
+    /// [`Self::open_assembled`], its first dial taken as far as `until` says before it returns.
+    pub fn open_assembled_until(
+        engine: EngineHold<Self>,
+        until: OpenUntil,
+    ) -> Result<EngineHold<Self>, OpenError> {
+        engine.open_links(until)?;
         Ok(engine)
     }
 
@@ -10641,9 +10662,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// open once it is bound and joined; one that dials is open once a link completes its
     /// handshake. Never inlined: what it holds under the session's first steps is the guard of the
     /// engine's state, which nothing else can take before the open returns the engine.
+    /// With [`OpenUntil::DialBegun`] the first endpoint is dialled and nothing is waited for.
     #[cfg(wz_round)]
     #[inline(never)]
-    fn open_links(&self) -> Result<(), OpenError> {
+    fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.core.lock();
         let core = &mut held.0;
         core.transport.listen_on_config()?;
@@ -10668,7 +10690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // Open once the dial's link is up, or once the node it reached is held by a face that
             // came first (a peer that listens and dials its own listener's peer).
-            while !core.transport.dial_settled(&core.session.faces) {
+            while until == OpenUntil::LinkUp && !core.transport.dial_settled(&core.session.faces) {
                 let mut wait = core.idle_wait(NO_STEP_BOUND_MS);
                 wait.wait(core.rooms.waits(), sleep_ms);
                 core.transport.links.waited(&core.session.faces, wait);
