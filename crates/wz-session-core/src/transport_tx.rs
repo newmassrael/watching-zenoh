@@ -672,8 +672,8 @@ pub struct LinkTx<R: SessionRuntime> {
     /// The handle on the link this half sends by ([`SessionRuntime::LinkPlace`]), resolved by
     /// each send under the place's hold ([`Self::hold`]): the half keeps no link of its own.
     place: R::LinkPlace,
-    /// The facts of the link the session reads ([`crate::link_facts`]), copied from the driver
-    /// where the link was placed and written again by the placement of the next one
+    /// The facts of the link the session reads ([`crate::link_facts`]), written from the driver
+    /// where the link was placed and again by the placement of the next one
     /// ([`Self::place_facts`]); no read of them asks the driver.
     facts: crate::link_facts::PlacedFacts<R>,
     /// F2 — is the transport currently accepting data sends? `false` at
@@ -767,27 +767,24 @@ impl<R: SessionRuntime> LinkTx<R> {
         driver: R::LinkSink,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
-        let place = R::place_link(driver);
-        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
         Self::over_place(
-            place,
-            facts,
+            R::place_link(driver),
             #[cfg(feature = "transport-stats")]
             stats_slot,
         )
     }
 
-    /// [`Self::new`] over a link already placed: `place`, whose link's facts are `facts`
-    /// ([`crate::link_facts::LinkFacts::placed_in`]), for a maker that read them first.
+    /// [`Self::new`] over a link already placed: `place`, whose link's facts are written from
+    /// the link it holds ([`crate::link_facts::PlacedFacts::placed_in`]).
     #[inline]
     pub fn over_place(
         place: R::LinkPlace,
-        facts: crate::link_facts::LinkFacts,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        let facts = crate::link_facts::PlacedFacts::placed_in(&place);
         Self {
             place,
-            facts: crate::link_facts::PlacedFacts::of(facts),
+            facts,
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
@@ -885,11 +882,11 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
-    /// Write the facts of the link placed in this half's place, the link a reconnect dialled:
-    /// what every read of the facts answers from here on. Called while no frame is sent on the
-    /// link, its send gate closed.
-    pub fn place_facts(&self, facts: crate::link_facts::LinkFacts) {
-        self.facts.place(facts);
+    /// Write the facts of the link placed in this half's place, the link a reconnect dialled,
+    /// from that link: what every read of the facts answers from here on. Called while no frame
+    /// is sent on the link, its send gate closed.
+    pub fn place_facts(&self) {
+        self.facts.place_in(&self.place);
     }
 
     /// Ask the link this half sends by to leave every data frame to its own writer, and remember

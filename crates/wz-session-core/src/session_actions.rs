@@ -3561,9 +3561,8 @@ impl LinkSeed {
 /// the session's kernel, the larger half, is never a value of the frame that makes the link.
 #[cfg(not(feature = "session-slot"))]
 pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
-    /// The link, placed, and the facts its placement copied.
+    /// The link, placed.
     place: R::LinkPlace,
-    facts: crate::link_facts::LinkFacts,
     params: SessionInitParams,
     clock: T,
     seed: LinkSeed,
@@ -3590,7 +3589,6 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     pub unsafe fn write(self, link: *mut LinkState<R>, core: *mut SessionCore<R, T>) {
         let Self {
             place,
-            facts,
             params,
             clock,
             seed,
@@ -3599,7 +3597,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
-            SessionLinkActions::<R, T>::init_link(link, place, facts, &seed, due);
+            SessionLinkActions::<R, T>::init_link(link, place, &seed, due);
             SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
         }
     }
@@ -3713,11 +3711,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
         let seed = LinkSeed::open::<R>(&place);
         let (link, core) = hold(HalvesMaking {
             place,
-            facts,
             params,
             clock,
             seed,
@@ -3764,17 +3760,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) {
         let place = R::place_link(driver);
-        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
         let seed = LinkSeed::open::<R>(&place);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
-            Self::init_link(
-                core::ptr::addr_of_mut!((*at).link),
-                place,
-                facts,
-                &seed,
-                None,
-            );
+            Self::init_link(core::ptr::addr_of_mut!((*at).link), place, &seed, None);
             Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
@@ -3808,7 +3797,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     unsafe fn init_link(
         at: *mut LinkState<R>,
         place: R::LinkPlace,
-        facts: crate::link_facts::LinkFacts,
         seed: &LinkSeed,
         due: Option<DueLend<R::Word>>,
     ) {
@@ -3819,9 +3807,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             at,
             LinkState {
                 #[cfg(feature = "transport-stats")]
-                tx: crate::transport_tx::LinkTx::over_place(place, facts, seed.slot),
+                tx: crate::transport_tx::LinkTx::over_place(place, seed.slot),
                 #[cfg(not(feature = "transport-stats"))]
-                tx: crate::transport_tx::LinkTx::over_place(place, facts),
+                tx: crate::transport_tx::LinkTx::over_place(place),
                 stamps: StampWords::new(),
                 due_ms: due,
                 #[cfg(any(
@@ -4255,16 +4243,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.move_lent_batches_off(&self.link.tx);
     }
 
-    /// The link a reconnect placed under this session, once placed: `facts` ([`LinkFacts::of`]
-    /// of its driver) are written over those of the link before it (the MTUs, the framing, the key
-    /// and the kind the session reads from here on; its ends and its subject are asked of the link
-    /// in the place), and the link is asked what the
-    /// session asked of the links before it ([`Self::link_writer_only`]). The first link's facts
-    /// were copied where the bundle was made.
-    ///
-    /// [`LinkFacts::of`]: crate::link_facts::LinkFacts::of
-    pub fn link_placed(&self, facts: crate::link_facts::LinkFacts) {
-        self.link.tx.place_facts(facts);
+    /// The link a reconnect placed under this session, once placed in the session's place: its
+    /// facts are written from it over those of the link before it (the MTUs, the framing, the
+    /// key and the kind the session reads from here on; its ends and its subject are asked of the
+    /// link in the place), and the link is asked what the session asked of the links before it
+    /// ([`Self::link_writer_only`]). The first link's facts were written where the bundle was
+    /// made.
+    pub fn link_placed(&self) {
+        self.link.tx.place_facts();
         self.link.tx.ask_placed();
     }
 
@@ -6906,7 +6892,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one credential is the key of the link's peer certificate, as the link
     /// reports it on every profile
     /// ([`crate::link::BoxedLinkDriver::peer_credential_zid`]), copied where the link was
-    /// placed ([`crate::link_facts::LinkFacts`]): the TLS or QUIC
+    /// placed ([`crate::link_facts::FactWords`]): the TLS or QUIC
     /// handshake (or the fixed-memory profile's channel) made the peer sign its
     /// transcript with it, and the same
     /// handshake derived the keys that protect every later frame, so the peer

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The facts of a link the session reads while it sends and while it negotiates, copied from the
+//! The facts of a link the session reads while it sends and while it negotiates, written from the
 //! link's driver once, where the link is placed, and read after that with no driver asked.
 //!
 //! A link's frame bounds, its batch framing, whether it reports its wire writes, the key its peer
@@ -10,7 +10,8 @@
 //! So the session holds them as its own ([`PlacedFacts`]), written by the placement and again by
 //! the placement of the link a reconnect dials, and none is borrowed from the driver: the facts are
 //! there whether or not the link they came from can still be reached. Each is a word a send reads
-//! with a load ([`FactWords`]).
+//! with a load ([`FactWords`]), and a placement writes each word straight from the driver's
+//! answer ([`FactWords::place`]), with no copy of the facts between the driver and the words.
 //!
 //! The link's two ends and its subject are not copied: no send and no negotiation reads them, and
 //! their readers (the faces' rows, the admin space, the stats labels, an interceptor's rule) ask
@@ -24,152 +25,33 @@ use crate::link::{BoxedLinkDriver, LinkKind, SessionRuntime};
 use crate::reliability::Reliability;
 use crate::runtime_cell::WordCell;
 
-/// The facts of one link, as its driver answers them where the link is placed
-/// ([`Self::of`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkFacts {
-    reliable_mtu: usize,
-    best_effort_mtu: usize,
-    rx_capacity: usize,
-    reliable_prefixed: bool,
-    best_effort_prefixed: bool,
-    #[cfg(feature = "link-wire-reports")]
-    reports_wire_writes: bool,
-    #[cfg(feature = "link-wire-reports")]
-    reliable_apart: bool,
-    #[cfg(feature = "link-wire-reports")]
-    best_effort_apart: bool,
-    peer_credential_zid: Option<[u8; CREDENTIAL_ZID_BYTES]>,
-    kind: Option<LinkKind>,
-}
-
-impl LinkFacts {
-    /// The facts `driver` answers now: what the session reads of its link from here on.
-    pub fn of<D: BoxedLinkDriver + ?Sized>(driver: &D) -> Self {
-        #[cfg(feature = "alloc")]
-        let kind = driver.link_subject().and_then(|subject| subject.kind);
-        #[cfg(not(feature = "alloc"))]
-        let kind = None;
-        Self {
-            reliable_mtu: driver.link_mtu_for(Reliability::Reliable),
-            best_effort_mtu: driver.link_mtu_for(Reliability::BestEffort),
-            rx_capacity: driver.link_rx_capacity(),
-            reliable_prefixed: driver.batch_length_prefixed_for(Reliability::Reliable),
-            best_effort_prefixed: driver.batch_length_prefixed_for(Reliability::BestEffort),
-            #[cfg(feature = "link-wire-reports")]
-            reports_wire_writes: driver.reports_wire_writes(),
-            #[cfg(feature = "link-wire-reports")]
-            reliable_apart: driver.carries_apart(Reliability::Reliable),
-            #[cfg(feature = "link-wire-reports")]
-            best_effort_apart: driver.carries_apart(Reliability::BestEffort),
-            peer_credential_zid: driver.peer_credential_zid(),
-            kind,
-        }
-    }
-
-    /// The facts of the link `place` holds, read through its hold; the facts of no link
-    /// ([`Self::none`]) for a place that resolves to none.
-    pub fn placed_in<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
-        match R::hold_link(place) {
-            Some(link) => Self::of(&*link),
-            None => Self::none(),
-        }
-    }
-
-    /// The facts of no link: one that carries and receives nothing, frames no batch, proved no key
-    /// and names no kind, end or subject. What a half reads whose link resolved to nothing where it
-    /// was made.
-    pub fn none() -> Self {
-        Self {
-            reliable_mtu: 0,
-            best_effort_mtu: 0,
-            rx_capacity: 0,
-            reliable_prefixed: false,
-            best_effort_prefixed: false,
-            #[cfg(feature = "link-wire-reports")]
-            reports_wire_writes: false,
-            #[cfg(feature = "link-wire-reports")]
-            reliable_apart: false,
-            #[cfg(feature = "link-wire-reports")]
-            best_effort_apart: false,
-            peer_credential_zid: None,
-            kind: None,
-        }
-    }
-
-    /// The largest frame of `class` the link carries
-    /// ([`BoxedLinkDriver::link_mtu_for`]).
-    pub fn mtu_for(&self, class: Reliability) -> usize {
-        match class {
-            Reliability::Reliable => self.reliable_mtu,
-            Reliability::BestEffort => self.best_effort_mtu,
-        }
-    }
-
-    /// The largest frame the link receives ([`BoxedLinkDriver::link_rx_capacity`]).
-    pub fn rx_capacity(&self) -> usize {
-        self.rx_capacity
-    }
-
-    /// Whether the link writes each batch of `class` behind its length
-    /// ([`BoxedLinkDriver::batch_length_prefixed_for`]).
-    pub fn length_prefixed_for(&self, class: Reliability) -> bool {
-        match class {
-            Reliability::Reliable => self.reliable_prefixed,
-            Reliability::BestEffort => self.best_effort_prefixed,
-        }
-    }
-
-    /// Whether the link reports when its writer put bytes on the wire
-    /// ([`BoxedLinkDriver::reports_wire_writes`]).
-    #[cfg(feature = "link-wire-reports")]
-    pub fn reports_wire_writes(&self) -> bool {
-        self.reports_wire_writes
-    }
-
-    /// Whether frames of `class` leave by a carriage of their own
-    /// ([`BoxedLinkDriver::carries_apart`]).
-    #[cfg(feature = "link-wire-reports")]
-    pub fn carries_apart(&self, class: Reliability) -> bool {
-        match class {
-            Reliability::Reliable => self.reliable_apart,
-            Reliability::BestEffort => self.best_effort_apart,
-        }
-    }
-
-    /// The zid of the key the link's peer proved inside a secure channel
-    /// ([`BoxedLinkDriver::peer_credential_zid`]), `None` where it proved none.
-    pub fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
-        self.peer_credential_zid
-    }
-
-    /// The kind its subject names ([`LinkSubject::kind`](crate::link::LinkSubject::kind)),
-    /// `None` for a link that names no subject, as every link of a build without `alloc` is.
-    pub fn kind(&self) -> Option<LinkKind> {
-        self.kind
-    }
-}
-
-/// The facts a session holds of the link placed under it, as words ([`FactWords`]). Written whole
-/// by a placement ([`Self::place`]).
+/// The facts a session holds of the link placed under it, as words ([`FactWords`]), written by
+/// the placement from the link in the session's place.
 pub struct PlacedFacts<R: SessionRuntime> {
     words: FactWords<R::Word>,
 }
 
 impl<R: SessionRuntime> PlacedFacts<R> {
-    /// The facts of the first link placed.
-    pub fn of(facts: LinkFacts) -> Self {
-        Self {
-            words: FactWords::of(&facts),
+    /// The facts of the link `place` holds, read through its hold; the facts of no link
+    /// ([`FactWords::none`]) for a place that resolves to none.
+    pub fn placed_in(place: &R::LinkPlace) -> Self {
+        let words = FactWords::none();
+        if let Some(link) = R::hold_link(place) {
+            words.place(&*link);
+        }
+        Self { words }
+    }
+
+    /// Write the facts of the link `place` holds now over those held: the placement of the next
+    /// link, a reconnect's. A place that resolves to no link leaves the facts of none.
+    pub fn place_in(&self, place: &R::LinkPlace) {
+        match R::hold_link(place) {
+            Some(link) => self.words.place(&*link),
+            None => self.words.clear(),
         }
     }
 
-    /// Write `facts` over those held: the placement of the next link, a reconnect's.
-    pub fn place(&self, facts: LinkFacts) {
-        self.words.place(&facts);
-    }
-
-    /// The scalar facts, each read with a load.
+    /// The facts, each read with a load.
     #[inline]
     pub fn words(&self) -> &FactWords<R::Word> {
         &self.words
@@ -190,7 +72,7 @@ const HAS_CREDENTIAL: u64 = 1 << 5;
 /// The bytes of the credential's zid one word holds: a word's.
 const ZID_HALF: usize = core::mem::size_of::<u64>();
 
-/// A link's scalar facts as words of the runtime's (an atomic where threads hold the link, a cell
+/// A link's facts as words of the runtime's (an atomic where threads hold the link, a cell
 /// where one task does), so a send reads one with a load and takes no lock. Written by a
 /// placement, which runs while no frame is being sent on the link: the first before the link's
 /// half exists, a reconnect's while its send gate is closed.
@@ -235,57 +117,94 @@ const fn bit(set: bool, bit: u64) -> u64 {
     }
 }
 
+/// The zid's bytes as two words, little-endian.
+fn zid_words(zid: [u8; CREDENTIAL_ZID_BYTES]) -> [u64; 2] {
+    let mut words = [0u64; 2];
+    for (word, half) in words.iter_mut().zip(zid.chunks_exact(ZID_HALF)) {
+        let mut bytes = [0u8; 8];
+        for (to, from) in bytes.iter_mut().zip(half) {
+            *to = *from;
+        }
+        *word = u64::from_le_bytes(bytes);
+    }
+    words
+}
+
 impl<W: WordCell> FactWords<W> {
-    /// The words of `facts`.
-    pub fn of(facts: &LinkFacts) -> Self {
-        let (flags, [low, high]) = Self::packed(facts);
+    /// The words of no link: one that carries and receives nothing, frames no batch, proved no
+    /// key and names no kind. What a half reads whose link resolved to nothing where it was made.
+    pub fn none() -> Self {
         Self {
-            reliable_mtu: W::new(size_word(facts.reliable_mtu)),
-            best_effort_mtu: W::new(size_word(facts.best_effort_mtu)),
-            rx_capacity: W::new(size_word(facts.rx_capacity)),
-            flags: W::new(flags),
-            zid: [W::new(low), W::new(high)],
-            kind: W::new(kind_word(facts.kind)),
+            reliable_mtu: W::new(0),
+            best_effort_mtu: W::new(0),
+            rx_capacity: W::new(0),
+            flags: W::new(0),
+            zid: [W::new(0), W::new(0)],
+            kind: W::new(0),
         }
     }
 
-    /// Write the scalars of `facts` over the words: the placement of the link they are the facts
-    /// of.
-    pub fn place(&self, facts: &LinkFacts) {
-        let (flags, [low, high]) = Self::packed(facts);
-        self.reliable_mtu
-            .store(size_word(facts.reliable_mtu), Ordering::Release);
-        self.best_effort_mtu
-            .store(size_word(facts.best_effort_mtu), Ordering::Release);
+    /// The words of the link `driver` drives, as it answers now.
+    pub fn of<D: BoxedLinkDriver + ?Sized>(driver: &D) -> Self {
+        let words = Self::none();
+        words.place(driver);
+        words
+    }
+
+    /// Write the facts `driver` answers now over the words: each asked of the driver once and
+    /// written once, the flag word last.
+    pub fn place<D: BoxedLinkDriver + ?Sized>(&self, driver: &D) {
+        let zid = driver.peer_credential_zid();
+        let flags = bit(
+            driver.batch_length_prefixed_for(Reliability::Reliable),
+            RELIABLE_PREFIXED,
+        ) | bit(
+            driver.batch_length_prefixed_for(Reliability::BestEffort),
+            BEST_EFFORT_PREFIXED,
+        ) | bit(zid.is_some(), HAS_CREDENTIAL);
+        #[cfg(feature = "link-wire-reports")]
+        let flags = flags
+            | bit(driver.reports_wire_writes(), REPORTS_WIRE_WRITES)
+            | bit(driver.carries_apart(Reliability::Reliable), RELIABLE_APART)
+            | bit(
+                driver.carries_apart(Reliability::BestEffort),
+                BEST_EFFORT_APART,
+            );
+        #[cfg(feature = "alloc")]
+        let kind = driver.link_subject().and_then(|subject| subject.kind);
+        #[cfg(not(feature = "alloc"))]
+        let kind = None;
+        self.reliable_mtu.store(
+            size_word(driver.link_mtu_for(Reliability::Reliable)),
+            Ordering::Release,
+        );
+        self.best_effort_mtu.store(
+            size_word(driver.link_mtu_for(Reliability::BestEffort)),
+            Ordering::Release,
+        );
         self.rx_capacity
-            .store(size_word(facts.rx_capacity), Ordering::Release);
-        let [zid_low, zid_high] = &self.zid;
-        zid_low.store(low, Ordering::Release);
-        zid_high.store(high, Ordering::Release);
-        self.kind.store(kind_word(facts.kind), Ordering::Release);
+            .store(size_word(driver.link_rx_capacity()), Ordering::Release);
+        self.write_zid(zid_words(zid.unwrap_or_default()));
+        self.kind.store(kind_word(kind), Ordering::Release);
         self.flags.store(flags, Ordering::Release);
     }
 
-    /// The flag word and the zid's two words of `facts`.
-    fn packed(facts: &LinkFacts) -> (u64, [u64; 2]) {
-        let flags = bit(facts.reliable_prefixed, RELIABLE_PREFIXED)
-            | bit(facts.best_effort_prefixed, BEST_EFFORT_PREFIXED)
-            | bit(facts.peer_credential_zid.is_some(), HAS_CREDENTIAL);
-        #[cfg(feature = "link-wire-reports")]
-        let flags = flags
-            | bit(facts.reports_wire_writes, REPORTS_WIRE_WRITES)
-            | bit(facts.reliable_apart, RELIABLE_APART)
-            | bit(facts.best_effort_apart, BEST_EFFORT_APART);
-        let zid = facts.peer_credential_zid.unwrap_or_default();
-        let mut words = [0u64; 2];
-        for (word, half) in words.iter_mut().zip(zid.chunks_exact(ZID_HALF)) {
-            let mut bytes = [0u8; 8];
-            for (to, from) in bytes.iter_mut().zip(half) {
-                *to = *from;
-            }
-            *word = u64::from_le_bytes(bytes);
-        }
-        (flags, words)
+    /// Write the facts of no link over the words ([`Self::none`]): a placement whose place
+    /// resolved to no link.
+    pub fn clear(&self) {
+        self.reliable_mtu.store(0, Ordering::Release);
+        self.best_effort_mtu.store(0, Ordering::Release);
+        self.rx_capacity.store(0, Ordering::Release);
+        self.write_zid([0; 2]);
+        self.kind.store(0, Ordering::Release);
+        self.flags.store(0, Ordering::Release);
+    }
+
+    /// Write the zid's two words.
+    fn write_zid(&self, [low, high]: [u64; 2]) {
+        let [zid_low, zid_high] = &self.zid;
+        zid_low.store(low, Ordering::Release);
+        zid_high.store(high, Ordering::Release);
     }
 
     /// Whether the flag word holds `bit`.
@@ -294,7 +213,8 @@ impl<W: WordCell> FactWords<W> {
         self.flags.load(Ordering::Acquire) & bit != 0
     }
 
-    /// See [`LinkFacts::mtu_for`].
+    /// The largest frame of `class` the link carries
+    /// ([`BoxedLinkDriver::link_mtu_for`]).
     #[inline]
     pub fn mtu_for(&self, class: Reliability) -> usize {
         let word = match class {
@@ -304,13 +224,14 @@ impl<W: WordCell> FactWords<W> {
         word_size(word.load(Ordering::Acquire))
     }
 
-    /// See [`LinkFacts::rx_capacity`].
+    /// The largest frame the link receives ([`BoxedLinkDriver::link_rx_capacity`]).
     #[inline]
     pub fn rx_capacity(&self) -> usize {
         word_size(self.rx_capacity.load(Ordering::Acquire))
     }
 
-    /// See [`LinkFacts::length_prefixed_for`].
+    /// Whether the link writes each batch of `class` behind its length
+    /// ([`BoxedLinkDriver::batch_length_prefixed_for`]).
     #[inline]
     pub fn length_prefixed_for(&self, class: Reliability) -> bool {
         self.flag(match class {
@@ -319,14 +240,16 @@ impl<W: WordCell> FactWords<W> {
         })
     }
 
-    /// See [`LinkFacts::reports_wire_writes`].
+    /// Whether the link reports when its writer put bytes on the wire
+    /// ([`BoxedLinkDriver::reports_wire_writes`]).
     #[cfg(feature = "link-wire-reports")]
     #[inline]
     pub fn reports_wire_writes(&self) -> bool {
         self.flag(REPORTS_WIRE_WRITES)
     }
 
-    /// See [`LinkFacts::carries_apart`].
+    /// Whether frames of `class` leave by a carriage of their own
+    /// ([`BoxedLinkDriver::carries_apart`]).
     #[cfg(feature = "link-wire-reports")]
     #[inline]
     pub fn carries_apart(&self, class: Reliability) -> bool {
@@ -336,7 +259,8 @@ impl<W: WordCell> FactWords<W> {
         })
     }
 
-    /// See [`LinkFacts::peer_credential_zid`].
+    /// The zid of the key the link's peer proved inside a secure channel
+    /// ([`BoxedLinkDriver::peer_credential_zid`]), `None` where it proved none.
     pub fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         if !self.flag(HAS_CREDENTIAL) {
             return None;
@@ -351,7 +275,8 @@ impl<W: WordCell> FactWords<W> {
         Some(zid)
     }
 
-    /// See [`LinkFacts::kind`].
+    /// The kind its subject names ([`LinkSubject::kind`](crate::link::LinkSubject::kind)),
+    /// `None` for a link that names no subject, as every link of a build without `alloc` is.
     #[inline]
     pub fn kind(&self) -> Option<LinkKind> {
         word_kind(self.kind.load(Ordering::Acquire))
@@ -447,57 +372,67 @@ mod tests {
         })
     }
 
-    /// Each scalar the words hold, read back as the facts' own.
-    fn assert_words_hold<W: WordCell>(words: &FactWords<W>, facts: &LinkFacts) {
+    /// Each fact the words hold, read back as `driver` answers it.
+    fn assert_words_hold<W: WordCell, D: BoxedLinkDriver + ?Sized>(
+        words: &FactWords<W>,
+        driver: &D,
+    ) {
         for class in [Reliability::Reliable, Reliability::BestEffort] {
-            assert_eq!(words.mtu_for(class), facts.mtu_for(class), "{class:?}");
+            assert_eq!(
+                words.mtu_for(class),
+                driver.link_mtu_for(class),
+                "{class:?}"
+            );
             assert_eq!(
                 words.length_prefixed_for(class),
-                facts.length_prefixed_for(class),
+                driver.batch_length_prefixed_for(class),
                 "{class:?}"
             );
             #[cfg(feature = "link-wire-reports")]
             assert_eq!(
                 words.carries_apart(class),
-                facts.carries_apart(class),
+                driver.carries_apart(class),
                 "{class:?}"
             );
         }
-        assert_eq!(words.rx_capacity(), facts.rx_capacity());
+        assert_eq!(words.rx_capacity(), driver.link_rx_capacity());
         #[cfg(feature = "link-wire-reports")]
-        assert_eq!(words.reports_wire_writes(), facts.reports_wire_writes());
-        assert_eq!(words.peer_credential_zid(), facts.peer_credential_zid());
-        assert_eq!(words.kind(), facts.kind());
+        assert_eq!(words.reports_wire_writes(), driver.reports_wire_writes());
+        assert_eq!(words.peer_credential_zid(), driver.peer_credential_zid());
+        #[cfg(feature = "alloc")]
+        assert_eq!(
+            words.kind(),
+            driver.link_subject().and_then(|subject| subject.kind)
+        );
+        #[cfg(not(feature = "alloc"))]
+        assert_eq!(words.kind(), None, "no subject names a kind without alloc");
     }
 
-    /// The facts are the driver's answers, class by class, and the words give back each of them.
-    /// Turned red by a class read off the other's word, or by a flag, a zid byte or the kind lost
-    /// in the packing.
+    /// The words hold the driver's answers, class by class. Turned red by a class written to the
+    /// other's word, or by a flag, a zid byte or the kind lost in the writing.
     #[test]
     fn the_words_hold_each_fact_the_driver_answered() {
-        let facts = LinkFacts::of(&Particular::proving(Some(zid())));
-        assert_eq!(facts.mtu_for(Reliability::Reliable), 9_000);
-        assert_eq!(facts.mtu_for(Reliability::BestEffort), 1_200);
-        assert_eq!(facts.rx_capacity(), 256);
-        assert!(facts.length_prefixed_for(Reliability::Reliable));
-        assert!(!facts.length_prefixed_for(Reliability::BestEffort));
+        let link = Particular::proving(Some(zid()));
+        let words = FactWords::<Cell<u64>>::of(&link);
+        assert_eq!(words.mtu_for(Reliability::Reliable), 9_000);
+        assert_eq!(words.mtu_for(Reliability::BestEffort), 1_200);
+        assert_eq!(words.rx_capacity(), 256);
+        assert!(words.length_prefixed_for(Reliability::Reliable));
+        assert!(!words.length_prefixed_for(Reliability::BestEffort));
         #[cfg(feature = "link-wire-reports")]
         {
-            assert!(facts.reports_wire_writes());
-            assert!(!facts.carries_apart(Reliability::Reliable));
-            assert!(facts.carries_apart(Reliability::BestEffort));
+            assert!(words.reports_wire_writes());
+            assert!(!words.carries_apart(Reliability::Reliable));
+            assert!(words.carries_apart(Reliability::BestEffort));
         }
-        assert_eq!(facts.peer_credential_zid(), Some(zid()));
+        assert_eq!(words.peer_credential_zid(), Some(zid()));
         #[cfg(feature = "alloc")]
-        assert_eq!(facts.kind(), Some(LinkKind::Quic));
-        #[cfg(not(feature = "alloc"))]
-        assert_eq!(facts.kind(), None, "no subject names a kind without alloc");
-
-        assert_words_hold(&FactWords::<Cell<u64>>::of(&facts), &facts);
+        assert_eq!(words.kind(), Some(LinkKind::Quic));
+        assert_words_hold(&words, &link);
         #[cfg(target_has_atomic = "64")]
         assert_words_hold(
-            &FactWords::<core::sync::atomic::AtomicU64>::of(&facts),
-            &facts,
+            &FactWords::<core::sync::atomic::AtomicU64>::of(&link),
+            &link,
         );
     }
 
@@ -521,17 +456,16 @@ mod tests {
     /// presence off its bytes.
     #[test]
     fn a_proved_key_is_told_from_none_by_its_own_bit() {
-        let none = FactWords::<Cell<u64>>::of(&LinkFacts::of(&Particular::proving(None)));
+        let none = FactWords::<Cell<u64>>::of(&Particular::proving(None));
         assert_eq!(none.peer_credential_zid(), None);
         let zeros = [0u8; CREDENTIAL_ZID_BYTES];
-        let proved = FactWords::<Cell<u64>>::of(&LinkFacts::of(&Particular::proving(Some(zeros))));
+        let proved = FactWords::<Cell<u64>>::of(&Particular::proving(Some(zeros)));
         assert_eq!(proved.peer_credential_zid(), Some(zeros));
     }
 
     /// A placement asks the driver its facts and not its ends, in every build: no copy of the ends
     /// is made at a placement, whichever readers of them the build compiles, and the facts of the
-    /// next link are asked the same way. Turned red by a placement that copies the ends again
-    /// (`LinkFacts::of` calling `link_ends`).
+    /// next link are asked the same way. Turned red by a placement that asks `link_ends`.
     #[test]
     fn a_placement_asks_the_link_for_no_ends() {
         /// A link that counts how often it is asked its ends, and names them.
@@ -550,9 +484,8 @@ mod tests {
         }
 
         let link = Counting(Cell::new(0));
-        let facts = LinkFacts::of(&link);
-        let words = FactWords::<Cell<u64>>::of(&facts);
-        words.place(&LinkFacts::of(&link));
+        let words = FactWords::<Cell<u64>>::of(&link);
+        words.place(&link);
         assert_eq!(link.0.get(), 0, "the ends were asked at a placement");
         assert_eq!(
             link.link_ends(),
@@ -562,52 +495,182 @@ mod tests {
         assert_eq!(link.0.get(), 1);
     }
 
-    /// A placement reads the link's subject for its kind and keeps nothing else of it: the kind is
-    /// the subject's, and no fact of the placement names the subject, which its readers ask the link
-    /// for. Turned red by a placement that asks the subject more than once (a copy beside the kind).
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_placement_reads_the_subject_once_for_its_kind() {
-        /// A link that counts how often it is asked its subject.
-        struct Counting(Cell<usize>, LinkSubject);
+    /// A word of the test's that counts the writes made to it after it was made.
+    struct CountedWord {
+        value: Cell<u64>,
+        writes: Cell<usize>,
+    }
 
-        impl BoxedLinkDriver for Counting {
-            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-                LinkSendOutcome::Sent
-            }
-            fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
-            fn link_subject(&self) -> Option<&LinkSubject> {
-                self.0.set(self.0.get().saturating_add(1));
-                Some(&self.1)
+    impl CountedWord {
+        fn wrote(&self, value: u64) {
+            self.value.set(value);
+            self.writes.set(self.writes.get().saturating_add(1));
+        }
+    }
+
+    impl WordCell for CountedWord {
+        fn new(value: u64) -> Self {
+            Self {
+                value: Cell::new(value),
+                writes: Cell::new(0),
             }
         }
+        fn load(&self, _order: Ordering) -> u64 {
+            self.value.get()
+        }
+        fn store(&self, value: u64, _order: Ordering) {
+            self.wrote(value);
+        }
+        fn fetch_add(&self, value: u64, _order: Ordering) -> u64 {
+            let was = self.value.get();
+            self.wrote(was.wrapping_add(value));
+            was
+        }
+        fn fetch_sub(&self, value: u64, _order: Ordering) -> u64 {
+            let was = self.value.get();
+            self.wrote(was.wrapping_sub(value));
+            was
+        }
+        fn compare_exchange(
+            &self,
+            current: u64,
+            new: u64,
+            _success: Ordering,
+            _failure: Ordering,
+        ) -> Result<u64, u64> {
+            let was = self.value.get();
+            if was != current {
+                return Err(was);
+            }
+            self.wrote(new);
+            Ok(was)
+        }
+    }
 
-        let link = Counting(
-            Cell::new(0),
-            LinkSubject {
-                kind: Some(LinkKind::Quic),
-                ..LinkSubject::UNKNOWN
-            },
-        );
-        let facts = LinkFacts::of(&link);
+    /// A link that counts each fact it is asked, the subject among them.
+    #[derive(Default)]
+    struct Asked {
+        mtu: [Cell<usize>; 2],
+        rx: Cell<usize>,
+        prefixed: [Cell<usize>; 2],
+        wire_writes: Cell<usize>,
+        apart: [Cell<usize>; 2],
+        zid: Cell<usize>,
+        subject: Cell<usize>,
+    }
+
+    /// One more ask of the fact `cell` counts.
+    fn ask(cell: &Cell<usize>) {
+        cell.set(cell.get().saturating_add(1));
+    }
+
+    /// The counter of `class` among a pair kept per class.
+    fn of_class(pair: &[Cell<usize>; 2], class: Reliability) -> &Cell<usize> {
+        let [reliable, best_effort] = pair;
+        match class {
+            Reliability::Reliable => reliable,
+            Reliability::BestEffort => best_effort,
+        }
+    }
+
+    impl BoxedLinkDriver for Asked {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close_blocking(&self) {}
+        fn link_mtu_for(&self, class: Reliability) -> usize {
+            ask(of_class(&self.mtu, class));
+            1_500
+        }
+        fn link_rx_capacity(&self) -> usize {
+            ask(&self.rx);
+            2_048
+        }
+        fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+            ask(of_class(&self.prefixed, class));
+            true
+        }
+        #[cfg(feature = "link-wire-reports")]
+        fn reports_wire_writes(&self) -> bool {
+            ask(&self.wire_writes);
+            true
+        }
+        #[cfg(feature = "link-wire-reports")]
+        fn carries_apart(&self, class: Reliability) -> bool {
+            ask(of_class(&self.apart, class));
+            true
+        }
+        fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+            ask(&self.zid);
+            Some([7; CREDENTIAL_ZID_BYTES])
+        }
+        #[cfg(feature = "alloc")]
+        fn link_subject(&self) -> Option<&LinkSubject> {
+            ask(&self.subject);
+            None
+        }
+    }
+
+    /// A placement asks the driver each fact once and writes each word once, straight from the
+    /// answer: no copy of the facts stands between the driver and the words. The link answers its
+    /// key itself, as a driver of the slot profile does; the trait's default answer reads the
+    /// subject again (`BoxedLinkDriver::peer_credential_zid`), a read of the driver's own.
+    /// Turned red by a fact asked twice (a copy beside the word), or a word written twice or not
+    /// at all.
+    #[test]
+    fn a_placement_reads_each_fact_once_and_writes_each_word_once() {
+        let link = Asked::default();
+        let words = FactWords::<CountedWord>::none();
+        words.place(&link);
+
+        let [zid_low, zid_high] = &words.zid;
+        for (name, word) in [
+            ("reliable mtu", &words.reliable_mtu),
+            ("best-effort mtu", &words.best_effort_mtu),
+            ("rx capacity", &words.rx_capacity),
+            ("flags", &words.flags),
+            ("zid low", zid_low),
+            ("zid high", zid_high),
+            ("kind", &words.kind),
+        ] {
+            assert_eq!(word.writes.get(), 1, "{name} written once");
+        }
+
+        let wire_reports = usize::from(cfg!(feature = "link-wire-reports"));
+        for class in [Reliability::Reliable, Reliability::BestEffort] {
+            assert_eq!(of_class(&link.mtu, class).get(), 1, "{class:?} mtu");
+            assert_eq!(
+                of_class(&link.prefixed, class).get(),
+                1,
+                "{class:?} framing"
+            );
+            assert_eq!(
+                of_class(&link.apart, class).get(),
+                wire_reports,
+                "{class:?} carriage"
+            );
+        }
+        assert_eq!(link.rx.get(), 1, "rx capacity");
+        assert_eq!(link.wire_writes.get(), wire_reports, "wire reports");
+        assert_eq!(link.zid.get(), 1, "key");
         assert_eq!(
-            facts.kind(),
-            Some(LinkKind::Quic),
-            "the kind is the subject's"
+            link.subject.get(),
+            usize::from(cfg!(feature = "alloc")),
+            "subject, for the kind"
         );
-        assert_eq!(link.0.get(), 1, "the subject is read once, for its kind");
+        assert_eq!(words.mtu_for(Reliability::BestEffort), 1_500);
+        assert_eq!(words.peer_credential_zid(), Some([7; CREDENTIAL_ZID_BYTES]));
     }
 
     /// A placement writes the next link's facts over every word, so nothing of the link before
     /// stays: the reconnect's placement. Turned red by a word `place` leaves as it was.
     #[test]
     fn a_placement_writes_every_fact_of_the_next_link() {
-        let first = LinkFacts::of(&Particular::proving(Some(zid())));
+        let first = Particular::proving(Some(zid()));
         let words = FactWords::<Cell<u64>>::of(&first);
-        let next = LinkFacts::of(&Plain);
-        words.place(&next);
-        assert_words_hold(&words, &next);
+        words.place(&Plain);
+        assert_words_hold(&words, &Plain);
         assert_eq!(
             words.mtu_for(Reliability::Reliable),
             crate::link::DEFAULT_LINK_MTU
@@ -618,19 +681,26 @@ mod tests {
         assert_words_hold(&words, &first);
     }
 
-    /// The facts of no link carry nothing: no frame of either class, no receive, no framing, no
-    /// key or kind. Turned red by `LinkFacts::none` answering a fact a link that
-    /// carries nothing would not, such as the default MTU a driver answers.
+    /// The words of no link carry nothing: no frame of either class, no receive, no framing, no
+    /// key or kind; and clearing the words of a link leaves the same. Turned red by `none` or
+    /// `clear` answering a fact a link that carries nothing would not, such as the default MTU a
+    /// driver answers, or by `clear` leaving a word of the link before.
     #[test]
-    fn the_facts_of_no_link_carry_nothing() {
-        let none = LinkFacts::none();
-        for class in [Reliability::Reliable, Reliability::BestEffort] {
-            assert_eq!(none.mtu_for(class), 0);
-            assert!(!none.length_prefixed_for(class));
+    fn the_words_of_no_link_carry_nothing() {
+        let cleared = FactWords::<Cell<u64>>::of(&Particular::proving(Some(zid())));
+        cleared.clear();
+        for words in [&FactWords::<Cell<u64>>::none(), &cleared] {
+            for class in [Reliability::Reliable, Reliability::BestEffort] {
+                assert_eq!(words.mtu_for(class), 0);
+                assert!(!words.length_prefixed_for(class));
+                #[cfg(feature = "link-wire-reports")]
+                assert!(!words.carries_apart(class));
+            }
+            assert_eq!(words.rx_capacity(), 0);
+            #[cfg(feature = "link-wire-reports")]
+            assert!(!words.reports_wire_writes());
+            assert_eq!(words.peer_credential_zid(), None);
+            assert_eq!(words.kind(), None);
         }
-        assert_eq!(none.rx_capacity(), 0);
-        assert_eq!(none.peer_credential_zid(), None);
-        assert_eq!(none.kind(), None);
-        assert_words_hold(&FactWords::<Cell<u64>>::of(&none), &none);
     }
 }

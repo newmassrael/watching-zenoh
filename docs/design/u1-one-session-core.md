@@ -651,6 +651,15 @@ its place (`hold_link`). The tokio crate's 57 `LinkSink: Send + Sync` bounds are
 was paired with the bundle's own). `LinkSink` stays: it is the type a link is handed to a session
 in, which `place_link` places.
 
+**The placement's copies, removed.** What K4a copied at a placement and no send reads is asked of
+the link when it is read: its ends (`LinkTx::with_ends`, and `LinkSeed::open` asks the link in the
+place for the stats labels) and its subject (`LinkTx::with_subject`); the lock that held each is
+gone. The facts a send reads are written from the driver straight into `FactWords`, each asked of
+the driver once and each word written once (`FactWords::place`); `LinkFacts`, the value copied
+between the driver and the words, is gone, and a reconnect's `link_placed` writes the facts from
+the link its place holds (`PlacedFacts::place_in`). Read on the client form's explain: the copy of
+the ends was some 565 B of `place_link_session`, the subject's clone 345 B.
+
 
 ### 5.7 S1 as built, and its remaining commits
 
