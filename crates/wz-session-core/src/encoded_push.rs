@@ -277,10 +277,36 @@ impl<'a> RelayPush<'a> {
         self.timestamp.as_ref()
     }
 
-    /// The message relayed: the bytes [`Self::encode`] writes, read back as the owned message, for
-    /// a destination that must hold one of its own.
+    /// The message relayed, for a destination that must hold one of its own: the bytes
+    /// [`Self::encode`] writes, read back as the owned message.
     pub fn to_push(&self) -> Result<PushOwned, CodecError> {
-        self.encode().to_push()
+        match self.received {
+            Received::Lent { .. } => self.encode().to_push(),
+            Received::Held(push) => self.rewritten_copy(push),
+        }
+    }
+
+    /// [`Self::to_push`] of a Push held whole: a copy of it rewritten by the owned setters, whose
+    /// encoding is the bytes [`Self::encode`] writes. Writing those bytes only to read them back
+    /// would ask for a buffer, with the stamp's room, that the copy does not need.
+    fn rewritten_copy(&self, push: &PushOwned) -> Result<PushOwned, CodecError> {
+        let mut made = if self.rewrite.keeps_literal {
+            crate::push_build::reliteralize_push(push, self.keyexpr)?
+        } else {
+            let mut made = push.clone();
+            crate::push_build::set_push_keyexpr_literal(&mut made, self.keyexpr)?;
+            made
+        };
+        if let Some(source) = self.rewrite.source {
+            crate::push_routing_context::set_push_source(&mut made, source)?;
+        }
+        if let Some(hop) = self.rewrite.hop {
+            crate::push_routing_context::set_push_hoplimit(&mut made, hop)?;
+        }
+        if let Some((stamp, _)) = &self.stamp {
+            crate::push_build::set_push_timestamp(&mut made, stamp)?;
+        }
+        Ok(made)
     }
 
     /// The key the Push is relayed under.
@@ -1181,6 +1207,11 @@ mod tests {
             ] {
                 let leaf = leaf.expect("a literal key");
                 assert_eq!(leaf.encode().as_bytes(), &want[..], "{case}, {form}");
+                assert_eq!(
+                    leaf.to_push().expect("the message"),
+                    leaf_message(&stamped, keyexpr),
+                    "{case}, {form}: the message made"
+                );
                 assert_eq!(
                     leaf.timestamp().cloned(),
                     crate::push_build::read_push_timestamp(&stamped),

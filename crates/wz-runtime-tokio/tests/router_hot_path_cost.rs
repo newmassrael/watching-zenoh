@@ -268,17 +268,16 @@ const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
 #[cfg(all(feature = "time-hlc", not(feature = "pubsub-ts-stack")))]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
     ("drop_k1", CongestionControl::Drop, 1, 9, 428),
-    ("block_k1", CongestionControl::Block, 1, 7, 199),
+    ("block_k1", CongestionControl::Block, 1, 2, 116),
     ("drop_k16", CongestionControl::Drop, 16, 84, 6_368),
-    ("block_k16", CongestionControl::Block, 16, 22, 1_069),
+    ("block_k16", CongestionControl::Block, 16, 17, 986),
 ];
 
 /// The same cases in a build with `pubsub-ts-stack`, with `time-hlc` or without: the router records
 /// its routing on each destination's message, so a fan-out is not shared and a Put the router may not
 /// drop is made for each face as a dropped one is (`a_fan_out_with_a_timestamp_stack_is_sent_to_each_face_on_its_own`
-/// in the router's tests): four more allocations and 359 more bytes a forward to one subscriber than
-/// `time-hlc` alone, 79 and 6,419 to sixteen (the `Block` cases). Measured with
-/// `routing-router-hat,pubsub-ts-stack` and with `time-hlc` beside them, which read the same.
+/// in the router's tests), so its `Block` cases cost a message per face where the other builds share
+/// one encoding. Measured with `routing-router-hat,pubsub-ts-stack` and with `time-hlc` beside them, which read the same.
 #[cfg(feature = "pubsub-ts-stack")]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
     ("drop_k1", CongestionControl::Drop, 1, 9, 428),
