@@ -2146,10 +2146,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let counted = walk.counted;
     // A walk the session names no namespace for is admitted by `()`, which keeps every record.
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     let mut admit_all = ();
-    #[cfg(feature = "routing-namespace")]
-    let admit: &mut dyn crate::namespace::LentIngress = match walk.admit {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    let admit: &mut dyn crate::lent_ingress::LentIngress = match walk.admit {
         Some(admit) => admit,
         None => &mut admit_all,
     };
@@ -2185,7 +2185,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,
-        #[cfg(feature = "routing-namespace")]
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         admit,
     );
     // What the host put off for the records it was handed is owed whatever the walk answers.
@@ -2262,8 +2262,8 @@ pub struct LentWalk<'a> {
     pub(crate) counted: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
     /// The session's namespace, asked of each record before it is lent (`routing-namespace`):
     /// none for a walk of a session with no namespace, which keeps every record.
-    #[cfg(feature = "routing-namespace")]
-    pub(crate) admit: Option<&'a mut dyn crate::namespace::LentIngress>,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    pub(crate) admit: Option<&'a mut dyn crate::lent_ingress::LentIngress>,
     /// The frame the payload lies in, which each record lent is handed with
     /// ([`crate::drive::UnitFrame`]).
     #[cfg(feature = "rx-shared-bytes")]
@@ -2328,7 +2328,7 @@ impl<'a> LentWalk<'a> {
             member: None,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit: None,
             #[cfg(feature = "rx-shared-bytes")]
             frame: None,
@@ -2336,10 +2336,10 @@ impl<'a> LentWalk<'a> {
     }
 
     /// This walk with each record offered to the session's namespace before it is lent.
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     pub(crate) fn with_admission(
         mut self,
-        admit: &'a mut dyn crate::namespace::LentIngress,
+        admit: &'a mut dyn crate::lent_ingress::LentIngress,
     ) -> Self {
         self.admit = Some(admit);
         self
@@ -2534,8 +2534,8 @@ pub(crate) struct ChainFace<'a> {
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     count: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
     /// The session's namespace, asked of each record of a rejoined message before it is lent.
-    #[cfg(feature = "routing-namespace")]
-    admit: Option<&'a mut dyn crate::namespace::LentIngress>,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    admit: Option<&'a mut dyn crate::lent_ingress::LentIngress>,
     // The lifetime of the columns, held where the build borrows none of them.
     _columns: core::marker::PhantomData<&'a mut ()>,
 }
@@ -2580,7 +2580,7 @@ impl<'a> ChainFace<'a> {
             member: None,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit: None,
             _columns: core::marker::PhantomData,
         }
@@ -2589,7 +2589,10 @@ impl<'a> ChainFace<'a> {
     /// The same face, each record of a rejoined message offered to the session's namespace before
     /// it is lent.
     #[cfg(feature = "routing-namespace")]
-    pub(crate) fn with_admission(self, admit: &'a mut dyn crate::namespace::LentIngress) -> Self {
+    pub(crate) fn with_admission(
+        self,
+        admit: &'a mut dyn crate::lent_ingress::LentIngress,
+    ) -> Self {
         Self {
             admit: Some(admit),
             ..self
@@ -2690,7 +2693,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         member,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
-        #[cfg(feature = "routing-namespace")]
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         admit,
         ..
     } = face;
@@ -2704,10 +2707,10 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         }
         // A chain the session names no namespace for is admitted by `()`, which keeps every
         // record: the one ingress either walk below is handed.
-        #[cfg(feature = "routing-namespace")]
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         let mut admit_all = ();
-        #[cfg(feature = "routing-namespace")]
-        let admit: &mut dyn crate::namespace::LentIngress = match admit {
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        let admit: &mut dyn crate::lent_ingress::LentIngress = match admit {
             Some(admit) => admit,
             None => &mut admit_all,
         };
@@ -2756,7 +2759,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "storage-profile"
             ))]
             let walk = walk.with_member(member);
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             let walk = walk.with_admission(admit);
             sink.walk_lent(walk)
         };
@@ -2789,7 +2792,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             crate::drive::UnitFrame::default(),
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit,
             &mut *sink,
         );

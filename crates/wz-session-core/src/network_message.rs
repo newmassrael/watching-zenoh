@@ -1986,7 +1986,7 @@ pub(crate) fn try_for_each_record<'f>(
         |one| each(one).map(|()| true),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |_: &RecordClass<'_>| {},
-        #[cfg(feature = "routing-namespace")]
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         &mut (),
     )
     .map(|(read, _)| read)
@@ -2026,13 +2026,14 @@ pub(crate) fn try_for_each_record_while<'f>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &RecordClass<'_>,
     ),
-    #[cfg(feature = "routing-namespace")] ingress: &mut dyn crate::namespace::LentIngress,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    ingress: &mut dyn crate::lent_ingress::LentIngress,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     // The session's namespace is asked of each record before it is lent ([`Admitting`]), which
     // counts what the transport counted, the records the namespace drops among them. A build that
     // reads no kind of record lends none, so it has nothing to ask the namespace of.
     #[cfg(all(
-        feature = "routing-namespace",
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
             all(feature = "codec-push", feature = "rx-push"),
             feature = "codec-request",
@@ -2053,7 +2054,7 @@ pub(crate) fn try_for_each_record_while<'f>(
     // A record the walk lends is counted by its class, read off the record as it was decoded; an
     // owned record is counted by the consumer it is handed to.
     #[cfg(all(
-        feature = "routing-namespace",
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
         not(any(
             all(feature = "codec-push", feature = "rx-push"),
             feature = "codec-request",
@@ -2067,7 +2068,7 @@ pub(crate) fn try_for_each_record_while<'f>(
         feature = "transport-stats",
         feature = "alloc",
         not(all(
-            feature = "routing-namespace",
+            any(feature = "routing-namespace", feature = "multicast-declarations"),
             any(
                 all(feature = "codec-push", feature = "rx-push"),
                 feature = "codec-request",
@@ -2084,7 +2085,7 @@ pub(crate) fn try_for_each_record_while<'f>(
         each(one)
     };
     #[cfg(not(all(
-        feature = "routing-namespace",
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
             all(feature = "codec-push", feature = "rx-push"),
             feature = "codec-request",
@@ -2100,7 +2101,7 @@ pub(crate) fn try_for_each_record_while<'f>(
 /// (`ingress`) before it is lent, and one it drops is still counted, as the transport counted it.
 #[cfg(all(
     feature = "codec-frame",
-    feature = "routing-namespace",
+    any(feature = "routing-namespace", feature = "multicast-declarations"),
     any(
         all(
             test,
@@ -2123,14 +2124,14 @@ pub(crate) fn try_for_each_record_while<'f>(
 ))]
 struct Admitting<'c, E> {
     each: &'c mut E,
-    ingress: &'c mut dyn crate::namespace::LentIngress,
+    ingress: &'c mut dyn crate::lent_ingress::LentIngress,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
 
 #[cfg(all(
     feature = "codec-frame",
-    feature = "routing-namespace",
+    any(feature = "routing-namespace", feature = "multicast-declarations"),
     any(
         all(
             test,
@@ -2166,7 +2167,7 @@ where
         (self.each)(one)
     }
 
-    fn ingress(&mut self) -> Option<&mut dyn crate::namespace::LentIngress> {
+    fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
         Some(&mut *self.ingress)
     }
 
@@ -2212,7 +2213,7 @@ trait EachRecord<'f> {
     /// key in place or drops it: none for a consumer with no namespace, which keeps every record.
     /// Asked only by the read of a record of some kind (`pull::lend_body`).
     #[cfg(all(
-        feature = "routing-namespace",
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
             all(feature = "codec-push", feature = "rx-push"),
             feature = "codec-request",
@@ -2221,13 +2222,13 @@ trait EachRecord<'f> {
             feature = "rx-control"
         )
     ))]
-    fn ingress(&mut self) -> Option<&mut dyn crate::namespace::LentIngress> {
+    fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
         None
     }
 
     /// `one`, which the namespace dropped ([`Self::ingress`]): read, and handed to no reader.
     #[cfg(all(
-        feature = "routing-namespace",
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
             all(feature = "codec-push", feature = "rx-push"),
             feature = "codec-request",
@@ -4846,7 +4847,7 @@ mod record_walk_tests {
             },
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             &mut (),
         );
         assert_eq!(result.ok(), Some((first.len(), true)));
@@ -4856,7 +4857,7 @@ mod record_walk_tests {
             |_| Ok(true),
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             &mut (),
         );
         assert_eq!(result.ok(), Some((payload.len(), false)));
@@ -4966,7 +4967,7 @@ mod record_walk_tests {
             &mut |class: &RecordClass<'_>| {
                 lent.push((class.class, class.priority, class.keyexpr()))
             },
-            #[cfg(feature = "routing-namespace")]
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             &mut (),
         );
         assert!(result.is_ok());
@@ -7953,6 +7954,67 @@ mod repeated_extension_tests {
         assert!(
             super::as_routed(&one_message(&push.wire())).is_none(),
             "a Put's undeclared entry is forwarded as it came"
+        );
+    }
+}
+
+/// The question the walk asks of each record before it is lent, in a build that keeps a group
+/// member's declarations (`multicast-declarations`), whether or not it strips a namespace.
+#[cfg(all(
+    test,
+    feature = "multicast-declarations",
+    feature = "rx-push",
+    feature = "rx-control"
+))]
+mod declared_ingress_tests {
+    use super::*;
+    use wz_codecs_test_support::TestWire as _;
+
+    /// An ingress that refuses every Declare, counting the ones it is asked about.
+    struct RefusesDeclares(usize);
+
+    impl crate::lent_ingress::LentIngress for RefusesDeclares {
+        fn declare(&mut self, _declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
+            self.0 += 1;
+            false
+        }
+    }
+
+    /// A frame of a Declare and a Push: the walk asks its ingress of the Declare, which it refuses,
+    /// and hands the Push on. Turned red by a walk of this build that asks no ingress of a record.
+    #[test]
+    fn a_walk_of_a_declarations_build_asks_its_ingress_of_each_record() {
+        let declare = wz_codecs::lent::Declare {
+            body: wz_codecs::lent::DeclareVariant::CodecZenohUndeclSubscriber(
+                wz_codecs::lent::UndeclSubscriber {
+                    id: 9,
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let push = crate::push_build::build_push_literal("a/1", b"v")
+            .expect("a literal put")
+            .encode_to_vec();
+        let payload = [declare, push].concat();
+        let mut ingress = RefusesDeclares(0);
+        let mut taken = 0usize;
+        let result = try_for_each_record_while(
+            &payload,
+            |_| {
+                taken += 1;
+                Ok(true)
+            },
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut |_: &RecordClass<'_>| {},
+            &mut ingress,
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            (ingress.0, taken),
+            (1, 1),
+            "the Declare asked and dropped, the Push handed on"
         );
     }
 }
