@@ -3305,6 +3305,11 @@ layer_c0_test_discipline() {
     # are three real runs, and the network stays in pre-push gate 2c.
     _runci_leg hosted_cancelled_kind.selftest -- python3 scripts/lib/hosted_cancelled_kind.py --selftest
     _runci_leg newest_completed_ancestor_run.selftest -- python3 scripts/lib/newest_completed_ancestor_run.py --selftest
+    # The stalled-run watch (`.github/workflows/stalled-run-watch.yml`) cancels a run that stands
+    # queued with no job past its patience; what it calls a stall is the classifier's NOJOBS
+    # above, read from the jobs, so its selftest leans on the classifier's.
+    _runci_leg stalled_run_watch.selftest --after hosted_pending_kind.selftest -- \
+        python3 scripts/lib/stalled_run_watch.py --selftest
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #

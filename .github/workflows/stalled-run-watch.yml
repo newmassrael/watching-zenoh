@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Stalled run watch -- a CI or Platform run that will never start is cancelled, so it stops
+# holding its concurrency group.
+#
+# ci.yml and platform.yml run one run per ref at a time and queue the next behind it. A run that
+# stands `queued` with no job ever created holds the group for as long as it stands: on
+# 2026-11-29 one stood from 05:11Z, every CI run of main after it waited `pending` for more than
+# six hours, four landings went ungraded and their reds surfaced together. What a stall is, and
+# why cancelling it loses nothing, is `scripts/lib/stalled_run_watch.py`'s docstring; whether a
+# run has materialised a job is read from its jobs (`hosted_pending_kind.py`), never from the
+# run's status word.
+#
+# WHAT IT HOLDS. The job's token is `actions: write` (the scope that cancels a run) and
+# `contents: read` (the checkout); the workflow-level token is empty. It is never triggered by
+# `push` or `pull_request`: a token that can cancel runs does not run on code from a branch. A
+# manual run is a dry run unless `apply` is ticked.
+name: Stalled run watch
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Cancel the stalled runs it names (unticked is a dry run that only prints them)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: stalled-run-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: cancel runs queued with no job past their patience
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the watcher
+        # The default branch's tree: the watcher and its classifier are what this token executes.
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/lib/stalled_run_watch.py
+            scripts/lib/hosted_pending_kind.py
+          sparse-checkout-cone-mode: false
+
+      - name: Watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A schedule cancels; a dispatch cancels only when asked.
+          APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY")
+          if [ "$APPLY" = "true" ]; then
+            args+=(--apply)
+          fi
+          python3 scripts/lib/stalled_run_watch.py "${args[@]}"
