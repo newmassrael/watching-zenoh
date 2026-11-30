@@ -21,7 +21,13 @@ reading, the first full run of decision D13:
 | R1 | 2026-11-22 | the branch round 4591 landed; the fill is `233ed1d8d2`, whose parent is `e3acf0a931` | each row's bound: the upper end of the bootstrap 95% interval of the cost ratio (`--fill`) |
 
 The arms' medians of R1 are not in the tree: `--fill` writes the bound, and the run's `reading.json` was
-not committed. So the "value" of each row below is its held bound, the ratio wz's cost is held at
+not committed. The point ratios (wz's median cost over upstream's) of some rows of the same reading are
+recorded in `docs/router-fanout-cost.md` section 1: the fan-out to 16 subscribers 32.8 (throughput) and
+20.7 (CPU), to one 3.3, the router at 8 B 3.2, multi-hop 3.9, scaling 5.3, 2.7, 1.45 and 1.23 at 1, 2, 4
+and 8 cores, the router's heap peak 3.0. R1 was taken before the changes that note records (2026-11-22,
+after the fill: the routing thread does no destination's I/O, the fan-out's carrier is encoded once, a
+frame's messages share a read of the tables, a Put's key is lent), so every row below is older than the
+tree of this note. So the "value" of each row below is its held bound, the ratio wz's cost is held at
 (upstream's figure over wz's where more is better). Section 4 makes the next run commit its reading, so
 the next note can give both arms' medians.
 
@@ -159,14 +165,16 @@ count of operations in the source, not a time; where a committed test measured i
    while it waits.
 
 **wz, one received Put** (`crates/wz-runtime-tokio/src/router_forward.rs`; the default `rwlock` value of
-the `routing-table-sharing` policy, which the router arm builds):
+the `routing-table-sharing` policy, which the router arm builds). `docs/router-fanout-cost.md` read the
+same path for the fan-out and ranked its costs (its section 4); the table is the path at this note's
+base, after the changes that note made, and AP-1 and AP-3 below are the two fixes its row 3 names:
 
 | # | where | what it costs | upstream |
 |---|---|---|---|
 | F1 | `FrameRun::begin`, `ReadRun::begin` | per frame, the tables taken twice (`read_behind_a_writer_waiting(10 ms)` each: a shared atomic read-modify-write on the lock's word by every face's thread), the egress drain pass, `resolve_joined`, a face lookup, and the counters `frame_table_reads` and the delivery scope; then up to 64 messages per read (`TABLE_READS_PER_GUARD`) | one read per message; wz takes fewer at 8 B, the same kind of lock |
 | M1 | `FrameRun::route`, `route_lent_push` | per message, the ingress admission, the `data_seen` counter (one cache line every face's thread writes) | the ingress filter, no shared counter |
 | M2 | `route_push` head | the key resolved through the face's alias table into a `KeyexprBuf`, the forward stamp, `push_origin` (a second face lookup) | one mapping lookup |
-| M3 | `route_push` blocks | the route computed block by block for each Put: `forward_push_tier` per mesh tier, `bridge_push_cross_mesh`, the crossing filter per destination, `deliver_to_client_subscribers` (a walk of the client hats, `client_leg_for`: the route memo's check, a lookup under the routes' read lock, a counted `Arc<[HeldFace]>`), `dispatch_local_subscribers` (a walk of every hosted subscriber with a key intersection, when the router hosts one), `publish_client_push_into_meshes` (`mesh_regions()` collected into a `Vec` for every client Put, then each mesh's self-publish compute and the gateways owed), the groups' read lock | one cached route, read once |
+| M3 | `route_push` blocks | the route read block by block for each Put, each block's legs from its own memo where one is kept (no route is computed per Put, `docs/router-fanout-cost.md` section 4): `forward_push_tier` per mesh tier, `bridge_push_cross_mesh`, the crossing filter per destination, `deliver_to_client_subscribers` (a walk of the client hats, `client_leg_for`: the route memo's check, a lookup under the routes' read lock, a counted `Arc<[HeldFace]>`), `dispatch_local_subscribers` (a walk of every hosted subscriber with a key intersection, when the router hosts one), `publish_client_push_into_meshes` (`mesh_regions()` collected into a `Vec` for every client Put, then each mesh's self-publish compute and the gateways owed), the groups' read lock | one cached route, read once |
 | D1 | `fan_out_to_held_faces`, `egress_held_shared` | per destination, the `fan_out_face_visits` counter, `sends_shared` (the egress interceptors' read lock and the relay's lane, asked again for every face of one fan-out), the closed flag | the destination's egress interceptors, no lock |
 | D2 | `credited_send_shared`, `behind_held` | per destination, the destination's held queue locked to ask whether it is empty, then `try_send_encoded_push_qos`: the conduit's lock, a sequence number, the carrier's bytes copied into the batch; the `data_sent` counter | the queue's lock and the encode into the batch |
 | D3 | `hold`, `drain_egress`, `release_gates` | a destination with no room: the carrier made a whole message (an allocation and a copy, once per carrier), the held queue's lock, the `holding` set's lock, the gated map's lock, the loop woken; the publishing face stops reading at its budget and is woken by a later pass over every holding destination, which is a task hop from the destination's writer to the loop and another to the face | the push waits on one event; no copy, no queue, one wake |
