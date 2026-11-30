@@ -23,11 +23,15 @@ use core::mem::offset_of;
 #[cfg(wz_lent)]
 use core::ptr::NonNull;
 
+use wz_session_core::bounded::RegionLines;
+#[cfg(any(feature = "query", wz_lent))]
+use wz_session_core::bounded::RowCount;
+#[cfg(wz_lent)]
+use wz_session_core::bounded::SeqPlace;
 #[cfg(feature = "query")]
 use wz_session_core::bounded::ZeroEmpty;
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{seq_bytes, Arena, LendRefused, RowCounts, TableLender};
-use wz_session_core::bounded::{RegionLines, RowCount, SeqPlace};
 #[cfg(feature = "query")]
 use wz_session_core::get_legs::{GetLegs, GetLegsRows, GET_LEGS_LINES};
 #[cfg(wz_lent)]
