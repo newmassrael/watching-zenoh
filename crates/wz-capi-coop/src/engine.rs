@@ -4370,6 +4370,12 @@ where
     L: CoopLinks + 'static,
     P: wz_runtime_coop::faces::FacePlaces<Face<C, L>, Dial = L::Dial>,
 {
+    #[cfg(any(
+        feature = "query",
+        feature = "liveliness",
+        feature = "declarations-synced-event",
+        not(wz_round)
+    ))]
     fn set(&self, face: HeldFace) -> Option<&FaceRow> {
         self.face(face.at())
             .filter(|record| record.holds(face.id()))
