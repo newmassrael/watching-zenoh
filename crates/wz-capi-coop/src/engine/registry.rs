@@ -3370,7 +3370,7 @@ pub(super) mod test_faces {
             for (id, set) in self.ids.iter().zip(self.sets.iter_mut()) {
                 if let Some(id) = id {
                     // SAFETY: a held place holds a whole set.
-                    if !each(*id, unsafe { &mut **set.assume_init_mut() }) {
+                    if !each(*id, unsafe { set.assume_init_mut() }) {
                         return;
                     }
                 }
@@ -4265,28 +4265,27 @@ mod tests {
                 "face {id}: its key is a block of the session's key arena"
             );
         }
-        let used = |registry: &Registry| {
-            registry
-                .sets
+        let used = |made: &Sets| {
+            made.source
                 .pool_counts()
                 .expect("shared pools")
                 .subscribers
                 .used
         };
         assert_eq!(
-            used(&held.state.registry),
+            used(&held.state.sets),
             3,
             "CONTROL: a row for each face's subscriber"
         );
         faces.remove(&mut held.state.registry, &mut held.state.departed, five);
         assert_eq!(
-            used(&held.state.registry),
+            used(&held.state.sets),
             2,
             "the face that went gave back its row alone"
         );
         assert_eq!(held.state.keys.counts().used, 2 * block);
         drop(faces);
-        assert_eq!(used(&held.state.registry), 0);
+        assert_eq!(used(&held.state.sets), 0);
     }
 
     /// The tokens of the faces that went are owed apart, their rows kept in the session's token
