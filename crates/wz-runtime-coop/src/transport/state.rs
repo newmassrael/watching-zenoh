@@ -452,7 +452,7 @@ pub struct PlacedWire<
 }
 
 /// The cell of a link over the transport of `T` its owner keeps beside its row ([`RowCell`]).
-pub type HeldOf<T> = RowCell<SinkOf<T>, CountOf<T>, DueWordOf<T>>;
+pub type HeldOf<T> = RowCell<SinkOf<T>, CountOf<T>, DueWordOf<T>, HandlesOf<T>>;
 
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
@@ -1025,9 +1025,20 @@ impl<T: TransportFaces> TransportState<T> {
                 // gate before the bytes go, and which the owner lets go of only with every hold of
                 // the link let go of (`PlacedWire::held`).
                 let row = unsafe { row_gate.place(NonNull::from(&*sink)) };
-                (CoopPlace::Row(row), Some(RowCell::new(row, sink)))
+                let held: HeldOf<T> = RowCell::new(row, sink);
+                (CoopPlace::Row(row), Some(held))
             }
-            None => (CoopPlace::Cell(sink), None),
+            // A link of a set whose links are owned is placed only in a row: the owner lets it
+            // go here, and the link is refused as one its stack does not carry.
+            None => match <HandlesOf<T> as HandleKind>::counted(sink) {
+                Some(cell) => (CoopPlace::Cell(cell), None),
+                None => {
+                    return Err(TransportRefusal::Unreachable(EndpointRefusal::new(
+                        EndpointAt::of_dial(endpoint),
+                        Refusal::Link(LinkOpenError::Unsupported),
+                    )))
+                }
+            },
         };
         // The link's actions and their halves lie in one cell of the session's table, or in the
         // place the owner's row lends: a link made after the open takes no memory of the heap for

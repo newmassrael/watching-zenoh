@@ -1124,6 +1124,219 @@ impl<T: ?Sized, N: CountKind> Drop for CellRc<T, N> {
     }
 }
 
+/// The one handle that owns the value of a cell ([`Self::of_only`]): its drop drops the value and
+/// gives the cell back. Every other handle on the value is a [`CellRef`], which counts nothing, so
+/// a value an owner keeps is held and let go of with no count kept.
+///
+/// What makes a [`CellRef`] sound is that it is read only while the owner it was made from
+/// ([`Self::reference`]) lives: its holder drops it, or stops reading it, before the owner goes.
+/// No lifetime says so, because the two are kept by holders the type system does not relate (a
+/// face's pump in its read slot, the face's wire and the owner in its send part). So the order is
+/// checked where it can be: the owner writes a generation in its cell's count word, which no other
+/// owner in the process had (in a debug build; one in every build else), and clears it before it
+/// lets the value go; a read through a `CellRef` asserts in a debug build that the word holds the
+/// generation it was made under. A stale reference read after its owner went finds the word
+/// cleared, or holding the generation of the next owner of the same cell, and the read is refused
+/// before it reaches the value. The cell's head stays readable after the owner went only for a
+/// cell of a session's table, which the table keeps; an owner of a cell of the heap is made only
+/// where no reference can outlive it.
+pub struct CellOwner<T: ?Sized, N: CountKind = OneTask> {
+    head: NonNull<CellHead<N::Flag>>,
+    value: NonNull<T>,
+    _owns: PhantomData<T>,
+    _count: PhantomData<fn() -> N>,
+}
+
+/// A handle that counts nothing on the value a [`CellOwner`] owns ([`CellOwner::reference`]):
+/// copied and dropped with no write to the cell, and read only while the owner lives, which a
+/// debug build asserts at each read (`CellOwner`'s safety argument).
+pub struct CellRef<T: ?Sized, N: CountKind = OneTask> {
+    /// The cell's head, whose word a debug build reads at each read of the value.
+    #[cfg(debug_assertions)]
+    head: NonNull<CellHead<N::Flag>>,
+    value: NonNull<T>,
+    /// The owner's generation, which the cell's word holds while the owner lives.
+    #[cfg(debug_assertions)]
+    generation: usize,
+    _count: PhantomData<fn() -> N>,
+}
+
+/// The generation the last owner made in this process was given ([`next_generation`]): read and
+/// written apart, as `HELD_PAST_COUNT` is, since a race only lets two owners share one, which a
+/// debug check then does not tell apart.
+#[cfg(debug_assertions)]
+static OWNER_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+/// The generation the next owner writes in its cell's word: one no earlier owner had in a debug
+/// build, never zero (the word an owner leaves as it goes); one in every other build.
+fn next_generation() -> usize {
+    #[cfg(debug_assertions)]
+    {
+        let next = OWNER_GENERATION.load(Ordering::Relaxed).wrapping_add(1)
+            & usize::MAX.wrapping_shr(PLACE_BITS);
+        let next = next.max(1);
+        OWNER_GENERATION.store(next, Ordering::Relaxed);
+        next
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        1
+    }
+}
+
+impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
+    /// `only`, the one handle on its value, as the value's owner; `only` handed back when another
+    /// handle names the value too.
+    pub fn of_only(only: CellRc<T, N>) -> Result<Self, CellRc<T, N>> {
+        if CellRc::handles(&only) != 1 {
+            return Err(only);
+        }
+        // SAFETY: `only` is the one handle on its value, read off its count just now.
+        Ok(unsafe { Self::of_only_unchecked(only) })
+    }
+
+    /// [`Self::of_only`] with the count not asked: what a maker of the value calls with the handle
+    /// it made.
+    ///
+    /// # Safety
+    /// `only` is the one handle on its value.
+    pub(crate) unsafe fn of_only_unchecked(only: CellRc<T, N>) -> Self {
+        debug_assert_eq!(CellRc::handles(&only), 1, "an owner is the one handle");
+        let only = core::mem::ManuallyDrop::new(only);
+        let owner = Self {
+            head: only.head,
+            value: only.value,
+            _owns: PhantomData,
+            _count: PhantomData,
+        };
+        let generation = next_generation().wrapping_shl(PLACE_BITS);
+        N::update(&owner.head().word, |word| {
+            Some(generation | (word & PLACE_MASK))
+        });
+        owner
+    }
+
+    /// A reference on the value that counts nothing, read only while this owner lives.
+    pub fn reference(&self) -> CellRef<T, N> {
+        CellRef {
+            #[cfg(debug_assertions)]
+            head: self.head,
+            value: self.value,
+            #[cfg(debug_assertions)]
+            generation: N::read(&self.head().word).wrapping_shr(PLACE_BITS),
+            _count: PhantomData,
+        }
+    }
+
+    /// The cell's head.
+    fn head(&self) -> &CellHead<N::Flag> {
+        // SAFETY: an owner keeps its cell, so the head is live for as long as the owner is.
+        unsafe { self.head.as_ref() }
+    }
+}
+
+impl<T: ?Sized, N: CountKind> Deref for CellOwner<T, N> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: an owner keeps its cell, and the cell its value, for as long as the owner is;
+        // the value is only ever read through shared references.
+        unsafe { self.value.as_ref() }
+    }
+}
+
+impl<T: ?Sized, N: CountKind> Drop for CellOwner<T, N> {
+    fn drop(&mut self) {
+        // SAFETY: the owner names its cell, whose value was placed and not dropped, and is the one
+        // handle that drops it, here once.
+        unsafe { release::<N>(self.head) }
+    }
+}
+
+/// Drop the value of the cell `head` heads and give the cell back, the owner's generation cleared
+/// from its word first, so a reference read after this finds none.
+///
+/// # Safety
+/// `head` heads a cell whose value was placed and not dropped, owned by a [`CellOwner`] that
+/// is let go of here and not used after.
+#[inline(never)]
+unsafe fn release<N: CountKind>(head: NonNull<CellHead<N::Flag>>) {
+    // SAFETY: the caller's contract: the owner names the cell, so its head is live.
+    let cell = unsafe { head.as_ref() };
+    let word = N::update(&cell.word, |word| Some(word & PLACE_MASK));
+    let (whole, at) = (cell.whole, value_at(word & PLACE_MASK));
+    // SAFETY: the owner was the one handle that drops the value, placed at `at` and not dropped:
+    // `whole` drops it as the type it was placed as before the cell goes back.
+    unsafe {
+        whole(head.as_ptr().cast::<u8>().add(at));
+        give_back(head);
+    }
+}
+
+impl<T: ?Sized, N: CountKind> CellRef<T, N> {
+    /// This reference as one on `U`, the value seen through `as_u`: a trait object of it.
+    ///
+    /// # Safety
+    /// `as_u` answers a pointer to the same value it is handed (an unsizing coercion).
+    pub unsafe fn unsize<U: ?Sized>(
+        self,
+        as_u: impl FnOnce(NonNull<T>) -> NonNull<U>,
+    ) -> CellRef<U, N> {
+        CellRef {
+            #[cfg(debug_assertions)]
+            head: self.head,
+            value: as_u(self.value),
+            #[cfg(debug_assertions)]
+            generation: self.generation,
+            _count: PhantomData,
+        }
+    }
+
+    /// The value the reference names, as an address.
+    pub fn as_ptr(this: &Self) -> *const T {
+        this.value.as_ptr()
+    }
+
+    /// Whether the owner the reference was made from still owns the value, read off the cell's
+    /// word: always `true` outside a debug build, which keeps no generation to tell.
+    pub fn owner_lives(this: &Self) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            // SAFETY: the head of a cell of a session's table stays readable while the table
+            // lives, whoever owns the cell (`CellOwner`'s safety argument).
+            let word = N::read(&unsafe { this.head.as_ref() }.word);
+            word.wrapping_shr(PLACE_BITS) == this.generation
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = this;
+            true
+        }
+    }
+}
+
+impl<T: ?Sized, N: CountKind> Clone for CellRef<T, N> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: ?Sized, N: CountKind> Copy for CellRef<T, N> {}
+
+impl<T: ?Sized, N: CountKind> Deref for CellRef<T, N> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        debug_assert!(
+            Self::owner_lives(self),
+            "a cell's value was read through a reference that outlived its owner"
+        );
+        // SAFETY: a reference is read only while its owner lives (`CellOwner`'s safety
+        // argument, asserted above in a debug build), and the owner keeps the cell and its value.
+        unsafe { self.value.as_ref() }
+    }
+}
+
 /// A kind of value one face keeps its link's parts in (its pump, its actions, its sink), whose
 /// handles are counted for one task ([`OneFace`]) and so are not `Send` one by one: what
 /// [`FaceHeld`] moves between threads whole.
@@ -1257,6 +1470,80 @@ mod tests {
         arena
             .lend_byte_cells_of::<F>(size, 2)
             .expect("the memory holds two cells")
+    }
+
+    /// An owner made of the one handle on a value gives its cell back once, as it goes, whatever
+    /// references were made of it; a value with a second handle makes no owner. Turned red by an
+    /// owner that leaves its cell claimed, drops its value twice, or a reference that counts.
+    #[test]
+    fn an_owner_gives_its_cell_back_once_whatever_references_it_made() {
+        let cells = table(CellRc::<Counted>::cell_bytes());
+        let drops = Rc::new(Cell::new(0));
+        let only = CellRc::place(&cells, Counted(drops.clone()))
+            .ok()
+            .expect("a cell");
+        let second = only.clone();
+        let Err(only) = CellOwner::of_only(only) else {
+            panic!("CONTROL: two handles make no owner");
+        };
+        drop(second);
+        let owner = CellOwner::of_only(only).ok().expect("the one handle owns");
+        let first = owner.reference();
+        let copy = first;
+        assert_eq!(
+            (first.name(), copy.name()),
+            (7, 7),
+            "references read the value"
+        );
+        assert_eq!(
+            (drops.get(), cells.in_use()),
+            (0, 1),
+            "references let nothing go"
+        );
+        drop(owner);
+        assert_eq!(
+            (drops.get(), cells.in_use()),
+            (1, 0),
+            "the owner drops the value and frees the cell, once"
+        );
+    }
+
+    /// A reference read after its owner went is refused in a debug build, even once the cell is
+    /// owned again by the next value placed in it. Turned red by an owner that leaves its
+    /// generation in the word, or a reference that reads without asking it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_reference_that_outlived_its_owner_is_refused_on_its_read() {
+        let cells = table(CellRc::<Counted>::cell_bytes());
+        let drops = Rc::new(Cell::new(0));
+        let owner = CellOwner::of_only(
+            CellRc::place(&cells, Counted(drops.clone()))
+                .ok()
+                .expect("a cell"),
+        )
+        .ok()
+        .expect("the one handle owns");
+        let stale = owner.reference();
+        assert!(
+            CellRef::owner_lives(&stale),
+            "CONTROL: read while the owner lives"
+        );
+        drop(owner);
+        assert!(!CellRef::owner_lives(&stale), "the owner went");
+        let next = CellOwner::of_only(
+            CellRc::place(&cells, Counted(drops.clone()))
+                .ok()
+                .expect("the cell again"),
+        )
+        .ok()
+        .expect("the one handle owns");
+        assert!(
+            !CellRef::owner_lives(&stale),
+            "the cell's next owner is not the stale reference's"
+        );
+        let read = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| stale.name()));
+        assert!(read.is_err(), "the stale read is refused before the value");
+        drop(next);
     }
 
     /// A value placed in a cell is named by every clone of its handle, dropped once when the last

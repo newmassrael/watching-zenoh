@@ -866,6 +866,28 @@ where
         }
     }
 
+    /// [`Self::closed`] for a session that keeps each link in a face's row and lets it go there in
+    /// one known order: each link held by one owner, its sink, and read by references that count
+    /// nothing (`crate::session_drive::OwnedHandles`).
+    #[must_use]
+    pub fn closed_owned<X: SessionDatagramLink + BoxedLinkDriver + 'static, K: AddedKinds>(
+        self,
+    ) -> IpLinks<U, D, L, G, N, W, ClosedSet<X, K, crate::session_drive::OwnedHandles>> {
+        IpLinks {
+            local: self.local,
+            dial: self.dial,
+            tls: self.tls,
+            groups: self.groups,
+            shape: self.shape,
+            #[cfg(feature = "udp-listen")]
+            ports: self.ports,
+            group_rx: self.group_rx,
+            datagrams: self.datagrams,
+            waiter: self.waiter,
+            set: core::marker::PhantomData,
+        }
+    }
+
     /// Links that lend the session `slots` buffers of `bytes` each to encode its frames into, as
     /// a datagram stack's do: `bytes` is the batch the sessions negotiate, and a link holds at
     /// least the slots its session needs whatever `slots` says (`HeapTx::for_link`).
@@ -3488,6 +3510,56 @@ mod tests {
             core::ptr::addr_eq(CellRc::as_ptr(&open.pump), CellRc::as_ptr(&open.sink)),
             "CONTROL: links left open pump the variant behind its own table"
         );
+    }
+
+    /// Links closed over owned handles hand each link's sink as its one owner and its pump as a
+    /// reference that counts nothing: the pump reads the link the sink owns, its drop lets nothing
+    /// go, and the sink's drop gives the link's cell back, once. Turned red by an owned set that
+    /// counts its pump, or a sink that leaves its cell claimed.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn owned_links_are_given_back_by_their_sink_alone() {
+        use crate::ip_link::{NoKinds, NoLink};
+        use crate::link_cells::CellRef;
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let mut links =
+            IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed_owned::<NoLink, NoKinds>();
+        let size = links.link_cell_bytes();
+        let bytes = Arena::byte_cells_bytes(size, 1).expect("within the address space");
+        let region: &'static mut [Block] =
+            alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives every link placed in it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        let cells = arena.lend_byte_cells(size, 1).expect("one cell");
+        links.lend_cells(Some(cells));
+
+        let datagram = links
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link in the cell");
+        let pump = datagram.pump.reference();
+        assert!(
+            core::ptr::eq(CellRef::as_ptr(&pump), core::ptr::from_ref(&*datagram.sink)),
+            "the pump reads the link the sink owns"
+        );
+        assert!(
+            CellRef::owner_lives(&pump),
+            "CONTROL: the sink owns the link"
+        );
+        // The pump goes with the rest of the opened link at the block's end, the sink kept.
+        let sink = {
+            let opened = datagram;
+            opened.sink
+        };
+        assert_eq!(cells.in_use(), 1, "the pump let nothing go");
+        drop(sink);
+        assert_eq!(cells.in_use(), 0, "the sink gave the cell back");
     }
 
     /// A closed link answers what it is asked of its stores as the variant it holds does, one body

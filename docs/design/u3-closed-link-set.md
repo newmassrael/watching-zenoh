@@ -582,18 +582,38 @@ listener's accept take the place the variant is written in, which every stack of
 (a dozen implementors and their test stand-ins). The plan half of TL3 (an endpoint read once into a
 `Copy` value at the open) is apart from both and moves only the dial's re-reading of its text.
 
-The stages, each a commit that builds and keeps its tests:
+The stages, each a commit that builds and keeps its tests (the main session's ruling of
+2026-11-30: written without a compiler, each compiled on a check tree before the next; TL3b and
+TL3c in their narrower form, below):
 
 | stage | change | crates |
 |---|---|---|
-| TL3a | the pump's and the gates' link a handle type of the set (`SharedPump::Handle`), `CellRc` for every stack: the seam, no byte moves | wz-runtime-coop (`session_drive`, `transport/state`, `faces`), wz-capi-coop (`LinkCalls` impls), wz-session-mcu |
-| TL3b | the open into a place: `SessionLinks::begin_initiator` and `LinkListener::accept` given where the variant is written (`OpenPlace`: a cell of the table, or a row's room), every stack writing as it writes into a cell now | wz-runtime-coop, wz-capi-coop, wz-capi-pico, wz-session-mcu, wz-session-lwip, wz-runtime-zephyr, wz-fuzz |
-| TL3c | the direct face's room for its link: `ClosedSet`'s handle a pointer into it, the gate the row's own word; `RowCell`, the parts' `_held` and the cell's claim for a face's link go | wz-runtime-coop, wz-capi-coop |
-| TL3d | the plan read at the open (`EndpointTexts` rows read once into a `DialTarget` row), a refused text refused at the open before any socket | wz-runtime-coop, wz-capi-coop |
+| TL3a | the handle a pump shares its link by named by the stack (`SharedPump::Handles`, a `HandleKind`), `CountedHandles` (`CellRc`) for every stack: the seam, no byte moves | wz-runtime-coop (`session_drive`, `faces`, `transport`, `transport/state`, `ip_link`, `either_links`), wz-capi-coop (`CoopLinks`), wz-session-lwip, wz-fuzz |
+| TL3b | a second kind, `OwnedHandles`: the sink is the link's one owner (`CellOwner`), the pump's, the gates' and the face's handles are references that count nothing (`CellRef`); `ClosedSet<X, K, H>` takes the kind, `IpLinks::closed_owned` composes it; `RowCell` holds the stack's sink, so where it is the owner its drop lets the link go | wz-runtime-coop |
+| TL3c | the direct form composes its closed set over `OwnedHandles` and `CoopLinks` pins that kind; every count on a face link's cell and the clones in `place_link_session` and `build_wire` go | wz-capi-coop |
 
-TL3a and TL3b each change a trait every stack implements, with no byte moved until TL3c; twin-areas
-9.5 records them as not to be written without a compiler at hand. Taken here only on the main
-session's word.
+The open into a place (`SessionLinks::begin_initiator` and `LinkListener::accept` given where the
+link is written) is not taken: a direct face's link already lies in a cell of the session's lent
+table, one a face, so the place moves nothing the twin pays for; what TL3 removes is the counting.
+TL3d (the plan read at the open) is withdrawn: the dial reads its text before any socket now, and a
+row of parsed targets beside the texts costs memory and moves no byte.
+
+**What makes a reference sound** (`crate::link_cells::CellOwner`, the argument at the type). A
+`CellRef` is read only while its owner lives. No lifetime can say so: the owner and the
+references are kept by holders the type system does not relate (the face's pump in its read slot,
+its wire's facts and the owner in its send part, `DirectParts`). So it is checked: the owner writes
+a generation in its cell's count word that no other owner in the process had (a debug build; one in
+every build else) and clears it before it lets the value go, and every read through a reference
+asserts in a debug build that the word holds the generation it was made under. A reference read
+after its owner went finds the word cleared, or holding the next owner's generation, and the read
+is refused before the value. The order that keeps every read inside the owner's life is the one
+TL1bc already holds: `DirectSlot::drop_pump` retires the gate and drops the pump with its
+references before the parts go, and `DirectParts` drops its wire (the facts' reference) and the
+row's actions before `_held`, the owner. Tests: `an_owner_gives_its_cell_back_once_whatever_references_it_made`,
+`a_reference_that_outlived_its_owner_is_refused_on_its_read` (`link_cells`; the owner dropped
+first, the next owner of the same cell placed, the stale read refused),
+`a_row_cell_that_owns_its_link_lets_it_go_once_in_the_faces_order` (`session_runtime`),
+`owned_links_are_given_back_by_their_sink_alone` (`ip_stack`).
 
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
