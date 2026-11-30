@@ -500,6 +500,30 @@ impl SessionEngine for SharedSession {
         )
     }
 
+    // Read off the entry the id names, whose text stays where it is while the entry does.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
+            SharedSession::entity_key(self, id)
+        })
+    }
+
+    // The entry is the one the id its box keeps names.
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's.
+        unsafe { SharedSession::key_of_loan(self, words) }
+    }
+
+    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::entity_key_loan(self, row.as_id()?)
+    }
+
     // The registry names its entities by their ids, which the rows it answers are.
     fn undeclare_entity(&self, row: EntityRow) {
         if let Some(id) = row.as_id() {

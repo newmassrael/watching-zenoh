@@ -2138,6 +2138,15 @@ unsafe fn release_listener(object: *mut ListenerState) {
     unsafe { retire_entity::<ListenerState, Listener>(object) };
 }
 
+/// What lets go of a live listener's handle, for its undeclaration and its drop alike
+/// ([`release_listener`]).
+///
+/// # Safety
+/// `handle` is a live handle [`Connectivity::declare`] answered, let go of once.
+unsafe fn release_listener_handle(handle: *mut c_void) {
+    release_listener(handle.cast::<ListenerState>());
+}
+
 /// Generates the handle functions of one listener family: the owned, loaned and
 /// moved forms and the six exports around them.
 macro_rules! listener_family {
@@ -2167,8 +2176,10 @@ macro_rules! listener_family {
             pub(crate) _this: $owned,
         }
 
-        // A listener's drop is its undeclaration, a door of its own.
-        crate::abi::impl_type_facts!($owned, None);
+        crate::abi::impl_type_facts!(
+            $owned,
+            Some(release_listener_handle as unsafe fn(*mut c_void))
+        );
 
         /// Null an owned listener.
         #[no_mangle]
@@ -2318,32 +2329,32 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: declare_transport_listener_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_transport_listener_row, None),
+    background: false,
 };
 
 /// The background transport listener door's row.
 static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: declare_transport_listener_row,
-    background: Some(let_go_listener),
+    declare: crate::door::Declare::Place(declare_transport_listener_row, Some(let_go_listener)),
+    background: true,
 };
 
 /// The link listener door's row.
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: declare_link_listener_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_link_listener_row, None),
+    background: false,
 };
 
 /// The background link listener door's row.
 static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: declare_link_listener_row,
-    background: Some(let_go_listener),
+    declare: crate::door::Declare::Place(declare_link_listener_row, Some(let_go_listener)),
+    background: true,
 };
 
 /// Let go of the handle of a listener no handle will undeclare: the listener stays, its place
@@ -2430,53 +2441,22 @@ unsafe fn declare_link_listener_row(
         .map(|object| object.cast::<c_void>())
 }
 
-/// The one body of both listeners' undeclarations: the moved listener's handle taken, the
-/// listener retracted from its hub and its place let go of. Idempotent on a null pointer or a
-/// null handle.
-///
-/// # Safety
-/// `listener` is null or a moved listener, whose first word is its handle.
-unsafe fn undeclare_listener(listener: *mut *mut c_void) -> ZResult {
-    if listener.is_null() {
-        return Z_OK;
-    }
-    let object = core::ptr::replace(listener, core::ptr::null_mut());
-    if !object.is_null() {
-        release_listener(object.cast::<ListenerState>());
-    }
-    Z_OK
-}
-
-/// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_transport_events_listener(
-    listener: *mut z_moved_transport_events_listener_t,
-) -> ZResult {
-    undeclare_listener(listener.cast())
-}
-
-/// Drop a transport listener (pico `z_transport_events_listener_drop`).
-#[no_mangle]
-pub unsafe extern "C" fn z_transport_events_listener_drop(
-    listener: *mut z_moved_transport_events_listener_t,
-) {
-    let _ = undeclare_listener(listener.cast());
-}
-
-/// Undeclare a link listener (pico `z_undeclare_link_events_listener`).
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_link_events_listener(
-    listener: *mut z_moved_link_events_listener_t,
-) -> ZResult {
-    undeclare_listener(listener.cast())
-}
-
-/// Drop a link listener (pico `z_link_events_listener_drop`).
-#[no_mangle]
-pub unsafe extern "C" fn z_link_events_listener_drop(
-    listener: *mut z_moved_link_events_listener_t,
-) {
-    let _ = undeclare_listener(listener.cast());
+crate::abi::retire_doors! {
+    /// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`): taken off
+    /// its hub and its place let go of. Idempotent on a null pointer or a null handle.
+    z_undeclare_transport_events_listener(
+        z_moved_transport_events_listener_t => z_owned_transport_events_listener_t
+    ) -> ZResult;
+    /// Drop a transport listener (pico `z_transport_events_listener_drop`): its undeclaration.
+    z_transport_events_listener_drop(
+        z_moved_transport_events_listener_t => z_owned_transport_events_listener_t
+    );
+    /// Undeclare a link listener (pico `z_undeclare_link_events_listener`).
+    z_undeclare_link_events_listener(
+        z_moved_link_events_listener_t => z_owned_link_events_listener_t
+    ) -> ZResult;
+    /// Drop a link listener (pico `z_link_events_listener_drop`): its undeclaration.
+    z_link_events_listener_drop(z_moved_link_events_listener_t => z_owned_link_events_listener_t);
 }
 
 /// The hub's own behaviour, over the tokio engine's registry as the engine a listener is declared

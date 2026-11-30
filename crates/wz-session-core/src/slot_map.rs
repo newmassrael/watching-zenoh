@@ -991,6 +991,16 @@ impl RawSlots<'_> {
     }
 }
 
+/// The place, among `len` rows of `stride` bytes lying from `base`, of the row over the address
+/// `at`; `None` for an address before `base` or past the last row, and for rows of no bytes.
+fn place_in(base: *const u8, len: usize, at: *const u8, stride: usize) -> Option<usize> {
+    if stride == 0 {
+        return None;
+    }
+    let place = (at as usize).checked_sub(base as usize)? / stride;
+    (place < len).then_some(place)
+}
+
 /// The column a [`SlotMap`] keeps its rows in ([`Storage::Rows`]): read and changed by a row's
 /// place, grown by one row at its end, and walked in place order. A row stays where it was put
 /// while it stands, so a holder may reach it by its address.
@@ -1032,6 +1042,11 @@ pub trait RowColumn<T> {
 
     /// The rows, in place order, to change.
     fn iter_mut(&mut self) -> Self::IterMut<'_>;
+
+    /// The place of the written row that lies over the address `at`: an address inside a row (one
+    /// of its columns lent out by its address) read back to the row's place, by the column's base
+    /// and stride, or its chunk's. `None` for an address no written row covers.
+    fn place_over(&self, at: *const u8) -> Option<usize>;
 
     /// Where the rows lie, to read through.
     fn rows_at(&self) -> RowsAt;
@@ -1079,6 +1094,15 @@ impl<T, const N: usize, P: Storage> RowColumn<T> for BoundedVec<T, N, P> {
 
     fn get_mut(&mut self, at: usize) -> Option<&mut T> {
         <[T]>::get_mut(self, at)
+    }
+
+    fn place_over(&self, at: *const u8) -> Option<usize> {
+        place_in(
+            <[T]>::as_ptr(self).cast(),
+            <[T]>::len(self),
+            at,
+            core::mem::size_of::<T>(),
+        )
     }
 
     fn has_room(&self) -> bool {
@@ -1254,6 +1278,20 @@ impl<T> RowColumn<T> for Chunked<T> {
     fn get_mut(&mut self, at: usize) -> Option<&mut T> {
         // SAFETY: a written row, borrowed mutably for as long as the column is.
         self.place(at).map(|mut row| unsafe { row.as_mut() })
+    }
+
+    fn place_over(&self, at: *const u8) -> Option<usize> {
+        self.chunks.iter().enumerate().find_map(|(k, chunk)| {
+            let first = k.checked_mul(CHUNK_ROWS)?;
+            let written = self.len.checked_sub(first)?.min(CHUNK_ROWS);
+            place_in(
+                chunk.as_ptr().cast_const().cast(),
+                written,
+                at,
+                core::mem::size_of::<T>(),
+            )
+            .map(|place| first + place)
+        })
     }
 
     fn has_room(&self) -> bool {
@@ -1926,6 +1964,15 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
 
     /// The live row at `place`, whatever its generation, with its handle, to read:
     /// [`Self::live_handle_at_mut`] for a reader that must not change the row.
+    /// The live row whose place in the table's column lies over the address `at` (an address
+    /// inside the row, such as one of its columns lent out by its address), named by its handle:
+    /// what a holder that kept only that address finds the row by. `None` for an address no live
+    /// row covers.
+    pub fn handle_over(&self, at: *const u8) -> Option<Handle<K>> {
+        let place = self.rows.place_over(at)?;
+        self.live_handle_at(place).map(|(handle, _)| handle)
+    }
+
     pub(crate) fn live_handle_at(&self, place: usize) -> Option<(Handle<K>, &T)> {
         let slot = self.meta.get(place)?;
         if slot.state != State::Live {

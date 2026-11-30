@@ -316,14 +316,6 @@ pub enum ArenaPart {
     SessionHandle,
     PublisherPlaceFlags,
     PublisherPlaces,
-    SubscriberPlaceFlags,
-    SubscriberPlaces,
-    QueryablePlaceFlags,
-    QueryablePlaces,
-    TokenPlaceFlags,
-    TokenPlaces,
-    LivelinessSubscriberPlaceFlags,
-    LivelinessSubscriberPlaces,
     QuerierPlaceFlags,
     QuerierPlaces,
     PendingGetPlaceFlags,
@@ -426,20 +418,6 @@ impl ArenaPart {
             Self::SessionHandle => ("session handle", ""),
             Self::PublisherPlaceFlags => ("publisher place flags", "MAX_PUBLISHERS"),
             Self::PublisherPlaces => ("publisher places", "MAX_PUBLISHERS"),
-            Self::SubscriberPlaceFlags => ("subscriber place flags", "MAX_SUBSCRIPTIONS"),
-            Self::SubscriberPlaces => ("subscriber places", "MAX_SUBSCRIPTIONS"),
-            Self::QueryablePlaceFlags => ("queryable place flags", "MAX_QUERYABLES"),
-            Self::QueryablePlaces => ("queryable places", "MAX_QUERYABLES"),
-            Self::TokenPlaceFlags => ("token place flags", "MAX_LOCAL_TOKENS"),
-            Self::TokenPlaces => ("token places", "MAX_LOCAL_TOKENS"),
-            Self::LivelinessSubscriberPlaceFlags => (
-                "liveliness subscriber place flags",
-                "MAX_LIVELINESS_SUBSCRIPTIONS",
-            ),
-            Self::LivelinessSubscriberPlaces => (
-                "liveliness subscriber places",
-                "MAX_LIVELINESS_SUBSCRIPTIONS",
-            ),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
             Self::QuerierPlaces => ("querier places", "MAX_QUERIERS"),
             Self::PendingGetPlaceFlags => ("pending get place flags", "MAX_PENDING_QUERIES"),
@@ -676,18 +654,16 @@ const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use
 
 pub use wz_capi_port::{EntityKind, EntityPlace, ENTITY_KINDS};
 
-/// The two parts of `kind`'s places, the flags and the places.
+/// The two parts of `kind`'s places, the flags and the places; none for a kind that keeps no
+/// place ([`EntityKind::keeps_place`]).
 #[cfg(not(wz_on_use))]
-const fn place_parts(kind: EntityKind) -> [ArenaPart; 2] {
-    match kind {
+const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
+    Some(match kind {
+        EntityKind::Subscriber
+        | EntityKind::Queryable
+        | EntityKind::Token
+        | EntityKind::LivelinessSubscriber => return None,
         EntityKind::Publisher => [ArenaPart::PublisherPlaceFlags, ArenaPart::PublisherPlaces],
-        EntityKind::Subscriber => [ArenaPart::SubscriberPlaceFlags, ArenaPart::SubscriberPlaces],
-        EntityKind::Queryable => [ArenaPart::QueryablePlaceFlags, ArenaPart::QueryablePlaces],
-        EntityKind::Token => [ArenaPart::TokenPlaceFlags, ArenaPart::TokenPlaces],
-        EntityKind::LivelinessSubscriber => [
-            ArenaPart::LivelinessSubscriberPlaceFlags,
-            ArenaPart::LivelinessSubscriberPlaces,
-        ],
         EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
         EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
         EntityKind::PendingLivelinessGet => [
@@ -715,7 +691,7 @@ const fn place_parts(kind: EntityKind) -> [ArenaPart; 2] {
             ArenaPart::LinkEventsListenerPlaceFlags,
             ArenaPart::LinkEventsListenerPlaces,
         ],
-    }
+    })
 }
 
 /// What an ABI keeps of its own in a session's arena, laid out after every table of the session
@@ -1232,10 +1208,14 @@ impl HeldPlaces {
         self
     }
 
-    /// These places, with a place of `layout` for each row the session keeps of `kind`. A
-    /// `const fn`, so an ABI whose places are known when it is built states them as a constant
+    /// These places, with a place of `layout` for each row the session keeps of `kind`; the same
+    /// places for a kind that keeps none ([`EntityKind::keeps_place`]), whose handle is its row.
+    /// A `const fn`, so an ABI whose places are known when it is built states them as a constant
     /// and its open lays none of them out at run time.
     pub const fn with_entity(mut self, kind: EntityKind, layout: Layout) -> Self {
+        if !kind.keeps_place() {
+            return self;
+        }
         // The kind's place is the first past the places of the kinds before it.
         if let Some((_, [place, ..])) = self.entities.split_at_mut_checked(kind as usize) {
             *place = Some(layout);
@@ -3062,7 +3042,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Where the tables take their memory on use each place is taken as it is claimed
             // (`EntityPlaces::claim`), and none is laid out.
             #[cfg(not(wz_on_use))]
-            self.put_table(place_parts(kind), count, place.size());
+            if let Some(parts) = place_parts(kind) {
+                self.put_table(parts, count, place.size());
+            }
             if let Some((_, [bytes, ..])) = self.places.entity_bytes.split_at_mut_checked(at) {
                 *bytes = place.size();
                 self.places.held = self.places.held.with(at);
@@ -4979,7 +4961,8 @@ mod tests {
     }
 
     /// A kind's place lies at the kind's own index, the first kind's and the last's alike, in a
-    /// constant as at run time. Turned red by a place laid at a neighbour's index, or at none.
+    /// constant as at run time, and a kind that keeps no place is named none. Turned red by a place
+    /// laid at a neighbour's index, at none, or for a kind whose handle is its row.
     #[test]
     fn each_kinds_place_lies_at_its_own_index() {
         const PLACE: Layout = Layout::new::<[u64; 3]>();
@@ -4990,39 +4973,43 @@ mod tests {
             for (index, place) in held.entities.iter().enumerate() {
                 assert_eq!(
                     *place,
-                    (index == at).then_some(PLACE),
+                    (index == at && kind.keeps_place()).then_some(PLACE),
                     "{kind:?} at {index}"
                 );
             }
         }
+        assert!(
+            !EntityKind::Subscriber.keeps_place() && EntityKind::Publisher.keeps_place(),
+            "CONTROL: a subscriber's handle is its row, a publisher keeps a place"
+        );
         assert_eq!(LAST.entities[ENTITY_KINDS - 1], Some(PLACE));
         assert_eq!(LAST.entities[..ENTITY_KINDS - 1], [None; ENTITY_KINDS - 1]);
     }
 
     /// Each kind's places are laid out under the kind's own part, as many as the rows the session
     /// keeps of that kind and as large as the layout given for it, and a kind's rows are read at
-    /// its own index; a kind the build keeps no row of is laid out nothing, though the ABI names
-    /// a place for it. The plan holds the rows of the build's kinds alone (`ENTITY_PLACE_ROWS`),
+    /// its own index; a kind the build keeps no row of, or one whose handle is its row, is laid out
+    /// nothing, though the ABI names a place for it. The plan holds the rows of the build's kinds alone (`ENTITY_PLACE_ROWS`),
     /// so only those are given rows. Turned red by a count read at a neighbour's index, a kind's
     /// places laid out under another kind's part, or places laid out for a kind of no row.
     #[cfg(not(wz_on_use))]
     #[test]
     fn each_kinds_places_take_its_own_rows_and_part() {
-        const NAMES: [&str; ENTITY_KINDS] = [
-            "publisher places",
-            "subscriber places",
-            "queryable places",
-            "token places",
-            "liveliness subscriber places",
-            "querier places",
-            "pending get places",
-            "pending liveliness get places",
-            "matching listener places",
-            "declaration watch places",
-            "transport events listener places",
-            "advanced publisher places",
-            "advanced subscriber places",
-            "link events listener places",
+        const NAMES: [Option<&str>; ENTITY_KINDS] = [
+            Some("publisher places"),
+            None,
+            None,
+            None,
+            None,
+            Some("querier places"),
+            Some("pending get places"),
+            Some("pending liveliness get places"),
+            Some("matching listener places"),
+            Some("declaration watch places"),
+            Some("transport events listener places"),
+            Some("advanced publisher places"),
+            Some("advanced subscriber places"),
+            Some("link events listener places"),
         ];
         let built = entity_rows(&SessionLimits::defaults()).expect("the build's limits");
         let mut plan = empty_plan();
@@ -5038,10 +5025,10 @@ mod tests {
         for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
             let laid = plan
                 .rows()
-                .find(|row| row.part() == NAMES[at])
+                .find(|row| Some(row.part()) == NAMES[at])
                 .map(|row| (row.count, row.entry_bytes));
-            if built.of_kind(kind) == 0 {
-                assert_eq!(laid, None, "{kind:?}: a kind the build keeps no row of");
+            if built.of_kind(kind) == 0 || !kind.keeps_place() {
+                assert_eq!(laid, None, "{kind:?}: a kind of no row or no place");
                 assert_eq!(plan.entity_bytes(kind), 0, "{kind:?}");
                 continue;
             }
@@ -5061,7 +5048,7 @@ mod tests {
     fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
         const NAMED: [EntityKind; 3] = [
             EntityKind::Publisher,
-            EntityKind::Token,
+            EntityKind::Querier,
             EntityKind::LinkEventsListener,
         ];
         let place = Layout::new::<[u64; 2]>();
@@ -5077,8 +5064,8 @@ mod tests {
         let named = [
             "publisher place flags",
             "publisher places",
-            "token place flags",
-            "token places",
+            "querier place flags",
+            "querier places",
             "link events listener place flags",
             "link events listener places",
         ];

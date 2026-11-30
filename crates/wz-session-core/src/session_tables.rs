@@ -1045,6 +1045,44 @@ impl KeyexprCount {
     }
 }
 
+/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of the
+/// loan of the entity's key the ABI hands out a pointer to, and the two of the address of the
+/// session's engine, which no column of the row holds (the row is of the tables, not of an engine,
+/// and an engine reached as a trait object is named by two words). The row the words lie in is
+/// their address's in the one table of entities ([`SessionTables::entity_of_key_loan`]), so they
+/// do not name it; what else the loan names is read from the row's own columns where they lie: the
+/// key's text, and the declaration it is lent with ([`EntityKey`]'s).
+pub const KEY_LOAN_WORDS: usize = 6;
+
+/// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
+/// as the entity is declared and read by it where it lies while the row stands: the loan of the
+/// entity's key a door hands out a pointer to, and what the loan names its session and its
+/// declaration by. The core neither reads nor writes these words, but zeroes them when the row is
+/// put; they stand at one address while the row does, since a row of the slot map never moves.
+#[repr(transparent)]
+pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
+
+impl KeyLoan {
+    /// No loan written yet: every word zero. What an engine that keeps its entities' records apart
+    /// from these tables puts in each record of a kind with a key a door lends.
+    pub const fn zero() -> Self {
+        Self(core::cell::UnsafeCell::new([0; KEY_LOAN_WORDS]))
+    }
+
+    /// The words, where they lie.
+    pub fn words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        // SAFETY: an `UnsafeCell`'s pointer is never null.
+        unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
+    }
+}
+
+impl core::fmt::Debug for KeyLoan {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // The words are the ABI's, written through their pointer: nothing of them is read here.
+        f.write_str("KeyLoan")
+    }
+}
+
 /// A row of the one table of entities: a subscriber of the session's, a liveliness subscriber, a
 /// liveliness token or a queryable, its kind its callback's variant ([`Listener`]). A liveliness
 /// subscriber's entity id is its Interest's.
@@ -1064,6 +1102,8 @@ pub struct SubscriberRow<Key, Cb> {
     /// cell, so the mark is set through a shared row, which a row whose calls read it in place is
     /// only ever reached by.
     history_complete: Cell<bool>,
+    /// What the ABI that declared the entity keeps of it ([`KeyLoan`]).
+    loan: KeyLoan,
     callback: Cb,
 }
 
@@ -3164,6 +3204,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
                 complete,
                 history,
                 history_complete: Cell::new(false),
+                loan: KeyLoan::zero(),
                 callback,
             }
         })?;
@@ -3962,6 +4003,43 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn entity_of(&self, row: DeclaredRow) -> Option<(EntityId, HeldKeyexprs)> {
         let found = self.entity_row(row)?;
         Some((found.id, found.key.holds()))
+    }
+
+    /// The key of the entity `row` names, as its row keeps it ([`RowKey`]), lent with the
+    /// declaration the row holds that the key is lent with ([`EntityKey::lent`]): read where the
+    /// row holds it, for an ABI that names the entity by its row and keeps no copy of either.
+    /// `None` as [`Self::entity_of`] answers none.
+    pub fn entity_key(&self, row: DeclaredRow) -> Option<RowKey> {
+        Some(self.entity_row(row)?.key.lent())
+    }
+
+    /// The words the ABI that declared the entity `row` names keeps in its row ([`KeyLoan`]),
+    /// where they lie: zero until that ABI writes them, and at this address while the row stands.
+    /// `None` as [`Self::entity_of`] answers none.
+    pub fn entity_key_loan(
+        &self,
+        row: DeclaredRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        Some(self.entity_row(row)?.loan.words())
+    }
+
+    /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
+    /// the row is the one the one table of entities keeps at the place over that address (the
+    /// table's base and stride, or its chunk's, [`SlotMap::handle_over`]), named as its declaration
+    /// named it, by its kind's table. `None` for words of no standing row, and for an address in a
+    /// row that is not its words'.
+    pub fn entity_of_key_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<DeclaredRow> {
+        let handle = self
+            .subscribers
+            .handle_over(words.as_ptr().cast_const().cast())?;
+        let found = self.subscribers.get(handle)?;
+        (found.loan.words() == words).then(|| DeclaredRow {
+            table: DeclaredTable::of_listener(found.callback.kind()),
+            row: handle.to_bits(),
+        })
     }
 
     /// The row of the one table of entities `row` names, of the kind its table's name says, read

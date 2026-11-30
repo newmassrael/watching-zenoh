@@ -32,6 +32,7 @@ use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapsho
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::{next_u32_id, u32_id_taken, EntityId};
 
@@ -103,6 +104,11 @@ enum Held {
 struct Subscribed {
     held: Held,
     key: Box<str>,
+    /// The words the ABI keeps beside the subscription
+    /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), with its id, in a box of their own
+    /// so they stay where they are while the map's entries move, and the entry is found by the id
+    /// read back from their address ([`wz_capi_port::IdentifiedLoan`]).
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// A queryable of the program's: the id the node's data plane holds it under, and the key it was
@@ -111,6 +117,8 @@ struct Subscribed {
 struct Hosted {
     host: u64,
     key: Box<str>,
+    /// See [`Subscribed::loan`].
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// What the node keeps to be an engine: the clock, the ids, the subscriptions and the periodic
@@ -452,6 +460,65 @@ impl SessionEngine for RouterState {
             // refused until the node hosts it, its callback let go of with the refusal.
             _ => Err(Refusal::NotBuilt),
         }
+    }
+
+    // A subscription's and a queryable's key is the text their entry keeps, which the node lends
+    // whole; no door lends a token's key.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        let Some(id) = row.as_id() else {
+            return wz_capi_port::KeyView::ABSENT;
+        };
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return wz_capi_port::KeyView::literal(&found.key);
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map_or(wz_capi_port::KeyView::ABSENT, |found| {
+                wz_capi_port::KeyView::literal(&found.key)
+            })
+    }
+
+    // The entry is the one the id its box keeps names, found by it as every other look does.
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's: the words are a standing entry's box's.
+        let id = unsafe { wz_capi_port::IdentifiedLoan::id_of(words) };
+        self.entity_key(EntityRow::by_id(id))
+    }
+
+    // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
+    // token's key, so a token keeps none.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let id = row.as_id()?;
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return Some(found.loan.words());
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map(|found| found.loan.words())
     }
 
     // Returns once a subscriber's callback has been let go of after its last call, unless this
@@ -799,6 +866,7 @@ impl RouterState {
                 Subscribed {
                     held: Held::Plain(host, release),
                     key,
+                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
@@ -836,7 +904,14 @@ impl RouterState {
             .queryables
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Hosted { host, key });
+            .insert(
+                id,
+                Hosted {
+                    host,
+                    key,
+                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+                },
+            );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
     }
 
@@ -872,7 +947,7 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(Subscribed { held, key }) = gone {
+        if let Some(Subscribed { held, key, .. }) = gone {
             let release = match held {
                 Held::Plain(host, release) => {
                     self.forwarder.unhost_subscriber(host);
@@ -891,7 +966,7 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(Hosted { host, key }) = hosted {
+        if let Some(Hosted { host, key, .. }) = hosted {
             self.forwarder.unhost_queryable(host);
             // The key the program was lent goes once the queryable is let go of.
             drop(key);
@@ -942,6 +1017,7 @@ impl RouterState {
                 Subscribed {
                     held: Held::Liveliness(face, release),
                     key,
+                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())

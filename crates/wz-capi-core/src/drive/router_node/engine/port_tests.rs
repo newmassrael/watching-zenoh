@@ -388,8 +388,10 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
 /// The port's one undeclaration retracts a node's entity of whichever kind its row names: the
 /// node hands every kind its id from one count, so the id is in one map alone. A token's row takes
 /// the token and leaves the subscriber and the queryable standing, a queryable's the queryable,
-/// and a row retracted already takes nothing. Turned red by an undeclaration that reads the
-/// subscriptions alone, or that takes from a map of another kind.
+/// and a row retracted already takes nothing. The words the ABI keeps beside an entity
+/// (`entity_key_loan`) are each lent entity's own and go with it; a token keeps none. Turned red
+/// by an undeclaration that reads the subscriptions alone, or that takes from a map of another
+/// kind, or by a key loan answered for a token or past its entity.
 #[test]
 fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
     let router = open_node();
@@ -438,6 +440,37 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
         .expect("a node has tokens")
         .id;
     assert_eq!(counts(), (1, 1, 1), "CONTROL: one of each kind stands");
+    let sub_words = engine
+        .entity_key_loan(subscriber)
+        .expect("a subscription keeps the words of its key's loan");
+    assert_ne!(
+        Some(sub_words),
+        engine.entity_key_loan(queryable),
+        "each entity its own"
+    );
+    assert!(
+        engine.entity_key_loan(queryable).is_some(),
+        "and a queryable"
+    );
+    assert_eq!(
+        engine.entity_key_loan(token),
+        None,
+        "no door lends a token's key"
+    );
+    assert!(engine.entity_key(token).is_absent(), "nor its key");
+    assert_eq!(
+        // SAFETY: the subscription's box, which stands while it does.
+        unsafe { engine.key_of_loan(sub_words) },
+        engine.entity_key(subscriber),
+        "the words' box names their subscription"
+    );
+    let key = engine.entity_key(subscriber);
+    // SAFETY: the view names the entry's text, which stands while the subscription does.
+    let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+    assert_eq!(
+        text, b"wz/port/one/s",
+        "the subscription's key, read off its entry"
+    );
 
     engine.undeclare_entity(token);
     assert_eq!(counts(), (1, 1, 0), "the token's row takes the token alone");
@@ -450,6 +483,11 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
         counts(),
         (1, 0, 0),
         "the queryable's row takes the queryable alone"
+    );
+    assert_eq!(
+        engine.entity_key_loan(queryable),
+        None,
+        "a queryable retracted keeps none"
     );
     engine.undeclare_entity(token);
     engine.undeclare_entity(queryable);

@@ -156,7 +156,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine, Tickers,
+    EngineHolder, IdentifiedLoan, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
+    Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -807,33 +808,48 @@ impl LivelinessSink {
 /// callback is ([`SubscriberSink`]), and let go of once, after its last call: its drop is the
 /// program's.
 pub enum MatchingSink {
-    /// A C program's closure: its function, its context and its drop, held as they are, with no
-    /// heap ([`Self::raw`]).
-    Raw(RawMatchingCallback),
+    /// A closure given as plain functions over one context, with no heap: a C program's as its
+    /// ABI hands it over ([`Self::c`]), or a Rust function's ([`Self::raw`]), as a subscriber's
+    /// ([`SubscriberSink::Plain`]).
+    Plain(PlainCallback<MatchingMarshal>),
     /// A Rust program's closure, shared ([`Self::shared`]), only with `shared-sinks`, as a
     /// subscriber's ([`SubscriberSink`]).
     #[cfg(feature = "shared-sinks")]
     Shared(Arc<dyn Fn(bool) + Send + Sync>),
 }
 
-/// The parts of a C program's closure an engine calls ([`MatchingSink::Raw`]): plain values; the
-/// drop runs once, when the [`MatchingSink`] holding them is dropped.
-#[derive(Clone, Copy)]
-pub struct RawMatchingCallback {
-    call: unsafe fn(context: *mut core::ffi::c_void, matching: bool),
-    context: *mut core::ffi::c_void,
-    drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+/// How a plain matching callback is called ([`PlainCallback`]), as a subscriber's
+/// ([`SampleMarshal`]): with the function it holds, its context and the status.
+pub type MatchingMarshal = unsafe fn(call: CCall, context: *mut core::ffi::c_void, matching: bool);
+
+/// A matching callback given as a Rust function over its context ([`MatchingSink::raw`]).
+type RawMatchingFn = unsafe fn(context: *mut core::ffi::c_void, matching: bool);
+
+/// The marshal of a matching closure given no function: it calls nothing.
+fn no_matching_call(_call: CCall, _context: *mut core::ffi::c_void, _matching: bool) {}
+
+/// The marshal of a matching callback given as a Rust function ([`MatchingSink::raw`]).
+///
+/// # Safety
+/// `call` is a `RawMatchingFn` `MatchingSink::raw` erased, and that constructor's contract holds
+/// for this call.
+unsafe fn raw_matching_call(call: CCall, context: *mut core::ffi::c_void, matching: bool) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe { core::mem::transmute::<CCall, RawMatchingFn>(call) };
+    // SAFETY: the caller's: `MatchingSink::raw`'s contract.
+    unsafe { call(context, matching) }
 }
 
-// SAFETY: as `SubscriberSink`'s: a raw callback is made only by `MatchingSink::raw`, whose caller
-// promises what the marker traits ask of it; the shared one is `Send + Sync` itself.
+// SAFETY: as `SubscriberSink`'s: a plain callback is made only by `MatchingSink::raw` or
+// `MatchingSink::c`, whose caller promises what the marker traits ask of it; the shared one is
+// `Send + Sync` itself.
 unsafe impl Send for MatchingSink {}
 // SAFETY: as `Send`.
 unsafe impl Sync for MatchingSink {}
 
 impl MatchingSink {
-    /// A C program's closure: `call` with `context` for each status, and `drop` with `context`
-    /// once, when the engine lets it go.
+    /// A closure given as a Rust function: `call` with `context` for each status, and `drop` with
+    /// `context` once, when the engine lets it go.
     ///
     /// # Safety
     /// As [`SubscriberSink::raw`]'s.
@@ -842,11 +858,40 @@ impl MatchingSink {
         context: *mut core::ffi::c_void,
         drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     ) -> Self {
-        Self::Raw(RawMatchingCallback {
+        // SAFETY: two function pointers of one size; `raw_matching_call` alone calls it, as the
+        // type it is erased from here.
+        let call = unsafe { core::mem::transmute::<RawMatchingFn, CCall>(call) };
+        Self::Plain(PlainCallback::<MatchingMarshal> {
+            marshal: raw_matching_call,
+            call,
+            context,
+            drop: None,
+            then: drop.map(|run| LetGo { run, at: context }),
+        })
+    }
+
+    /// A C program's closure as its ABI holds it: `marshal(call, context, matching)` for each
+    /// status while `call` is given, `drop(context)` once when the engine lets it go, and `then`
+    /// after that drop. The engine owns the closure's life: it lets it go once its last call has
+    /// returned, and an undeclaration waits for that, as a subscriber's does.
+    ///
+    /// # Safety
+    /// As [`SubscriberSink::c`]'s.
+    pub unsafe fn c(
+        marshal: MatchingMarshal,
+        call: Option<CCall>,
+        context: *mut core::ffi::c_void,
+        drop: Option<CDrop>,
+        then: Option<LetGo>,
+    ) -> Self {
+        Self::Plain(PlainCallback::<MatchingMarshal>::new(
+            marshal,
+            no_matching_call,
             call,
             context,
             drop,
-        })
+            then,
+        ))
     }
 
     /// A Rust program's closure, shared.
@@ -858,25 +903,10 @@ impl MatchingSink {
     /// Hand `matching` to the callback.
     pub fn call(&self, matching: bool) {
         match self {
-            // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
-            Self::Raw(raw) => unsafe { (raw.call)(raw.context, matching) },
+            // SAFETY: the constructor's contract: the call may be made from here, now.
+            Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, matching) },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(matching),
-        }
-    }
-}
-
-impl Drop for MatchingSink {
-    fn drop(&mut self) {
-        if let Self::Raw(RawMatchingCallback {
-            context,
-            drop: Some(drop),
-            ..
-        }) = *self
-        {
-            // SAFETY: `Self::raw`'s contract: this is its one drop, after its last call, since a
-            // call borrows the sink and the sink is dropped only once no borrow is left.
-            unsafe { drop(context) };
         }
     }
 }
@@ -2256,6 +2286,10 @@ mod tests {
             core::mem::size_of::<LivelinessSink>(),
             core::mem::size_of::<PlainCallback<LivelinessMarshal>>()
         );
+        assert_eq!(
+            core::mem::size_of::<MatchingSink>(),
+            core::mem::size_of::<PlainCallback<MatchingMarshal>>()
+        );
     }
 
     /// Without `shared-sinks` a subscriber's and a matching listener's sinks have their plain form
@@ -2273,8 +2307,8 @@ mod tests {
         let matching = unsafe { MatchingSink::raw(told, context, None) };
         let SubscriberSink::Plain(plain) = &subscriber;
         assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
-        let MatchingSink::Raw(raw) = &matching;
-        assert_eq!(raw.context as usize, 0x2a, "the raw form's context");
+        let MatchingSink::Plain(plain) = &matching;
+        assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
     }
 
     /// A callback given as a Rust function is called with its own context, and its drop runs
@@ -2368,6 +2402,73 @@ mod tests {
         assert_eq!(RAW.load(Ordering::SeqCst), 0x4c, "called with its context");
         drop(rust);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 2, "no drop was given");
+    }
+
+    /// A C matching closure is called through its marshal with its own function and context, not
+    /// at all with no function, and let go of once: its C drop, then what was held with it, in
+    /// that order. Turned red by a matching sink that calls past its marshal, calls a closure
+    /// given no function, or lets its parts go twice or out of order.
+    #[test]
+    fn a_c_matching_sink_calls_through_its_marshal_and_lets_go_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static MARSHALLED: AtomicUsize = AtomicUsize::new(0);
+        static ORDER: AtomicUsize = AtomicUsize::new(0);
+        static DROPPED_AT: AtomicUsize = AtomicUsize::new(0);
+        static THEN_AT: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn marshal(call: CCall, context: *mut core::ffi::c_void, matching: bool) {
+            assert_eq!(
+                call as usize, program as usize,
+                "the program's own function"
+            );
+            assert_eq!(context as usize, 0x6d, "its own context");
+            MARSHALLED.fetch_add(1 + usize::from(matching), Ordering::SeqCst);
+        }
+        unsafe extern "C" fn program(
+            _argument: *const core::ffi::c_void,
+            _context: *mut core::ffi::c_void,
+        ) {
+        }
+        unsafe extern "C" fn dropped(_context: *mut core::ffi::c_void) {
+            DROPPED_AT.store(ORDER.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        }
+        unsafe fn then(_at: *mut core::ffi::c_void) {
+            THEN_AT.store(ORDER.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        }
+        let context = 0x6d_usize as *mut core::ffi::c_void;
+        // SAFETY: every function here reads only what it is handed, from any thread.
+        let called = unsafe {
+            MatchingSink::c(
+                marshal,
+                Some(program),
+                context,
+                Some(dropped),
+                Some(LetGo::new(then, core::ptr::null_mut())),
+            )
+        };
+        called.call(true);
+        assert_eq!(MARSHALLED.load(Ordering::SeqCst), 2, "through the marshal");
+        assert_eq!(
+            DROPPED_AT.load(Ordering::SeqCst),
+            0,
+            "not let go while held"
+        );
+        drop(called);
+        assert_eq!(
+            (
+                DROPPED_AT.load(Ordering::SeqCst),
+                THEN_AT.load(Ordering::SeqCst)
+            ),
+            (1, 2),
+            "its C drop, then what was held with it, once each"
+        );
+        // SAFETY: as above; with no function the marshal is never called.
+        let silent = unsafe { MatchingSink::c(marshal, None, context, None, None) };
+        silent.call(true);
+        assert_eq!(
+            MARSHALLED.load(Ordering::SeqCst),
+            2,
+            "no call with no function"
+        );
     }
 
     /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
