@@ -35,11 +35,8 @@
   <sce:body>
     <sce:var name="share" type="uint64" init="share_ppm"/>
     <sce:var name="threads" type="uint64" init="busy_threads"/>
-    <sce:if cond="threads === 0">
-      <sce:assign target="threads" expr="1"/>
-    </sce:if>
     <sce:var name="work" type="uint64" init="saturatingMul(share, lease_ms)"/>
-    <sce:var name="burst" type="uint64" init="saturatingMul(expire_factor, threads)"/>
+    <sce:var name="burst" type="uint64" init="saturatingMul(expire_factor, max(threads, 1))"/>
     <sce:var name="cost" type="uint64" init="saturatingMul(burst, emission_ns)"/>
     <sce:return expr="capacity_quotient(work, cost)"/>
   </sce:body>
