@@ -213,9 +213,11 @@ fn regen_codecs(root: &Path) {
     let body_reads = BodyReadSites::of_documents(&documents, &[], |_| views);
     // The receive path's codecs, read for every message a session hands out: their body reads
     // are inlined at every site (docs/adr/0139 and 0140 of the pinned SCE). Every other codec is
-    // read once per event (a declaration, an interest, a handshake, a join) and, where its fields
-    // allow it, is read and written by the runtime's one walker over a table of its fields
-    // (docs/adr/0155) rather than printed with the runtime's reads inlined at every field.
+    // read once per event (a declaration, an interest, a handshake, a join) and is printed, its
+    // fields read and written through the runtime's out-of-line field forms where the pinned SCE
+    // has them (docs/adr/0173 decision 3). Not tables (docs/adr/0155): a build links the walker
+    // whole for the few cold codecs it uses, and each table's row dispatch is larger than the
+    // printed body it replaces (docs/design/codec-parity.md, C4 measured).
     let inline_decode = InlineDecode::Codecs(
         body_reads
             .hot_codecs(HOT_DECODE_CODECS)
@@ -226,7 +228,7 @@ fn regen_codecs(root: &Path) {
         views,
         body_reads,
         inline_decode,
-        cold_codecs: ColdCodecs::Tables,
+        cold_codecs: ColdCodecs::Printed,
         ..ForgeCompileOptions::default()
     };
     // Two phases, so that a refused generation leaves `out/` as it was: every codec is generated
