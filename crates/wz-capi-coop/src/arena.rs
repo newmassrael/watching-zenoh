@@ -827,11 +827,12 @@ const fn region_plan() -> RegionPlan {
 
 /// Lay a region's plan `laid` over `plan`, a plan a test made, as a plan laid out for the region's
 /// config would hold it: every sum and every layer's rows of it, and nothing of what `plan` held.
-#[cfg(all(test, feature = "runtime-plan"))]
+/// Read by the host's tests alone (`crate::tests`, `std`).
+#[cfg(all(test, feature = "std", feature = "runtime-plan"))]
 fn lay_region_plan<const ROWS: usize>(plan: &mut ArenaPlan<ROWS>, laid: &RegionPlan) {
     plan.take_on(laid);
 }
-#[cfg(all(test, not(feature = "runtime-plan")))]
+#[cfg(all(test, feature = "std", not(feature = "runtime-plan")))]
 fn lay_region_plan(plan: &mut ArenaPlan, laid: &RegionPlan) {
     // The region keeps a plan of the form the test's is: stored whole over it.
     plan.clone_from(laid);
@@ -914,8 +915,9 @@ impl ArenaRegion {
     /// Lay out on `plan`, an open's plan or [`ArenaPlan::vacant`] as made, this region's rows for
     /// an open of `config`, refused as [`Self::admit`] refuses the config: what an open lays out
     /// by the region before the engine's places are laid out after its tables, which the tests
-    /// read a region's rows by. An open takes the region with its places ([`OpenRegion`]).
-    #[cfg(all(test, feature = "runtime-plan"))]
+    /// read a region's rows by, on a host (`std`). An open takes the region with its places
+    /// ([`OpenRegion`]).
+    #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
     pub(crate) fn lay_out_on<E: EndpointList, const ROWS: usize>(
         &self,
         plan: &mut ArenaPlan<ROWS>,
@@ -927,7 +929,7 @@ impl ArenaRegion {
     }
 
     /// See the form of a build that lays its plans out at the open.
-    #[cfg(all(test, not(feature = "runtime-plan")))]
+    #[cfg(all(test, feature = "std", not(feature = "runtime-plan")))]
     pub(crate) fn lay_out_on<E: EndpointList>(
         &self,
         plan: &mut ArenaPlan,
