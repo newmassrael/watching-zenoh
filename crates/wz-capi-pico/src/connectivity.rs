@@ -92,7 +92,6 @@ use core::ffi::{c_int, c_void};
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use wz_capi_port::lodge::{Lent, Strong};
 use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
@@ -729,13 +728,27 @@ impl Drop for Delivery {
     }
 }
 
-/// Behind an owned listener of either plane: its session's hub and its id there, which the
-/// listener's undeclare takes off the hub. It lies in the listener's place, a place of the
-/// session's own for the listener's plane (`crate::object_slot::Kind::TransportEventsListener`,
-/// `crate::object_slot::Kind::LinkEventsListener`).
+/// Behind an owned listener of either plane: its id on its session's hub, which the listener's
+/// undeclare takes off the hub its engine keeps (`Connectivity::of`). It lies in the listener's
+/// place, a place of the session's own for the listener's plane
+/// (`crate::object_slot::Kind::TransportEventsListener`,
+/// `crate::object_slot::Kind::LinkEventsListener`), whose lender holds the engine.
 pub(crate) struct ListenerState {
-    hub: Strong<Connectivity>,
     id: u64,
+    /// The session's engine on the tokio engine, whose places are its pools' and hold none.
+    #[cfg(feature = "engine-tokio")]
+    engine: crate::session::EngineHold,
+}
+
+/// A listener reaches its session's engine through its place, whose lender keeps the one count.
+impl crate::object_slot::SessionEntity for ListenerState {
+    #[cfg(not(feature = "engine-tokio"))]
+    type Placed = ListenerPlace;
+
+    #[cfg(feature = "engine-tokio")]
+    fn kept_engine(&self) -> &crate::session::EngineHold {
+        &self.engine
+    }
 }
 
 /// What a listener's place keeps past its handle, which the hub calls: its delivery, of its
@@ -970,23 +983,51 @@ pub(crate) struct Connectivity {
 }
 
 impl Connectivity {
-    /// A session's hub with no listener, made in `place`, which its session
-    /// lent, with its locks made there; the place goes back with the last count of the hub, which
-    /// a listener's handle may hold past the session.
-    pub(crate) fn new(place: Lent<Self>) -> Strong<Self> {
-        let make = |place: NonNull<Self>| {
-            let at = place.as_ptr();
-            // SAFETY: the place is the lent one's, valid for one hub, holding none, never moved;
-            // each lock is made once through a pointer to it, not null as it is inside the place.
-            unsafe {
-                mutex_in(
-                    NonNull::new_unchecked(addr_of_mut!((*at).listeners)),
-                    |table| table.write(Table::new()),
-                );
-            }
-        };
-        // SAFETY: `make` makes the whole hub in the place it is handed.
-        unsafe { Strong::lodge_at(place, make) }
+    /// A session's hub with no listener, kept by `engine` for its life
+    /// (`SessionEngine::keep_abi_value`), with its locks made where it lies: one holder and no
+    /// count, every reach of it borrowing it through an engine it holds. `None` when the engine
+    /// keeps no such value, or keeps one already.
+    pub(crate) fn keep_in(engine: &crate::session::EngineHold) -> Option<&Self> {
+        // SAFETY: the hub is made whole at the place below before this returns, and `drop_hub`
+        // drops it where it lies.
+        let place = unsafe {
+            SessionEngine::keep_abi_value(
+                crate::session::EngineHold::as_ref(engine),
+                core::alloc::Layout::new::<Self>(),
+                drop_hub,
+            )
+        }?
+        .cast::<Self>();
+        // SAFETY: the place is the engine's, valid and aligned for one hub, holding none, never
+        // moved while the engine stands.
+        unsafe { Self::init_at(place) };
+        // SAFETY: made just above; it stands while the engine `engine` holds does.
+        Some(unsafe { place.as_ref() })
+    }
+
+    /// A hub with no listener made at `at`, its lock made where it stays.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a hub and aligned for it, holds none, and is not moved while
+    /// the hub stands.
+    unsafe fn init_at(at: NonNull<Self>) {
+        let at = at.as_ptr();
+        // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
+        // inside the place.
+        unsafe {
+            mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).listeners)),
+                |table| table.write(Table::new()),
+            );
+        }
+    }
+
+    /// The hub `engine` keeps for this ABI ([`Self::keep_in`]), borrowed while it is held.
+    pub(crate) fn of(engine: &crate::session::EngineHold) -> Option<&Self> {
+        let at = SessionEngine::abi_value(crate::session::EngineHold::as_ref(engine))?;
+        // SAFETY: the one value this ABI keeps in its sessions' engines is their hub (`keep_in`),
+        // which stands while the engine `engine` holds does.
+        Some(unsafe { at.cast::<Self>().as_ref() })
     }
 
     /// The listener of `plane` owed change `change` of the first row from `at` on that holds
@@ -1117,7 +1158,6 @@ impl Connectivity {
     /// place. `None` when every place of the plane is held; the closure is let go of then, which
     /// runs its `drop(context)`.
     fn place_listener(
-        hub: &Strong<Self>,
         engine: &crate::session::EngineHold,
         plane: ListenerPlane,
         filter: Option<([u8; 16], bool)>,
@@ -1129,8 +1169,9 @@ impl Connectivity {
         };
         let place = Slot::<ListenerPlace>::take_entity(engine, kind)?;
         let state = ListenerState {
-            hub: hub.clone(),
             id: 0,
+            #[cfg(feature = "engine-tokio")]
+            engine: crate::session::EngineHold::clone(engine),
         };
         let write_state = |at: NonNull<ListenerState>| {
             // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
@@ -1179,14 +1220,14 @@ impl Connectivity {
     /// no lock of the engine held. A listener without a history is started the same way, so it is
     /// owed exactly the changes taken after it.
     fn declare(
-        hub: &Strong<Self>,
+        hub: &Self,
         engine: &crate::session::EngineHold,
         plane: ListenerPlane,
         history: bool,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
-        let Some(object) = Self::place_listener(hub, engine, plane, filter, closure) else {
+        let Some(object) = Self::place_listener(engine, plane, filter, closure) else {
             return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
         };
         let engine = crate::session::EngineHold::as_ref(engine);
@@ -1234,6 +1275,15 @@ impl Connectivity {
             retire_entry(entry);
         }
     }
+}
+
+/// The hub an engine kept ([`Connectivity::keep_in`]) dropped where it lies, as the engine goes.
+///
+/// # Safety
+/// `place` holds a hub `keep_in` made, dropped once, here, which nothing reaches after.
+unsafe fn drop_hub(place: NonNull<u8>) {
+    // SAFETY: the caller's.
+    unsafe { core::ptr::drop_in_place(place.cast::<Connectivity>().as_ptr()) };
 }
 
 // ===========================================================================
@@ -1915,9 +1965,9 @@ pub unsafe extern "C" fn z_link_event_link_mut(
 /// The hub of the session behind `zs`, if it is a live session this ABI opened.
 unsafe fn hub_of<'a>(
     zs: *const z_loaned_session_t,
-) -> Option<(&'a PicoSessionHandle, &'a Strong<Connectivity>)> {
+) -> Option<(&'a PicoSessionHandle, &'a Connectivity)> {
     let handle = session_handle(zs)?;
-    Some((handle, &handle.ext.connectivity))
+    Some((handle, Connectivity::of(engine_held(handle))?))
 }
 
 /// Call `closure` once per connected transport (pico `z_info_transports`).
@@ -2078,8 +2128,12 @@ pub unsafe extern "C" fn z_link_events_listener_options_default(
 /// # Safety
 /// `object` is a live handle [`Connectivity::declare`] answered, let go of once, here.
 unsafe fn release_listener(object: *mut ListenerState) {
-    // SAFETY: the caller's: the state stands until `retire_entity` below.
-    unsafe { (*object).hub.undeclare((*object).id) };
+    // SAFETY: the caller's: the state and the engine its place holds stand until `retire_entity`
+    // below.
+    let (engine, id) = unsafe { (crate::object_slot::entity_engine(object), (*object).id) };
+    if let Some(hub) = Connectivity::of(engine) {
+        hub.undeclare(id);
+    }
     // SAFETY: the caller's; the owner lets go of the place once, here.
     unsafe { retire_entity::<ListenerState, Listener>(object) };
 }
@@ -2416,6 +2470,7 @@ pub(crate) mod tests {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use wz_capi_port::lodge::Strong;
 
     use std::sync::OnceLock;
     use wz_capi_core::faces::SharedSession;
@@ -2431,7 +2486,7 @@ pub(crate) mod tests {
         seen: Mutex<Vec<String>>,
         released: AtomicUsize,
         /// A listener the transport callback undeclares, from inside its call.
-        undeclare: OnceLock<(Strong<Connectivity>, u64)>,
+        undeclare: OnceLock<(&'static Connectivity, u64)>,
     }
 
     fn log() -> &'static Log {
@@ -2507,14 +2562,14 @@ pub(crate) mod tests {
         unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
     }
 
-    /// A session's hub in a box of its own.
-    fn hub_in_heap() -> Strong<Connectivity> {
-        Connectivity::new(Lent::try_boxed().expect("the test's heap"))
+    /// The hub `engine` keeps, as a session's open keeps it.
+    fn kept_hub(engine: &crate::session::EngineHold) -> &Connectivity {
+        Connectivity::keep_in(engine).expect("the engine keeps the hub")
     }
 
     /// A transport listener of `hub`, as the door declares one.
     fn declare_transport(
-        hub: &Strong<Connectivity>,
+        hub: &Connectivity,
         engine: &crate::session::EngineHold,
         history: bool,
         closure: CClosure<EventCall>,
@@ -2525,7 +2580,7 @@ pub(crate) mod tests {
 
     /// A link listener of `hub`, filtered to the transport `filter` names, as the door declares one.
     fn declare_link(
-        hub: &Strong<Connectivity>,
+        hub: &Connectivity,
         engine: &crate::session::EngineHold,
         history: bool,
         filter: Option<([u8; 16], bool)>,
@@ -2755,8 +2810,8 @@ pub(crate) mod tests {
     /// the last two lines.
     #[test]
     fn arrival_is_the_transport_then_the_link_and_departure_the_link_then_the_transport() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         // Declared transport FIRST, so a registry that hands each watcher the
         // event in declaration order would put the transport ahead on a
@@ -2794,8 +2849,8 @@ pub(crate) mod tests {
     /// Matching on the zid alone reds the multicast leg.
     #[test]
     fn a_link_filter_matches_the_zid_and_the_multicast_flag() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let mut zid = [0u8; 16];
         zid[0] = 7;
@@ -2815,8 +2870,8 @@ pub(crate) mod tests {
     /// which tells the change numbered below the start too.
     #[test]
     fn a_listener_is_told_the_changes_numbered_from_its_start() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let object = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a place is free");
@@ -2841,8 +2896,8 @@ pub(crate) mod tests {
     /// list.
     #[test]
     fn undeclaring_a_listener_takes_no_listener_of_the_other_plane() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let transport = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a transport row is free");
@@ -2901,8 +2956,8 @@ pub(crate) mod tests {
     /// when the last copy goes) reds the release count.
     #[test]
     fn undeclaring_releases_the_context_once_and_silences_the_listener() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let object = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a place is free");
@@ -2963,16 +3018,16 @@ pub(crate) mod tests {
             }
         }
 
-        let hub: &'static Strong<Connectivity> = Box::leak(Box::new(hub_in_heap()));
-        let engine: Arc<Engine> = Arc::new(shared());
+        let engine: &'static Arc<Engine> = Box::leak(Box::new(Arc::new(shared())));
+        let hub: &'static Connectivity = kept_hub(engine);
         let log = log();
-        let object = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a place is free");
+        let object =
+            declare_transport(hub, engine, false, transport_closure(log)).expect("a place is free");
         // SAFETY: the listener's owner holds it until the end of the test.
         let id = unsafe { (*object).id };
-        log.undeclare.set((hub.clone(), id)).ok();
+        log.undeclare.set((hub, id)).ok();
 
-        let across = Across(&**hub);
+        let across = Across(hub);
         let (returned, returns) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             tell(across.hub(), FaceEventKind::Up, &face(3, false, "tcp/x"));
@@ -3004,8 +3059,8 @@ pub(crate) mod tests {
     /// context, background ones included.
     #[test]
     fn shutting_the_hub_down_releases_every_context() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let transport = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a place is free");
@@ -3028,23 +3083,48 @@ pub(crate) mod tests {
         assert_eq!(log.released.load(Ordering::SeqCst), 2);
     }
 
-    /// A hub lies in the place its session lent until the last count of it is let go of: a
-    /// listener's handle holds one past the session's own. Turned red by a hub that gives its
-    /// place back with the session's count while a listener still reaches it, or never.
+    /// An engine keeps one hub, which every reach finds through it: a second keep is refused.
+    /// Turned red by an engine that keeps a second value beside the first.
     #[test]
-    fn a_hub_keeps_its_lent_place_while_a_listener_holds_it() {
-        static PLACES: wz_capi_port::lodge::StaticPlaces<Connectivity, 1> =
-            wz_capi_port::lodge::StaticPlaces::new();
-        let hub = Connectivity::new(PLACES.lend().expect("CONTROL: a fresh table lends"));
+    fn an_engine_keeps_one_hub_and_refuses_a_second() {
+        let engine: Arc<Engine> = Arc::new(shared());
+        assert!(
+            Connectivity::of(&engine).is_none(),
+            "no hub before it is kept"
+        );
+        let kept = Connectivity::keep_in(&engine).expect("CONTROL: the first keep");
+        let reached = Connectivity::of(&engine).expect("the hub kept");
+        assert!(core::ptr::eq(kept, reached), "the one hub");
+        assert!(
+            Connectivity::keep_in(&engine).is_none(),
+            "one hub to an engine"
+        );
+    }
+
+    /// A listener whose handle outlives the session's own hold of the engine reaches the hub
+    /// through the engine its place holds: its release takes it off the hub and lets its closure
+    /// go. Turned red by a listener that holds no engine of its own, or a release that reaches
+    /// another hub than the engine's (the closure is then never released).
+    #[test]
+    fn a_listener_reaches_its_hub_through_the_engine_its_place_holds() {
         let engine: Arc<Engine> = Arc::new(shared());
         let log = log();
-        let transport = declare_transport(&hub, &engine, false, transport_closure(log))
-            .expect("a place is free");
-        drop(hub);
-        assert_eq!(PLACES.lent(), 1, "the listener still holds the hub");
+        let transport =
+            declare_transport(kept_hub(&engine), &engine, false, transport_closure(log))
+                .expect("a place is free");
+        drop(engine);
+        assert_eq!(
+            log.released.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the listener stands"
+        );
         // SAFETY: the listener declared above, let go of once.
         unsafe { release_listener(transport) };
-        assert_eq!(PLACES.lent(), 0, "the last count gave the place back");
+        assert_eq!(
+            log.released.load(Ordering::SeqCst),
+            1,
+            "the release took the listener off the engine's hub"
+        );
     }
 
     /// A hub holds as many transport listeners as its rows, and one more is refused with
@@ -3052,8 +3132,8 @@ pub(crate) mod tests {
     /// a hub that admits a listener past its rows, or one whose undeclare leaves its row held.
     #[test]
     fn a_listener_past_the_hubs_rows_is_refused_and_released() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
         let held: Vec<*mut ListenerState> = (0..rows)
@@ -3091,8 +3171,8 @@ pub(crate) mod tests {
     /// undeclare leaves its row held or its listener told.
     #[test]
     fn a_link_listener_past_the_hubs_rows_is_refused_and_released() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let transport = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a transport row is free");
@@ -3144,8 +3224,8 @@ pub(crate) mod tests {
     /// against the link listeners' limit.
     #[test]
     fn a_plane_full_of_listeners_leaves_the_other_its_rows() {
-        let hub = hub_in_heap();
         let engine: Arc<Engine> = Arc::new(shared());
+        let hub = kept_hub(&engine);
         let log = log();
         let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
         let held: Vec<*mut ListenerState> = (0..rows)

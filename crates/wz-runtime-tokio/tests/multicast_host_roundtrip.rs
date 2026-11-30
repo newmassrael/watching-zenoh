@@ -34,6 +34,13 @@
 //! So macOS uses `lo0` and the other hosts keep the default, and what this does
 //! NOT prove on macOS is multicast over a real interface; no hosted runner can.
 //!
+//! A `#join=` group is a host facet of the same kind. Whether the socket bound for the locator's
+//! own group also hears a second group it joined is a conversation with the kernel, and a member
+//! on the sender's own host hears it only where the host loops the group's datagram back on the
+//! interface the membership is on. Measured: a fleet host whose chosen interface does not carry
+//! looped-back multicast never delivers it, with the sender pinned to that interface and the
+//! loopback on, so the witness is here and not among the library's unit tests.
+//!
 //! Opt-in (`#[ignore]`), like every multicast e2e here: whether a host can join
 //! and loop a group is an environment fact, and the lane that runs it says so.
 
@@ -57,6 +64,12 @@ const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 224);
 // it refused the first choice here (7453, already the qos test's).
 const PORT: u16 = 17490;
 const PAYLOAD: &[u8] = b"wz-multicast-host-roundtrip";
+// The `#join=` witness: a locator group, the extra group it joins, and a port of their own, for
+// the reason the roundtrip has one.
+const JOIN_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 91, 32);
+const EXTRA_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 91, 33);
+const PORT_EXTRA_JOIN: u16 = 17494;
+const EXTRA_PAYLOAD: &[u8] = b"wz-multicast-host-extra-join";
 // The `multicast-loopback` policy's `off` witness has its own (group, port) for the same
 // reason: it must not read the datagrams of the test above, nor they its own. It is
 // witnessed on Linux only: there `IP_MULTICAST_LOOP` is a property of the sending
@@ -214,5 +227,61 @@ async fn a_sender_whose_loopback_is_off_is_not_heard_by_a_member_on_its_host() {
     assert!(
         !heard_the_quiet_one,
         "a sender whose multicast-loopback policy is off was heard by a member on its own host"
+    );
+}
+
+/// THE POINT OF `#join=`, and the one assertion that tells a real membership from a stored
+/// string: a datagram sent to the EXTRA group is read off the socket bound for the locator's own
+/// group, on this host, with the `multicast-loopback` policy named `on` as the roundtrip names
+/// it. Turned red by an extra join that is parsed and never installed, or installed on another
+/// socket than the locator's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "multicast loopback e2e; opt-in like Layer M, run by the Platform lane"]
+async fn an_extra_join_makes_a_second_group_readable_on_one_socket() {
+    let cfg = McastSocketConfig {
+        iface: host_iface(),
+        loopback: MulticastLoopback::On,
+        ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+    };
+    let joins = [std::net::IpAddr::V4(EXTRA_GROUP)];
+    let mut member = UdpDriver::bind_multicast(
+        JOIN_GROUP,
+        PORT_EXTRA_JOIN,
+        McastSocketConfig {
+            extra_joins: &joins,
+            ..cfg
+        },
+    )
+    .await
+    .expect("a member of the locator's group binds and joins the extra group on this host");
+    // A send-only socket: it joins nothing, so the only membership of the extra group is the
+    // member's own.
+    let mut sender = UdpDriver::bind_multicast_tx(EXTRA_GROUP, PORT_EXTRA_JOIN, cfg)
+        .await
+        .expect("a send-only socket for the extra group binds on this host");
+
+    sender
+        .send(
+            &TxFrame {
+                bytes: EXTRA_PAYLOAD,
+            },
+            Reliability::BestEffort,
+        )
+        .await
+        .expect("a send to the extra group leaves this host's interface");
+
+    let arrived = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let LinkEvent::Rx(frame) = member.poll_event().await {
+                if frame.bytes.as_slice() == EXTRA_PAYLOAD {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        arrived.is_ok(),
+        "the datagram sent to the extra group did not reach the socket bound for the locator's own"
     );
 }

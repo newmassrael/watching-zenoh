@@ -981,11 +981,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
         !self.engine.closed.load(Ordering::Acquire)
     }
 
-    // A group's frame ends its run of Pushes as a link's does: its drains are made at its end.
+    // A group's frame ends its run of Pushes as a link's does: its drains are made at its end,
+    // and the replies its session queued while another holder had the row's send place are sent.
     fn end_records(&mut self) {
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();
         self.drain_pushes(false);
+        #[cfg(feature = "group")]
+        if let Some(group) = &self.group {
+            self.engine.drain_group_replies(&group.notes);
+        }
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold_again(held);
     }
@@ -1139,7 +1144,7 @@ struct Kept<L: CoopLinks + 'static, C: ClockSource + 'static> {
     _hold: SiteSend<'static, DirectLock, DirectParts<L, C>>,
     wire: Option<NonNull<WireOf<C, L>>>,
     #[cfg(feature = "group")]
-    group: Option<NonNull<super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>>>,
+    group: Option<NonNull<GroupTxOf<L, C>>>,
 }
 
 // SAFETY: `send` is written, read and emptied only by the thread whose hold's mark `by` holds,
@@ -1226,7 +1231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> KeptSend<L, C> {
     /// the place it keeps here: `None` while that hold keeps none here, or the place holds no
     /// group's.
     #[cfg(feature = "group")]
-    fn group_for(&self, mark: usize) -> Option<&super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>> {
+    fn group_for(&self, mark: usize) -> Option<&GroupTxOf<L, C>> {
         if self.by.load(Ordering::Relaxed) != mark {
             return None;
         }
@@ -1289,7 +1294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> HeldFaces<C, Sink
     #[cfg(feature = "group")]
     fn group_of(&self, at: usize) -> Option<&dyn super::group::GroupPush> {
         let group = self.faces.face_at(at)?.kept.group_for(self.mark)?;
-        #[cfg(test)]
+        #[cfg(all(test, feature = "app-transport", feature = "threads"))]
         self.faces.groups_told.fetch_add(1, Ordering::Relaxed);
         Some(group as &dyn super::group::GroupPush)
     }
@@ -1392,7 +1397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> GroupPlaces for D
             // SAFETY: the send reaches the send part only as a shared borrow of the lend, which
             // ends before it, and puts nothing into the parts.
             if let Some(group) = unsafe { parts.parts_mut() }.tx().group() {
-                #[cfg(test)]
+                #[cfg(all(test, feature = "app-transport", feature = "threads"))]
                 self.groups_told.fetch_add(1, Ordering::Relaxed);
                 tell(group as &dyn super::group::GroupPush);
             }
@@ -2086,6 +2091,10 @@ pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> 
     of: PhantomData<fn() -> L>,
 }
 
+/// The send part of a group's row over the stack `L` (`group::GroupTx`).
+#[cfg(feature = "group")]
+pub(super) type GroupTxOf<L, C> = super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>;
+
 /// What a send writes through a row's send place (`SendParts::Tx`): a link's wire, or, where the
 /// row is a group's, the group's send part (`group::GroupTx`).
 pub(super) enum RowTx<L: CoopLinks + 'static, C: ClockSource + 'static> {
@@ -2093,7 +2102,7 @@ pub(super) enum RowTx<L: CoopLinks + 'static, C: ClockSource + 'static> {
     Wire(Option<WireOf<C, L>>),
     /// The send part of the group whose row this is.
     #[cfg(feature = "group")]
-    Group(super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>),
+    Group(GroupTxOf<L, C>),
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowTx<L, C> {
@@ -2108,7 +2117,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowTx<L, C> {
 
     /// The group's send part, while the row is a group's.
     #[cfg(feature = "group")]
-    pub(super) fn group(&self) -> Option<&super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>> {
+    pub(super) fn group(&self) -> Option<&GroupTxOf<L, C>> {
         match self {
             Self::Group(group) => Some(group),
             Self::Wire(_) => None,
@@ -2245,7 +2254,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectParts<L, C> {
 
     /// The parts of a group's row: the group's send part alone.
     #[cfg(feature = "group")]
-    fn group(tx: super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>) -> Self {
+    fn group(tx: GroupTxOf<L, C>) -> Self {
         Self {
             tx: RowTx::Group(tx),
             _link: None,
@@ -2875,6 +2884,38 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     gate: FaceGate,
 }
 
+/// A group's row as the group's replies reach its send place (`group::RowReplies`): the group's
+/// send part the place holds (`RowTx::Group`), lent by a try of the place or with it waited for.
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static>
+    super::group::GroupRowPlace<SinkOf<L>, C, GroupOf<L>> for DirectFace<L, C>
+{
+    fn try_tx(&self, f: &mut dyn FnMut(&GroupTxOf<L, C>)) -> bool {
+        let lent = self.site.try_lend(|parts| {
+            // SAFETY: the send reaches the send part only as a shared borrow of the lend, which
+            // ends before it, and puts nothing into the parts.
+            let Some(group) = unsafe { parts.parts_mut() }.tx().group() else {
+                return false;
+            };
+            f(group);
+            true
+        });
+        matches!(lent, Lend::Lent(true))
+    }
+
+    fn hold_tx(&self, f: &mut dyn FnMut(&GroupTxOf<L, C>)) -> bool {
+        // SAFETY: as in `Self::try_tx`: the hold reaches the send part shared, for this call alone.
+        let Some(mut send) = (unsafe { self.site.hold_send() }) else {
+            return false;
+        };
+        let Some(group) = send.tx().and_then(|tx| tx.group()) else {
+            return false;
+        };
+        f(group);
+        true
+    }
+}
+
 /// A word of a face row's read half (`ReadHalf`): an atomic where the read task and the program's
 /// reads load it from several threads, and a cell where one thread makes every read.
 #[cfg(feature = "threads")]
@@ -3135,7 +3176,12 @@ pub(super) struct DirectFaces<L: CoopLinks + 'static, C: ClockSource + 'static> 
     puts: AtomicU64,
     /// How many times a send reached a group's send part through its row's send place
     /// (`FaceTx::tell_group`), which the tests count.
-    #[cfg(all(test, feature = "group"))]
+    #[cfg(all(
+        test,
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     groups_told: core::sync::atomic::AtomicUsize,
 }
 
@@ -3249,7 +3295,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
                 addr_of_mut!((*at).marks).write(core::sync::atomic::AtomicUsize::new(0));
                 addr_of_mut!((*at).puts).write(AtomicU64::new(0));
             }
-            #[cfg(all(test, feature = "group"))]
+            #[cfg(all(
+                test,
+                feature = "group",
+                feature = "app-transport",
+                feature = "threads"
+            ))]
             addr_of_mut!((*at).groups_told).write(core::sync::atomic::AtomicUsize::new(0));
         }
     }
@@ -4652,6 +4703,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A group keeps its place across its joins.
             let seated = state.transport.group_at_mut(place).and_then(|group| {
                 let seat = group.take_seat()?;
+                // The join's replies are tried through the row's send place from its first step.
+                group.seat_row(face);
                 Some((seat, group.send_tx()))
             });
             let mut joined = None;
@@ -4719,6 +4772,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.step_group(pump, router, most, now_us)
             }
         };
+        // What the session queued after the end of the step's last frame is sent before the slot
+        // is let go of, with the row's send place waited for and the session taken after it.
+        self.drain_group_replies(&pump.notes());
         // What the row shares with the group's face is let go of under the session's lock,
         // closed or not: a close let go of the face's handles under it.
         let mut held = self.core.lock();
@@ -4740,9 +4796,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
         }
-        state.ask_group_for_keyexprs(place);
+        let asks = state
+            .transport
+            .group_at(place)
+            .is_some_and(|group| group.owes_asks());
         drop(held);
+        // What the group owes its members is asked with the row's send place waited for and the
+        // session taken after it, in the order a send on the row takes them.
+        if asks {
+            super::group::GroupRowPlace::hold_tx(face, &mut |tx| {
+                if let Some(mut held) = self.live() {
+                    held.0.ask_group(place, tx);
+                }
+            });
+        }
         true
+    }
+
+    /// Send what the group's session queued while another holder had its row's send place, once
+    /// `notes` say it owes something: the row's place waited for, then the session taken, in the
+    /// order a send on the row takes them, with the read's slot held and nothing else. A reply
+    /// queued while another thread held the place leaves once that thread lets go of it.
+    #[cfg(feature = "group")]
+    fn drain_group_replies(&self, notes: &super::group::GroupNotes<'_, SinkOf<L>, C, GroupOf<L>>) {
+        if !notes.owes_replies() {
+            return;
+        }
+        notes.hold_row(&mut |tx| {
+            if let Some(_held) = self.live() {
+                notes.drain_into(tx);
+            }
+        });
     }
 
     /// One step of a group's session, `pump` in the row whose slot the read holds, reading up
@@ -6144,7 +6228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(wz_face_places, feature = "group"))]
     fn group_leg_held(
         &self,
-        group: &super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>,
+        group: &GroupTxOf<L, C>,
         at: usize,
         put: GroupPut<'_>,
         droppable: bool,
@@ -6213,7 +6297,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How many times a send reached a group's send part through its row's send place
     /// (`FaceTx::tell_group`), which a test of an operation on a group counts.
-    #[cfg(all(test, feature = "group"))]
+    #[cfg(all(
+        test,
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn groups_told(&self) -> usize {
         self.direct.groups_told.load(Ordering::Relaxed)
     }
@@ -6702,6 +6791,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
         };
+        drop(send);
+        Some(answer)
+    }
+
+    /// Run `held` while this thread holds the send place of the first group's row, as a send to the
+    /// group holds it: what a test of a reply a group's read makes while another holder has the
+    /// place runs beside one. `None`, with `held` not run, while the session joined no group or
+    /// the row's place holds no group's send part yet. `held` runs with no bar on a wait for a
+    /// face's place, unlike `Self::holding_the_send_place_of`'s: it may ask another engine,
+    /// whose places this thread then takes as any caller's does.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "group",
+        feature = "app-transport",
+        feature = "query",
+        feature = "queryable",
+        not(feature = "host-sys")
+    ))]
+    pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
+        let (_, row) = self.direct.group_rows().next()?;
+        // SAFETY: the hold lends nothing of the group's send part: no handle on a cell is made.
+        let send = unsafe { row.site.hold_send() }?;
+        let answer = held();
         drop(send);
         Some(answer)
     }

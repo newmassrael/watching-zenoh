@@ -26,15 +26,11 @@
 #[cfg(feature = "admin-space")]
 use crate::prelude::String;
 #[cfg(feature = "connectivity")]
-use wz_capi_port::face_rows::{row_sink_of, RowWatcher};
-#[cfg(feature = "connectivity")]
-use wz_capi_port::lodge::{Lent, Strong};
-#[cfg(feature = "connectivity")]
 use wz_capi_port::SessionEngine;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
 #[cfg(feature = "connectivity")]
-use wz_session_core::face::{FaceEventKind, NumberedRow};
+use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::WhatAmI;
@@ -55,12 +51,10 @@ pub(crate) struct PicoSessionExt {
     /// Every time this session gives, through `z_timestamp_new` and through its advanced
     /// publisher: the last one given, which the session's clock learns.
     pub(crate) time: crate::last_timestamp::SessionTime,
-    /// The transport and link listeners a C program declared on this session.
-    #[cfg(feature = "connectivity")]
-    pub(crate) connectivity: Strong<Connectivity>,
-    /// The engine whose faces this session's connectivity hub watches, and the id it
-    /// watches under, so the watch can be dropped with the session; the engine's refusal when it
-    /// would not watch, which the open answers by refusing the session.
+    /// The engine whose faces this session's connectivity hub watches, which keeps the hub for its
+    /// life (`Connectivity::keep_in`), and the id it watches under, so the watch can be dropped
+    /// with the session; the engine's refusal when it would not watch, which the open answers by
+    /// refusing the session.
     #[cfg(feature = "connectivity")]
     watch: (EngineHold, Result<u64, wz_capi_port::Refusal>),
     /// Whether the admin space runs, and what it reports as the transport's link.
@@ -110,9 +104,9 @@ impl PicoSessionExt {
     /// nothing in place of the clock pico always gives one. Dropping it lets go of the watch.
     ///
     /// `None`, with the advanced plane, when the heap has no room for the last time given the
-    /// session shares with it, or, with the connectivity plane, when the session has no place for
-    /// its hub or the hub's watch ([`lodging_place`]), which the open answers as pico answers a
-    /// session it cannot allocate; nothing is watched then.
+    /// session shares with it, or, with the connectivity plane, when the engine keeps no place for
+    /// its hub ([`Connectivity::keep_in`]), which the open answers as pico answers a session it
+    /// cannot allocate; nothing is watched then.
     pub(crate) fn new(
         mode: WhatAmI,
         zid: &[u8],
@@ -144,19 +138,10 @@ impl PicoSessionExt {
         )))]
         let _ = limits;
         #[cfg(feature = "connectivity")]
-        let connectivity = Connectivity::new(lodging_place(engine)?);
-        #[cfg(feature = "connectivity")]
-        let watch_id = {
-            // Weak: the engine holds the watch, and a strong hold in it would keep the engine
-            // alive through its own watcher.
-            let watch = HubWatch {
-                hub: connectivity.clone(),
-            };
-            SessionEngine::watch_face_rows(
-                crate::session::EngineHold::as_ref(engine),
-                row_sink_of(Strong::new_at(lodging_place(engine)?, watch)),
-            )
-        };
+        let watch_id = SessionEngine::watch_face_rows(
+            crate::session::EngineHold::as_ref(engine),
+            hub_watch(Connectivity::keep_in(engine)?),
+        );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build.
         #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
@@ -178,8 +163,6 @@ impl PicoSessionExt {
             #[cfg(any(feature = "advanced", feature = "clock-source"))]
             hlc,
             time,
-            #[cfg(feature = "connectivity")]
-            connectivity,
             #[cfg(feature = "connectivity")]
             watch: (crate::session::EngineHold::clone(engine), watch_id),
             #[cfg(feature = "admin-space")]
@@ -222,7 +205,9 @@ impl PicoSessionExt {
     /// delivers nothing, and pico clears its listener maps in `z_close`.
     pub(crate) fn close_listeners(&self) {
         #[cfg(feature = "connectivity")]
-        self.connectivity.shutdown();
+        if let Some(hub) = Connectivity::of(&self.watch.0) {
+            hub.shutdown();
+        }
     }
 
     /// The same session, whose admin space reports `transport_endpoint` (the
@@ -234,49 +219,51 @@ impl PicoSessionExt {
     }
 }
 
-/// The places the session's arena lays out for what its state lodges by counts: its connectivity
-/// hub, which a listener's handle may hold past the session, and the watch of the faces the hub is
-/// told through, one each ([`lodging_place`]).
+/// The place the session's arena lays out for the one value of this ABI's its engine keeps for its
+/// life: its connectivity hub ([`Connectivity::keep_in`]), which the session's handle, each
+/// listener's place and the engine's watch of its faces reach through the engine.
 #[cfg(all(feature = "connectivity", not(feature = "engine-tokio")))]
-pub(crate) const fn held_lodgings(
+pub(crate) const fn held_hub(
     held: wz_capi_coop::arena::HeldPlaces,
 ) -> wz_capi_coop::arena::HeldPlaces {
-    held.with_lodgings(Lent::<Connectivity>::LAYOUT, 1)
-        .with_lodgings(Lent::<HubWatch>::LAYOUT, 1)
+    held.with_abi_value(core::alloc::Layout::new::<Connectivity>())
 }
 
-/// A place for a `T` the session's state lodges, in the session's arena, which laid one out for
-/// it at the open ([`held_lodgings`]): `None` when it holds none free.
-#[cfg(all(feature = "connectivity", not(feature = "engine-tokio")))]
-#[inline]
-fn lodging_place<T>(engine: &EngineHold) -> Option<Lent<T>> {
-    // The cooperative engine lends places itself, reached as its own type.
-    let bytes = wz_capi_port::PlaceLender::lend_lodging(
-        crate::session::EngineHold::as_ref(engine),
-        Lent::<T>::LAYOUT,
-    )?;
-    Lent::of_bytes(bytes).ok()
-}
-
-/// A place for a `T` the session's state lodges: the tokio engine's sessions lay none out, so a
-/// box of its own; `None` when the heap refuses it.
-#[cfg(all(feature = "connectivity", feature = "engine-tokio"))]
-fn lodging_place<T>(_engine: &EngineHold) -> Option<Lent<T>> {
-    Lent::try_boxed().ok()
-}
-
-/// The watch of the session's faces its connectivity hub is told through.
+/// The watch of the session's faces its connectivity hub is told through: the hub, borrowed with
+/// nothing counted, since the engine that keeps it lets no copy of its sinks outlive it
+/// (`SessionEngine::keep_abi_value`).
 #[cfg(feature = "connectivity")]
-struct HubWatch {
-    hub: Strong<Connectivity>,
-}
-
-#[cfg(feature = "connectivity")]
-impl RowWatcher for HubWatch {
-    fn row(&self, kind: FaceEventKind, row: &NumberedRow) {
-        self.hub.on_face_row(kind, row);
+fn hub_watch(hub: &Connectivity) -> FaceRowSink {
+    // SAFETY: the hub is reached from any thread through its own locks, and stands while the
+    // engine that watches through this sink does; the sink counts nothing, so its retain and its
+    // release do nothing.
+    unsafe {
+        FaceRowSink::counted(
+            core::ptr::NonNull::from(hub).cast::<core::ffi::c_void>(),
+            tell_hub,
+            hold_nothing,
+            release_nothing,
+        )
     }
 }
+
+/// Tell the hub at `raw` a row of a face.
+///
+/// # Safety
+/// `raw` is a hub its engine keeps, and the engine stands for the call.
+#[cfg(feature = "connectivity")]
+unsafe fn tell_hub(raw: *const core::ffi::c_void, kind: FaceEventKind, row: &NumberedRow) {
+    // SAFETY: the caller's.
+    unsafe { &*raw.cast::<Connectivity>() }.on_face_row(kind, row);
+}
+
+/// A copy of the hub's watch, which counts nothing.
+#[cfg(feature = "connectivity")]
+unsafe fn hold_nothing(_raw: *const core::ffi::c_void) {}
+
+/// A copy of the hub's watch let go of, which counted nothing.
+#[cfg(feature = "connectivity")]
+unsafe fn release_nothing(_raw: *mut core::ffi::c_void) {}
 
 #[cfg(feature = "connectivity")]
 impl Drop for PicoSessionExt {
@@ -288,7 +275,7 @@ impl Drop for PicoSessionExt {
         if let Ok(id) = id {
             SessionEngine::unwatch_faces(crate::session::EngineHold::as_ref(engine), *id);
         }
-        self.connectivity.shutdown();
+        self.close_listeners();
     }
 }
 

@@ -2908,6 +2908,9 @@ pub struct SharedSession {
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
     pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
+    /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
+    /// other field, the record of the faces' watchers among them, which may borrow it.
+    pub(crate) abi_value: crate::engine_port::AbiValue,
 }
 
 /// R3065 -- the shared-memory reader a session is opened over: a client storage of the node's,
@@ -3453,6 +3456,7 @@ impl SharedSession {
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
             ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(true),
+            abi_value: crate::engine_port::AbiValue::new(),
         })
     }
 

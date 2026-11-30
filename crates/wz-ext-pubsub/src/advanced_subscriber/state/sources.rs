@@ -81,7 +81,8 @@ impl SourceTag {
         }
     }
 
-    /// The slot of the row.
+    /// The slot of the row, which a test compares two tags by.
+    #[cfg(test)]
     pub(super) fn slot(self) -> usize {
         self.slot
     }

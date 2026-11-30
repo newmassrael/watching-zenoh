@@ -604,6 +604,31 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
+    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
+    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
+    /// borrow the value. One holder and no count: every reach of the value borrows it within the
+    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
+    /// value, and when the engine keeps one already or has no place as large or as aligned.
+    ///
+    /// # Safety
+    /// A place answered holds a valid value of `layout` before anything can let the engine go,
+    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        let _ = (layout, drop);
+        None
+    }
+
+    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
+    /// does; `None` before it was kept, and from an engine that keeps none.
+    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+
     /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
     /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
     /// answer, from an engine built without them, whose ABI declares no such listener.

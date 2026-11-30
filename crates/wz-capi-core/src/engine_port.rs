@@ -213,9 +213,98 @@ impl wz_capi_port::face_record::FaceFeed for SharedSession {
     }
 }
 
+/// The one value of a C ABI's the session keeps for its life ([`SessionEngine::keep_abi_value`]):
+/// a block of the heap of the value's layout, and the drop the ABI handed with it, run once as the
+/// session goes, after its other fields, the record of its faces' watchers among them.
+pub(crate) struct AbiValue(std::sync::Mutex<Option<KeptValue>>);
+
+/// A value an ABI kept: its block, its layout and its drop.
+struct KeptValue {
+    place: core::ptr::NonNull<u8>,
+    layout: core::alloc::Layout,
+    drop: unsafe fn(core::ptr::NonNull<u8>),
+}
+
+// SAFETY: the block is the session's, reached from any thread under the lock and by the ABI that
+// kept it, whose value `keep_abi_value`'s contract says any thread reaches.
+unsafe impl Send for KeptValue {}
+
+impl AbiValue {
+    /// None kept yet.
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// The value kept, under its lock.
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<KeptValue>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep a value of `layout` dropped by `drop`: a block of the heap for it, once; none for a
+    /// value of no bytes, a second value, or a heap that refuses the block.
+    fn keep(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        let mut held = self.held();
+        if held.is_some() || layout.size() == 0 {
+            return None;
+        }
+        // SAFETY: the layout's size is not zero.
+        let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })?;
+        *held = Some(KeptValue {
+            place,
+            layout,
+            drop,
+        });
+        Some(place)
+    }
+
+    /// Where the value kept lies, none before it was kept.
+    fn kept(&self) -> Option<core::ptr::NonNull<u8>> {
+        self.held().as_ref().map(|kept| kept.place)
+    }
+}
+
+impl Drop for AbiValue {
+    fn drop(&mut self) {
+        let Some(KeptValue {
+            place,
+            layout,
+            drop,
+        }) = self.held().take()
+        else {
+            return;
+        };
+        // SAFETY: the ABI wrote a value in the block when it kept it, which this drop is the one
+        // of, and the block is given back once, after it; nothing reaches the value once the
+        // session went.
+        unsafe {
+            drop(place);
+            std::alloc::dealloc(place.as_ptr(), layout);
+        }
+    }
+}
+
 impl SessionEngine for SharedSession {
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
+    }
+
+    // A block of the heap the session keeps for its life (`AbiValue`).
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        self.abi_value.keep(layout, drop)
+    }
+
+    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
+        self.abi_value.kept()
     }
 
     fn session_zid(&self) -> SessionZid {

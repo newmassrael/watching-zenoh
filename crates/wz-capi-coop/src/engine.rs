@@ -71,7 +71,6 @@ use crate::form::{CoopForm, Latch};
 use crate::form::{
     LinkCount, LockForm, SessionLock, SharedCount, StateGuard, StateLock, UnderCoreLock,
 };
-use crate::lodging::LodgingPlaces;
 #[cfg(wz_round)]
 use crate::round::RoundGate;
 #[cfg(all(wz_round, wz_lent))]
@@ -303,6 +302,10 @@ use cache_ring::CacheRing;
 mod group;
 #[cfg(feature = "group")]
 use group::{GroupFace, GroupJoining, GroupPut};
+// The task form hands an operation the group's send part by its type (`through_group`), whose
+// answers are reached through the trait.
+#[cfg(all(feature = "group", feature = "queryable", wz_round))]
+use group::GroupPush;
 
 mod deliveries;
 use deliveries::Deliveries;
@@ -946,6 +949,80 @@ impl OpenKeyIds {
     }
 }
 
+/// The ABI's one value the engine keeps for its life ([`SessionEngine::keep_abi_value`]): the place
+/// the open's plan laid out for it, and the drop the ABI handed with it when it kept it, run once
+/// as the engine goes, after its fields before this one, the session's state among them, whose
+/// watchers of the faces may borrow the value. One holder and no count.
+struct AbiValue {
+    place: Option<HandlePlace>,
+    /// The allocation of the place where the tables take their memory on use, given back after the
+    /// value's drop has run.
+    #[cfg(wz_on_use)]
+    _block: Option<OwnHandle>,
+    /// The value's drop, once the ABI kept one.
+    drop: wz_capi_port::sync::Lock<Option<unsafe fn(NonNull<u8>)>>,
+}
+
+impl AbiValue {
+    /// The value's place in the session's arena, none kept yet.
+    #[cfg(not(wz_on_use))]
+    fn at(place: Option<HandlePlace>) -> Self {
+        Self {
+            place,
+            drop: wz_capi_port::sync::Lock::new(None),
+        }
+    }
+
+    /// The value's place in an allocation of its own, none kept yet.
+    #[cfg(wz_on_use)]
+    fn owned(block: Option<OwnHandle>) -> Self {
+        Self {
+            place: block.as_ref().map(OwnHandle::place),
+            _block: block,
+            drop: wz_capi_port::sync::Lock::new(None),
+        }
+    }
+
+    /// Keep a value of `layout` dropped by `drop`: its place, once, and none for a value the place
+    /// is too small or too little aligned for.
+    fn keep(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(NonNull<u8>),
+    ) -> Option<NonNull<u8>> {
+        let place = self.place?;
+        if layout.size() > place.bytes() || layout.align() > wz_session_core::bounded::ARENA_ALIGN {
+            return None;
+        }
+        self.drop.with(|kept| {
+            if kept.is_some() {
+                return None;
+            }
+            *kept = Some(drop);
+            Some(place.as_ptr())
+        })
+    }
+
+    /// Where the value kept lies, none before it was kept.
+    fn kept(&self) -> Option<NonNull<u8>> {
+        let place = self.place?;
+        self.drop
+            .with(|kept| kept.is_some())
+            .then(|| place.as_ptr())
+    }
+}
+
+impl Drop for AbiValue {
+    fn drop(&mut self) {
+        let (Some(place), Some(drop)) = (self.place, self.drop.with(Option::take)) else {
+            return;
+        };
+        // SAFETY: the ABI wrote a value at the place when it kept it (`keep_abi_value`'s
+        // contract), and this drop is its one: nothing reaches the value once the engine goes.
+        unsafe { drop(place.as_ptr()) };
+    }
+}
+
 /// What the open lent the engine apart from the session's state ([`CoopEngine::assemble`]): the
 /// place of the ABI's handle, the places of the publishes kept for the session's other faces,
 /// which a publish reaches with the session held by another, and the ring of the advanced
@@ -958,7 +1035,7 @@ struct LentApart {
     #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
     router: SessionReassembly,
     handle_place: Option<HandlePlace>,
-    lodgings: LodgingPlaces,
+    abi_value: AbiValue,
     #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
     handed: HandedTable,
     #[cfg(feature = "advanced-cache")]
@@ -979,6 +1056,11 @@ struct SessionLent {
     /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
     #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
     face_rows: usize,
+    /// How many replies each group's session queues while another holder has its row's send
+    /// place, and the bytes of each (`ArenaPlan::group_replies`), which the open's table of groups
+    /// is made with.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    group_replies: (usize, usize),
     keys: KeyStore,
     /// Before the other parts, as the session's state lets them go.
     app: AppStore,
@@ -1004,8 +1086,9 @@ struct SessionLent {
     #[cfg(wz_on_use)]
     handle_block: Option<OwnHandle>,
     places: EntityPlaces,
-    /// The places for values lodged by counts, each of which keeps the arena's memory while lent.
-    lodgings: LodgingPlaces,
+    /// The place of the ABI's one value the engine keeps for its life, none until the ABI keeps
+    /// one ([`SessionEngine::keep_abi_value`]).
+    abi_value: AbiValue,
     /// The links the plan holds buffers for: the rows of the session's link admission.
     #[cfg(feature = "link-admission")]
     links: usize,
@@ -1261,7 +1344,7 @@ fn lend_session(
     let PlaceTables {
         handle,
         entities: places,
-        lodgings,
+        abi_value,
     } = plan.places().lent_from(&mut lend, plan.entities());
     // Where the tables take their memory on use the ABI's places are laid out in no row: each is
     // an allocation of its own, taken as it is claimed or lent, the handle's at the open.
@@ -1311,11 +1394,15 @@ fn lend_session(
     #[cfg(wz_on_use)]
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
     #[cfg(not(wz_on_use))]
-    let claimed = plan.claim_handle(handle)?;
+    let claimed = plan.claim_handle(handle, abi_value)?;
     #[cfg(wz_on_use)]
     let handle_block = OwnHandle::taken(plan.handle_bytes())?;
     #[cfg(wz_on_use)]
     let handle_place = handle_block.as_ref().map(OwnHandle::place);
+    // Where the tables take their memory on use the ABI's value takes a place of its own, as the
+    // handle's does, held by the value until its drop has run.
+    #[cfg(wz_on_use)]
+    let abi_value = AbiValue::owned(OwnHandle::taken(plan.abi_value_bytes())?);
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     let cache = CacheRing::claimed(
         cache
@@ -1329,7 +1416,10 @@ fn lend_session(
     #[cfg(not(wz_on_use))]
     let ClaimedPlaces {
         handle: handle_place,
+        abi_value,
     } = claimed;
+    #[cfg(not(wz_on_use))]
+    let abi_value = AbiValue::at(abi_value);
     #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
     let router = chain_router(policy, &transport.reassembly);
     #[cfg(all(wz_round, wz_lent))]
@@ -1427,15 +1517,6 @@ fn lend_session(
     let engine = arena
         .engine_place(engine_bytes)
         .map_err(ArenaRefused::Lend)?;
-    #[cfg(not(wz_on_use))]
-    let memory = engine.memory;
-    // SAFETY: the span was lent above to the lodging places alone, and `memory` is the count of the
-    // memory it lies in, held by the session's engine for as long as the engine lends from the
-    // places.
-    #[cfg(not(wz_on_use))]
-    let lodgings = unsafe { lodgings.kept_by(memory) };
-    #[cfg(wz_on_use)]
-    let lodgings = LodgingPlaces::own(plan.places().lodging());
     let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
     // one table set among them, which holds its subscribers and its queryables. The application's
@@ -1495,7 +1576,7 @@ fn lend_session(
     let sets = registry::Sets::none();
     // The legs of the session's gets, each relation taking its memory at its first leg.
     #[cfg(all(feature = "query", wz_on_use))]
-    let gets = registry::Legs::counted(plan.gets().legs());
+    let gets = registry::counted_legs(plan.gets().legs());
     #[cfg(not(feature = "query"))]
     let gets = NoGets;
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
@@ -1507,6 +1588,8 @@ fn lend_session(
         addr_of_mut!((*at).router).write(router);
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
         addr_of_mut!((*at).face_rows).write(plan.peers().sets());
+        #[cfg(all(feature = "group", not(wz_round)))]
+        addr_of_mut!((*at).group_replies).write(plan.group_replies());
         addr_of_mut!((*at).keys).write(keys);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).app).write(app);
@@ -1526,7 +1609,7 @@ fn lend_session(
         #[cfg(wz_on_use)]
         addr_of_mut!((*at).handle_block).write(handle_block);
         addr_of_mut!((*at).places).write(places);
-        addr_of_mut!((*at).lodgings).write(lodgings);
+        addr_of_mut!((*at).abi_value).write(abi_value);
         #[cfg(feature = "link-admission")]
         addr_of_mut!((*at).links).write(plan.links());
         #[cfg(feature = "listen")]
@@ -1557,6 +1640,8 @@ fn lend_session(
                 router: _,
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
                 face_rows: _,
+            #[cfg(all(feature = "group", not(wz_round)))]
+                group_replies: _,
             keys: _,
             app: _,
             departed: _,
@@ -1570,7 +1655,7 @@ fn lend_session(
             #[cfg(wz_on_use)]
                 handle_block: _,
             places: _,
-            lodgings: _,
+            abi_value: _,
             #[cfg(feature = "link-admission")]
                 links: _,
             #[cfg(feature = "listen")]
@@ -1825,9 +1910,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The place the arena lent the ABI's handle of the session, when the open was asked for one
     /// ([`CoopDrive::handle_place`]).
     handle_place: Option<HandlePlace>,
-    /// The places for values lodged by counts that may outlive the session, the ABI's
-    /// ([`PlaceLender::lend_lodging`]) and the engine's own, lent and given back with no lock.
-    lodgings: LodgingPlaces,
+    /// The ABI's one value the engine keeps for its life ([`SessionEngine::keep_abi_value`]),
+    /// after `core`, so its drop runs after the session's state, the watchers of its faces among
+    /// it, has gone.
+    abi_value: AbiValue,
     /// The ring the session's advanced publishers' caches keep their samples in, under a lock of
     /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheBytes`]).
     #[cfg(feature = "advanced-cache")]
@@ -6226,6 +6312,11 @@ pub(crate) struct OpenHolds<'h> {
     /// allocator at its open.
     #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) group_row: usize,
+    /// The head of one reply a group's session queues while another holder has its row's send
+    /// place (`group`, where the read steps each group's session itself), a row of the table of
+    /// them where the arena holds it.
+    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    pub(crate) group_reply: usize,
     /// The place of one face where the links are tasks of the session and the face table keeps its
     /// places in rows of its own, a row of the table the arena holds: a session whose tables take
     /// their memory on use takes the table of the allocator.
@@ -6331,6 +6422,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_direct_faces(holds.direct_face);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
+    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    plan.lay_group_replies(holds.group_reply);
     #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
     plan.lay_face_places(holds.face_place);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
@@ -7749,6 +7842,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let replies = group.replies();
             Dispatch::over(&mut self.session, &mut self.transport.links)
                 .settle(HeldFace::new(group.at(), group.id()), replies);
+            // What the settle queued, finding the group's row's send place held by this operation,
+            // is sent through that hold.
+            #[cfg(not(wz_round))]
+            through_group::<L, C>(group, tx, |push| group.send_queued(push));
         }
     }
 
@@ -8317,11 +8414,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     // group asks again when it comes up. What the session announced is
                     // not told again: neither upstream tells a group that comes up of
                     // the entities a session already holds.
-                    #[cfg(feature = "liveliness")]
+                    // Where each face's session is a task they ask it now, through the join's
+                    // stage; where the read steps it, its turn asks once it holds the row's send
+                    // place (`Self::ask_group`).
+                    #[cfg(all(feature = "liveliness", wz_round))]
                     {
                         let tables = tables(&self.session.app);
-                        // Asked through the join's own send part until the read sends what
-                        // a join owes through the row's send place.
                         let push = joined.send_tx();
                         for (_, row) in tables.liveliness_subscribers().iter() {
                             joined.ask_liveliness(
@@ -8333,6 +8431,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                             );
                         }
                     }
+                    #[cfg(all(feature = "liveliness", not(wz_round)))]
+                    joined.owe_liveliness_ask();
                     if let Some(ended) = self.transport.group_at_mut(at) {
                         // A change of a member untold outlives the join that ended in the
                         // group's member table, which the joined face holds and its session
@@ -8364,17 +8464,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`GroupFace::owes_keyexpr_ask`), as zenoh-pico pulls its peers' resources once its
     /// multicast transport is open. Best effort: a member's own declarations reach the group later
     /// all the same, so a session with no entity id left does not ask. Where the read steps each
-    /// group's session itself, the row's own turn asks, after the step that sent the JOIN.
-    #[cfg(feature = "group")]
+    /// group's session itself, the row's own turn asks, after the step that sent the JOIN, through
+    /// the row's send place (`Self::ask_group`).
+    #[cfg(all(feature = "group", wz_round))]
     fn ask_group_for_keyexprs(&mut self, at: usize) {
         let Some(group) = self.transport.group_at(at) else {
             return;
         };
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
-                // Asked through the join's own send part until the read sends what a join owes
-                // through the row's send place.
                 group.ask_keyexprs(&group.send_tx(), u64::from(interest_id));
+            }
+        }
+    }
+
+    /// What the group at place `at` owes its members, asked through `push`, the group's send part
+    /// as the read's hold of the group's row's send place reaches it, with the session taken after
+    /// that place (`CoopEngine::group_turn`): its members' keyexprs once the join's first JOIN has
+    /// left, as `Self::ask_group_for_keyexprs` asks them where each face's session is a task,
+    /// and, for a join again, the tokens of each of the session's liveliness subscribers.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush) {
+        let Some(group) = self.transport.group_at(at) else {
+            return;
+        };
+        if group.owes_keyexpr_ask() {
+            if let Some(interest_id) = self.session.take_entity_id() {
+                group.ask_keyexprs(push, u64::from(interest_id));
+            }
+        }
+        #[cfg(feature = "liveliness")]
+        if group.take_liveliness_ask() {
+            let tables = tables(&self.session.app);
+            for (_, row) in tables.liveliness_subscribers().iter() {
+                group.ask_liveliness(
+                    push,
+                    row.id(),
+                    row.key().as_str(),
+                    &group::wire_key_of(tables.wire_of(row.key())),
+                    row.history(),
+                );
             }
         }
     }
@@ -9055,6 +9184,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             direct_face: Self::DIRECT_FACE_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
+            #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+            group_reply: Self::GROUP_REPLY_BYTES,
             #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
             face_place: Self::FACE_PLACE_BYTES,
         }
@@ -9310,16 +9441,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )?;
         // The rows of the groups the config states, up to the build's task cells, each made where
         // it lies and kept there for the session's life: the arena's, or, where the tables take
-        // their memory on use, the allocator's, taken now.
+        // their memory on use, the allocator's, taken now; with them the replies each group's
+        // session queues while another holder has its row's send place, where the read steps it.
+        #[cfg(all(feature = "group", not(wz_round)))]
+        let reply_shape = lent.group_replies;
+        #[cfg(all(feature = "group", wz_round))]
+        let reply_shape = group::NO_REPLY_SLOTS;
         #[cfg(all(feature = "group", not(wz_on_use)))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::lent_in(
             lent.arena.arena_mut(),
             config.groups.len().min(caps::MAX_TASKS),
+            reply_shape,
         )
         .map_err(ArenaRefused::Lend)?;
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::counted(
             config.groups.len().min(caps::MAX_TASKS),
+            reply_shape,
         )?;
         let wait_room = read_wait_room(&config);
         // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
@@ -9847,7 +9985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
                 router: core::ptr::read(&lent.router),
                 handle_place: core::ptr::read(&lent.handle_place),
-                lodgings: core::ptr::read(&lent.lodgings),
+                abi_value: core::ptr::read(&lent.abi_value),
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                 handed: core::ptr::read(&lent.transport.handed),
                 #[cfg(feature = "advanced-cache")]
@@ -9882,6 +10020,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     router: _,
                 #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
                     face_rows: _,
+                #[cfg(all(feature = "group", not(wz_round)))]
+                    group_replies: _,
                 keys: _,
                 app: _,
                 departed: _,
@@ -9895,7 +10035,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(wz_on_use)]
                     handle_block: _,
                 places: _,
-                lodgings: _,
+                abi_value: _,
                 #[cfg(feature = "link-admission")]
                     links: _,
                 #[cfg(feature = "listen")]
@@ -9947,7 +10087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
             router,
             handle_place,
-            lodgings,
+            abi_value,
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             handed,
             #[cfg(feature = "advanced-cache")]
@@ -10082,7 +10222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             addr_of_mut!((*at).handle_place).write(handle_place);
-            addr_of_mut!((*at).lodgings).write(lodgings);
+            addr_of_mut!((*at).abi_value).write(abi_value);
             #[cfg(feature = "advanced-cache")]
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).cache)), |held| {
                 held.write(cache)
@@ -10152,7 +10292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
                 handle_place: _,
-                lodgings: _,
+                abi_value: _,
                 #[cfg(feature = "advanced-cache")]
                     cache: _,
                 #[cfg(feature = "advanced")]
@@ -11335,7 +11475,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
             // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                gets.forget(handle, &mut transport.links);
+                let faces: &mut dyn FaceSets = &mut transport.links;
+                gets.forget(handle, faces);
             }
             drop(core);
             current = None;
@@ -12926,6 +13067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// there, and dropped after the lock.
     fn let_go_of_drained<R>(&self, mut take: impl FnMut(&mut CoopTables, &mut usize) -> Option<R>) {
         let mut cursor = 0;
+        let mut let_go = false;
         loop {
             let taken = {
                 let mut guard = self.core.lock();
@@ -12938,7 +13080,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(row);
             // Only now is the row's drop over, which a waiting undeclaration reads.
             drop(releasing);
+            let_go = true;
         }
+        // Told once the walk's drops are over, with no lock held: an undeclaration that waits
+        // for one of these rows reads them gone and settled.
+        #[cfg(feature = "threads")]
+        if let_go {
+            self.deliveries.tell_let_go();
+        }
+        #[cfg(not(feature = "threads"))]
+        let _ = let_go;
     }
 
     /// Let go of the rows of `table` whose last call ended ([`Self::let_go_of_drained`]): one
@@ -13313,10 +13464,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Every call runs on this thread: one that runs now is below on this stack and lets the
         // row go as the delivery it is inside of ends (the delivery here is then none), and with
         // none running the delivery here ends every call the round owes and lets the rows go.
-        if !<CoopForm as ThreadForm>::OTHER_THREADS {
+        #[cfg(not(feature = "threads"))]
+        {
+            let _ = held;
             self.deliver();
-            return;
         }
+        #[cfg(feature = "threads")]
         self.wait_for_let_go(held);
     }
 
@@ -13325,27 +13478,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// row taken out of its table is under way.
     // Out of line: the undeclaration of every kind of row waits through this one body, its kind
     // read through `held`, where a body of each kind repeated the whole wait.
+    #[cfg(feature = "threads")]
     #[inline(never)]
     fn wait_for_let_go(&self, held: &dyn Fn(&CoopTables) -> bool) {
         if self.deliveries.delivers_here() {
             return;
         }
-        loop {
-            // A round sealed and handed out by no delivery yet, or a query queued, may owe the row
-            // a call: handed out here, the call hands nothing to an undeclared entity and is
-            // ended, and the rows whose last call ended are let go of.
-            self.deliver();
+        // A round sealed and handed out by no delivery yet, or a query queued, may owe the row a
+        // call: handed out here, the call hands nothing to an undeclared entity and is ended, and
+        // the rows whose last call ended are let go of. A call that runs on another thread ends
+        // in that thread's delivery, whose let-go of the row tells this wait
+        // ([`Self::let_go_of_drained`]).
+        self.deliver();
+        self.deliveries.wait_let_go(|| {
             let still_held = {
                 let guard = self.core.lock();
                 held(tables(&guard.0.session.app))
             };
             // Out of its table, the row is dropped by whoever took it, after the lock: settled,
             // no drop is under way.
-            if !still_held && self.releases().settled() {
-                return;
-            }
-            sleep_ms(1);
-        }
+            still_held || !self.releases().settled()
+        });
     }
 
     /// Let go of the rows of the session's own declarations, which its close emptied: each row is
@@ -14043,12 +14196,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // leaves in one send. A hold another turn raised is that turn's to let go of.
         self.live_on_link(|core, tx| -> Result<(), ReplyError> {
             fits(core)?;
+            // A query that came in on a group is answered through the group's row's send place,
+            // which the operation holds (`through_group`).
             #[cfg(feature = "group")]
-            if let Some(sink) = core.transport.group_answer_sink(generation) {
-                if !*raised {
-                    *raised = sink.hold_replies();
-                }
-                sink.send_reply_parts(parts);
+            if let Some(group) = core
+                .transport
+                .groups()
+                .find(|group| group.answers_as(generation))
+            {
+                let mut answer = Some(parts);
+                through_group::<L, C>(group, tx, |push| {
+                    push.answer(&mut |sink| {
+                        if !*raised {
+                            *raised = sink.hold_replies();
+                        }
+                        if let Some(parts) = answer.take() {
+                            sink.send_reply_parts(parts);
+                        }
+                    });
+                });
                 return Ok(());
             }
             if let Some(link) = core.answer_wire(generation) {
@@ -14108,12 +14274,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The query's link's place is taken before the session, as every send on it takes them.
         let _ = self.live_on_link(|core, tx| {
             let due = due();
+            // A query that came in on a group is ended through the group's row's send place,
+            // which the operation holds (`through_group`).
             #[cfg(feature = "group")]
-            if let Some(sink) = core.transport.group_answer_sink(generation) {
-                if let Some(qos) = due {
-                    sink.send_response_final(rid, qos);
-                }
-                sink.release_replies(replies);
+            if let Some(group) = core
+                .transport
+                .groups()
+                .find(|group| group.answers_as(generation))
+            {
+                through_group::<L, C>(group, tx, |push| {
+                    push.answer(&mut |sink| {
+                        if let Some(qos) = due {
+                            sink.send_response_final(rid, qos);
+                        }
+                        sink.release_replies(replies);
+                    });
+                });
                 return;
             }
             // The Final joins the frame the turn's replies were held in, and the hold the turn
@@ -15007,11 +15183,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     // told each face its rows gather into, gathered in a place of its own.
     #[cfg(feature = "connectivity")]
     fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Declined> {
-        let place = self
-            .lodgings
-            .lend(wz_capi_port::lodge::Lent::<wz_capi_port::face_rows::Gathering>::LAYOUT)
-            .ok_or(Declined::NoRoom)?;
-        let place = wz_capi_port::lodge::Lent::of_bytes(place).map_err(|_| Declined::NoRoom)?;
+        // The snapshots' gathering is a box of its own: the form a program of the heap asks for,
+        // which the session's memory lays out no place for.
+        let place = wz_capi_port::lodge::Lent::try_boxed().map_err(|_| Declined::NoRoom)?;
         SessionEngine::watch_face_rows(
             self,
             wz_capi_port::face_rows::snapshots_of_rows(sink, place),
@@ -15342,6 +15516,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Some(self)
     }
 
+    // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(NonNull<u8>),
+    ) -> Option<NonNull<u8>> {
+        self.abi_value.keep(layout, drop)
+    }
+
+    fn abi_value(&self) -> Option<NonNull<u8>> {
+        self.abi_value.kept()
+    }
+
     #[cfg(feature = "advanced-cache")]
     fn cache_bytes(&self) -> Option<&dyn wz_capi_port::CacheBytes> {
         Some(self)
@@ -15658,12 +15845,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> PlaceLender for C
     /// which the ABI's object of the entity holds off.
     fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace> {
         self.core.lock().0.places.give_back(place)
-    }
-
-    /// Closed or not, with no lock of the session taken: a place's mark is its own, and the
-    /// arena's memory is kept by each place lent until its value's last count lets it go.
-    fn lend_lodging(&self, layout: core::alloc::Layout) -> Option<wz_capi_port::lodge::LentBytes> {
-        self.lodgings.lend(layout)
     }
 }
 
