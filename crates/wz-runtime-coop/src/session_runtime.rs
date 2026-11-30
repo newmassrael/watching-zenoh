@@ -598,29 +598,8 @@ fn _session_link_actions_composes_on_lwip<C: ClockSource>(
 ) {
 }
 
-/// R311y819 — the MCU profile's SESSION-BUNDLE CONSTRUCTION SEAM, the exact
-/// counterpart of the AP's `wz_runtime_tokio::session_glue::new_session_actions`.
-///
-/// The bundle is one link's and keeps no entropy: the per-handshake cookie nonce and
-/// challenges are drawn at each InitAck by the session's handshake binding, from the
-/// session's one source ([`SessionEntropy`]) the pump that builds its engine is handed.
-/// Before that, a bundle holds no nonce (`cookie_nonce` is `None`, fail-closed).
-///
-/// [`HeapRefused`] when the heap has no room for the bundle: the open is refused.
-#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-pub fn new_session_actions<C>(
-    driver: crate::link_cells::CellRc<dyn BoxedLinkDriver>,
-    params: wz_session_core::session_init_params::SessionInitParams,
-    clock: CoopTime<C>,
-) -> Result<SessionHandle<C>, HeapRefused>
-where
-    C: ClockSource,
-{
-    SessionLinkActions::<CoopRuntime<C>, CoopTime<C>>::new_generic(driver, params, clock)
-}
-
-/// Fixed-memory step S5 — `new_session_actions` for `session-slot`: the same
-/// seam, with the session built in the slot the caller claimed
+/// Fixed-memory step S5 — the session-bundle construction seam for `session-slot`: the session
+/// built in the slot the caller claimed
 /// ([`SessionSlots::claim`](wz_session_core::session_slot::SessionSlots::claim)),
 /// which already holds the link driver and the board's entropy source by value.
 ///
@@ -740,11 +719,23 @@ mod cookie_nonce_draw_tests {
         }
     }
 
-    fn build() -> SessionHandle<StoppedClock> {
+    /// A session's actions over a driver its hold owns, and the hold, which the test keeps for as
+    /// long as it reads the actions.
+    fn build(
+    ) -> crate::owned_session::HeldSession<StoppedClock, dyn BoxedLinkDriver, crate::sync::Shared>
+    {
         let runtime = CoopRuntime::try_new(StoppedClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let driver = crate::link_cells::heap_sink(NullDriver).expect("the heap has room");
-        new_session_actions(driver, params(), clock).expect("the heap has room")
+        let whole = CellRc::try_boxed(NullDriver).expect("the heap has room");
+        let Ok(owner) = crate::link_cells::CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        crate::owned_session::held_actions(
+            <NullDriver as DynSink>::owner_into_dyn_sink(owner),
+            params(),
+            clock,
+        )
+        .expect("the heap has room")
     }
 
     /// A heap with no room for a shared value's cell, or for the cell of a bundle's handle,
@@ -778,7 +769,7 @@ mod cookie_nonce_draw_tests {
     /// binding draws one from the session's source.
     #[test]
     fn a_bundle_holds_no_nonce_until_its_binding_draws_one() {
-        let actions = build();
+        let (actions, _hold) = build();
         assert_eq!(actions.cookie_nonce(), None, "no source, no nonce");
         assert!(actions.draw_cookie_nonce(
             &mut SessionEntropy::try_new(Counting(0)).expect("the heap has room")
@@ -789,7 +780,7 @@ mod cookie_nonce_draw_tests {
     /// R2763 — the acceptor re-draws per handshake: two draws on one bundle are two nonces.
     #[test]
     fn two_draws_on_one_bundle_take_two_nonces() {
-        let actions = build();
+        let (actions, _hold) = build();
         let mut entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         assert!(
             actions.draw_cookie_nonce(&mut entropy),
@@ -810,7 +801,7 @@ mod cookie_nonce_draw_tests {
     fn the_drawn_nonce_is_the_sources_own_value() {
         let mut probe = Counting(0);
         let expected = probe.try_next_u64().unwrap();
-        let actions = build();
+        let (actions, _hold) = build();
         assert!(actions.draw_cookie_nonce(
             &mut SessionEntropy::try_new(Counting(0)).expect("the heap has room")
         ));
@@ -844,7 +835,7 @@ mod cookie_nonce_draw_tests {
         assert!(refused.is_err());
         let mut probe = Counting(0);
         let expected = probe.try_next_u64().unwrap();
-        let actions = build();
+        let (actions, _hold) = build();
         let mut entropy =
             SessionEntropy::<OneTask>::try_held(Counting(0)).expect("room for the cell");
         assert!(actions.draw_cookie_nonce(&mut entropy));
@@ -874,7 +865,7 @@ mod cookie_nonce_draw_tests {
     fn a_dry_source_leaves_the_slot_fail_closed() {
         // Not "no binding" but "admit no OpenSyn". A fallback to a constant
         // here would be indistinguishable from a working binding.
-        let actions = build();
+        let (actions, _hold) = build();
         assert!(!actions
             .draw_cookie_nonce(&mut SessionEntropy::try_new(Dry).expect("the heap has room")));
         assert_eq!(
@@ -903,7 +894,7 @@ mod cookie_nonce_draw_tests {
             }
         }
 
-        let actions = build();
+        let (actions, _hold) = build();
         let mut entropy = SessionEntropy::try_new(DriesUp(true)).expect("the heap has room");
         assert!(
             actions.draw_cookie_nonce(&mut entropy),

@@ -1340,13 +1340,6 @@ pub trait HandleKind: 'static {
     type Owner<T: ?Sized + DynSink, N: crate::link_cells::CountKind>: core::ops::Deref<Target = T>
         + 'static;
 
-    /// `owner` as a counted handle on its cell, what a link sent through by a counted handle is
-    /// held by (a task's link): `None`, the link let go of, for a kind whose links are held by
-    /// one owner and sent through by their row alone.
-    fn counted<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
-        owner: Self::Owner<T, N>,
-    ) -> Option<crate::link_cells::CellRc<T, N>>;
-
     /// `owner` sent through behind the table of [`BoxedLinkDriver`], as a set whose links are of
     /// several types sends through each.
     fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
@@ -1404,12 +1397,6 @@ impl HandleKind for CountedHandles {
     type Owner<T: ?Sized + DynSink, N: crate::link_cells::CountKind> =
         crate::link_cells::CellRc<T, N>;
 
-    fn counted<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
-        owner: crate::link_cells::CellRc<T, N>,
-    ) -> Option<crate::link_cells::CellRc<T, N>> {
-        Some(owner)
-    }
-
     fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
         owner: crate::link_cells::CellRc<T, N>,
     ) -> crate::link_cells::CellRc<dyn BoxedLinkDriver, N> {
@@ -1455,13 +1442,6 @@ impl HandleKind for OwnedHandles {
 
     type Owner<T: ?Sized + DynSink, N: crate::link_cells::CountKind> =
         crate::link_cells::CellOwner<T, N>;
-
-    fn counted<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
-        owner: crate::link_cells::CellOwner<T, N>,
-    ) -> Option<crate::link_cells::CellRc<T, N>> {
-        drop(owner);
-        None
-    }
 
     fn owner_into_dyn_sink<T: ?Sized + DynSink, N: crate::link_cells::CountKind>(
         owner: crate::link_cells::CellOwner<T, N>,
