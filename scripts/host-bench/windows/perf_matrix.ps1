@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 <#
-The pico ABI performance matrix on Windows x64 (docs/pico-perf-matrix.md section 6): the runner of
+The pico ABI performance matrix on Windows x64 and x86 (docs/pico-perf-matrix.md section 6): the runner of
 scripts/host-bench/perf_matrix.py for a host it cannot run on (no taskset, no /proc, no SIGTERM, no
 Python of the tree's floor). The gate stays on Linux: this writes a reading of the shape
-'perf_matrix.py run' writes, its record's platform windows-x64, which 'perf_matrix.py --gate' judges
-against deploy/pico_perf_ceiling_windows.json.
+'perf_matrix.py run' writes, its record's platform the plan's (windows-x64 or windows-x86, by the width of
+the package), which 'perf_matrix.py --gate' judges against that platform's table
+(deploy/pico_perf_ceiling_windows.json, deploy/pico_perf_ceiling_windows_x86.json).
 
   perf_matrix.ps1 -Mode all -Plan plan.json -PicoSource DIR|ZIP -Package ZIP -UdpPackage ZIP -Probe perf_probe.c -Work DIR
                   [-ClientCpus 4-7] [-ServerCpus 8-11] [-Reps 3] [-Sizes 8,64,1024] [-Transports tcp,udp,multicast]
@@ -26,10 +27,12 @@ restates them.
 
 Arm P is zenoh-pico from -PicoSource (an export of the pinned vendor/zenoh-pico), configured by
 CMake's generator of the newest Visual Studio vswhere names, on that installation (-Generator names
-another, whose installation CMake picks), for x64, Release, shared, without examples and tests, with the plan's
-switches: the configuration capability_cost_gate.pico_reference_tree gives it on Linux. The cache
-entries of pico's own options and every switch pico built otherwise than asked are recorded. Arm W is
-the package's release DLL. perf_probe.c is compiled against each with MSVC.
+another, whose installation CMake picks), for the plan's platform (CMake's -A x64 or Win32, the package's
+width), Release, shared, without examples and tests, with the plan's switches: the configuration
+capability_cost_gate.pico_reference_tree gives it on Linux. The cache entries of pico's own options and
+every switch pico built otherwise than asked are recorded. Arm W is the package's release DLL.
+perf_probe.c is compiled against each with MSVC, the compiler of the plan's width (vcvarsall.bat with the
+plan's vcvars).
 
 A cell runs as on Linux: the server side, then the client side, each started suspended, pinned with
 SetProcessAffinityMask to -ServerCpus or -ClientCpus and resumed, so none of it runs elsewhere (taskset
@@ -1184,7 +1187,7 @@ function Find-CMake {
     Fail "no cmake.exe on PATH or at $installed; name one with -CMake"
 }
 
-# Batch lines run in the environment 'vcvarsall.bat x64' sets up, each line's output appended to $log; the
+# Batch lines run in the environment vcvarsall.bat sets up for the plan's width, each line's output appended to $log; the
 # exit status of the first line that failed, or 0.
 function Invoke-InVs([string]$name, [string[]]$lines, [string]$log) {
     $bat = Join-Path $script:WorkDir "$name.bat"
@@ -1193,7 +1196,7 @@ function Invoke-InVs([string]$name, [string[]]$lines, [string]$log) {
     # VsDevCmd starts a telemetry helper that inherits the redirected handle and keeps the log open, so a
     # later line cannot append to it: the helper is switched off, and the environment's own output goes to
     # a file of its own.
-    $text = '@echo off' + $CRLF + 'set VSCMD_SKIP_SENDTELEMETRY=1' + $CRLF + 'call ' + $Q + $script:VcVars + $Q + ' x64 > ' + $Q + $log + '.vcvars' + $Q + ' 2>&1' + $CRLF +
+    $text = '@echo off' + $CRLF + 'set VSCMD_SKIP_SENDTELEMETRY=1' + $CRLF + 'call ' + $Q + $script:VcVars + $Q + ' ' + $script:PlanDoc.vcvars + ' > ' + $Q + $log + '.vcvars' + $Q + ' 2>&1' + $CRLF +
             'where cl >> ' + $Q + $log + $Q + ' 2>&1' + $CRLF + 'if errorlevel 1 exit /b 1' + $CRLF
     foreach ($line in $lines) {
         $text += $line + ' >> ' + $Q + $log + $Q + ' 2>&1' + $CRLF + 'if errorlevel 1 exit /b 1' + $CRLF
@@ -1312,7 +1315,7 @@ function Invoke-Build {
     $switches = @($script:PlanDoc.reference_switches.PSObject.Properties | Sort-Object Name)
     $defines = ($switches | ForEach-Object { '-D' + $_.Name + '=' + $_.Value }) -join ' '
     $configure = $Q + $cmakeExe + $Q + ' -S ' + $Q + $picoTree + $Q + ' -B ' + $Q + $build + $Q + ' -G ' + $Q + $generatorName + $Q +
-                 ' -A x64' + $instance + ' -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF ' + $defines
+                 ' -A ' + $script:PlanDoc.reference_cmake_platform + $instance + ' -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF ' + $defines
     $compile = $Q + $cmakeExe + $Q + ' --build ' + $Q + $build + $Q + ' --config Release --parallel'
     $log = Join-Path $script:WorkDir 'build-reference.log'
     if ((Invoke-InVs 'build-reference' @($configure, $compile) $log) -ne 0) { Fail-WithLog 'the zenoh-pico reference did not build' $log }
@@ -1361,7 +1364,8 @@ function Invoke-Build {
     $maker = @($said | Where-Object { $_ -match '^cmake version' } | Select-Object -First 1)
     $record = [ordered]@{
         reference_pin = $script:PlanDoc.reference_pin
-        reference_toolchain = ('{0}; {1}; generator {2} x64' -f "$compiler".Trim(), "$maker".Trim(), $generatorName)
+        reference_toolchain = ('{0}; {1}; generator {2} {3}' -f "$compiler".Trim(), "$maker".Trim(), $generatorName,
+                               $script:PlanDoc.reference_cmake_platform)
         reference_switches = $script:PlanDoc.reference_switches
         reference_refused = $refused
         reference_cache = Get-CacheOptions (Read-Text (Join-Path $build 'CMakeCache.txt'))
@@ -1602,8 +1606,10 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
     $shared = @($client | Where-Object { $server -contains $_ })
     if ($shared.Count -gt 0) { Fail "the client side and the server side share CPU(s) $($shared -join ',')" }
     $count = [Environment]::ProcessorCount
-    $beyond = @(@($client) + @($server) | Where-Object { $_ -ge $count -or $_ -ge 64 })
-    if ($beyond.Count -gt 0) { Fail "CPU(s) $($beyond -join ',') are not among this host's $count" }
+    # A 32-bit program runs on the first 32 CPUs alone: its affinity mask is a 32-bit word.
+    $widest = if ($script:PlanDoc.wz_arch -eq 'x86') { 32 } else { 64 }
+    $beyond = @(@($client) + @($server) | Where-Object { $_ -ge $count -or $_ -ge $widest })
+    if ($beyond.Count -gt 0) { Fail "CPU(s) $($beyond -join ',') are not among the $([math]::Min($count, $widest)) this host runs a $($script:PlanDoc.wz_arch) program on" }
     $script:ClientMask = Get-Mask $client
     $script:ServerMask = Get-Mask $server
     $script:PinnedCpus = @(@($client) + @($server) | Sort-Object -Unique)
@@ -1771,7 +1777,7 @@ if ($Mode -eq 'idle-cpus') {
 if (-not $Plan -or -not (Test-Path -LiteralPath $Plan)) { Fail "-Plan names no plan ('$Plan'); make one with perf_matrix.py windows-plan" }
 if (-not $Work) { Fail '-Work names no directory' }
 $script:PlanDoc = Get-Content -Raw -LiteralPath $Plan | ConvertFrom-Json
-if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/6') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/6; make it again with perf_matrix.py windows-plan" }
+if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/7') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/7; make it again with perf_matrix.py windows-plan" }
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
 $script:BinDir = Join-Path $script:WorkDir 'bin'

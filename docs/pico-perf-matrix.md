@@ -541,7 +541,7 @@ warm-up, window, round trips and timeout, the validity rule and its second pass,
 (`wz-pico-perf/1`) and the gate's rule. The plan carries the figures, the reasons a cell is not applicable and
 the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own, the search of a
 reference that loses on a stream among them (`no_drop`: the arms, the offered and overrun shares, the
-resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/6` and the runner
+resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/7` and the runner
 reads no other, so a plan and the runner it is handed are of one tree. A paced publisher sleeps on a
 high-resolution waitable timer; a host without one refuses `-r`.
 
@@ -550,7 +550,7 @@ high-resolution waitable timer; a host without one refuses `-r`.
 | | Linux | Windows |
 |---|---|---|
 | arm W | `wz-capi-pico` built by the run in the form the release ships, as the size gate builds that form (section 1); its udp cells on the same build with `udp-listen` (`Wudp`) | the package's release DLL as shipped, without `std` as a release ships it; its features are its manifest's, its engine its build statement's and its standard library its manifest's `stdlib`, which `windows-plan` holds its features to; its udp cells on the udp package, the same build with `udp-listen` (`--with udp-listen`), which `windows-plan` holds to the package (`windows_udp_plan`) |
-| arm P | pico as the same build as the bench's build, linked and compiled by the size gate's rule for arm W's form | pico as the same build as the package: its switches derived from the package's features by the same rule (`windows-plan`), built by CMake's Visual Studio generator, x64, Release, shared, without examples and tests; the Windows library without `std` keeps its unwind tables (`crates/.cargo/capi-nostd.toml`), so no flag of the Linux rule for that form is added |
+| arm P | pico as the same build as the bench's build, linked and compiled by the size gate's rule for arm W's form | pico as the same build as the package: its switches derived from the package's features by the same rule (`windows-plan`), built by CMake's Visual Studio generator for the package's width (`-A x64`, or `-A Win32` for x86), Release, shared, without examples and tests; the Windows library without `std` keeps its unwind tables (`crates/.cargo/capi-nostd.toml`), so no flag of the Linux rule for that form is added |
 | what pico was built as | `reference.json` | `record.builds`: the switches asked, any pico built otherwise, and the CMake cache entries of pico's own options and of the build's type, generator and flags (`reference_cache`) |
 | build rule | `build_normalization.py` | none: its words are GCC's |
 | probe | `cc -std=gnu11 -O2` | `cl /std:c11 /experimental:c11atomics /O2 /MD` |
@@ -575,7 +575,16 @@ with `platform` `windows-x64`, the engine `coop`, `stdlib` `nostd` and `preset` 
 the platform it was made on (`record.platform`; a reading that states none is Linux's, as every one before the
 field was) and a table the platform its rows were filled on (`platform`, Linux when absent). The gate judges a
 reading only against a table of its own platform and refuses any other (exit 2); without `--table` it reads the
-committed table of the reading's platform. Layer C0 holds the population of both committed tables.
+committed table of the reading's platform. Layer C0 holds the population of every committed table.
+
+**The x86 width.** A package built for `i686-pc-windows-msvc` (`pico_windows_package.py --build OUT --preset
+zenoh-pico --arch x86`, and its udp package with `--with udp-listen --arch x86`) is planned as the platform
+`windows-x86`: `windows-plan` reads the width off the manifest's target and states the CMake platform arm P is
+built for (`Win32`) and the compiler's environment (`vcvars` `x86`), and the runner builds both arms and the
+probes as 32-bit programs, which run under the 64-bit system's 32-bit layer, on the first 32 CPUs. Its rows are
+`deploy/pico_perf_ceiling_windows_x86.json`, every row null until a run fills it; a reading of one width is
+refused against the other width's table, since every kernel entry of a 32-bit program also crosses that layer
+(docs/win-budget/win-io-structure.md section 6.6).
 
 **A run.** On Linux, in a checkout of the commit the package was built from: `windows-plan` derives arm P's
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
