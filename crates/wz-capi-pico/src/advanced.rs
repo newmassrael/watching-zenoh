@@ -1905,14 +1905,6 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
 
 // --- publisher detection ----------------------------------------------------
 
-/// The key every publisher of an advanced subscriber's `keyexpr` is detected on, written where the
-/// door keeps it; `None` for one longer than a session stores, which no session would declare.
-fn publishers_key(keyexpr: &str) -> Option<crate::advanced_block::AdvKey> {
-    let mut key = crate::advanced_block::AdvKey::new();
-    wz_ext_pubsub::advanced_ke::write_publisher_detection_ke(&mut key, keyexpr);
-    (!key.overflowed()).then_some(key)
-}
-
 /// Subscribe to the liveliness tokens of matching advanced PUBLISHERS (pico
 /// `ze_advanced_subscriber_detect_publishers`).
 ///
@@ -1973,7 +1965,7 @@ unsafe fn detect_publishers_on(
         if out.is_none() && state.subscriber().engine().is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
         }
-        let Some(key) = publishers_key(state.keyexpr()) else {
+        let Some(key) = wz_ext_pubsub::advanced_ke::publisher_detection_key(state.keyexpr()) else {
             return Z_ERR_GENERIC;
         };
         let ke = key.prefix();
@@ -2377,20 +2369,6 @@ mod tests {
             wz_ext_pubsub::advanced_ke::publisher_detection_ke("demo/x"),
             concat!("demo/x/@adv/pub/", "**")
         );
-    }
-
-    /// The two detection doors' key is the shared grammar's, written in place, and one longer than
-    /// a session stores is none, which the doors refuse. Turned red by a key handed on cut short.
-    #[test]
-    fn a_publishers_key_past_a_sessions_row_is_none() {
-        assert_eq!(
-            publishers_key("demo/x").map(|key| {
-                key.prefix() == wz_ext_pubsub::advanced_ke::publisher_detection_ke("demo/x")
-            }),
-            Some(true)
-        );
-        let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
-        assert!(publishers_key(&long).is_none());
     }
 
     /// A sample refused for want of a time answers pico's code for a timestamp it could not

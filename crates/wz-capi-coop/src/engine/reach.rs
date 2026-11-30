@@ -1025,7 +1025,7 @@ mod tests {
     #[cfg(feature = "query")]
     #[test]
     fn a_fan_attached_by_its_engines_row_is_cancelled_only_while_the_engine_is_open() {
-        use wz_capi_port::cancellation::CancellableFan;
+        use wz_capi_port::cancellation::{CancellableFan, FanKey};
         static TABLE: EngineRows<0, true> = EngineRows::new();
         let Ok(engine) = Shared::try_boxed(Cancels::default()) else {
             panic!("the heap has room for the engine");
@@ -1034,7 +1034,7 @@ mod tests {
         // SAFETY: the engine is cleared out of its row before it goes, below.
         let reach = unsafe { claim.fill(Shared::as_ptr(&engine)) };
         let open = CancellableFan::new();
-        assert!(open.attach(reach.canceller()));
+        assert!(open.attach(reach.canceller(), FanKey::of_row(1)));
         open.cancel();
         assert_eq!(
             engine.cancelled.load(Ordering::SeqCst),
@@ -1047,7 +1047,7 @@ mod tests {
             "the cancel's count was given back"
         );
         let dropped = CancellableFan::new();
-        assert!(dropped.attach(reach.canceller()));
+        assert!(dropped.attach(reach.canceller(), FanKey::of_row(2)));
         drop(dropped);
         assert_eq!(
             engine.over.load(Ordering::SeqCst),
@@ -1055,7 +1055,7 @@ mod tests {
             "the dropped fan is over"
         );
         let closed = CancellableFan::new();
-        assert!(closed.attach(reach.canceller()));
+        assert!(closed.attach(reach.canceller(), FanKey::of_row(3)));
         reach.clear();
         closed.cancel();
         assert_eq!(

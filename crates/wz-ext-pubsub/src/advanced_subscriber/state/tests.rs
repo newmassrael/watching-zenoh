@@ -1372,31 +1372,33 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         d.lock().unwrap().push(s.view().payload()[0]);
     }));
     let mut miss_handlers = MissHandlers::default();
-    let mut out = Outlet {
-        ring: span.ring(),
-        on_sample: &mut on_sample,
-        miss_handlers: &mut miss_handlers,
-    };
-    let (mut drained, mut other) = (Chain::default(), Chain::default());
-    for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
-        let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
-        sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
-        let chain = if in_drained { &mut drained } else { &mut other };
-        assert!(
-            out.hold(chain, owner(0), Order::Sn, &Delivery::Lent(&sample)),
-            "the ring has room"
-        );
+    // The outlet borrows the callback for this block alone, which then reads what it was handed.
+    {
+        let mut out = Outlet {
+            ring: span.ring(),
+            on_sample: &mut on_sample,
+            miss_handlers: &mut miss_handlers,
+        };
+        let (mut drained, mut other) = (Chain::default(), Chain::default());
+        for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
+            let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
+            sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+            let chain = if in_drained { &mut drained } else { &mut other };
+            assert!(
+                out.hold(chain, owner(0), Order::Sn, &Delivery::Lent(&sample)),
+                "the ring has room"
+            );
+        }
+        let mut seen = Vec::new();
+        out.drain(&mut drained, Order::Sn, &mut |key, _, _| {
+            seen.push(key);
+            key != 5
+        });
+        assert_eq!(seen, [3, 5, 7], "least key first, each once");
+        assert_eq!(drained.held(), 0, "nothing of the source is left held");
+        assert_eq!(other.held(), 1, "another source's record stays");
+        assert!(out.first(&other, Order::Sn).is_some());
     }
-    let mut seen = Vec::new();
-    out.drain(&mut drained, Order::Sn, &mut |key, _, _| {
-        seen.push(key);
-        key != 5
-    });
-    assert_eq!(seen, [3, 5, 7], "least key first, each once");
-    assert_eq!(drained.held(), 0, "nothing of the source is left held");
-    assert_eq!(other.held(), 1, "another source's record stays");
-    assert!(out.first(&other, Order::Sn).is_some());
-    drop(out);
     assert_eq!(
         *delivered.lock().unwrap(),
         [3, 7],

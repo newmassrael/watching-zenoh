@@ -421,10 +421,11 @@ impl SessionEngine for Script {
         let tag = match fan {
             Some(fan) => {
                 let canceller = self.canceller.expect("made by `Script::new`");
-                if !fan.attach(Canceller::Static(canceller)) {
+                let key = FanKey::serial();
+                if !fan.attach(Canceller::Static(canceller), key) {
                     return Ok(0);
                 }
-                Some(fan.key())
+                Some(key)
             }
             None => None,
         };
