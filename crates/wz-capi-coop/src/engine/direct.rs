@@ -57,8 +57,6 @@ use core::sync::atomic::AtomicBool;
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(any(wz_face_places, not(any(feature = "listen", feature = "group"))))]
 use wz_runtime_coop::faces::SiteSend;
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-use wz_runtime_coop::faces::WireLook;
 use wz_runtime_coop::faces::{
     Dial, DialNamed, FaceAt, FaceSite, LinkEnd, ReadFacts, SendParts, WireParts, WriteMark,
 };
@@ -4905,9 +4903,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// read slot held as `slot`, the look's reading of the clock `now_us`, and `settled` when
     /// the look owes the face nothing more (no end, no bring-up, no job due): `None` where the
     /// face is not quiet. A quiet face's link is up and established, with no dial, no opened link
-    /// and no change of its send place owed; it holds no input, owes no write, waits for no buffer
-    /// and gives a wait of its own; no port is to be asked, no chain is staged in its Router, and
-    /// the bookkeeping owes nothing, a replay's next turn among it. Until then a read steps the
+    /// and no change of its send place owed, and gives a wait of its own; no port is to be asked,
+    /// no chain is staged in its Router, and the bookkeeping owes nothing, a replay's next turn
+    /// among it. What the link holds, owes or waits for now (`WireLook`) is not judged here: the
+    /// step after this look changes it, and each quiet step and each pass on the kept set read it
+    /// anew from the face's facts, stepping input the link holds and turning whole a face that
+    /// owes a write or waits for a buffer (`Self::quiet_step`, `Self::pass_on_kept`). Judged
+    /// here, a look made before the step that read the link's last unit would leave the face
+    /// unquiet with no look to come before the face's own due. Until then a read steps the
     /// face with no look (`Self::quiet_step`), and the deadline is the earliest of the
     /// bookkeeping's due, the next job and the session's wait bound, which keeps every latency a
     /// look has. The face's own due is not read here: the step after this look moves the pump's,
@@ -4929,9 +4932,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let lone_link = core.transport.links.face(slot.at()).is_some_and(|row| {
             matches!(row.row.life.phase(), LinkPhase::Up)
-                && row.link.wire().is_some_and(|wire| {
-                    wire.look() == WireLook::Quiet && wire.input_wait().is_some()
-                })
+                && row
+                    .link
+                    .wire()
+                    .is_some_and(|wire| wire.input_wait().is_some())
         });
         let quiet = settled
             && lone_link
