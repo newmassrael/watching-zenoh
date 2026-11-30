@@ -115,15 +115,12 @@ fn trim_trailing(params: &str) -> &str {
 /// valueless flag such as [`ANYKE_PARAM`]: upstream's split yields `(key, "")`
 /// for a segment with no `=` (`parameters.rs:36-44`), so a flag IS a key with an
 /// empty value rather than a segment with no key.
+///
+/// The one walk of the list is [`param_value`]'s: a key is present exactly when it has a value,
+/// the empty value of a bare flag included.
+#[inline]
 pub fn has_param(params: &str, key: &str) -> bool {
-    // Most selectors carry none, and an empty list holds no key to split out.
-    if params.is_empty() {
-        return false;
-    }
-    trim_trailing(params)
-        .split(PARAM_LIST_SEPARATOR)
-        .filter(|p| !p.is_empty())
-        .any(|kv| split_kv(kv).0 == key)
+    param_value(params, key).is_some()
 }
 
 /// The value bound to `key`, or `None` when the key is absent.
@@ -220,6 +217,43 @@ mod tests {
         assert!(!has_param("", ""));
         assert!(!has_param(";;", TIME_RANGE_PARAM));
         assert!(has_param("_time", TIME_RANGE_PARAM));
+    }
+
+    /// Whether a key is present is whether its value is found: the one walk answers both, for a
+    /// bare flag, a key with a value, an empty value, trailing separators, an empty list, a key that
+    /// is a prefix of another, a key named only as a value and the empty key. Turned red by a
+    /// presence read that walks the list by a rule of its own.
+    #[test]
+    fn a_key_is_present_exactly_when_its_value_is_found() {
+        let lists = [
+            "",
+            ";;",
+            "_anyke",
+            "_max=3;_anyke",
+            "_max=3",
+            "_max=",
+            "_max=5|;",
+            "_anykey=1",
+            "x=_anyke",
+            "=5",
+            "_time=[now(-10s)..];_sn=1..2",
+        ];
+        let keys = ["_anyke", "_max", "_time", "_sn", "", "x"];
+        for list in lists {
+            for key in keys {
+                assert_eq!(
+                    has_param(list, key),
+                    param_value(list, key).is_some(),
+                    "{key:?} in {list:?}"
+                );
+            }
+        }
+        assert!(has_param("_max=", "_max"), "an empty value is a value");
+        assert!(has_param("=5", ""), "the empty key, named");
+        assert!(
+            !has_param("x=_anyke", "_anyke"),
+            "a key named only as a value"
+        );
     }
 
     /// A lone parameter is separator-independent, which is why the `&` bug
