@@ -1126,10 +1126,9 @@ fn reassembling_tail<
     }
 }
 
-/// Hand `on_event` the undeclarations of what the members that left since the last call held, in
-/// the form of the walk that dropped them (`LENT`): each lent under its member's tag, as that walk
-/// hands the member's records, or as one owned batch. A heap build with the counters of
-/// `transport-stats` has both forms, one for each walk (see "What a build reads in place").
+/// Hand `on_event` the undeclarations of what the members that left since the last call held,
+/// each lent under its member's tag, as the walk that dropped them (`LENT`) hands the member's
+/// records.
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 fn retract_departed<
     const LENT: bool,

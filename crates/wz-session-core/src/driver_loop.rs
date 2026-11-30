@@ -1909,8 +1909,8 @@ pub(crate) struct RecordPlace<'c, 'f> {
 ))]
 impl RecordPlace<'_, '_> {
     /// A record of a frame of `reliable`, `sn` and `priority`, lying in no shared frame, of no
-    /// group member.
-    #[cfg(test)]
+    /// group member: a batch's record a host lends of its own bytes (`lend_batch`).
+    #[cfg(any(test, feature = "session-unicast"))]
     pub(crate) fn of_frame(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
         Self {
             reliable,
@@ -2076,6 +2076,51 @@ fn member_literal(
         } if id != 0 => key.resolve_in(crate::wireexpr_resolve::MappingSpaces::peer_only(aliases)),
         _ => None,
     }
+}
+
+/// Walk `batch`, the records of a frame whose bytes the host holds itself (a capture it replays,
+/// a frame a test writes), where they lie, and hand each to `sink` as a link's receive hands a
+/// frame's records ([`report_lent_record`]), `reliable`, `sn` and `priority` being the frame's own.
+/// A batch with no record is reported as a link's walk reports an empty frame. Answers how far
+/// the walk read, or the error of the record it stopped at, the records before it handed.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+pub fn lend_batch<S: EventSink + ?Sized>(
+    batch: &[u8],
+    reliable: bool,
+    sn: u64,
+    priority: crate::qos::Priority,
+    sink: &mut S,
+) -> Result<usize, crate::parse_error::InboundParseError> {
+    let mut handed = false;
+    let walked = crate::network_message::try_for_each_record(batch, |one| {
+        report_lent_record(
+            one,
+            RecordPlace::of_frame(reliable, sn, priority),
+            &mut *sink,
+        );
+        handed = true;
+        Ok(())
+    });
+    sink.end_records();
+    let walked = walked?;
+    if !handed {
+        #[cfg(feature = "alloc")]
+        sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
+            reliable,
+            sn,
+            messages: FrameRecords::new(),
+            has_ext: false,
+            extensions: alloc::vec::Vec::new(),
+            priority,
+        }));
+        #[cfg(not(feature = "alloc"))]
+        sink.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
+            reliable,
+            sn,
+            priority,
+        }));
+    }
+    Ok(walked)
 }
 
 /// The host's ingress answer for one record of a walk, its facts read (`facts`) only for a host
@@ -3444,6 +3489,78 @@ mod admission_tests {
             host.handed,
             Some(Some(gives)),
             "handed once, carrying the host's QoS"
+        );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-push",
+    feature = "rx-push"
+))]
+mod lend_batch_tests {
+    use super::{lend_batch, DriverLoopOutcome, IterationEvent, RecordKind};
+    use crate::qos::Priority;
+    use alloc::vec::Vec;
+
+    /// What `lend_batch` hands a sink of `batch`: each lent record's kind, reliability, SN and
+    /// band, and each empty frame reported.
+    fn lent(batch: &[u8]) -> (Vec<(RecordKind, bool, u64, Priority)>, usize) {
+        let mut records = Vec::new();
+        let mut empty = 0usize;
+        let walked = lend_batch(
+            batch,
+            false,
+            7,
+            Priority::DataHigh,
+            &mut |event: IterationEvent<'_, '_>| match event {
+                IterationEvent::InPlace(record) => records.push((
+                    record.kind(),
+                    record.reliable(),
+                    record.sn(),
+                    record.priority(),
+                )),
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    assert!(messages.is_empty(), "no record is handed owned");
+                    empty += 1;
+                }
+                _ => {}
+            },
+        )
+        .expect("the batch walks");
+        assert_eq!(walked, batch.len(), "the walk reads the whole batch");
+        (records, empty)
+    }
+
+    /// Each record of a batch the host holds is lent with the frame's own reliability, SN and
+    /// band, in order, and a batch of none is the empty frame. Turned red by a walk that hands a
+    /// record owned, drops one, or reports the frame's place of another frame.
+    #[test]
+    fn a_batch_the_host_holds_is_lent_record_by_record() {
+        let push = |key: &str| {
+            crate::push_build::build_push_literal(key, b"v")
+                .expect("a literal put")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec()
+        };
+        let place = (false, 7, Priority::DataHigh);
+        let (records, empty) = lent(&[push("a/1"), push("a/2")].concat());
+        assert_eq!(
+            records,
+            [
+                (RecordKind::Push, place.0, place.1, place.2),
+                (RecordKind::Push, place.0, place.1, place.2)
+            ]
+        );
+        assert_eq!(empty, 0, "a frame with records is no empty frame");
+        assert_eq!(
+            lent(&[]),
+            (Vec::new(), 1),
+            "CONTROL: no record, one empty frame"
         );
     }
 }

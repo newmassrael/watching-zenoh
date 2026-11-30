@@ -1064,7 +1064,7 @@ pub struct MulticastDispatcher<
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     member_tags: Option<crate::multicast_member_scope::MemberTags>,
     /// The members that left holding declarations, kept whole until the host takes their
-    /// undeclarations ([`Self::take_member_retractions`]): each departure is one row moved here,
+    /// undeclarations ([`Self::lend_member_retractions`]): each departure is one row moved here,
     /// and its undeclarations are read off it when they are handed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
@@ -1733,7 +1733,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// is): every subscriber, queryable and token id a member declares or retracts reaches the
     /// observer scoped by the member ([`Self::apply_member_scope`]), and when the member leaves
     /// or the link goes, an undeclaration of each it still holds is made
-    /// ([`Self::take_member_retractions`]). A host whose observer is one session's, as a C
+    /// ([`Self::lend_member_retractions`]). A host whose observer is one session's, as a C
     /// session's group face is, wants it: two zenoh-pico members number their entities alike,
     /// and zenoh-pico keys what a member declared by the member as well as the id
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
@@ -1767,33 +1767,40 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         }
     }
 
-    /// The undeclarations of what the members that left since the last call held, as one batch
-    /// for the session's observer, or `None` when there are none.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-    pub fn take_member_retractions(&mut self) -> Option<crate::driver_loop::DriverLoopOutcome> {
-        if self.departed.is_empty() {
-            return None;
+    /// Hand `sink` the undeclarations of what the members that left since the last call held,
+    /// each lent under its member's tag as the Declare a frame read in place carries, as the walk
+    /// of a group's frame hands a member's records. A host that drives the group's link itself
+    /// calls it where a member left (a Close, a lapsed lease, the link lost).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub fn lend_member_retractions<S: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        sink: &mut S,
+    ) {
+        while let Some(member) = self.take_departed() {
+            for retraction in member.retracted() {
+                let declare = retraction.lent();
+                sink.record(
+                    crate::driver_loop::InPlaceRecord::of_frame(
+                        crate::driver_loop::RecordView::Declare(&declare),
+                        true,
+                        0,
+                        crate::qos::Priority::DEFAULT,
+                    )
+                    .sent_by(retraction.sender()),
+                );
+            }
         }
-        let mut messages = alloc::vec::Vec::new();
-        for member in self.departed.drain(..) {
-            messages.extend(
-                member
-                    .retracted()
-                    .map(crate::multicast_member_scope::Retraction::owned),
-            );
-        }
-        Some(crate::driver_loop::DriverLoopOutcome::FramePayload {
-            reliable: true,
-            sn: 0,
-            messages: crate::driver_loop::frame_records(messages),
-            has_ext: false,
-            extensions: alloc::vec::Vec::new(),
-            priority: crate::qos::Priority::DEFAULT,
-        })
     }
 
     /// Hold the undeclarations of what the member in slot `idx` declared, for
-    /// [`Self::take_member_retractions`]; the slot is about to be freed.
+    /// [`Self::lend_member_retractions`]; the slot is about to be freed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn retire_member(&mut self, idx: usize) {
         let departing = self
@@ -1830,8 +1837,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// The declarations of the member that left first of those whose undeclarations are not handed
     /// yet, taken out: what a build whose group lends its records hands, each lent as the Declare a
-    /// frame read in place carries, once the table is no longer held, where
-    /// [`Self::take_member_retractions`] makes one owned batch of them all.
+    /// frame read in place carries, once the table is no longer held
+    /// ([`Self::lend_member_retractions`] hands them all).
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -7235,5 +7242,57 @@ mod tests {
             assert_eq!(config.max_sessions, Some(9));
             assert_eq!(config.scope_members, scope);
         }
+    }
+
+    /// The undeclarations of what a member that left held are lent to the host, each a Declare
+    /// under the member's tag, and taken once: a second call hands nothing. Turned red by a
+    /// retraction handed under no tag, one handed owned, or a departed member kept after its
+    /// retractions were lent.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_departed_members_retractions_are_lent_under_its_tag_once() {
+        use crate::driver_loop::{IterationEvent, RecordKind};
+        fn lend(d: &mut MulticastDispatcher<4>) -> std::vec::Vec<(RecordKind, u64)> {
+            let mut lent = std::vec::Vec::new();
+            d.lend_member_retractions(&mut |event: IterationEvent<'_, '_>| match event {
+                IterationEvent::InPlace(record) => lent.push((record.kind(), record.sender())),
+                IterationEvent::Poll(_) => panic!("a retraction is handed lent, not as a batch"),
+                _ => {}
+            });
+            lent
+        }
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut member = crate::multicast_member_scope::MemberTags::new().admit();
+        let wire = crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
+            .expect("the subscriber builds")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("it decodes");
+        assert!(
+            member
+                .scope_lent(&declare)
+                .expect("within the member's bound")
+                .is_some(),
+            "the subscriber is scoped under the member"
+        );
+        let tag = member.tag();
+        d.departed.push(member);
+        assert_eq!(
+            lend(&mut d),
+            [(RecordKind::Declare, tag)],
+            "its subscriber's undeclaration, under its tag"
+        );
+        assert!(lend(&mut d).is_empty(), "taken once");
     }
 }

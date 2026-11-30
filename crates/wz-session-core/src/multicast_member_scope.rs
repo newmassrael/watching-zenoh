@@ -338,8 +338,7 @@ impl DeclKind {
 }
 
 /// The undeclaration of one declaration a member that left still held, by the id it reached the
-/// session's observer under: handed over owned ([`Self::owned`]) or, where the group's records
-/// are lent, lent (`Self::lent`).
+/// session's observer under, handed over lent (`Self::lent`) as the group's records are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Retraction {
     kind: DeclKind,
@@ -349,24 +348,8 @@ pub(crate) struct Retraction {
 }
 
 impl Retraction {
-    /// The undeclaration as an owned message.
-    pub(crate) fn owned(self) -> NetworkMessage {
-        use crate::declare_build::{
-            build_undeclare_queryable, build_undeclare_subscriber, build_undeclare_token,
-        };
-        let declare = match self.kind {
-            DeclKind::Subscriber => build_undeclare_subscriber(self.id),
-            DeclKind::Queryable => build_undeclare_queryable(self.id),
-            DeclKind::Token => build_undeclare_token(self.id),
-            DeclKind::Keyexpr => crate::declare_build::build_undeclare_kexpr(
-                crate::wire_id::declared_expr_id(self.id),
-            ),
-        };
-        NetworkMessage::Declare(alloc::boxed::Box::new(declare))
-    }
-
     /// The undeclaration as the lent Declare a frame read in place would hand over: the id-only
-    /// form the owned one is, with no extension.
+    /// form, with no extension.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-join",
@@ -461,9 +444,9 @@ mod tests {
             subscriber_id(&from_second[0]),
             "one id from two members must reach the observer as two"
         );
-        let retracted: Vec<NetworkMessage> = first.retracted().map(Retraction::owned).collect();
+        let retracted: Vec<u64> = first.retracted().map(|retraction| retraction.id).collect();
         assert_eq!(
-            retracted.iter().map(subscriber_id).collect::<Vec<_>>(),
+            retracted,
             [subscriber_id(&from_first[0])],
             "the leaving member retracts its own declaration and nothing else"
         );

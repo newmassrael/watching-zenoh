@@ -1475,9 +1475,7 @@ where
                     // Open-debt item 913 — the members went with the link, and what they
                     // declared with them.
                     #[cfg(feature = "codec-declare")]
-                    if let Some(retracted) = dispatcher.take_member_retractions() {
-                        on_event(IterationEvent::Poll(&retracted));
-                    }
+                    dispatcher.lend_member_retractions(&mut on_event);
                     return MulticastOutcome::LinkLost(cause);
                 }
                 LinkEvent::Ready => {}
@@ -1578,9 +1576,7 @@ where
         // Open-debt item 913 — what the members that left in this turn (an announced Close, an
         // expired lease) declared goes with them, on a dispatcher that keeps members apart.
         #[cfg(feature = "codec-declare")]
-        if let Some(retracted) = dispatcher.take_member_retractions() {
-            on_event(IterationEvent::Poll(&retracted));
-        }
+        dispatcher.lend_member_retractions(&mut on_event);
         // §5.21 router-multicast-faces (I3b) — relay the on-group ROUTER member
         // set to the forwarder when it changes (a JOIN admit in the RX arm or a
         // lease evict in the sweep arm above can move it). Snapshot-diff so the
