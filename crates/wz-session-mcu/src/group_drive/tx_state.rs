@@ -25,7 +25,7 @@ use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 use wz_session_core::qos::Priority;
-use wz_session_core::runtime_cell::{FlagCell, WordCell};
+use wz_session_core::runtime_cell::{CountCell, FlagCell};
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
@@ -132,15 +132,15 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     counts: GroupTxCounts<R>,
 }
 
-/// What a group's transmit state counts and tells of itself in words of its runtime's kind
-/// (`SessionRuntime::Word`, `SessionRuntime::Flag`): the one sender of the moment writes them,
-/// and a holder that sends nothing reads them with no hold of the send path, which threads that
-/// share the session can do only where the words are atomics.
+/// What a group's transmit state counts and tells of itself in counts and a flag of its runtime's
+/// kind (`SessionRuntime::Count`, `SessionRuntime::Flag`), each at the width it holds: the one
+/// sender of the moment writes them, and a holder that sends nothing reads them with no hold of
+/// the send path, which threads that share the session can do only where they are atomics.
 pub struct GroupTxCounts<R: SessionRuntime> {
     /// How many messages of the session each conduit dropped for want of room.
-    drops: [R::Word; Priority::NUM],
+    drops: [R::Count; Priority::NUM],
     /// How many replies were dropped for want of a slot or of room.
-    dropped: R::Word,
+    dropped: R::Count,
     /// Whether a JOIN of the group left through this state, ahead of which no frame of it leaves.
     announced: R::Flag,
 }
@@ -148,17 +148,17 @@ pub struct GroupTxCounts<R: SessionRuntime> {
 impl<R: SessionRuntime> Default for GroupTxCounts<R> {
     fn default() -> Self {
         Self {
-            drops: core::array::from_fn(|_| R::Word::new(0)),
-            dropped: R::Word::new(0),
+            drops: core::array::from_fn(|_| R::Count::new(0)),
+            dropped: R::Count::new(0),
             announced: R::Flag::new(false),
         }
     }
 }
 
 impl<R: SessionRuntime> GroupTxCounts<R> {
-    /// `word` read as a count, which stops at `u32::MAX` as the counts are told.
-    fn count(word: &R::Word) -> u32 {
-        u32::try_from(word.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
+    /// What `count` holds.
+    fn count(count: &R::Count) -> u32 {
+        count.load(Ordering::Relaxed)
     }
 
     /// How many messages of `priority` the session put on the group were dropped for want of
@@ -191,7 +191,7 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     /// One message of the session dropped on `conduit`.
     pub fn count_drop(&self, conduit: Priority) {
         if let Some(drops) = self.drops.get(usize::from(conduit.wire_byte())) {
-            drops.fetch_add(1, Ordering::Relaxed);
+            drops.add_one(Ordering::Relaxed);
         }
     }
 
@@ -203,7 +203,7 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
         feature = "liveliness-token"
     ))]
     fn count_reply_drop(&self) {
-        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.dropped.add_one(Ordering::Relaxed);
     }
 
     /// A JOIN of the group left.

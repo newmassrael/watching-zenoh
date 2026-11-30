@@ -1165,4 +1165,22 @@ mod tests {
         assert_eq!(push_put(&stage, "third"), PushOutcome::Pushed);
         assert_eq!(taken(&wire), ["join", "second", "third"]);
     }
+
+    /// A group's counts keep the width of what they count, a `u32` for each conduit's drops and the
+    /// replies' and a flag for its JOIN, so the counts take the room they took before they were
+    /// read by holders that send nothing. Turned red by counts held in 64-bit words
+    /// (`GroupTxCounts`, `SessionRuntime::Count`).
+    #[test]
+    fn a_groups_counts_keep_the_width_of_what_they_count() {
+        let counts = super::GroupTxCounts::<Rt>::default();
+        assert!(
+            core::mem::size_of_val(&counts) <= (Priority::NUM + 2) * core::mem::size_of::<u32>(),
+            "a u32 for each count and a flag"
+        );
+        counts.count_drop(Priority::DEFAULT);
+        assert_eq!(
+            (counts.drops(Priority::DEFAULT), counts.drops_total()),
+            (1, 1)
+        );
+    }
 }
