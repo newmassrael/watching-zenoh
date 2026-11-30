@@ -66,7 +66,9 @@ impl Kept {
     }
 
     /// Take a count for another holder while one is left, and say whether it was taken: a count
-    /// that reached no holder stays there, so what its last holder dropped is not held again.
+    /// that reached no holder stays there, so what its last holder dropped is not held again. Out
+    /// of line, as [`Self::retain`] is: its exchange is a loop each place would carry whole.
+    #[inline(never)]
     pub fn retain_live(&self) -> bool {
         self.count
             .fetch_update(Ordering::Acquire, Ordering::Relaxed, |held| match held {
