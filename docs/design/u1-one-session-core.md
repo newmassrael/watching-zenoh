@@ -474,6 +474,59 @@ with its row or emptied by its give-back.
 - Bytes: to be read at the step's SHA; the walks read a face's legs alone, and the relation's code
   gains the free list and the unlink.
 
+### 5.6 K4 read to the line, and why it stops here
+
+TL1a is in this lane (`2133bbbdec`, `9a5e2f5a92`: `feab3f3e1f` and `401914c6d8` of U3, taken by
+cherry-pick, the design note first because the TL1a record is written into it). K4 itself is not
+written: read against the code, it changes the session core's send seam for every runtime, and two
+of its parts need the main session's word before a line of it is kept.
+
+**What holds the link today.** Every `SessionLinkActions` owns its link's sink in its transmit half
+(`transport_tx.rs` @ `pub struct LinkTx<R: SessionRuntime> {`: `pub driver: R::LinkSink`), a
+counted handle (`CellRc<D, LinkCount>` in the cooperative runtime, `SlotSink<D>` under
+`session-slot`, `Arc<dyn BoxedLinkDriver + Send + Sync>` in the tokio one), and reaches the driver
+only through `SessionRuntime::link_driver`. The 137 calls, by what they do:
+
+| file | calls | what they are |
+|---|---:|---|
+| `reconnect.rs` | 78 | `SwappableLink`: a `BoxedLinkDriver` that forwards every method to the sink it holds under a mutex, so a reconnect swaps the link under the bundle (`swap`); 2 of them install the writer-only mark and the idle flush on the next link |
+| `session_actions.rs` | 34 | the bundle's reach: sends and their room (`tx_staged`, `tx_fence`, the lease's pick-up, `block_first_acquire_for`), the link's facts read under the session's lock (`link_mtu_for`, `link_rx_capacity`, `batch_length_prefixed_for`, `link_ends`, `link_subject`), and the statechart's two link actions (`link_driver_open` → `open_blocking`, the close → `close_blocking`) |
+| `transport_tx.rs` | 17 | the transmit half: a batch's send, its slots (`tx_slot_abort`, `tx_slot_spare`, the lease), `send_urgent`, `tx_fence` |
+| `drive.rs`, `link.rs`, `bundle_tests.rs` | 4 | the drive loop's reach, the trait item itself, the tests' runtime |
+| `wz-runtime-coop` (2), `wz-runtime-tokio` (1), `wz-session-mcu` (1) | 4 | the two implementations and a group's lent transmit |
+
+**Why it stops.** K4's two rules meet two seams the code has no place for yet:
+
+1. *"A call that receives the link from its caller."* The statechart calls the bundle's link actions
+   with the bundle alone (`link_driver_open(&mut self)` and the close, generated from the session's
+   SCXML), and the engine's turns call its sends the same way: no caller in that chain holds a
+   row's send place, so none has a resolved link to hand. Either the actions become intents the
+   step records and the holder of the send place carries out after it (as `link_life::carry` carries
+   a life's effects), or each public send of the bundle takes `link: &R::Driver` and every caller of
+   it, the tokio engine's and the tests' included, resolves first. The first is the sans-I/O form of
+   section 3.3; it changes what the generated actions do, which is SCE's document as well as ours.
+2. *"Not fallible."* A `LinkRef` resolves to nothing once its generation moved; with no sink in the
+   bundle, the facts the bundle reads under the session's lock (the MTU, the receive capacity, the
+   ends) are read off a link the session's lock does not hold. Either those facts are copied into the
+   face's row when the link is placed (the life's `up` input, as `UpFacts` copies the peer's), or
+   their reads become fallible, which the decision rules out.
+
+`SwappableLink` is what `RowLink` replaces (a swap is a retire and a place under the row's
+generation), but only where the link lies in a face's row: the tokio engine keeps no rows, so either
+it keeps its own swap seam (a second form of the send path, which P2 and the size plan resist) or
+its sessions hold their link in a row of the same shape.
+
+**The steps, once those are answered**, each compiling on its own:
+
+| step | change | removes |
+|---|---|---|
+| K4a | the link's facts the bundle reads copied into the row at the link's place (`LinkFacts` beside `UpFacts`) | the fact reads through `link_driver` in `session_actions.rs` (MTU, receive capacity, length prefix, ends, subject) |
+| K4b | the statechart's open and close of the link recorded as intents of the step and carried out by the holder of the send place | `link_driver_open`'s and the close's `link_driver` |
+| K4c | the transmit half handed the resolved link per send (`LinkTx` keeps no sink); the cooperative engine's send place resolves the row's `LinkRef`, a stale one answering `WriterGone` | `LinkTx::driver`, `LinkTx::link_driver` and its 17 calls, the sends and their room in `session_actions.rs` |
+| K4d | a reconnect swaps the row's link by retire and place | `SwappableLink` and its 78 forwards |
+| K4e | the trait item and its implementations | `SessionRuntime::link_driver`, `LinkSink` where nothing names it |
+
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
