@@ -302,4 +302,32 @@ mod tests {
         drop(actions);
         assert_eq!(drops.get(), 1, "the actions let nothing of the link go");
     }
+
+    /// A stack's own link is owned only as the one handle on its cell (`ip_link::owned_link`): a
+    /// handle a second one shares is handed back, and taken once that one is gone, its sink then
+    /// the one that lets the link go. Turned red by an owner made of a shared cell, or by a pump
+    /// that holds the link.
+    #[test]
+    fn a_link_is_owned_only_as_the_one_handle_on_its_cell() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let second = whole.clone();
+        let Err(whole) = crate::ip_link::owned_link(whole) else {
+            panic!("a cell two handles share is no one's to own");
+        };
+        drop(second);
+        assert_eq!(
+            drops.get(),
+            0,
+            "the handle handed back still holds the link"
+        );
+        // The pump, a reference, goes with the rest of the opened link here.
+        let Ok(OpenedLink { sink, .. }) = crate::ip_link::owned_link(whole) else {
+            panic!("the one handle on its cell is its owner's");
+        };
+        assert_eq!(drops.get(), 0, "the pump's reference lets nothing go");
+        drop(sink);
+        assert_eq!(drops.get(), 1, "the sink lets the link go, once");
+    }
 }

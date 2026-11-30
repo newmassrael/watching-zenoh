@@ -1168,6 +1168,21 @@ where
     }
 }
 
+/// The two handles a session holds a link by whose sink owns it, the pump a reference that counts
+/// nothing ([`OwnedHandles`]), for a stack outside the IP stack's closed set (a network stack's own
+/// link type): `whole` handed back when it is not the one handle on its link.
+pub fn owned_link<E, N>(whole: CellRc<E, N>) -> Result<OpenedLink<OwnedLink<E, N>, N>, CellRc<E, N>>
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: CountKind,
+{
+    let owner = CellOwner::of_only(whole)?;
+    Ok(OpenedLink {
+        pump: OwnedLink(owner.reference()),
+        sink: owner,
+    })
+}
+
 /// The two handles a session holds a link of a closed set by whose links are owned, `whole` the one
 /// handle on it in its cell: the sink, which owns the link, and the pump, a reference that counts
 /// nothing ([`OwnedHandles`]).
