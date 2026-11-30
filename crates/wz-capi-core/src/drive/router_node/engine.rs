@@ -133,11 +133,9 @@ pub(super) struct EngineState {
     /// entity ids are spent.
     next_local_id: AtomicU64,
     subscriptions: Mutex<HashMap<SubId, Subscribed>>,
-    /// The key each write filter of the program's was declared on, the node's record of the
-    /// filter, which a publisher or a querier is lent its key from
-    /// ([`SessionEngine::declare_write_filter`]). Each key is a buffer of its own, so it stays where it
-    /// is when the map moves the entry.
-    filters: Mutex<HashMap<FilterId, Box<str>>>,
+    /// The node's record of each write filter of the program's ([`FilterRecord`]), which a
+    /// publisher or a querier is lent its key from ([`SessionEngine::declare_write_filter`]).
+    filters: Mutex<HashMap<FilterId, FilterRecord>>,
     /// The program's queryables, each with the id the node's data plane holds it under. That id is
     /// the data plane's key for its own face's declaration, which no peer reads; the program is
     /// given an entity id, as every other declaration of its session.
@@ -157,6 +155,16 @@ pub(super) struct EngineState {
     /// The deliveries of the node's own session: every callback the node calls for the program
     /// runs as one, so an undeclare made inside one does not wait for a call it may be under.
     deliveries: Deliveries,
+}
+
+/// A write filter of the program's as the node keeps it: the key it was declared on, which its
+/// publisher or querier is lent (a buffer of its own, so it stays where it is when the map moves
+/// the record), what it counts, and the matching listeners declared on it, which go with it.
+struct FilterRecord {
+    key: Box<str>,
+    plane: FilterPlane,
+    count_local: bool,
+    listeners: Vec<MatchId>,
 }
 
 impl EngineState {
@@ -195,9 +203,15 @@ impl EngineState {
         self.next_local_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A write filter on `keyexpr`: its id, the key kept as the filter's record. The node holds
-    /// no write back, so the record is all there is of the filter.
-    fn filter_declared(&self, keyexpr: &str) -> wz_capi_port::Declared<FilterId> {
+    /// A write filter on `keyexpr` counting what `plane` names, the session's own too with
+    /// `count_local`: its id, and the record kept of it. The node holds no write back, so the
+    /// record is all there is of the filter.
+    fn filter_declared(
+        &self,
+        keyexpr: &str,
+        plane: FilterPlane,
+        count_local: bool,
+    ) -> wz_capi_port::Declared<FilterId> {
         let id = self.local_id();
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
@@ -206,18 +220,52 @@ impl EngineState {
         self.filters
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, key);
+            .insert(
+                id,
+                FilterRecord {
+                    key,
+                    plane,
+                    count_local,
+                    listeners: Vec::new(),
+                },
+            );
         wz_capi_port::Declared { id, key: lent }
     }
 
-    /// Filter `id` undeclared: its record goes, the key with it.
-    fn filter_retracted(&self, id: FilterId) {
-        let gone = self
-            .filters
+    /// What filter `id` counts, on which key and whether the session's own count; `None` when
+    /// no filter is `id`.
+    fn filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, bool)> {
+        let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = filters.get(&id)?;
+        Some((record.plane, record.key.to_string(), record.count_local))
+    }
+
+    /// Put the matching listener `listener` on filter `id`'s record, which retires it with the
+    /// filter: `false`, holding nothing, when no filter is `id` any more.
+    fn filter_holds_listener(&self, id: FilterId, listener: MatchId) -> bool {
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(record) = filters.get_mut(&id) else {
+            return false;
+        };
+        record.listeners.push(listener);
+        true
+    }
+
+    /// Take the matching listener `listener` off the record of the filter it is on, if any.
+    fn listener_retracted(&self, listener: MatchId) {
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        for record in filters.values_mut() {
+            record.listeners.retain(|&on| on != listener);
+        }
+    }
+
+    /// Filter `id` undeclared: its record goes, the key with it, and is answered with the
+    /// listeners on it, for the caller to retire with no lock held.
+    fn filter_retracted(&self, id: FilterId) -> Option<FilterRecord> {
+        self.filters
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        drop(gone);
+            .remove(&id)
     }
 }
 
@@ -298,6 +346,16 @@ impl wz_capi_port::Tickers for RouterState {
             ));
             drop(job);
         }
+    }
+}
+
+impl RouterState {
+    /// End the matching watch `id`, returning once its handler is let go of, unless this thread
+    /// delivers for the node now, where the handler may be the caller's own frame and is let go
+    /// of once that call returns.
+    fn end_matching_watch(&self, id: MatchId) {
+        let wait = !wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries);
+        self.unwatch_matching_then(id, wait);
     }
 }
 
@@ -595,29 +653,39 @@ impl SessionEngine for RouterState {
 
     fn declare_filter_matching_listener(
         &self,
-        _filter: FilterId,
-        _sink: MatchingSink,
+        filter: FilterId,
+        sink: MatchingSink,
     ) -> Result<MatchId, Refusal> {
-        // A node keeps no write filter (`declare_write_filter`), so there is none to read; its
-        // listeners are declared on their key.
-        Err(Refusal::NotBuilt)
+        // What the filter's record counts, on its key, as a listener of the key would; the record
+        // then holds it, and retires it with the filter, as zenoh-pico's filter takes its
+        // callbacks with it.
+        let (plane, key, count_local) = self.engine.filter_facts(filter).ok_or(Refusal::Closed)?;
+        let id = SessionEngine::declare_matching_listener(self, plane, &key, sink, count_local)?;
+        if !self.engine.filter_holds_listener(filter, id) {
+            // The filter went meanwhile: the listener goes too.
+            self.end_matching_watch(id);
+            return Err(Refusal::Closed);
+        }
+        Ok(id)
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
-        self.unwatch_matching(id);
+        self.engine.listener_retracted(id);
+        self.end_matching_watch(id);
     }
 
     fn declare_write_filter(
         &self,
-        _plane: FilterPlane,
+        plane: FilterPlane,
         keyexpr: &str,
         _wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
-        _count_local: bool,
+        count_local: bool,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A node holds no write back: the router forwards by what the faces declared, and asks
-        // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent.
-        Ok(self.engine.filter_declared(keyexpr))
+        // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
+        // and what it counts, which its matching listeners read.
+        Ok(self.engine.filter_declared(keyexpr, plane, count_local))
     }
 
     fn write_filter_active(&self, _id: FilterId) -> bool {
@@ -629,7 +697,11 @@ impl SessionEngine for RouterState {
     }
 
     fn undeclare_write_filter(&self, id: FilterId) {
-        self.engine.filter_retracted(id);
+        if let Some(record) = self.engine.filter_retracted(id) {
+            for listener in record.listeners {
+                self.end_matching_watch(listener);
+            }
+        }
     }
 
     fn put_plain_filtered(
@@ -1068,7 +1140,7 @@ mod tests {
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
-        } = state.filter_declared(key);
+        } = state.filter_declared(key, FilterPlane::Subscribers, false);
         assert_eq!(lent.own, None, "a node names every key whole");
         assert_ne!(
             lent.start,
@@ -1076,7 +1148,15 @@ mod tests {
             "the record's own text, not the caller's"
         );
         let others: Vec<FilterId> = (0..64)
-            .map(|at| state.filter_declared(&format!("demo/node/other/{at}")).id)
+            .map(|at| {
+                state
+                    .filter_declared(
+                        &format!("demo/node/other/{at}"),
+                        FilterPlane::Subscribers,
+                        false,
+                    )
+                    .id
+            })
             .collect();
         let record = |id: FilterId| {
             state
@@ -1084,7 +1164,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&id)
-                .map(|kept| (kept.as_ptr(), kept.len()))
+                .map(|kept| (kept.key.as_ptr(), kept.key.len()))
         };
         assert_eq!(
             record(filter),
@@ -1094,7 +1174,7 @@ mod tests {
         // SAFETY: the record keeps the text where it lent it until the filter is undeclared below.
         let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
         assert_eq!(text, key.as_bytes());
-        state.filter_retracted(filter);
+        assert!(state.filter_retracted(filter).is_some());
         assert_eq!(record(filter), None, "gone with the filter");
         assert!(
             others.iter().all(|&other| record(other).is_some()),

@@ -834,6 +834,131 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
     other.undeclare_entity(again);
 }
 
+/// A write filter's undeclaration through the port retires the matching listeners declared on
+/// it, each handler let go of by the time it returns, as zenoh-pico's filter takes its callbacks
+/// with it, and a listener's own undeclaration returns with its handler let go of too. The
+/// CONTROL is a listener of another filter, which stands until its own undeclaration. Turned red by
+/// a node that refuses a listener on its filter, or whose filter's listeners outlive it.
+#[test]
+fn a_write_filters_undeclaration_through_the_port_retires_its_listeners() {
+    let (router, _peer) = pair();
+    let engine = router.as_engine();
+    let filter = |key: &str| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a node keeps every filter")
+            .id
+    };
+    let (first, other) = (filter("wz/port/ret/1"), filter("wz/port/ret/2"));
+    let (first_token, other_token) = (Arc::new(()), Arc::new(()));
+    let first_alive = Arc::downgrade(&first_token);
+    let other_alive = Arc::downgrade(&other_token);
+    engine
+        .declare_filter_matching_listener(
+            first,
+            wz_capi_port::MatchingSink::shared(move |_matching: bool| {
+                let _ = &first_token;
+            }),
+        )
+        .expect("a node holds a listener on its filter");
+    let on_other = engine
+        .declare_filter_matching_listener(
+            other,
+            wz_capi_port::MatchingSink::shared(move |_matching: bool| {
+                let _ = &other_token;
+            }),
+        )
+        .expect("a node holds a listener on its filter");
+    engine.undeclare_write_filter(first);
+    assert!(
+        first_alive.upgrade().is_none(),
+        "the filter's listener went with it"
+    );
+    assert!(
+        other_alive.upgrade().is_some(),
+        "CONTROL: another filter's listener stands"
+    );
+    engine.undeclare_matching_listener(on_other);
+    assert!(
+        other_alive.upgrade().is_none(),
+        "a listener's own undeclaration returns with its handler let go of"
+    );
+    engine.undeclare_write_filter(other);
+}
+
+/// A matching listener undeclared through the port on another thread while its handler runs on
+/// the node's face: the undeclaration returns only once the call has returned and the handler is
+/// let go of. Turned red by an undeclaration that returns with the call running or the handler
+/// held.
+#[test]
+fn a_listeners_undeclaration_through_the_port_waits_for_its_running_call() {
+    let (router, peer) = pair();
+    let (engine, other) = (router.as_engine(), peer.as_engine());
+    let token = Arc::new(());
+    let alive = Arc::downgrade(&token);
+    let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let (entered_tx, release_rx) = (Mutex::new(entered_tx), Mutex::new(release_rx));
+    let listener = engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "wz/port/wait/a",
+            wz_capi_port::MatchingSink::shared(move |matching: bool| {
+                let _ = &token;
+                if matching {
+                    let _ = entered_tx.lock().unwrap().send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+            }),
+            false,
+        )
+        .expect("a node holds every matching listener it is asked for");
+    let _subscriber = other
+        .declare_entity_on_wire(
+            "wz/port/wait/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(
+                    |_: &dyn wz_session_core::sink::SampleView| {},
+                ),
+            },
+        )
+        .expect("a node with ids left declares")
+        .id;
+    entered
+        .recv_timeout(WAIT)
+        .expect("the listener is told a subscriber matched");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = Arc::clone(&engine);
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            engine.undeclare_matching_listener(listener);
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration waits while the call runs"
+    );
+    assert!(alive.upgrade().is_some(), "CONTROL: the handler is held");
+    release.send(()).expect("the call waits");
+    undeclarer.join().expect("the undeclaration returns");
+    assert!(
+        alive.upgrade().is_none(),
+        "it returned with the handler let go of"
+    );
+}
+
 /// The face watch of the port is told of a link as it comes up and as it goes down, with the
 /// peer's identity, and the snapshots list the face while it is up. A watch that was removed is
 /// told of nothing, and says it was gone the second time it is removed.
