@@ -423,6 +423,31 @@ What TL1b waits on: the form of the session core's send over a link that may be 
 `link_driver` or the link as a parameter), decided with U1, and a row for the group's driver and the
 wrapping stacks' links. TL1c and TL1d stand on TL1b.
 
+**TL1b, the seam as decided (main session, 2026-11-30).** K4c gave the send its fallible form
+(`SessionRuntime::LinkPlace`, `hold_link`, a stale place answered `WriterGone`), but the place still
+comes into `LinkTx` through `place_link(sink: LinkSink)`, and `link_driver(&LinkSink) -> &Driver`
+cannot miss: a row's link is not reached soundly past it. The cooperative callers left are
+`LinkSeed::open` (`session_actions.rs`, the ends a stats slot is labelled with) and wz-session-mcu's
+`GroupTransmit::driver` (`group_drive/lent_tx.rs`). Taken: U1's K4e lands first. It removes
+`link_driver` and `LinkSink`, `LinkSeed::open` reads the ends from `PlacedFacts`, and `lent_tx`
+resolves through the hold. TL1b lands on K4e, and TL1c and TL1d after it.
+
+The place TL1b binds: `CoopRuntime<C, D, K>` names one `LinkPlace` for every `D`, and `D` is
+`?Sized`. The open set's is `dyn BoxedLinkDriver`, `LentRuntime`'s a sized driver in a cell of the
+heap, the closed set's `IpLink`. So the place is an enum, `CoopPlace<D, N>`: `Cell` (a counted
+handle on a cell, as today) and `Row` (`RowPlace<D, W>`: the row's word, its count of holds, the
+generation and a pointer to the link's bytes as `D`, the row's link type erased to `D` where the
+link is placed, resolved under `HeldRow`'s counted hold). The faces' links, the group's driver (in
+the group face's row) and a wrapping stack's link (`PlacesLink`, in the row of the face it serves)
+are placed `Row`; a stale handle answers `WriterGone`; a retired link is dropped only by a holder of
+the face's slot and its send place.
+
+**The enum is a transition, not the end state.** U3's end is the closed set: one cell type and no
+`dyn` on a cooperative build's path. The `Cell` arm and the open-set `D` (`dyn BoxedLinkDriver`)
+leave in the closed-set step, which closes every sink a cooperative build holds into the set; a
+build that still names `CoopPlace::Cell` after that step is a defect of this lane, not a form it
+keeps.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
