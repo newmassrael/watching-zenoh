@@ -392,7 +392,7 @@ async fn a_rel_one_locator_opens_a_session_over_reliable_udp_from_the_strings_al
     for (end, opened) in [("initiator", &opened_init), ("acceptor", &opened_acc)] {
         let subject = opened
             .actions
-            .link_subject()
+            .with_link_subject(|subject| subject.cloned())
             .unwrap_or_else(|| panic!("the {end}'s link reports a subject"));
         assert_eq!(subject.kind, Some(LinkKind::UdpReliable), "{end}");
         assert_eq!(subject.protocol(), Some(InterceptorLink::Udp), "{end}");

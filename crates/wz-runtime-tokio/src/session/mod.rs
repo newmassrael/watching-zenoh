@@ -1763,10 +1763,10 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
         crate::peer_identity::peer_zid_routing(self.actions)
     }
 
-    // Borrowed from `actions`, which outlives `&self` — no interface-name clone
-    // per message, exactly as the face contexts do it.
-    fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
-        self.actions.link_subject()
+    // Lent by `actions` for the read — no interface-name clone per message,
+    // exactly as the face contexts do it.
+    fn with_link_subject(&self, read: &mut dyn FnMut(Option<&wz_session_core::link::LinkSubject>)) {
+        self.actions.with_link_subject(read);
     }
 
     fn username(&self) -> Option<String> {

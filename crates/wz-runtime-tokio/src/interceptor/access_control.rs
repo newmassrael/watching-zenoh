@@ -231,14 +231,18 @@ impl Interceptor for AclInterceptor {
             return governed.undeclare && self.flow == AclFlow::Ingress;
         };
         let username = self.face_username(ctx);
-        self.policy.decision(
-            subject.as_ref(),
-            self.flow,
-            governed.action,
-            &keyexpr,
-            ctx.link_subject(),
-            username.as_deref(),
-        ) == Permission::Allow
+        let mut allow = false;
+        ctx.with_link_subject(&mut |link: Option<&LinkSubject>| {
+            allow = self.policy.decision(
+                subject.as_ref(),
+                self.flow,
+                governed.action,
+                &keyexpr,
+                link,
+                username.as_deref(),
+            ) == Permission::Allow;
+        });
+        allow
     }
 
     /// R311y508 (`routing-interceptor-hotreload`) — precompute this face's
@@ -266,7 +270,6 @@ impl Interceptor for AclInterceptor {
         keyexpr: &str,
     ) -> Option<InterceptorCacheValue> {
         let subject = ctx.subject()?;
-        let link = ctx.link_subject();
         // R2631 — the username is face-derived too, and it is safe to fold into a
         // (face, keyexpr) row for a reason worth writing down, since the SUBJECT
         // above is not: an accepting session learns its peer's name while it
@@ -277,27 +280,32 @@ impl Interceptor for AclInterceptor {
         // DIAL-side reconnect supervisor, where upstream and wz alike record no
         // username at all. A departing face purges its rows, as for the zid.
         let username = self.face_username(ctx);
-        let allow = |action: AclMessage| {
-            self.policy.decision(
-                Some(&subject),
-                self.flow,
-                action,
-                keyexpr,
-                link,
-                username.as_deref(),
-            ) == Permission::Allow
-        };
-        Some(Box::new(AclKeyexprCache {
-            put: allow(AclMessage::Put),
-            delete: allow(AclMessage::Delete),
-            query: allow(AclMessage::Query),
-            reply: allow(AclMessage::Reply),
-            declare_subscriber: allow(AclMessage::DeclareSubscriber),
-            declare_queryable: allow(AclMessage::DeclareQueryable),
-            liveliness_token: allow(AclMessage::LivelinessToken),
-            liveliness_query: allow(AclMessage::LivelinessQuery),
-            declare_liveliness_subscriber: allow(AclMessage::DeclareLivelinessSubscriber),
-        }))
+        // The whole row is decided in one lend of the link's subject.
+        let mut row = None;
+        ctx.with_link_subject(&mut |link: Option<&LinkSubject>| {
+            let allow = |action: AclMessage| {
+                self.policy.decision(
+                    Some(&subject),
+                    self.flow,
+                    action,
+                    keyexpr,
+                    link,
+                    username.as_deref(),
+                ) == Permission::Allow
+            };
+            row = Some(AclKeyexprCache {
+                put: allow(AclMessage::Put),
+                delete: allow(AclMessage::Delete),
+                query: allow(AclMessage::Query),
+                reply: allow(AclMessage::Reply),
+                declare_subscriber: allow(AclMessage::DeclareSubscriber),
+                declare_queryable: allow(AclMessage::DeclareQueryable),
+                liveliness_token: allow(AclMessage::LivelinessToken),
+                liveliness_query: allow(AclMessage::LivelinessQuery),
+                declare_liveliness_subscriber: allow(AclMessage::DeclareLivelinessSubscriber),
+            });
+        });
+        row.map(|row| Box::new(row) as InterceptorCacheValue)
     }
 
     /// The cached twin of [`Self::intercept`]. It MUST answer identically — the
@@ -456,8 +464,8 @@ mod tests {
         fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
             crate::interceptor::keyexpr::resolve_governed_keyexpr(facts, &self.aliases)
         }
-        fn link_subject(&self) -> Option<&LinkSubject> {
-            self.link.as_ref()
+        fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+            read(self.link.as_ref());
         }
         fn username(&self) -> Option<String> {
             self.username.clone()

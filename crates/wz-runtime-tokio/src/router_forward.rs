@@ -5323,26 +5323,28 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         let remote_bound = actions.peer_remote_bound();
         let zid = peer_zid_routing(actions);
         let region_name = actions.peer_region();
-        // A link whose interfaces could not be read is read as having none, as
-        // the pin reads a failed lookup (`vec![]`): a filter on interfaces then
-        // matches it, which is `all` over nothing.
-        let interfaces: Vec<&str> = actions
-            .link_subject()
-            .and_then(|subject| subject.interfaces.as_deref())
-            .map(|names| names.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let facts = RemoteFacts {
-            zid: zid.as_ref().map(Zid::as_slice).unwrap_or(&[]),
-            whatami,
-            region_name: region_name.as_ref().map(|name| name.as_str()),
-            interfaces: &interfaces,
-        };
-        region_of(
-            self.tables.node_mode,
-            &self.tables.partition,
-            &facts,
-            remote_bound,
-        )
+        // The interfaces are read where the session holds them, lent for the decision.
+        actions.with_link_subject(|subject| {
+            // A link whose interfaces could not be read is read as having none, as
+            // the pin reads a failed lookup (`vec![]`): a filter on interfaces then
+            // matches it, which is `all` over nothing.
+            let interfaces: Vec<&str> = subject
+                .and_then(|subject| subject.interfaces.as_deref())
+                .map(|names| names.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let facts = RemoteFacts {
+                zid: zid.as_ref().map(Zid::as_slice).unwrap_or(&[]),
+                whatami,
+                region_name: region_name.as_ref().map(|name| name.as_str()),
+                interfaces: &interfaces,
+            };
+            region_of(
+                self.tables.node_mode,
+                &self.tables.partition,
+                &facts,
+                remote_bound,
+            )
+        })
     }
 }
 
@@ -16083,10 +16085,10 @@ impl InterceptorContext for RouterFaceContext<'_> {
         self.face.peer_zid
     }
 
-    // The §5.16 link-derived subject, off the driver this face already
-    // holds, so the subject is read from the one place the link records it.
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        self.face.runtime.actions.link_subject()
+    // The §5.16 link-derived subject, as the face's session copied it where its
+    // link was placed: the one place the session records it.
+    fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        self.face.runtime.actions.with_link_subject(read);
     }
 
     // The authenticated name, through the one shared reader of the session's

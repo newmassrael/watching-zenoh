@@ -272,8 +272,8 @@ impl InterceptorContext for HeldFaceContext<'_> {
         self.face.peer_zid
     }
 
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        self.face.runtime.actions.link_subject()
+    fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        self.face.runtime.actions.with_link_subject(read);
     }
 
     fn username(&self) -> Option<String> {

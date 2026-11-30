@@ -563,7 +563,7 @@ impl ReconnectingSession {
                 let facts = LinkFacts::of(&*outbound);
                 let old = self.swappable.swap(outbound);
                 drop(old);
-                self.actions.place_link_facts(&facts);
+                self.actions.place_link_facts(facts);
                 // R311ju — engine build + Initiator activation + open loop live
                 // once in `initiator_open` (shared with the first open), so the
                 // protocol-critical activation order cannot drift between the dial

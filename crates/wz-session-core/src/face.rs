@@ -192,11 +192,16 @@ impl LinkFacts {
     pub fn of_actions<R: SessionRuntime, T: TimeSource>(
         actions: &SessionLinkActions<R, T>,
     ) -> Self {
-        let subject = actions.link_subject();
+        let (interfaces, cert_common_name) = actions.with_link_subject(|subject| {
+            (
+                subject.and_then(|s| s.interfaces.clone()),
+                subject.and_then(|s| s.cert_common_name.clone()),
+            )
+        });
         let (priorities, reliable) = negotiated_band(actions);
         Self {
-            interfaces: subject.and_then(|s| s.interfaces.clone()),
-            cert_common_name: subject.and_then(|s| s.cert_common_name.clone()),
+            interfaces,
+            cert_common_name,
             priorities,
             reliable,
         }
@@ -287,7 +292,7 @@ impl FaceSnapshot {
         for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
             *into = *byte;
         }
-        let subject = actions.link_subject().cloned();
+        let subject = actions.with_link_subject(|subject| subject.cloned());
         let mtu = u16::try_from(actions.negotiated_batch_mtu()).unwrap_or(u16::MAX);
         // What the handshake negotiated for the links of the transport: the band and the class the
         // QoS extension carried, which the links of the face share.
@@ -798,7 +803,7 @@ impl FaceLinkRow {
         for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
             *into = *byte;
         }
-        let kind = actions.link_subject().and_then(|subject| subject.kind);
+        let kind = actions.link_kind();
         let mtu = u16::try_from(actions.negotiated_batch_mtu()).unwrap_or(u16::MAX);
         #[cfg(feature = "transport-qos")]
         let is_qos = actions.is_qos();

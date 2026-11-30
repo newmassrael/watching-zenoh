@@ -223,9 +223,15 @@ impl QosOverwriteRule {
     fn governs_face(&self, ctx: &dyn InterceptorContext) -> bool {
         let zid_ok =
             self.zids.is_empty() || ctx.subject().is_none_or(|zid| self.zids.contains(&zid));
-        zid_ok
-            && LinkSubject::opt_matches_protocols(ctx.link_subject(), &self.link_protocols)
-            && LinkSubject::opt_matches_interfaces(ctx.link_subject(), &self.interfaces)
+        if !zid_ok {
+            return false;
+        }
+        let mut link_ok = false;
+        ctx.with_link_subject(&mut |link: Option<&LinkSubject>| {
+            link_ok = LinkSubject::opt_matches_protocols(link, &self.link_protocols)
+                && LinkSubject::opt_matches_interfaces(link, &self.interfaces);
+        });
+        link_ok
     }
 }
 
@@ -372,8 +378,8 @@ mod tests {
         fn full_keyexpr(&self, _facts: &JudgedFacts<'_>) -> Option<String> {
             self.key.clone()
         }
-        fn link_subject(&self) -> Option<&LinkSubject> {
-            self.link.as_ref()
+        fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+            read(self.link.as_ref());
         }
         fn username(&self) -> Option<String> {
             None

@@ -999,7 +999,7 @@ fn a_session_behind_the_reconnect_seam_is_verified_by_its_live_links_key() {
     let next: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let facts = LinkFacts::of(&*next);
     drop(seam.swap(next));
-    actions.place_link_facts(&facts);
+    actions.place_link_facts(facts);
     assert!(
         !actions.peer_identity_verified(),
         "the new link proved nothing, and the old link's proof left with it"

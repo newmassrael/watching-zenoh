@@ -365,9 +365,25 @@ fn a_link_transmit_half_is_made_without_a_session() {
     assert_eq!(Arc::strong_count(&link), 1, "the half lets its driver go");
 }
 
-/// A link whose receive bound the test moves after the link is placed.
+/// A link whose receive bound the test moves after the link is placed, named by its two ends and
+/// its subject's kind.
 struct BoundLink {
     rx: AtomicUsize,
+    ends: (&'static str, &'static str),
+    subject: crate::link::LinkSubject,
+}
+
+impl BoundLink {
+    fn new(rx: usize, ends: (&'static str, &'static str), kind: crate::link::LinkKind) -> Self {
+        Self {
+            rx: AtomicUsize::new(rx),
+            ends,
+            subject: crate::link::LinkSubject {
+                kind: Some(kind),
+                ..crate::link::LinkSubject::UNKNOWN
+            },
+        }
+    }
 }
 
 impl BoxedLinkDriver for BoundLink {
@@ -382,18 +398,46 @@ impl BoxedLinkDriver for BoundLink {
     fn link_rx_capacity(&self) -> usize {
         self.rx.load(Ordering::SeqCst)
     }
+
+    fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
+        Some(crate::link::LinkEnds::named(
+            crate::link::LinkKind::UnixsockStream,
+            self.ends.0,
+            self.ends.1,
+        ))
+    }
+
+    fn link_subject(&self) -> Option<&crate::link::LinkSubject> {
+        Some(&self.subject)
+    }
+}
+
+/// The source end of `actions`' link, as the session holds it.
+fn held_src(
+    actions: &SessionLinkActions<PlainRuntime, StillClock>,
+) -> Option<alloc::string::String> {
+    actions.with_link_ends(|ends| {
+        ends.map(|ends| match ends.src {
+            crate::link::LinkEnd::Named(name) => alloc::string::String::from(name),
+            crate::link::LinkEnd::Ip(at) => alloc::format!("{at}"),
+        })
+    })
 }
 
 /// The facts a session reads of its link are copied where the link is placed, and only a
 /// placement writes them: a driver whose answer moves later is not asked again, and the facts of
-/// the next link a reconnect places are read from there on. Turned red by a fact read through
-/// the driver (`own_batch_advertisement` asking `link_rx_capacity` again), or by
-/// `place_link_facts` leaving the first link's facts in place.
+/// the next link a reconnect places, its ends and its subject among them, are read from there on.
+/// Turned red by a fact read through the driver (`own_batch_advertisement` asking
+/// `link_rx_capacity` again), or by `place_link_facts` leaving any of the first link's facts in
+/// place.
 #[test]
 fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
-    let first = Arc::new(BoundLink {
-        rx: AtomicUsize::new(512),
-    });
+    use crate::link::LinkKind;
+    let first = Arc::new(BoundLink::new(
+        512,
+        ("first-local", "first-peer"),
+        LinkKind::Tcp,
+    ));
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = first.clone();
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
@@ -404,6 +448,13 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         "the link's bound caps the configured 1024"
     );
 
+    assert_eq!(held_src(&actions).as_deref(), Some("first-local"));
+    assert_eq!(actions.link_kind(), Some(LinkKind::Tcp));
+    assert_eq!(
+        actions.with_link_subject(|subject| subject.and_then(|subject| subject.kind)),
+        Some(LinkKind::Tcp)
+    );
+
     first.rx.store(128, Ordering::SeqCst);
     assert_eq!(
         actions.own_batch_advertisement(),
@@ -411,14 +462,29 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         "the facts copied at the placement, not the driver's answer now"
     );
 
-    let next = BoundLink {
-        rx: AtomicUsize::new(256),
-    };
-    actions.place_link_facts(&crate::link_facts::LinkFacts::of(&next));
+    let next = BoundLink::new(256, ("next-local", "next-peer"), LinkKind::Udp);
+    actions.place_link_facts(crate::link_facts::LinkFacts::of(&next));
+    drop(next);
     assert_eq!(
         actions.own_batch_advertisement(),
         256,
         "the reconnect's link from here on"
+    );
+    assert_eq!(
+        held_src(&actions).as_deref(),
+        Some("next-local"),
+        "its ends, held past its driver"
+    );
+    assert_eq!(actions.link_kind(), Some(LinkKind::Udp), "its kind");
+    assert_eq!(
+        actions.with_link_subject(|subject| subject.and_then(|subject| subject.kind)),
+        Some(LinkKind::Udp),
+        "its subject"
+    );
+    assert_eq!(
+        actions.link_endpoints_all().len(),
+        1,
+        "one link, the one placed last"
     );
 }
 

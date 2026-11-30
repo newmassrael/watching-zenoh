@@ -2294,25 +2294,21 @@ impl<R: SessionRuntime> LinkState<R> {
     ))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
         R::with_mutex_mut(&self.declared_reliability, |d| *d).or_else(|| {
-            self.tx
-                .link_driver()
-                .link_subject()
-                .and_then(|s| s.kind)
-                .map(|kind| {
-                    if kind.is_reliable() {
-                        crate::reliability::Reliability::Reliable
-                    } else {
-                        crate::reliability::Reliability::BestEffort
-                    }
-                })
+            self.tx.facts().kind().map(|kind| {
+                if kind.is_reliable() {
+                    crate::reliability::Reliability::Reliable
+                } else {
+                    crate::reliability::Reliability::BestEffort
+                }
+            })
         })
     }
 
     /// R3111 -- whether this link is reliable BY ITS PROTOCOL, which is the fact upstream hands
     /// the shared-memory extension's Open messages (`io/zenoh-transport/src/unicast/establishment/open.rs`
     /// @ `.send_open_syn(link.link.is_reliable().into())`) and not the class a multilink session
-    /// declared for it, so it is read off the driver's
-    /// [`LinkSubject::kind`](crate::link::LinkSubject::kind) as `reliability` reads it and does
+    /// declared for it, so it is read off the kind the link's subject named where it was placed
+    /// ([`LinkSubject::kind`](crate::link::LinkSubject::kind)) as `reliability` reads it and does
     /// not consult that declaration.
     ///
     /// A driver that names no kind, which is a test double, answers `false`: declaring counters on
@@ -2321,9 +2317,8 @@ impl<R: SessionRuntime> LinkState<R> {
     #[cfg(feature = "session-extshm")]
     fn is_reliable_by_protocol(&self) -> bool {
         self.tx
-            .link_driver()
-            .link_subject()
-            .and_then(|s| s.kind)
+            .facts()
+            .kind()
             .is_some_and(|kind| kind.is_reliable())
     }
 }
@@ -4145,17 +4140,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R311y453 — the §5.16 link-derived SUBJECT of this binding's link: the
-    /// protocol it speaks and the NICs it sits on, resolved by the driver at open.
+    /// protocol it speaks and the NICs it sits on, resolved by the driver at open
+    /// and copied where the link was placed, lent to `read` under the link's lock.
     ///
-    /// A narrow public window onto the driver rather than making
-    /// `link_driver` itself public: the routing forwarders'
-    /// `InterceptorContext` impls need exactly this one datum, and publishing the
-    /// whole write seam so they could reach it would hand every consumer
-    /// `send_blocking` as well. Borrows `self`, so the read costs no allocation.
-    /// Heap profile only, as [`crate::link::LinkSubject`] is.
+    /// Lent rather than returned: a reconnect places the next link's subject over
+    /// it, so no borrow of it outlives the read, and the read costs no
+    /// allocation. Heap profile only, as [`crate::link::LinkSubject`] is.
     #[cfg(feature = "alloc")]
-    pub fn link_subject(&self) -> Option<&crate::link::LinkSubject> {
-        self.link_driver().link_subject()
+    pub fn with_link_subject<X>(
+        &self,
+        read: impl FnOnce(Option<&crate::link::LinkSubject>) -> X,
+    ) -> X {
+        self.link.tx.placed().with_subject(read)
+    }
+
+    /// The kind this binding's link's subject named where the link was placed, `None` for a link
+    /// that named none. A word's load, on every profile.
+    pub fn link_kind(&self) -> Option<crate::link::LinkKind> {
+        self.link.tx.facts().kind()
     }
 
     /// Have this session's link call `waker` whenever room is made on its outbound queue, or stop
@@ -4168,12 +4170,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Write the facts of the link a reconnect placed under this session ([`LinkFacts::of`] of
-    /// its driver) over those of the link before it: the MTUs, the framing and the key the
-    /// session reads from here on. A reconnect is a placement; the first link's facts were
+    /// its driver) over those of the link before it: the MTUs, the framing, the key, the ends and
+    /// the subject the session reads from here on. A reconnect is a placement; the first link's facts were
     /// copied where the bundle was made.
     ///
     /// [`LinkFacts::of`]: crate::link_facts::LinkFacts::of
-    pub fn place_link_facts(&self, facts: &crate::link_facts::LinkFacts) {
+    pub fn place_link_facts(&self, facts: crate::link_facts::LinkFacts) {
         self.link.tx.place_facts(facts);
     }
 
@@ -4212,11 +4214,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// to tidy a string.
     ///
     /// Heap profile only: it returns a `Vec`. A session in a slot has one link, and the
-    /// admin node reads its ends in place ([`Self::link_ends`]).
+    /// admin node reads its ends in place ([`Self::with_link_ends`]).
     #[cfg(feature = "alloc")]
     pub fn link_endpoints_all(&self) -> Vec<crate::link::LinkEndpoints> {
-        let render = |driver: &R::Driver| {
-            crate::link::LinkEndsText::link_endpoints(driver).unwrap_or_default()
+        let render = |tx: &crate::transport_tx::LinkTx<R>| {
+            tx.placed()
+                .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()))
+                .unwrap_or_default()
         };
         #[cfg(feature = "transport-multilink")]
         {
@@ -4225,13 +4229,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
-                return links.iter().map(|l| render(l.tx.link_driver())).collect();
+                return links.iter().map(|l| render(&l.tx)).collect();
             }
         }
-        alloc::vec![render(self.link_driver())]
+        alloc::vec![render(&self.link.tx)]
     }
 
-    /// The ends of each link of the session, handed to `visit` as their drivers lend them, in
+    /// The ends of each link of the session, handed to `visit` as their placements copied them, in
     /// the order [`Self::link_endpoints_all`] lists them and `None` for a link whose driver names
     /// none, until `visit` answers `false`. Nothing is written or copied, so a reader that writes
     /// the ends into a row of its own allocates nothing, and one that counts the links writes
@@ -4248,14 +4252,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
                 for link in links.iter() {
-                    if !visit(link.tx.link_driver().link_ends()) {
+                    if !link.tx.placed().with_ends(&mut visit) {
                         break;
                     }
                 }
                 return;
             }
         }
-        let _ = visit(self.link_driver().link_ends());
+        let _ = self.link.tx.placed().with_ends(&mut visit);
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -4341,10 +4345,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let whatami = self
             .peer_whatami_wire()
             .and_then(crate::WhatAmI::from_wire)?;
-        let cn = self
-            .link_subject()
-            .and_then(|subject| subject.cert_common_name.as_deref());
-        Some(registry.open_unicast_transport(&crate::zid_hex::zid_to_zenoh_hex(&zid), whatami, cn))
+        let hex = crate::zid_hex::zid_to_zenoh_hex(&zid);
+        Some(self.with_link_subject(|subject| {
+            let cn = subject.and_then(|subject| subject.cert_common_name.as_deref());
+            registry.open_unicast_transport(&hex, whatami, cn)
+        }))
     }
 
     /// R2825 — close every link of this session's partition: a transport's
@@ -6984,7 +6989,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // names no endpoints keeps no slot, as at open.
         #[cfg(feature = "transport-stats")]
         {
-            let ends = crate::link::LinkEndsText::link_endpoints(link.tx.link_driver());
+            let ends = link
+                .tx
+                .placed()
+                .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
             let slot = ends.map(|ends| {
                 self.tx.metrics(|metrics| {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
@@ -7477,13 +7485,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let zid = self.fact_remote_peer_zid(|slot| *slot);
         let whatami = self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire);
         let region = self.peer_region();
-        let interfaces: Vec<&str> = self
-            .link_subject()
-            .and_then(|subject| subject.interfaces.as_deref())
-            .map(|names| names.iter().map(String::as_str).collect())
-            .unwrap_or_default();
         match whatami {
-            Some(whatami) => {
+            // The subject is lent for the decision and its partition's lock taken inside the
+            // lend: the interfaces are read where they lie, with no copy of the names.
+            Some(whatami) => self.with_link_subject(|subject| {
+                let interfaces: Vec<&str> = subject
+                    .and_then(|subject| subject.interfaces.as_deref())
+                    .map(|names| names.iter().map(String::as_str).collect())
+                    .unwrap_or_default();
                 let facts = crate::region_partition::RemoteFacts {
                     zid: zid.as_deref().unwrap_or(&[]),
                     whatami,
@@ -7497,7 +7506,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         &facts,
                     )
                 })
-            }
+            }),
             // Both events that decide follow the Init that told us the peer's
             // role, so this is a session driven without one, which a test can
             // do. With no role there is no rule to apply and nothing to say.
@@ -7546,14 +7555,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// This binding's own link's two ends, as its driver names them, or `None` where
-    /// the driver cannot name them (a test double, a FIFO pair, an MCU stack with no
-    /// address). Lent and allocation-free: a reader that reports them writes their locators
-    /// into a row of its own. The admin space's lent `sessions[]` row reads its link here;
-    /// the heap row reads `link_endpoints_all` (heap profile), which also walks a multilink
-    /// session's set.
-    pub fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
-        self.link_driver().link_ends()
+    /// This binding's own link's two ends, as its placement copied them from its driver, or
+    /// `None` where the driver could not name them (a test double, a FIFO pair, an MCU stack
+    /// with no address), lent to `read` under the link's lock. Allocation-free: a reader that
+    /// reports them writes their locators into a row of its own. The admin space's lent
+    /// `sessions[]` row reads its link here; the heap row reads `link_endpoints_all` (heap
+    /// profile), which also walks a multilink session's set.
+    pub fn with_link_ends<X>(
+        &self,
+        read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X,
+    ) -> X {
+        self.link.tx.placed().with_ends(read)
     }
 
     /// The peer's zid as the handshake carried it, lent to `f`, or `None` before

@@ -132,17 +132,18 @@ pub trait InterceptorContext {
     /// off the face's already-held driver, which is a field read rather than a
     /// re-resolution (see [`LinkSubject`]).
     ///
-    /// Returns a REFERENCE, not an owned value: this is read once per message per
-    /// subject-narrowed rule, and an owned return would clone the interface-name
-    /// vector every time.
+    /// LENT to `read`, not returned: the subject is the session's copy of it,
+    /// held under the link's lock because a reconnect places the next link's
+    /// over it, and an owned return would clone the interface-name vector every
+    /// time it is read, once per message per subject-narrowed rule.
     ///
     /// `None` means the same thing as [`LinkSubject::UNKNOWN`] — every axis
     /// indeterminate — which the fail-closed matchers
     /// ([`LinkSubject::opt_matches_protocols`]) treat as MATCHING every narrowed
     /// rule. The default exists for the test contexts; both production impls
     /// override it.
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        None
+    fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        read(None);
     }
 
     /// R2631 — the name the peer on this face AUTHENTICATED as, for the ACL's
@@ -155,7 +156,7 @@ pub trait InterceptorContext {
     /// driver cannot know who authenticated over it, and the name comes from the
     /// accept handshake the session ran, exactly as the zid does.
     ///
-    /// ⛔ DELIBERATELY NO DEFAULT, unlike [`link_subject`](Self::link_subject)
+    /// ⛔ DELIBERATELY NO DEFAULT, unlike [`with_link_subject`](Self::with_link_subject)
     /// above, and the asymmetry is the point. That method's `None` is
     /// fail-CLOSED: a narrowed rule still applies to a link that cannot describe
     /// itself. This one's `None` is a definite "no name", under which a rule
@@ -250,8 +251,8 @@ impl InterceptorContext for GroupContext<'_> {
         None
     }
 
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        Some(self.link)
+    fn with_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        read(Some(self.link));
     }
 
     // No handshake ran, so nobody authenticated as anyone: a rule naming a user does not apply.
@@ -370,9 +371,9 @@ pub trait Interceptor: Send + Sync {
     /// structural rather than a divergence: zenoh builds ONE enforcer PER FACE,
     /// so each instance already closes over that face's subject and link
     /// properties, while wz runs ONE chain for every face (see
-    /// [`InterceptorContext::link_subject`]'s note on the same asymmetry). Only
+    /// [`InterceptorContext::with_link_subject`]'s note on the same asymmetry). Only
     /// the FACE-derived parts of `ctx` may be read here — [`Self::subject`] and
-    /// [`Self::link_subject`] — never anything message-derived, because the
+    /// [`Self::with_link_subject`] — never anything message-derived, because the
     /// result is reused for every later message on the same (face, keyexpr).
     ///
     /// `None` (the default) means "nothing to precompute": an interceptor whose
@@ -381,7 +382,7 @@ pub trait Interceptor: Send + Sync {
     /// [`Self::intercept`] for it.
     ///
     /// [`Self::subject`]: InterceptorContext::subject
-    /// [`Self::link_subject`]: InterceptorContext::link_subject
+    /// [`Self::with_link_subject`]: InterceptorContext::with_link_subject
     fn compute_keyexpr_cache(
         &self,
         _ctx: &dyn InterceptorContext,
