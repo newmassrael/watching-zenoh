@@ -3681,8 +3681,8 @@ fn cancel_next_get(
     picks: impl Fn(&ReplyRow) -> bool,
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
-        tables_mut(hand.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    hand.registry.forget_get(handle, hand.faces);
+        tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
+    hand.state.registry.forget_get(handle, hand.faces);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -5487,9 +5487,14 @@ impl LegRid {
 /// last, which then ends the get; any other leaves the asker's own leg keeping the get standing.
 #[cfg(feature = "query")]
 fn forget_unsent_leg(hand: Dispatch<'_>, face: FaceId, get: PendingGetHandle) {
-    let forgot = hand.registry.legs.forget_query_on(hand.faces, face, get) > 0;
+    let forgot = hand
+        .state
+        .registry
+        .legs
+        .forget_query_on(hand.faces, face, get)
+        > 0;
     if forgot {
-        let _ = tables_mut(hand.app).end_leg(get);
+        let _ = tables_mut(&mut hand.state.app).end_leg(get);
     }
 }
 
@@ -5823,7 +5828,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if self.after_pushes {
             let _ = self
                 .registry
-                .with(|lent| lent.parts().registry.count_drain_within_frame());
+                .with(|lent| lent.parts().state.registry.count_drain_within_frame());
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -5852,7 +5857,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, actions);
-            for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
+            for (rid, qos) in hand
+                .state
+                .registry
+                .take_pending_final_rids(hand.faces, face)
+            {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     actions.send_response_final(rid, qos);
                 }
@@ -5899,7 +5908,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         if self.after_pushes {
             let _ = self
                 .registry
-                .with(|lent| lent.parts().registry.count_drain_within_frame());
+                .with(|lent| lent.parts().state.registry.count_drain_within_frame());
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -8301,7 +8310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         } = self;
         let mut hand = Dispatch::over(session, &mut transport.links);
         // The round the dispatch delivers to, read apart from the dispatch that writes the faces.
-        let round = hand.delivery.round.clone();
+        let round = hand.state.delivery.round.clone();
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
         let mut has_room = || unsafe { round.has_room(room) };
         let done = hand.retract_owed(&mut has_room);
@@ -13826,7 +13835,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if !Registry::asks(&*hand.faces, face) {
             return LegHeld::Gone;
         }
-        if !hand.registry.legs.queries.has_room() {
+        if !hand.state.registry.legs.queries.has_room() {
             return LegHeld::NoRoom;
         }
         let (get, begun) = match *ask.get {
@@ -13839,7 +13848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 let deadline_ms = ask.deadline_ms;
                 let row = ReplyRow::for_get(callback, GetShown::new(ask.expose, ask.fan));
-                let begun = tables_mut(hand.app).begin_get(
+                let begun = tables_mut(&mut hand.state.app).begin_get(
                     PendingGetAsk {
                         kind: GetKind::Query,
                         accept: ReplyAcceptance::for_query(ask.keyexpr, ask.accept),
@@ -13868,12 +13877,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A get that ended while its legs were issued (cancelled, or timed out) takes no leg. A
         // last leg takes the asker's count and adds none, so a row begun in an earlier hold is only
         // looked at, by the body that counts the other legs.
-        let counted = (last && begun) || tables_mut(hand.app).add_legs(get, u16::from(!last));
+        let counted =
+            (last && begun) || tables_mut(&mut hand.state.app).add_legs(get, u16::from(!last));
         if !counted {
             return LegHeld::NoRoom;
         }
         let rid = rid.of(get);
         let held = hand
+            .state
             .registry
             .legs
             .hold_query(&mut *hand.faces, face, rid, get, finals);
@@ -13881,7 +13892,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A leg counted beside the asker's goes with it; the asker's own leg, still the
             // asker's, keeps the get standing.
             if !last {
-                let _ = tables_mut(hand.app).end_leg(get);
+                let _ = tables_mut(&mut hand.state.app).end_leg(get);
             }
             return LegHeld::NoRoom;
         }
