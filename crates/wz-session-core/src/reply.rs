@@ -2347,7 +2347,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// (`Lease`, non-FramePayload Poll outcomes) are no-ops.
     ///
     /// A Response the in-place receive path lends is taken by its kind
-    /// ([`Self::dispatch_record`]), not here.
+    /// (`Self::dispatch_record`), not here.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]

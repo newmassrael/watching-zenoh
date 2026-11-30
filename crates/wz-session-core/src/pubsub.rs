@@ -1993,7 +1993,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// matcher at the integration site.
     ///
     /// A Push the in-place receive path lends is no event here: it is taken by its kind
-    /// ([`Self::dispatch_record`]), as a borrowed sample over the frame's own bytes: the
+    /// (`Self::dispatch_record`), as a borrowed sample over the frame's own bytes: the
     /// same subscribers, the same projection, the same self-echo rule, and no
     /// heap for a Put whose keyexpr fits (see `pubsub::in_place`).
     ///

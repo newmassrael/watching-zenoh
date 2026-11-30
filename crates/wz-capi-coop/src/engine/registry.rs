@@ -50,7 +50,6 @@ use super::decl_watch::WatchObserver;
 use wz_session_core::bounded::Static;
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{Arena, LendRefused, RowCount, TableLender};
-#[cfg(any(feature = "query", not(wz_round)))]
 use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
