@@ -3802,6 +3802,16 @@ fn cancel_next_get(
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
+/// End the get `get` names under the hold `hand` is, as [`cancel_next_get`] ends each it reads:
+/// marked cancelled, retired and its legs forgotten on every face. How its row left, or `None`
+/// for a handle that names no live get.
+#[cfg(feature = "query")]
+fn cancel_get_in(hand: Dispatch<'_>, get: PendingGetHandle) -> Option<Removal<ReplyRow>> {
+    let retired = tables_mut(&mut hand.state.app).cancel_get(get, ReplyRow::cancel)?;
+    hand.state.gets.forget(get, hand.faces);
+    Some(retired.map(CoopGet::into_callback))
+}
+
 /// The session's one table set, read where the application's half keeps it: the application's
 /// tables are the session's tables, so a declaration and the dispatch that reads it hold one
 /// record.
@@ -5547,8 +5557,6 @@ struct LegAsk<'a> {
     consolidation: wz_session_core::query_mode::ConsolidationMode,
     accept: wz_session_core::reply_acceptance::ReplyKeyExpr,
     expose: bool,
-    /// The fan the get was asked under, which its row names.
-    fan: Option<FanKey>,
     /// The get's one deadline, in milliseconds on the session's clock, read under the hold of its
     /// first leg, which every leg is held with, so its legs time out in one sweep; `None` for a get
     /// that waits with no timeout.
@@ -12890,48 +12898,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Ok(count)
     }
 
-    /// The key the legs of a get asked under `fan` are tagged with, read before a leg is issued:
-    /// `None` for a get no token can cancel, or [`FanCancelled`] for a fan cancelled already,
-    /// whose get issues no leg. Nothing is kept for a leg but its tag. The engine is attached to the
-    /// fan once the issue is over ([`Self::attach_after_issue`]): until then no thread but the
-    /// issuer ends the get's legs ([`Self::cut_short`]), so the get's callback, and the fan where
-    /// its caller keeps it, stand for the whole issue.
+    /// Attach this engine to `fan` as what ends the get its row `get` is, naming the fan by that
+    /// row ([`row_id`]), once the issue is over and before the asker's own leg ends: from here a
+    /// cancel on any thread ends the get. Until then no thread but the issuer ends it
+    /// ([`Self::cut_short`]), so the get's callback, and the fan where its caller keeps it, stand
+    /// for the whole issue. A fan cancelled after the issuing last looked ends the get here, as
+    /// the issuing would have; a get none of whose legs was held has no row and nothing to end.
+    /// The last read of the fan by the issue.
     #[cfg(feature = "query")]
-    fn tag_of(fan: Option<&CancellableFan>) -> Result<Option<FanKey>, FanCancelled> {
-        let Some(fan) = fan else {
-            return Ok(None);
-        };
-        if fan.is_cancelled() {
-            Err(FanCancelled)
-        } else {
-            Ok(Some(fan.key()))
-        }
-    }
-
-    /// Attach this engine to `fan` as what ends the legs it tagged with `tag`, once their issue
-    /// is over and before the asker's own leg ends: from here a cancel on any thread ends them. A
-    /// fan cancelled after the issuing last looked ends what it tagged here, as the issuing would
-    /// have. The last read of the fan by the issue.
-    #[cfg(feature = "query")]
-    fn attach_after_issue(&self, fan: Option<&CancellableFan>, tag: Option<FanKey>) {
-        if let (Some(fan), Some(key)) = (fan, tag) {
-            if !fan.attach(self.reach.canceller()) {
-                self.cancel_fan(key);
+    fn attach_after_issue(&self, fan: Option<&CancellableFan>, get: Option<PendingGetHandle>) {
+        if let (Some(fan), Some(get)) = (fan, get) {
+            if !fan.attach(self.reach.canceller(), FanKey::of_row(row_id(get))) {
+                self.cancel_get(get);
             }
         }
     }
 
-    /// Whether `fan` was cancelled while its legs were being issued: none further is issued, and
-    /// the legs tagged `tag` are ended here, since the cancel may have run before the last of
-    /// them was pending.
+    /// Whether `fan` was cancelled while the legs of the get `get` names were being issued: none
+    /// further is issued, and the get is ended here, since the cancel ran before the engine was
+    /// attached to tell it.
     #[cfg(feature = "query")]
-    fn cut_short(&self, fan: Option<&CancellableFan>, tag: Option<FanKey>) -> bool {
-        match (fan, tag) {
-            (Some(fan), Some(key)) if fan.is_cancelled() => {
-                self.cancel_fan(key);
-                true
-            }
-            _ => false,
+    fn cut_short(&self, fan: Option<&CancellableFan>, get: Option<PendingGetHandle>) -> bool {
+        if !fan.is_some_and(CancellableFan::is_cancelled) {
+            return false;
+        }
+        if let Some(get) = get {
+            self.cancel_get(get);
+        }
+        true
+    }
+
+    /// End the get `get` names, as its fan's cancellation does: marked cancelled and retired under
+    /// the session's lock, what it held back going with it and nothing of it handed out after, its
+    /// legs forgotten on every face, and its row dropped with no lock held, or waited for while a
+    /// call of it runs, so a token's `cancel` returns with no call of its callback running or to
+    /// come, whether or not the session is stepped, as zenoh's cancellation token waits for its
+    /// callbacks. Nothing for a get that ended and went, whose row's generation no longer names
+    /// it, nor on a closed session, whose close retired it.
+    #[cfg(feature = "query")]
+    fn cancel_get(&self, get: PendingGetHandle) {
+        let retired = self
+            .live()
+            .and_then(|mut guard| cancel_get_in(guard.0.hand(), get));
+        match retired {
+            Some(Removal::Taken(callback)) => drop(callback),
+            Some(Removal::AfterCalls) => self.wait_for_get_release(get),
+            None => {}
         }
     }
 
@@ -13531,9 +13543,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             StatementNotHonoured::of_query(opts)?;
         }
         // A fan cancelled before a leg is issued issues none: the get reached nobody.
-        let Ok(tag) = Self::tag_of(fan) else {
+        if fan.is_some_and(CancellableFan::is_cancelled) {
             return Ok(0);
-        };
+        }
         // What the get reads of the session before its first leg (the row of its own Final, the
         // timestamp policy) is read under the hold of that leg, the faces' places taken before the
         // session's lock as every operation that sends takes them: one hold for both.
@@ -13568,7 +13580,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 |opts| opts.effective_accept_replies(),
             ),
             expose: false,
-            fan: tag,
             callback: Some(callback),
             get,
             deadline_ms: None,
@@ -13579,7 +13590,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // its last leg (`Self::cut_short`, `Self::attach_after_issue`), so the asker's leg of a get
         // with one, which keeps the get's callback and the fan where its caller keeps it, ends
         // after the issue (`Self::end_asker`).
-        let ends_in_hold = tag.is_none();
+        let ends_in_hold = fan.is_none();
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow> = None;
         let remote = match asked_for.opts {
@@ -13777,7 +13788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             issued = issued.saturating_add(1);
             // A fan cancelled while the legs are issued stops the issuing.
-            if self.cut_short(fan, tag) {
+            if self.cut_short(fan, *ask.get) {
                 return Ok(issued);
             }
             if !more {
@@ -13870,7 +13881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             drop(guard);
             issued = issued.saturating_add(1);
-            if self.cut_short(fan, tag) {
+            if self.cut_short(fan, *ask.get) {
                 return Ok(issued);
             }
         }
@@ -13913,7 +13924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                let cut = self.cut_short(fan, tag);
+                let cut = self.cut_short(fan, *ask.get);
                 self.hand_own_get(asked, &query::OwnGet::of(keyexpr, opts, rid));
                 // A get cut short let go of its callback with its row, and of the fan its caller
                 // keeps with it: the issue reads the fan no more.
@@ -13922,7 +13933,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
         }
-        self.attach_after_issue(fan, tag);
+        self.attach_after_issue(fan, *ask.get);
         drop(unbegun);
         get_outcome(issued, unheld, unsent)
     }
@@ -13984,7 +13995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return LegHeld::Gone;
                 };
                 let deadline_ms = ask.deadline_ms;
-                let row = ReplyRow::for_get(callback, GetShown::new(ask.expose, ask.fan));
+                let row = ReplyRow::for_get(callback, GetShown::new(ask.expose));
                 let begun = tables_mut(&mut hand.state.app).begin_get(
                     PendingGetAsk {
                         kind: ask.kind,
@@ -15984,29 +15995,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
     }
 }
 
-/// A get's fan cancelled before the engine issued a leg of it ([`CoopEngine::tag_of`]).
-#[cfg(feature = "query")]
-struct FanCancelled;
-
-/// The gets a cancelled fan tagged are ended one at a time: each is marked cancelled and retired
-/// under the session's lock, what it held back going with it and nothing of it handed out after,
-/// and its row dropped with no lock held, or waited for while a call of it runs, so a token's
-/// `cancel` returns with no call of its gets' callbacks running or to come, whether or not the
-/// session is stepped, as zenoh's cancellation token waits for its callbacks.
+/// A cancelled fan names the one get it was attached for by its row
+/// ([`CoopEngine::attach_after_issue`]), which is ended as the issue would end it
+/// ([`CoopEngine::cancel_get`]): no walk of the gets, and no get names its fan.
 #[cfg(feature = "query")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FanCanceller for CoopEngine<L, C> {
     fn cancel_fan(&self, key: FanKey) {
-        // Each get the fan names, found in one walk of the tables carried across the holds of the
-        // session, ended one at a time.
-        let mut cursor = 0;
-        while let Some((handle, retired)) = self.live().and_then(|mut guard| {
-            let core = &mut guard.0;
-            cancel_next_get(core.hand(), &mut cursor, |row| row.in_fan(key))
-        }) {
-            match retired {
-                Removal::Taken(callback) => drop(callback),
-                Removal::AfterCalls => self.wait_for_get_release(handle),
-            }
+        if let Some(get) = row_of(key.row()) {
+            self.cancel_get(get);
         }
     }
 }
