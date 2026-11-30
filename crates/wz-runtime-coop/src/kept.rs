@@ -220,7 +220,9 @@ unsafe fn free_boxed(at: NonNull<Head>, layout: Layout) {
 /// back, and the last drops the value and gives its memory back ([`Self::try_boxed`],
 /// [`Self::placed`]).
 pub struct Shared<T> {
-    at: NonNull<Held<T>>,
+    /// Where the value lies, its count `Self::VALUE_AT` bytes before it: a holder reads its
+    /// value with no arithmetic, and only a clone and a drop reach the count.
+    value: NonNull<T>,
 }
 
 // SAFETY: a holder hands out only `&T` and may drop the value on whichever thread lets go last,
@@ -248,9 +250,15 @@ impl<T> Shared<T> {
             return Err(value);
         };
         let at = head.cast::<Held<T>>();
-        // SAFETY: the memory holds a `Held<T>` whose head was written; its value is written once.
-        unsafe { ptr::addr_of_mut!((*at.as_ptr()).value).write(value) };
-        Ok(Self { at })
+        // SAFETY: the memory holds a `Held<T>` whose head was written; its value is written once,
+        // at a place inside it, which is not null.
+        unsafe {
+            let place = ptr::addr_of_mut!((*at.as_ptr()).value);
+            place.write(value);
+            Ok(Self {
+                value: NonNull::new_unchecked(place),
+            })
+        }
     }
 
     /// The bytes and alignment [`Self::placed`] writes.
@@ -270,33 +278,36 @@ impl<T> Shared<T> {
         // `Held<T>`, whose head lies at its start and whose value is written once.
         unsafe {
             place_head(at.cast(), memory, Self::last_placed);
-            ptr::addr_of_mut!((*at.as_ptr()).value).write(value);
+            let place = ptr::addr_of_mut!((*at.as_ptr()).value);
+            place.write(value);
+            Self {
+                value: NonNull::new_unchecked(place),
+            }
         }
-        Self { at }
     }
 
     /// The count this value is held by: what a holder that keeps only a pointer to it retains and
     /// releases ([`Kept::retain`], [`Kept::release`]).
     pub fn kept(this: &Self) -> NonNull<Kept> {
-        this.at.cast()
+        // SAFETY: the holder's value lies in a `Held<T>`.
+        unsafe { Self::held_of(this.value) }.cast()
     }
 
     /// The value, where it lies: what a holder that keeps no count names it by, and what
     /// [`Self::retain_live`] and [`Self::from_counted`] are handed back.
     pub fn as_ptr(this: &Self) -> NonNull<T> {
-        // SAFETY: `at` is a live `Held<T>`, so the place of its value is not null.
-        unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*this.at.as_ptr()).value)) }
+        this.value
     }
 
     /// Whether the two hold the same value.
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
-        this.at == other.at
+        this.value == other.value
     }
 
     /// How many holders the value has now, `this` among them.
     pub fn holders(this: &Self) -> usize {
-        // SAFETY: this holder keeps the count alive.
-        unsafe { this.at.as_ref() }
+        // SAFETY: this holder keeps the count alive, and its value lies in a `Held<T>`.
+        unsafe { Self::held_of(this.value).as_ref() }
             .head
             .kept
             .count
@@ -308,10 +319,7 @@ impl<T> Shared<T> {
     /// # Safety
     /// `value` is what [`Self::as_ptr`] answered of a holder of this type.
     unsafe fn held_of(value: NonNull<T>) -> NonNull<Held<T>> {
-        let at = value
-            .as_ptr()
-            .cast::<u8>()
-            .wrapping_sub(core::mem::offset_of!(Held<T>, value));
+        let at = value.as_ptr().cast::<u8>().wrapping_sub(Self::VALUE_AT);
         // SAFETY: the caller's: the value lies at that offset of its `Held<T>`, which is not null.
         unsafe { NonNull::new_unchecked(at.cast::<Held<T>>()) }
     }
@@ -330,7 +338,7 @@ impl<T> Shared<T> {
             .head
             .kept
             .retain_live()
-            .then_some(Self { at })
+            .then_some(Self { value })
     }
 
     /// A holder of the value at `value` that takes over a count already taken of it (by
@@ -340,10 +348,7 @@ impl<T> Shared<T> {
     /// `value` is what [`Self::as_ptr`] answered of a holder of this type, and the caller hands
     /// over one count it holds of it, used by nothing else after.
     pub unsafe fn from_counted(value: NonNull<T>) -> Self {
-        Self {
-            // SAFETY: the caller's.
-            at: unsafe { Self::held_of(value) },
-        }
+        Self { value }
     }
 
     /// The last holder of a value of the heap let go: the value and its memory go.
@@ -367,18 +372,22 @@ impl<T> Shared<T> {
     }
 }
 
+// A clone and a drop are out of line, one small body per held type: what each place that clones
+// or drops a holder keeps is the call, not the reach from the value to its count.
 impl<T> Clone for Shared<T> {
+    #[inline(never)]
     fn clone(&self) -> Self {
-        // SAFETY: this holder keeps the value alive.
-        unsafe { self.at.as_ref() }.head.kept.retain();
-        Self { at: self.at }
+        // SAFETY: this holder keeps the value alive, and its count stands before it.
+        unsafe { Self::kept(self).as_ref() }.retain();
+        Self { value: self.value }
     }
 }
 
 impl<T> Drop for Shared<T> {
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: this holder's count, given back once; nothing is read through it after.
-        unsafe { Kept::release(self.at.cast()) }
+        unsafe { Kept::release(Self::kept(self)) }
     }
 }
 
@@ -387,7 +396,7 @@ impl<T> Deref for Shared<T> {
 
     fn deref(&self) -> &T {
         // SAFETY: this holder keeps the value alive.
-        unsafe { &self.at.as_ref().value }
+        unsafe { self.value.as_ref() }
     }
 }
 
@@ -434,10 +443,10 @@ impl<T> SharedClaim<T> {
     /// # Safety
     /// A whole `T` was written at [`Self::value`].
     pub unsafe fn written(self) -> Shared<T> {
-        let at = self.at;
+        let value = self.value();
         // The memory is the value's from here: the claim's own drop gives none of it back.
         core::mem::forget(self);
-        Shared { at }
+        Shared { value }
     }
 }
 
@@ -618,7 +627,10 @@ mod tests {
         };
         assert_eq!(boxed.0, 3);
         assert_eq!(Shared::as_ptr(&boxed).as_ptr() as usize % 32, 0);
-        assert_eq!(Shared::kept(&boxed).cast::<u8>(), boxed.at.cast::<u8>());
+        assert_eq!(
+            Shared::kept(&boxed).as_ptr() as usize + core::mem::offset_of!(Held<Wide>, value),
+            Shared::as_ptr(&boxed).as_ptr() as usize
+        );
         assert_eq!(Shared::holders(&boxed), 1);
         let mut room = MaybeUninit::<[Wide; 4]>::uninit();
         assert!(Shared::<Wide>::layout().size() <= core::mem::size_of_val(&room));
@@ -691,6 +703,34 @@ mod tests {
         unsafe { Kept::release(memory) };
         // SAFETY: the count gave its place up; the box is taken back once, here.
         drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A holder is the address of its value: the value is read there, and the count its clones and
+    /// drops move is the one its head keeps, before the value. Turned red by a holder that keeps
+    /// its head's address, or by a clone or a drop that counts in another place.
+    #[test]
+    fn a_holder_is_its_values_address_and_counts_in_its_head() {
+        let Ok(first) = Shared::try_boxed(Wide(9)) else {
+            panic!("the heap has room");
+        };
+        assert_eq!(
+            core::mem::size_of::<Shared<Wide>>(),
+            core::mem::size_of::<usize>()
+        );
+        assert_eq!(first.value, Shared::as_ptr(&first));
+        assert!(core::ptr::eq(&*first, Shared::as_ptr(&first).as_ptr()));
+        let kept = Shared::kept(&first);
+        assert_eq!(
+            kept.as_ptr() as usize + core::mem::offset_of!(Held<Wide>, value),
+            Shared::as_ptr(&first).as_ptr() as usize
+        );
+        let second = first.clone();
+        // SAFETY: a holder is left, so the count is live.
+        assert_eq!(unsafe { kept.as_ref() }.count.load(Ordering::Relaxed), 2);
+        drop(first);
+        // SAFETY: as above.
+        assert_eq!(unsafe { kept.as_ref() }.count.load(Ordering::Relaxed), 1);
+        assert_eq!(second.0, 9, "the value is read where it lies");
     }
 
     /// A count taken past its bound is given straight back; one below it is kept, and a count
