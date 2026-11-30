@@ -3340,12 +3340,15 @@ mod tests {
     #[cfg(feature = "host-lock")]
     #[test]
     fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
-        use crate::ip_stack::HeapLink;
+        use crate::ip_stack::OwnedHeapLink;
         use crate::session_drive::SessionDatagramLink;
         use std::time::{Duration, Instant};
 
         /// The links a session over `transport` holds: two dialled, one accepted, one begun.
-        fn opened(transport: &Arc<AppTransport>, links: &AppLinks) -> Vec<OpenedLink<HeapLink>> {
+        fn opened(
+            transport: &Arc<AppTransport>,
+            links: &AppLinks<OneTask, OwnedOpenSet>,
+        ) -> Vec<OpenedLink<OwnedHeapLink>> {
             let mut opened = vec![
                 links.open_initiator(Locator::tcp(PEER)).expect("a stream"),
                 links
@@ -3380,7 +3383,7 @@ mod tests {
         }
 
         let (_script, own_transport) = transport();
-        let own_loop = AppLinks::new(session(&own_transport, 64));
+        let own_loop = AppLinks::new(session(&own_transport, 64)).owned();
         for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
             assert!(
                 link.pump.input_wait().is_none(),
@@ -3401,7 +3404,9 @@ mod tests {
         );
 
         let (_script, transport) = transport();
-        let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
+        let owner = AppLinks::new(session(&transport, 64))
+            .owned()
+            .waited_by_owner();
         for (at, link) in opened(&transport, &owner).iter().enumerate() {
             assert!(
                 link.pump.input_wait().is_some(),
