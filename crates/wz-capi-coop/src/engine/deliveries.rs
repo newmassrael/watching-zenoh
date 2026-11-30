@@ -166,7 +166,9 @@ pub(super) struct Deliveries {
     /// The let-goes deferred while a delivery was in flight ([`Self::defer`]).
     deferred: Lock<Deferred>,
     /// Told each time something a wait of the session's calls waits on has been let go of outside
-    /// the session's lock: a periodic job its runner let go of ([`Self::wait_let_go`]).
+    /// the session's lock: a periodic job its runner let go of ([`Self::wait_let_go`]). Only a
+    /// build with periodic jobs waits for one.
+    #[cfg(feature = "ticker")]
     let_go: LetGoNotice,
     /// How often `others` was taken, which the tests of the cost of one sample count.
     #[cfg(all(test, feature = "std"))]
@@ -188,7 +190,7 @@ struct Others(*const Beside);
 
 /// What a wait for something let go of outside the session's lock waits on: a gate the waiter
 /// asks under, and the condition it is told by.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "ticker"))]
 struct LetGoNotice {
     gate: os::Mutex<()>,
     told: os::Condvar,
@@ -228,13 +230,16 @@ impl Deliveries {
             addr_of_mut!((*at).others).write(Lock::new(Others(core::ptr::null())));
             addr_of_mut!((*at).active).write(AtomicUsize::new(0));
             addr_of_mut!((*at).deferred).write(Lock::new(Deferred(core::ptr::null_mut())));
-            os::mutex_in(
-                core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).let_go.gate)),
-                |gate| gate.write(()),
-            );
-            os::condvar_in(core::ptr::NonNull::new_unchecked(addr_of_mut!(
-                (*at).let_go.told
-            )));
+            #[cfg(feature = "ticker")]
+            {
+                os::mutex_in(
+                    core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).let_go.gate)),
+                    |gate| gate.write(()),
+                );
+                os::condvar_in(core::ptr::NonNull::new_unchecked(addr_of_mut!(
+                    (*at).let_go.told
+                )));
+            }
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*at).others_taken).write(core::sync::atomic::AtomicUsize::new(0));
         }
@@ -324,6 +329,7 @@ impl Deliveries {
     /// something is let go of ([`Self::tell_let_go`]). `held` is asked with this wait's gate
     /// held, which a teller takes only after the lock `held` reads under, so no telling is missed
     /// between an answer and the wait.
+    #[cfg(feature = "ticker")]
     pub(super) fn wait_let_go(&self, mut held: impl FnMut() -> bool) {
         let mut gate = self.let_go.gate.lock();
         while held() {
@@ -332,6 +338,7 @@ impl Deliveries {
     }
 
     /// Something a wait may be waiting on has been let go of, with no lock of the session held.
+    #[cfg(feature = "ticker")]
     pub(super) fn tell_let_go(&self) {
         let _gate = self.let_go.gate.lock();
         self.let_go.told.notify_all();
@@ -590,6 +597,7 @@ mod tests {
     /// A wait for something let go of waits while it is held and returns once a teller says it
     /// is gone, with no polling. Turned red by a wait that misses the telling made after its last
     /// look, or that returns while the thing is still held.
+    #[cfg(feature = "ticker")]
     #[test]
     fn a_wait_for_a_let_go_returns_once_told_it_is_gone() {
         let set = Deliveries::boxed();
