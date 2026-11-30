@@ -7081,10 +7081,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // sink is handed as the one type the read answers a face's records through, so the drain
         // is one body for links and groups.
         #[cfg(feature = "group")]
-        for (_, group) in self
-            .transport
-            .groups
-            .placed()
+        for (_, group) in wz_runtime_coop::transport::GroupRows::placed(&self.transport.groups)
             .filter(|(_, group)| !group.has_ended())
         {
             #[cfg(not(wz_round))]
@@ -12996,10 +12993,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             asked = Some(face);
             // The groups are read by their field, apart from the face table the leg is held in.
-            let Some(group) = core
-                .transport
-                .groups
-                .placed()
+            let Some(group) = wz_runtime_coop::transport::GroupRows::placed(&core.transport.groups)
                 .map(|(_, group)| group)
                 .find(|group| group.id() == face)
             else {
