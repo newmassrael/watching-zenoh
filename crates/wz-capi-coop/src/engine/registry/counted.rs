@@ -364,16 +364,7 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let (app, registry) = many(&limits, keys, 3, true);
-        // Where the session's state has the registry's dispatch hand what its tables match.
-        let delivery = crate::engine::RoundDelivery {
-            #[cfg(wz_round)]
-            round: crate::round::leaked(4),
-            #[cfg(feature = "queryable")]
-            plane: wz_session_core::placed::PlacedRef::of_static(alloc::boxed::Box::leak(
-                crate::engine::query::leaked_plane(1),
-            )),
-        };
-        let mut state = super::super::test_faces::state_of(app, registry, keys, delivery);
+        let mut state = super::super::test_faces::state_of(app, registry, keys);
         let mut faces = TestFaces::with_dial(&mut state.registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
