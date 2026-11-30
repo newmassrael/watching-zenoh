@@ -870,6 +870,24 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         let _ = (owner, wait);
     }
 
+    /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
+    /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
+    /// their owner) and its jobs is walked through it under the lock the engine serializes the
+    /// row's deliveries by, and what a walk stages is made after that lock in the order staged
+    /// ([`crate::column`]). The column stands until the row is retracted. The provided answer
+    /// holds none: an engine without columns refuses it as not built.
+    fn attach_column(&self, row: EntityRow, column: crate::column::Column) -> Result<(), Refusal> {
+        let _ = (row, column);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// Walk the column of the subscriber `row` names with `entry`, one the engine does not
+    /// dispatch through the row itself, as [`Self::attach_column`] walks those it does. Nothing
+    /// for a row with no column, the provided answer's.
+    fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
+        let _ = (row, entry);
+    }
+
     /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
     /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
     /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this

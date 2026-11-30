@@ -81,6 +81,8 @@ use wz_session_core::sink::{SampleRef, SampleView};
 pub mod cancellation;
 pub mod decl_watch;
 mod declare_request;
+// A subscriber's machine held as a column of its row and walked under the engine's lock.
+pub mod column;
 mod deliveries;
 mod drive;
 mod engine;
