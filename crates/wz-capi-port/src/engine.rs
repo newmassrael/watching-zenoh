@@ -543,7 +543,12 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// found again from the words' address, so a loan handed out apart from the entity's handle
     /// reads its key and its declaration where the record holds them and names no record itself.
     /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of no standing record.
-    fn key_of_loan(
+    ///
+    /// # Safety
+    /// `words` are what [`Self::entity_key_loan`] answered of an entity of this engine that still
+    /// stands: an engine that keeps its records apart from a table of rows reads the entity's id
+    /// beside them ([`IdentifiedLoan::id_of`]).
+    unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     ) -> crate::KeyView;
@@ -888,6 +893,46 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     }
 }
 
+/// The words an engine that keeps its entities' records apart from a table of rows (in lists or
+/// maps of records, which move) keeps for one entity's key loan, beside the entity's id, in a
+/// place of their own that does not move while the record stands: the words first, so their
+/// address is the place's, and the id after them, read back from the words' address
+/// ([`Self::id_of`]), so the record is found by its id as the engine finds it for every other
+/// question, with no walk of the records by their words.
+#[repr(C)]
+pub struct IdentifiedLoan {
+    loan: wz_session_core::session_tables::KeyLoan,
+    id: EntityId,
+}
+
+impl IdentifiedLoan {
+    /// The zero words of the entity `id`, which its ABI writes once it is declared.
+    pub const fn new(id: EntityId) -> Self {
+        Self {
+            loan: wz_session_core::session_tables::KeyLoan::zero(),
+            id,
+        }
+    }
+
+    /// The words, where they lie: at this value's own address.
+    pub fn words(
+        &self,
+    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// The id of the entity whose words lie at `words`.
+    ///
+    /// # Safety
+    /// `words` are what [`Self::words`] answered of a value that still stands where it was.
+    pub unsafe fn id_of(
+        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> EntityId {
+        // SAFETY: the caller's: the words lie first in a standing value, at its own address.
+        unsafe { (*words.as_ptr().cast::<Self>()).id }
+    }
+}
+
 /// What holds a session's engine for as long as it is held, and reaches it without holding it
 /// ([`Self::Handle`]): a count of an engine of the heap (`Arc`, reached by a `Weak`), or of one an
 /// engine places in its session's own memory, reached through a row of a table of the process its
@@ -953,5 +998,29 @@ impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
 
     fn ptr_eq(this: &Self, other: &Self) -> bool {
         Arc::ptr_eq(this, other)
+    }
+}
+
+#[cfg(test)]
+mod identified_loan_tests {
+    use super::IdentifiedLoan;
+
+    /// An entity's words lie at the address of the place that keeps them with its id, and the id
+    /// is read back from that address alone, each place its own. Turned red by words laid after the
+    /// id, or an id read at another offset.
+    #[test]
+    fn an_entitys_id_is_read_back_from_its_words_address() {
+        let first = alloc::boxed::Box::new(IdentifiedLoan::new(7));
+        let second = alloc::boxed::Box::new(IdentifiedLoan::new(9));
+        assert_eq!(
+            first.words().as_ptr().cast::<u8>().cast_const(),
+            core::ptr::from_ref(&*first).cast::<u8>(),
+            "the words lie first"
+        );
+        // SAFETY: each box stands for the reads.
+        unsafe {
+            assert_eq!(IdentifiedLoan::id_of(first.words()), 7);
+            assert_eq!(IdentifiedLoan::id_of(second.words()), 9);
+        }
     }
 }

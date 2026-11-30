@@ -156,7 +156,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine, Tickers,
+    EngineHolder, IdentifiedLoan, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
+    Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};

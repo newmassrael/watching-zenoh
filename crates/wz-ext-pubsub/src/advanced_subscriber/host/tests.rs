@@ -13,6 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey, TokenRef};
+use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionEngine, SubId,
@@ -27,7 +28,7 @@ use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
-use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
+use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -53,11 +54,23 @@ type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
 type Recorded = (EngineSubscriber, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<u32>>>);
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
-type SubscriptionRecord = (SubId, String, WireKey, Arc<SubscriberSink>, Box<KeyLoan>);
+type SubscriptionRecord = (
+    SubId,
+    String,
+    WireKey,
+    Arc<SubscriberSink>,
+    Box<IdentifiedLoan>,
+);
 
 /// One liveliness subscription the engine declared: its id, its keyexpr, whether it asked for the
 /// tokens already alive, and its sink.
-type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>, Box<KeyLoan>);
+type LivelinessRecord = (
+    SubId,
+    String,
+    bool,
+    Arc<LivelinessSink>,
+    Box<IdentifiedLoan>,
+);
 
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
 /// of the get's one callback, as an engine whose legs are queries of their own counts them.
@@ -288,7 +301,7 @@ impl SessionEngine for Script {
                     key,
                     wire,
                     Arc::new(sink),
-                    Box::new(KeyLoan::zero()),
+                    Box::new(IdentifiedLoan::new(id)),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
@@ -311,7 +324,7 @@ impl SessionEngine for Script {
                     key,
                     history,
                     Arc::new(sink),
-                    Box::new(KeyLoan::zero()),
+                    Box::new(IdentifiedLoan::new(id)),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
@@ -365,27 +378,13 @@ impl SessionEngine for Script {
             })
             .unwrap_or(wz_capi_port::KeyView::ABSENT)
     }
-    fn key_of_loan(
+    unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> wz_capi_port::KeyView {
-        let found = self
-            .subscriptions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|s| s.4.words() == words)
-            .map(|s| wz_capi_port::KeyView::literal(&s.1));
-        found
-            .or_else(|| {
-                self.liveliness
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s.4.words() == words)
-                    .map(|s| wz_capi_port::KeyView::literal(&s.1))
-            })
-            .unwrap_or(wz_capi_port::KeyView::ABSENT)
+        // SAFETY: the caller's: the words are a standing record's box's.
+        let id = unsafe { IdentifiedLoan::id_of(words) };
+        self.entity_key(EntityRow::by_id(id))
     }
     fn entity_key_loan(
         &self,

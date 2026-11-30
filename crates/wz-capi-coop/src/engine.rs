@@ -15257,7 +15257,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
     }
 
-    fn key_of_loan(
+    unsafe fn key_of_loan(
         &self,
         words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     ) -> KeyView {

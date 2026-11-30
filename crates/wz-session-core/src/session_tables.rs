@@ -1059,6 +1059,7 @@ pub const KEY_LOAN_WORDS: usize = 6;
 /// entity's key a door hands out a pointer to, and what the loan names its session and its
 /// declaration by. The core neither reads nor writes these words, but zeroes them when the row is
 /// put; they stand at one address while the row does, since a row of the slot map never moves.
+#[repr(transparent)]
 pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
 
 impl KeyLoan {

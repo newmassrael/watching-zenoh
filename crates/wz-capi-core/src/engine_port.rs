@@ -418,12 +418,13 @@ impl SessionEngine for SharedSession {
         })
     }
 
-    // The entry is the one whose box holds the words.
-    fn key_of_loan(
+    // The entry is the one the id its box keeps names.
+    unsafe fn key_of_loan(
         &self,
         words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     ) -> wz_capi_port::KeyView {
-        SharedSession::key_of_loan(self, words)
+        // SAFETY: the caller's.
+        unsafe { SharedSession::key_of_loan(self, words) }
     }
 
     // Each entry of the registry keeps the words in a box of its own, found by the entity's id.

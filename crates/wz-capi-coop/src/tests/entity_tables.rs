@@ -1562,7 +1562,8 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
         }
         assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
         assert_eq!(
-            engine.key_of_loan(at),
+            // SAFETY: the row's own words, which stand while it does.
+            unsafe { engine.key_of_loan(at) },
             engine.entity_key(row),
             "the words' address names their row"
         );
@@ -1575,7 +1576,12 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
         engine.undeclare_entity(row);
         assert_eq!(engine.entity_key_loan(row), None, "none once undeclared");
         assert!(engine.entity_key(row).is_absent(), "nor its key");
-        assert!(engine.key_of_loan(at).is_absent(), "nor its words' key");
+        // SAFETY: on the cooperative engine the words' address is read against its table of rows,
+        // which stands with the session, so the words of a row that went name nothing.
+        assert!(
+            unsafe { engine.key_of_loan(at) }.is_absent(),
+            "nor its words' key"
+        );
         let again = declare(&engine);
         assert!(
             engine.entity_key_loan(again).is_some(),

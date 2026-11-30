@@ -459,7 +459,8 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
     );
     assert!(engine.entity_key(token).is_absent(), "nor its key");
     assert_eq!(
-        engine.key_of_loan(sub_words),
+        // SAFETY: the subscription's box, which stands while it does.
+        unsafe { engine.key_of_loan(sub_words) },
         engine.entity_key(subscriber),
         "the words' box names their subscription"
     );

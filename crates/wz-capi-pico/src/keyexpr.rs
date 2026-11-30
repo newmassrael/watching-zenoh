@@ -352,10 +352,14 @@ unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
         // declaration the key is lent with is the row's, read where the row holds it.
         let words = core::ptr::NonNull::from(&*ke)
             .cast::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>();
-        let key = wz_capi_port::SessionEngine::key_of_loan(
-            crate::session::EngineHold::as_ref(session),
-            words,
-        );
+        // SAFETY: the loan is the start of its row's words, which stand while it is lent (the
+        // caller's).
+        let key = unsafe {
+            wz_capi_port::SessionEngine::key_of_loan(
+                crate::session::EngineHold::as_ref(session),
+                words,
+            )
+        };
         return Lent {
             kept: None,
             engine: Some(session),
