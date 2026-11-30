@@ -1064,6 +1064,14 @@ impl<R: GroupReceive> GroupReceive for RoundReceive<R> {
         self.inner.failed()
     }
 
+    fn carrier_up(&self) -> bool {
+        self.inner.carrier_up()
+    }
+
+    fn service(&self) {
+        self.inner.service();
+    }
+
     fn close(&mut self) {
         self.inner.close();
     }
@@ -1079,12 +1087,14 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.rx.close();
     }
 
+    // The input path and the carrier are the receive half's, which the session's reader holds:
+    // nothing of the half the group's senders share is reached by a step to read them.
     fn service(&self) {
-        self.link.service();
+        self.rx.service();
     }
 
     fn carrier_up(&self) -> bool {
-        self.link.carrier_up() && !self.rx.failed()
+        self.rx.carrier_up()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
@@ -2617,22 +2627,40 @@ where
 
     // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a batch
     // window's open frames are handed to the driver first, so it advertises their numbers as well.
+    // It leaves through the stage's driver, the send half the row's place owns, not the step's
+    // link.
     fn write_join<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
-        link: &mut L,
+        _link: &mut L,
         _params: &MulticastParams,
         stats: &R,
     ) {
         let lent = self.0.lend(&mut |stage| {
             stage.write_join(&mut |join| {
-                link.send_to_group(join);
-                stats.datagram_sent(join.len(), 1);
-                true
+                let sent = stage.send_unframed(join);
+                if sent {
+                    stats.datagram_sent(join.len(), 1);
+                }
+                sent
             });
         });
         if !lent {
             self.0.owe_join();
         }
+    }
+
+    // The Close leaves as the JOIN does, through the stage's driver.
+    fn write_close<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        _link: &mut L,
+        close: &[u8],
+        stats: &R,
+    ) {
+        self.0.lend(&mut |stage| {
+            if stage.send_unframed(close) {
+                stats.datagram_sent(close.len(), 1);
+            }
+        });
     }
 
     // What the stage holds, a batch window's open frames among them, leaves ahead of the Close.
@@ -3921,6 +3949,51 @@ mod split_tests {
         assert!(side.carrier_up());
         let (_cell, _link, broken, _sent) = joined(true);
         assert!(!broken.carrier_up(), "a failed receive half ends the link");
+    }
+
+    /// A receive half that holds the interface's carrier and counts the passes of its input path.
+    struct Control {
+        carrier: bool,
+        passes: Cell<usize>,
+    }
+
+    impl GroupReceive for Control {
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn carrier_up(&self) -> bool {
+            self.carrier
+        }
+
+        fn service(&self) {
+            self.passes.set(self.passes.get() + 1);
+        }
+
+        fn close(&mut self) {}
+    }
+
+    /// The session's side of a group reads its carrier and serves its input off the receive half
+    /// its reader holds, and reaches nothing of the half the group's senders share for either: a
+    /// half whose carrier went ends the link though the send half's is up. The CONTROL is the same
+    /// side over a half whose carrier is up. Turned red by a side that reads either off the send
+    /// half (`GroupSide::carrier_up`, `GroupSide::service`).
+    #[test]
+    fn a_sessions_side_reads_its_carrier_and_input_off_its_receive_half() {
+        let (_cell, link, _side, _sent) = joined(false);
+        let control = |carrier| Control {
+            carrier,
+            passes: Cell::new(0),
+        };
+        let up = GroupSide::new(link, control(true));
+        assert!(up.carrier_up(), "CONTROL: the half's carrier is up");
+        let down = GroupSide::new(link, control(false));
+        assert!(
+            !down.carrier_up(),
+            "the half's carrier went, though the send half's is up"
+        );
+        down.service();
+        assert_eq!(down.rx.passes.get(), 1, "the half served its input");
     }
 }
 

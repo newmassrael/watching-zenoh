@@ -72,6 +72,18 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn drain<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, full: bool, stats: &R) {
         let _ = (link, full, stats);
     }
+    /// Send the session's Close, `close`, after what the holder held back: onto `link`, as the
+    /// provided form does, or through the holder's own send path where the link's sends are not
+    /// the step's to make.
+    fn write_close<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut L,
+        close: &[u8],
+        stats: &R,
+    ) {
+        link.send_to_group(close);
+        stats.datagram_sent(close.len(), 1);
+    }
     /// Write what the holder holds back (a batch window's open frames) ahead of the session's
     /// Close.
     fn flush_before_close<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, stats: &R) {
@@ -423,8 +435,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
                 .ok()
                 .and_then(|len| dgram.get(..len))
             {
-                link.send_to_group(close);
-                stats.datagram_sent(close.len(), 1);
+                host.write_close(link, close, stats);
             }
             host.sent();
             link.service();
@@ -905,6 +916,96 @@ mod tests {
                 .and_then(|close| close.first())
                 .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE),
             "the Close left before the holder was told"
+        );
+    }
+
+    /// A stop's Close leaves through the holder, after what it held back and before it is told
+    /// its sends are made, so a holder whose link's sends are not the step's sends it through its
+    /// own path. The CONTROL is a holder of the provided form, whose Close leaves on the link.
+    /// Turned red by a step that writes the Close onto the link itself (`GroupStep::step`).
+    #[test]
+    fn a_stops_close_leaves_through_its_holder() {
+        use core::cell::RefCell;
+
+        /// A holder that keeps the Close it is handed and sends nothing onto the link.
+        struct Keeps<'a>(&'a RefCell<Vec<&'static str>>);
+
+        impl GroupHost<Wire> for Keeps<'_> {
+            fn offer_held<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                _: &mut Wire,
+                _: &R,
+            ) -> bool {
+                false
+            }
+            fn write_join<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                _: &mut Wire,
+                _: &MulticastParams,
+                _: &R,
+            ) {
+            }
+            fn flush_before_close<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                _: &mut Wire,
+                _: &R,
+            ) {
+                self.0.borrow_mut().push("flush");
+            }
+            fn write_close<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                _: &mut Wire,
+                close: &[u8],
+                _: &R,
+            ) {
+                assert!(close
+                    .first()
+                    .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE));
+                self.0.borrow_mut().push("close");
+            }
+            fn sent(&mut self) {
+                self.0.borrow_mut().push("sent");
+            }
+        }
+
+        /// A stopped step of a session over a socket of its own, its holder `host`.
+        fn stopped<H: GroupHost<Wire>>(host: &mut H) -> (Option<MulticastOutcome>, Wire) {
+            let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let outcome = step.step(
+                StepInput {
+                    params: &mine,
+                    now_ms: 0,
+                    most: NonZeroUsize::MIN,
+                    stop: true,
+                },
+                StepParts {
+                    table: &mut TableRef::of(&mut dispatcher),
+                    link: &mut wire,
+                    host,
+                    chains: &mut NoChains,
+                },
+                &mut |_: IterationEvent<'_, '_>| {},
+                &(),
+            );
+            (outcome, wire)
+        }
+
+        let log = RefCell::new(Vec::new());
+        let (outcome, wire) = stopped(&mut Keeps(&log));
+        assert_eq!(outcome, Some(MulticastOutcome::Stopped));
+        assert_eq!(*log.borrow(), ["flush", "close", "sent"]);
+        assert!(wire.sent.is_empty(), "nothing written onto the link");
+
+        let (outcome, wire) = stopped(&mut Beacon);
+        assert_eq!(outcome, Some(MulticastOutcome::Stopped));
+        assert_eq!(
+            wire.sent.len(),
+            1,
+            "CONTROL: the provided form writes the Close"
         );
     }
 }

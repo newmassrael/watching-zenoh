@@ -149,6 +149,13 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
         GroupTxAnswers::write_join(self.core(), send)
     }
 
+    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to the
+    /// socket through the driver now, without waiting and holding nothing: whether the socket took
+    /// it ([`HeldFrame::send_unframed`]).
+    pub fn send_unframed(&self, datagram: &[u8]) -> bool {
+        self.core().driver().send_unframed(datagram)
+    }
+
     /// What the state counts and tells of itself, which a holder that sends nothing reads.
     pub fn counts(&self) -> &'t GroupTxCounts<R> {
         self.core().counts()
