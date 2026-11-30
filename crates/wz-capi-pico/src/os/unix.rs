@@ -331,7 +331,7 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
-pub fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
     if path.as_bytes().contains(&0) {
         return None;
     }

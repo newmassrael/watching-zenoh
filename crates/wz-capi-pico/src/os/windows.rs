@@ -293,7 +293,7 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
-pub fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileA, ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
