@@ -7759,7 +7759,7 @@ mod reconnect_tx_tests {
         // The peer's terminator arrives as a solicited Declare(DeclFinal)
         // tagged with the get's interest_id, inside a Frame payload.
         let declare = wz_codecs::declare::DeclareOwned {
-            header: 0,
+            header: wz_codecs::wire_const::N_MID_DECLARE,
             interest_id: Some(14),
             extensions: None,
             body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(
@@ -8087,7 +8087,7 @@ mod reconnect_tx_tests {
     fn final_outcome(interest_id: Option<u64>) -> wz_session_core::driver_loop::DriverLoopOutcome {
         use wz_session_core::network_message::NetworkMessage;
         let declare = wz_codecs::declare::DeclareOwned {
-            header: 0,
+            header: wz_codecs::wire_const::N_MID_DECLARE,
             interest_id,
             extensions: None,
             body: wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclFinal(

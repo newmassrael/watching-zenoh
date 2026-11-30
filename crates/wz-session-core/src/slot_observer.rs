@@ -571,6 +571,7 @@ pub struct TakenAhead {
 
 /// [`TakenAhead`] with what the entry point itself says of the answers to the pending gets and
 /// snapshots, taken ahead by a caller of the planes beside the subscribers.
+#[cfg(wz_lent_records)]
 #[derive(Clone, Copy)]
 struct Taken {
     replies: bool,
@@ -2088,15 +2089,21 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
     ) {
-        let taken = Taken {
-            replies: true,
-            ahead: taken,
-        };
         // A record is taken by its kind, as in `Self::dispatch_event_among`; an event that carries
         // no record is no plane's.
         if let IterationEvent::InPlace(record) = event {
             #[cfg(wz_lent_records)]
-            self.planes_of_record(cx, peers, requesters, &record, others, taken);
+            self.planes_of_record(
+                cx,
+                peers,
+                requesters,
+                &record,
+                others,
+                Taken {
+                    replies: true,
+                    ahead: taken,
+                },
+            );
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
@@ -2270,7 +2277,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             RecordKind::Oam => {}
         }
         // Read by the planes the build has, which a build with none of them lacks.
-        let _ = (&cx, &peers, &requesters, others, taken.replies);
+        let _ = (&cx, &peers, &requesters, others, taken.replies, taken.ahead);
     }
 
     /// The queryables' plane of a Request lent where its frame lies, unless the caller took it

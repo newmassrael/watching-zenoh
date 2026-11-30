@@ -3966,18 +3966,10 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn ns_decl_sub(keyexpr: &str, id: u64) -> crate::network_message::NetworkMessage {
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohDeclSubscriber(wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                header: 0,
-                id,
-                keyexpr: crate::wireexpr_build::literal_wireexpr(keyexpr).unwrap(),
-                extensions: None,
-            }),
-        }))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
+            crate::declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
+                .expect("the subscriber builds"),
+        ))
     }
 
     /// R311y107b — one id-only UndeclareSubscriber `id` (dropped iff `id` is still blocked in
@@ -3991,19 +3983,9 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn ns_undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohUndeclSubscriber(
-                wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
-                    header: 0,
-                    id,
-                    extensions: None,
-                },
-            ),
-        }))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
+            crate::declare_build::build_undeclare_subscriber(id),
+        ))
     }
 
     /// R311y107b §5.21 routing-namespace — a re-JOIN to a KNOWN address with a
@@ -6269,20 +6251,10 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn decl_sub_literal(id: u64, ke: &str) -> crate::network_message::NetworkMessage {
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use alloc::boxed::Box;
-        NetworkMessage::Declare(Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohDeclSubscriber(wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                header: 0,
-                id,
-                keyexpr: crate::wireexpr_build::literal_wireexpr(ke).unwrap(),
-                extensions: None,
-            }),
-        }))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
+            crate::declare_build::build_declare_subscriber(id, 0, Some(ke))
+                .expect("the subscriber builds"),
+        ))
     }
 
     /// An ALIASED `DeclareSubscriber(id)` whose keyexpr references the declared
@@ -6299,29 +6271,10 @@ mod tests {
         alias_id: crate::wire_id::ExprId,
         suffix: Option<&str>,
     ) -> crate::network_message::NetworkMessage {
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use alloc::boxed::Box;
-        use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
-        use wz_codecs::wireexpr_local::WireexprLocalOwned;
-        let keyexpr = WireexprOwned {
-            body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
-                id: alias_id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| crate::codec_owned::owned_string(s).unwrap()),
-            }),
-        };
-        NetworkMessage::Declare(Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohDeclSubscriber(wz_codecs::decl_subscriber::DeclSubscriberOwned {
-                header: 0,
-                id,
-                keyexpr,
-                extensions: None,
-            }),
-        }))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
+            crate::declare_build::build_declare_subscriber(id, alias_id, suffix)
+                .expect("the subscriber builds"),
+        ))
     }
 
     /// An id-only `UndeclareSubscriber(id)` (wz undeclare bodies carry no keyexpr).
@@ -6333,21 +6286,9 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
-        use crate::network_message::NetworkMessage;
-        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
-        use alloc::boxed::Box;
-        NetworkMessage::Declare(Box::new(DeclareOwned {
-            header: 0,
-            interest_id: None,
-            extensions: None,
-            body: DV::CodecZenohUndeclSubscriber(
-                wz_codecs::undecl_subscriber::UndeclSubscriberOwned {
-                    header: 0,
-                    id,
-                    extensions: None,
-                },
-            ),
-        }))
+        crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
+            crate::declare_build::build_undeclare_subscriber(id),
+        ))
     }
 
     /// Drive a message batch through the member's ingress as the group's receive lends a frame
