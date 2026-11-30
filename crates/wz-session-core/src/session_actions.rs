@@ -4258,6 +4258,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// its close ([`crate::link_intent::LinkIntent`]), in the order a link lives them: what the
     /// holder that drives the machine does after each step ([`crate::drive::step_session`]). The step's
     /// action bodies only record them, so the step itself does none of the link's I/O.
+    // Out of line: every step of every holder carries the intents after it, and each step's site
+    // inlined this body whole. A call after the step returns adds nothing to the step's stack.
+    #[inline(never)]
     pub fn carry_link_intents(&self) {
         for intent in self.link.intents.take().in_order() {
             // A link retired under the session is neither opened nor closed through it.
