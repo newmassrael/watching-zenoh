@@ -1688,6 +1688,15 @@ struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
     pump: MaybeUninit<DirectPump<L, C>>,
     router: SessionReassembly,
     lend: LendCell<SessionReassembly>,
+    /// The face's gate's handle on the link the pump steps, written as the pump is placed
+    /// (`CoopEngine::place_link_session`) and retired before it goes (`DirectSlot::drop_receive`):
+    /// `None` while no link of the gate's is placed.
+    placed: Option<RowPlace<SinkOf<L>, LinkWord>>,
+    /// What a wait waits on for the link's input, read once as the pump is placed: how a pass that
+    /// steps the face with no look tells whether the wait found the link ready
+    /// (`CoopEngine::row_step`). `None` while no pump is written.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    input_on: Option<wz_runtime_coop::session_drive::WaitOn>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
@@ -1697,6 +1706,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
             pump: MaybeUninit::uninit(),
             router,
             lend: core::cell::Cell::new(None),
+            placed: None,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            input_on: None,
         }
     }
 
@@ -1744,14 +1756,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
         now_ms: u64,
         sink: &mut F,
     ) {
-        let Self { pump, router, lend } = self;
+        let Self {
+            pump, router, lend, ..
+        } = self;
         Self::lent(pump, router, lend, |pump| {
             pump.walk_datagram(datagram, now_ms, sink)
         });
     }
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        let Self { pump, router, lend } = self;
+        let Self {
+            pump, router, lend, ..
+        } = self;
         Self::lent(pump, router, lend, |pump| pump.take_input_now(now_ms, sink))
     }
 
@@ -2360,18 +2376,10 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// resolve after the retire with no link.
     #[cfg(feature = "threads")]
     site_owed: Option<Option<FaceHeld<DirectParts<L, C>>>>,
-    /// The face's gate's handle on the link the pump steps, retired as the pump goes
-    /// (`Self::drop_pump`): `None` while no link of the gate's is placed.
-    placed: Option<RowPlace<SinkOf<L>, LinkWord>>,
     /// The session of the group whose place the row is, from the first seat its joins owed the row
     /// (`Self::seat_group`); `None` in the row of every other place.
     #[cfg(feature = "group")]
     group: Option<super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>>,
-    /// What a wait waits on for the link's input, read once as the link is placed: how a pass that
-    /// steps the face with no look tells whether the wait found the link ready
-    /// (`CoopEngine::row_step`). `None` while no pump is written.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    input_on: Option<wz_runtime_coop::session_drive::WaitOn>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
@@ -2448,10 +2456,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     fn drop_receive(&mut self) {
         // Every send that resolves the link from here on finds none, a send that holds the place
         // now among them, before anything of the link goes.
-        if let Some(placed) = self.placed.take() {
+        let (rx, records) = self.transport.parts_mut();
+        if let Some(placed) = rx.placed.take() {
             placed.retire();
         }
-        let (rx, records) = self.transport.parts_mut();
         if records.take().is_some() {
             // SAFETY: the records are held exactly while the pump is written in its place
             // (`CoopEngine::place_link_session`), and no step of it is under way: a step holds
@@ -2460,7 +2468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
-            self.input_on = None;
+            rx.input_on = None;
         }
     }
 
@@ -3069,14 +3077,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                         transport: FaceRead::new(LinkRx::new(router), None),
                         #[cfg(feature = "threads")]
                         site_owed: None,
-                        placed: None,
                         #[cfg(feature = "group")]
                         group: None,
-                        #[cfg(all(
-                            feature = "threads",
-                            any(feature = "listen", feature = "group")
-                        ))]
-                        input_on: None,
                     }))
                 },
             );
@@ -4656,13 +4658,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
         let ready = pass.every
             || face.site.facts().read().holds_input
-            || slot.input_on.is_some_and(|on| pass.ready.contains(&on));
+            || slot
+                .transport
+                .rx()
+                .input_on
+                .is_some_and(|on| pass.ready.contains(&on));
         if ready {
             self.pump_turn(face, slot, pass.now_us, pass.now_ms);
         }
         // A step that ended the pump made the life due at once (`Self::pump_turn`).
         if pass.now_us < face.read.due.life_us() && slot.router().due_ms() == u64::MAX {
-            return Some(FaceStep::Quiet(slot.input_on));
+            return Some(FaceStep::Quiet(slot.transport.rx().input_on));
         }
         #[cfg(test)]
         self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
@@ -5983,7 +5989,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             pump: _,
             held: link_cell,
         } = placed;
-        slot.placed = link_cell.as_ref().map(RowCell::place);
+        slot.transport.rx_mut().placed = link_cell.as_ref().map(RowCell::place);
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -6001,7 +6007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (input, room) = (wire.input_wait(), wire.room_wait());
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
-            slot.input_on = input;
+            slot.transport.rx_mut().input_on = input;
         }
         #[cfg(feature = "resource-snapshot")]
         let count = KernelCount(wire.actions.clone());
