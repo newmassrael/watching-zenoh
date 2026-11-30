@@ -879,6 +879,7 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response",
         feature = "rx-response",
+        feature = "storage-profile",
         any(
             test,
             feature = "session-unicast",
@@ -1191,6 +1192,7 @@ impl<'a> ChainAdmission<'a> {
                 feature = "codec-frame",
                 feature = "codec-response",
                 feature = "rx-response",
+                feature = "storage-profile",
                 any(
                     test,
                     feature = "session-unicast",
@@ -1340,6 +1342,7 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response",
         feature = "rx-response",
+        feature = "storage-profile",
         any(
             test,
             feature = "session-unicast",
@@ -1359,6 +1362,7 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-frame",
         feature = "codec-response",
         feature = "rx-response",
+        feature = "storage-profile",
         any(
             test,
             feature = "session-unicast",
@@ -1689,6 +1693,7 @@ impl<'a> ChainAdmission<'a> {
             feature = "codec-frame",
             feature = "codec-response",
             feature = "rx-response",
+            feature = "storage-profile",
             any(
                 test,
                 feature = "session-unicast",
