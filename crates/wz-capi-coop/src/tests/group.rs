@@ -764,12 +764,14 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
     };
     let before = sent().len();
     let subscriber = member
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/group/told",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(|_: &dyn SampleView| {}),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
         )
         .expect("a session with ids left declares")
         .id;
@@ -780,7 +782,7 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
         "CONTROL: the announcement left"
     );
     assert!(announced.last().is_some_and(names_key));
-    member.undeclare_subscriber(subscriber);
+    member.undeclare_entity(subscriber);
     let retracted = sent();
     assert_eq!(
         retracted.len() - before,
