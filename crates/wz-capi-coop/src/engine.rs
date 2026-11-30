@@ -6143,7 +6143,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
 }
 
 /// The bytes of the task a link's session runs as on this engine: `RouterSessionTask` over the
-/// link's gates, the place the session lends its one reassembly Router in and `FaceDispatch`.
+/// link as its gates hand it to the task (`RoundLink`, the form's handle on the gates' cell), the
+/// place the session lends its one reassembly Router in and `FaceDispatch`.
 /// What each cell the open reserves for a link holds, so a link's session is never refused a cell
 /// for its size. Taken for actions that send through the link behind its table: the task holds its
 /// actions by a handle of one word whatever the type they send through, and a handle on a sink
@@ -6153,13 +6154,50 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
 pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
     router_session_task_bytes::<
         C,
-        CellRc<dyn SessionDatagramLink, LinkCount>,
+        RoundLink,
         RouterLend<SessionReassembly, RouterPlace>,
         RouterLend<SessionReassembly, RouterPlace>,
         FaceDispatch<C, dyn wz_session_core::link::BoxedLinkDriver>,
         SessionLock,
         dyn wz_session_core::link::BoxedLinkDriver,
     >()
+}
+
+#[cfg(all(test, wz_round))]
+mod link_task_bytes_tests {
+    use super::*;
+
+    /// The cell the open reserves for a link's task holds the task its gates spawn: the size is
+    /// computed from the very type the round's gates hand the task (`LinkCalls::gated_link`) and
+    /// equals what [`link_task_bytes`] reserves. Turned red by a bound that names another pump
+    /// than the one the gates hand the task (a counted handle where the form's handles are owned
+    /// references), which leaves every link's spawn refused as too large.
+    #[test]
+    fn the_cell_reserved_for_a_links_task_holds_the_task_its_gates_spawn() {
+        type Clock = wz_runtime_posix::PosixClock;
+        type Sink = dyn wz_session_core::link::BoxedLinkDriver;
+        fn bytes_of_task_over<L: SessionDatagramLink + 'static>(
+            _gated: fn(&HeldGate<Clock, Sink>) -> L,
+        ) -> usize {
+            router_session_task_bytes::<
+                Clock,
+                L,
+                RouterLend<SessionReassembly, RouterPlace>,
+                RouterLend<SessionReassembly, RouterPlace>,
+                FaceDispatch<Clock, Sink>,
+                SessionLock,
+                Sink,
+            >()
+        }
+        let gated = <LinkMaking<'static> as LinkCalls<
+            Clock,
+            SessionLock,
+            dyn SessionDatagramLink,
+            Sink,
+            LinkHandles,
+        >>::gated_link;
+        assert_eq!(bytes_of_task_over(gated), link_task_bytes::<Clock>());
+    }
 }
 
 /// The waits a read of a session `config` opens makes at once, reserved at its open so that none
@@ -6507,7 +6545,7 @@ impl LinkMaking<'_> {
             LinkSession {
                 actions,
                 #[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
-                gate: gate.clone(),
+                gate: *gate,
                 #[cfg(all(feature = "queryable", wz_round))]
                 generation,
             },
@@ -6571,7 +6609,7 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
 
     // The gates' cell, read as the link it gates.
     fn gated_link(gate: &HeldGate<C, D>) -> RoundLink {
-        LinkHandles::into_dyn::<LinkGate<C, D>, LinkCount>(gate.clone())
+        LinkHandles::into_dyn::<LinkGate<C, D>, LinkCount>(*gate)
     }
 
     fn wire_parts(
