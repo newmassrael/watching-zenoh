@@ -136,12 +136,6 @@ impl Owed {
         self.0.is_empty()
     }
 
-    /// The faces' tables owed.
-    #[cfg(all(test, feature = "std"))]
-    pub(super) fn len(&self) -> usize {
-        self.0.len()
-    }
-
     /// Owe nothing any more, every table let go of.
     pub(super) fn clear(&mut self) {
         self.0.clear();
