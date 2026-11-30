@@ -1673,14 +1673,14 @@ impl State {
         let (sources, mut out) = self.parts();
         // The sequenced sources first, then the timestamped ones, as upstream's handler drains
         // its two maps.
-        for (tag, key, row) in sources.iter_mut() {
+        for (_, key, row) in sources.iter_mut() {
             if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
                 if state.pending_queries == 0 {
                     flush_sequenced(state, *source, &mut out);
                 }
             }
         }
-        for (tag, _, row) in sources.iter_mut() {
+        for (_, _, row) in sources.iter_mut() {
             if let SourceRow::Timestamped(state) = row {
                 flush_timestamped(state, &mut out);
             }
