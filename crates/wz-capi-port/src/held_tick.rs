@@ -48,11 +48,17 @@ impl HeldTick {
     /// shares with the table it stops it from. Its lock and condition are made where they stay, as
     /// every form of the port's `os` makes them, a kernel's among them.
     pub fn in_arc(tick: Tick) -> Arc<Self> {
-        let mut place = Arc::<Self>::new_uninit();
-        let at = Arc::get_mut(&mut place).expect("a count just made is the only one");
-        // SAFETY: the place is the new count's alone, valid and aligned for a `Self`, and stays
-        // where it is for the count's life.
-        unsafe { Self::init_in(NonNull::from(at).cast::<Self>(), tick) };
+        let place = Arc::<Self>::new_uninit();
+        // SAFETY: the count was just made and is the only one, so nothing else reaches its place;
+        // `Arc::as_ptr` names the allocation's own place, valid and aligned for a `Self`, never
+        // null, and it stays where it is for the count's life. Nothing reads it before
+        // `init_in` has written it whole.
+        unsafe {
+            Self::init_in(
+                NonNull::new_unchecked(Arc::as_ptr(&place).cast_mut()).cast::<Self>(),
+                tick,
+            );
+        }
         // SAFETY: `init_in` wrote the whole held job.
         unsafe { place.assume_init() }
     }
