@@ -1181,7 +1181,7 @@ impl<T: TransportFaces> TransportState<T> {
         let (dispatch, session) = calls.wire_parts(face, actions.clone(), &gate);
         Ok(WireBuilt {
             fields: PumpFields {
-                link: link.clone(),
+                link,
                 actions,
                 entropy: entropy.clone(),
                 clock: clock.clone(),
