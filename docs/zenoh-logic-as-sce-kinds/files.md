@@ -583,6 +583,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/scouting.rs` | S9 | |
 | `crates/wz-runtime-posix/src/serial.rs` | S9 | |
 | `crates/wz-runtime-posix/src/slot.rs` | S9 | |
+| `crates/wz-runtime-posix/src/windows/completion.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/unixpipe.rs` | S9 | |

@@ -620,6 +620,15 @@ pub trait QueryExtBodyHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zi
 
 impl<'f, H: ?Sized> QueryExtBodyHook<'f> for H where H: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
 
+/// The number each carrier of `QueryExtBody` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryExtBodyView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `QueryExtBodyView` is what a decode of `QueryExtBody` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `QueryExtBody` holds it, an embedded body or a variant arm as its

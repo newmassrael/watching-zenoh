@@ -114,104 +114,6 @@ impl<'f, S: TransportCloseFrom<'f>> ::sce_forge_runtime::codec::ChainRule<'f, Ex
     }
 }
 
-/// The fields of `TransportClose` in wire order, read by the runtime's one
-/// walker: the codec is read once per event, not on the per-message path
-/// (docs/adr/0155).
-static TRANSPORT_CLOSE_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
-    use ::sce_forge_runtime::codec::{Bits, Derive, Derived, FieldTable, Gate, Read, Row, Source};
-    const ROWS: &[Row] = &[
-        Row { read: Read::Uint { bytes: 1, big: true }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[] }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[Bits::whole(Source::Row(0))] }, gate: Gate::Always },
-    ];
-    const DERIVED: &[Derive] = &[
-        Derive { into: Bits::range(Source::Row(0), 7, 1), from: Derived::Present(2) },
-    ];
-    FieldTable::with_derived(ROWS, DERIVED)
-};
-
-// The stores of `TransportClose` by the index of each row of TRANSPORT_CLOSE_FIELDS.
-impl<'f, S: TransportCloseFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for TransportCloseIn<S> {
-    fn number(&mut self, row: usize, value: u64) {
-        if row == 0 {
-                self.header = value as u8;
-        }
-    }
-    fn read(&mut self, row: usize, cursor: &mut SceReader<'f>, inputs: &[u64]) -> u64 {
-        let _ = inputs;
-        let _out = self;
-        match row {
-            1 => {
-                Close::read_into(cursor, &mut _out.body);
-                0
-            }
-            2 => {
-                let header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                let _ = header;
-                if (header & 0x80u8) != 0 {
-            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
-                ::sce_forge_runtime::codec::read_chain_into::<TransportCloseExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
-            }));
-        } else {
-            _out.extensions = None;
-        }
-                0
-            }
-            _ => 0,
-        }
-    }
-}
-
-/// A value of `TransportClose` as the rows of `TRANSPORT_CLOSE_FIELDS` say it, read through
-/// [`TransportCloseSource`] by the runtime's one writer (docs/adr/0155).
-struct TransportCloseRows<'s, S: ?Sized>(&'s S, &'s TransportCloseOverrides);
-
-impl<S: TransportCloseSource + ?Sized, E: ::core::fmt::Debug> ::sce_forge_runtime::codec::TableSource<E> for TransportCloseRows<'_, S> {
-    fn number(&self, row: usize) -> u64 {
-        match row {
-            0 => {
-                let mut _n: u64 = u64::from(self.0.header());
-                if let Some(_o) = self.1.header_s {
-                    _n = (_n & !0x20) | (u64::from(_o) << 5);
-                }
-                _n
-            }
-            _ => 0,
-        }
-    }
-
-    fn present(&self, row: usize) -> bool {
-        match row {
-            2 => {
-                self.0.extensions().is_some()
-            }
-            _ => true,
-        }
-    }
-
-    fn write(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>, inputs: &[u64]) -> Result<(), E> {
-        let _ = inputs;
-        let src = self.0;
-        let w = &mut ::sce_forge_runtime::codec::DynSink(sink);
-        match row {
-            1 => {
-                super::close::CloseWire::write_source(src.body(), w)?;
-            }
-            2 => {
-                let _h_header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
-                if let Some(_v) = src.extensions() {
-                    for (_i, _e) in _v.enumerate() {
-                        super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
-                    }
-                }
-            }
-            _ => {},
-        }
-        Ok(())
-    }
-}
-
 #[allow(dead_code)]
 impl<S: TransportCloseStorage> TransportCloseIn<S> {
     /// Construct an instance with every field at its own type's
@@ -262,10 +164,33 @@ impl<S: TransportCloseStorage> TransportCloseIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    /// The body is the table of its fields, read by the runtime's one walker
-    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: TransportCloseFrom<'f> {
-        ::sce_forge_runtime::codec::read_table(cursor, &TRANSPORT_CLOSE_FIELDS, &[], _out);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        Close::read_into(cursor, &mut _out.body);
+        if (header & 0x80u8) != 0 {
+            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
+                ::sce_forge_runtime::codec::read_chain_into::<TransportCloseExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
+            }));
+        } else {
+            _out.extensions = None;
+        }
+        _out.header = header;
+
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -466,7 +391,20 @@ impl TransportCloseWire {
     /// ones `src` presents.
     #[doc(hidden)]
     pub fn write_source_in<S: TransportCloseSource + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &TransportCloseOverrides) -> Result<(), K::Error> {
-        ::sce_forge_runtime::codec::write_table(w, &TRANSPORT_CLOSE_FIELDS, &[], &TransportCloseRows(src, over))
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let mut _c_header: u8 = (src.header() & !0x80) | (u8::from(_p_header_z_0) << 7);
+        if let Some(_o) = over.header_s {
+            _c_header = (_c_header & !0x20) | (u8::from(_o) << 5);
+        }
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        super::close::CloseWire::write_source(src.body(), w)?;
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+            }
+        }
+        Ok(())
     }
 
     /// The bytes [`Self::write_source`] writes for `src`, counted with
@@ -542,6 +480,18 @@ impl<'f, H: TransportCloseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
     }
 }
 
+/// The number each carrier of `TransportClose` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for TransportCloseView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `TransportCloseView` is what a decode of `TransportClose` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `TransportClose` holds it, an embedded body or a variant arm as its
@@ -556,14 +506,20 @@ impl<'f, H: TransportCloseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
 #[allow(dead_code)]
 pub type TransportCloseExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for TransportCloseExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "transport_close", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static TRANSPORT_CLOSE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "transport_close", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportCloseView<'a> {
@@ -636,7 +592,7 @@ impl<'a> TransportCloseView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]
@@ -646,7 +602,7 @@ impl<'a> TransportCloseView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, TransportCloseExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &TRANSPORT_CLOSE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

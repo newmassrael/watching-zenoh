@@ -829,13 +829,14 @@ impl<A: SupervisionActions + 'static> SupervisionPolicy<A> {
 /// and what its run keeps.
 ///
 /// Driven as `Engine` drives the same policy, and answering as it answers:
-/// `initialize`, `process_event` and `stop` run what the engine runs, in the
-/// order it runs it, and through `Deref` the machine answers its current
-/// state, whether its run ended in a top-level final, the counts of the events
-/// it discarded and of those it never looked at, and, with the runtime's
+/// `initialize`, `process_event`, `process_event_with` and `stop` run what the
+/// engine runs, in the order it runs it, and through `Deref` the machine
+/// answers its current state, whether its run ended in a top-level final, the
+/// counts of the events it discarded, of those it never looked at and of the
+/// error events no transition answered, and, with the runtime's
 /// `transition-observer` feature, each transition it takes, by the names
-/// `EngineState` answers them. It links none of the engine: one event is one
-/// `match` on the state and the event.
+/// `EngineState` answers them. It links none of the engine: one event is the
+/// door every delivery meets and one `match` on the state and the event.
 pub struct SupervisionCompiled<A: SupervisionActions + 'static> {
     policy: SupervisionPolicy<A>,
     run: ::sce_rust_runtime::CompiledRun<SupervisionState, SupervisionEvent>,
@@ -888,16 +889,54 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
         Ok(())
     }
 
-    /// Take `event`: the first candidate of the state's cell for it whose
-    /// guard holds, and its effect. An event no transition takes is counted
-    /// as discarded, and one told a machine that is not running as unseen,
-    /// as `Engine::process_event` counts them.
+    /// Take `event`, which carries no data, as `Engine::process_event` takes
+    /// it: through the door every delivery meets, then the first candidate of
+    /// the state's cell for it whose guard holds, and its effect. An event no
+    /// transition takes is counted as discarded, and one told a machine that
+    /// is not running as unseen, as `Engine::process_event` counts them.
     #[inline(never)]
     pub fn process_event(&mut self, event: SupervisionEvent) {
+        self.sce_deliver(event, ::core::option::Option::None);
+    }
+
+    /// Take `event` with `event_data`, its data, lent for this call alone, as
+    /// `Engine::process_event_with` takes it (docs/adr/0124): data its door
+    /// refuses is answered as the engine answers it, and every guard that
+    /// reads `_event.data` reads it in place.
+    #[inline(never)]
+    pub fn process_event_with(&mut self, event: SupervisionEvent, event_data: <SupervisionPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+        self.sce_deliver(event, ::core::option::Option::Some(event_data));
+    }
+
+    /// The one body of `process_event` and `process_event_with`: the door
+    /// the engine holds the delivery to, then the selection for what it
+    /// delivers. A delivery it refuses takes no transition: the
+    /// `error.execution` taken in its place is selected for, and counted as
+    /// unhandled where nothing takes it, or, with none to take, the delivery
+    /// is counted as discarded, as the engine counts them.
+    fn sce_deliver(&mut self, event: SupervisionEvent, lent: ::core::option::Option<<SupervisionPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
         }
+        match ::sce_rust_runtime::compiled::door::<SupervisionPolicy<A>>(event, lent) {
+            ::sce_rust_runtime::compiled::Door::Delivered(held) => {
+                let sce_event_data = <SupervisionPolicy<A> as ::sce_rust_runtime::StatePolicy>::event_data(&held);
+                self.sce_select(event, sce_event_data, ::sce_rust_runtime::compiled::Untaken::Discarded);
+            }
+            ::sce_rust_runtime::compiled::Door::InPlace(error, held) => {
+                let sce_event_data = <SupervisionPolicy<A> as ::sce_rust_runtime::StatePolicy>::event_data(&held);
+                self.sce_select(error, sce_event_data, ::sce_rust_runtime::compiled::Untaken::Unhandled);
+            }
+            ::sce_rust_runtime::compiled::Door::Refused => self.run.discard(event),
+        }
+    }
+
+    /// The selection for `event`, whose data the guards read as
+    /// `sce_event_data`: the first candidate of the state's cell for it whose
+    /// guard holds, and its effect; when no transition takes it, the event is
+    /// counted as `untaken` says, the constant its caller states.
+    fn sce_select(&mut self, event: SupervisionEvent, sce_event_data: <SupervisionPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             SupervisionState::Disarmed => match event {
                 SupervisionEvent::SupervisionStart => {
@@ -948,7 +987,7 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
             },
             _ => {}
         }
-        self.run.discard(event);
+        self.run.untaken(event, untaken);
     }
 
     /// Stop the run: one that has not ended exits every active state, the

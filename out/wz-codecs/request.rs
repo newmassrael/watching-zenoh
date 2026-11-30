@@ -350,10 +350,10 @@ impl<S: RequestStorage> RequestIn<S> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let rid = cursor.read_vle_u32();
+        let rid = ::sce_forge_runtime::cold::read_vle_u32(cursor);
         WireexprOwned::<S>::read_into(cursor, &mut _out.keyexpr, (header >> 5) & 0x1, (header >> 6) & 0x1);
         if (header & 0x80u8) != 0 {
             cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
@@ -856,8 +856,8 @@ impl RequestWire {
         let _p_header_z_0: bool = _s_extensions.clone().is_some();
         let _v_header_n: u8 = _n_d_header_n_0 as u8;
         let _c_header: u8 = (((((_s_header & !0x20) | (_v_header_n << 5)) & !0x40) | (_d_header_m << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u32(_s_rid)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, u64::from(_s_rid), 32)?;
         super::wireexpr::WireexprWire::write_source(_s_keyexpr, w)?;
         if let Some(_v) = _s_extensions.clone() {
             for (_i, _e) in _v.enumerate() {
@@ -1079,6 +1079,18 @@ impl<'f, H: RequestHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> 
     }
 }
 
+/// The number each carrier of `Request` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for RequestView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `RequestView` is what a decode of `Request` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Request` holds it, an embedded body or a variant arm as its
@@ -1113,14 +1125,20 @@ impl<'a> Default for RequestViewVariant<'a> {
 #[allow(dead_code)]
 pub type RequestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for RequestExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "request", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static REQUEST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "request", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestView<'a> {
@@ -1192,10 +1210,10 @@ impl<'a> RequestView<'a> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let rid = cursor.read_vle_u32();
+        let rid = ::sce_forge_runtime::cold::read_vle_u32(cursor);
         #[allow(clippy::needless_late_init)]
         let keyexpr: WireexprView<'a>;
         keyexpr = WireexprView::read_with(cursor, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
@@ -1203,7 +1221,7 @@ impl<'a> RequestView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, RequestExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &REQUEST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

@@ -42,7 +42,10 @@ use core::cell::OnceCell;
     feature = "query-reply"
 ))]
 use wz_codecs::reply::ReplyViewVariant;
-use wz_codecs::response::{ResponseView, ResponseViewVariant};
+// The view itself is read only by the owned projection, a heap build's (`project_response`).
+#[cfg(feature = "alloc")]
+use wz_codecs::response::ResponseView;
+use wz_codecs::response::ResponseViewVariant;
 // The view's own timestamp and encoding: they hold their lists inline, where the lent record's
 // (`wz_codecs::lent`) are sized for the deployment's node.
 use wz_codecs::timestamp::Timestamp;
@@ -513,6 +516,7 @@ mod tests {
     use hashbrown::HashMap;
     use sce_forge_runtime::codec::SceCursor;
     use std::sync::{Arc, Mutex};
+    use wz_codecs::response::ResponseView;
 
     const RID: crate::wire_id::RequestId = 9;
 

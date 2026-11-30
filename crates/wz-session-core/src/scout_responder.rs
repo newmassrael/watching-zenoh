@@ -85,6 +85,7 @@ use wz_codecs::scouting_hello::{ScoutingHelloParts, ScoutingHelloWire};
 use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
 
+use crate::ext_admit::{ExtAdmission, ScoutingExtRule};
 use crate::scouting_message::{parse_scouting, ScoutingFrame};
 
 /// Everything a Hello says about this node.
@@ -264,6 +265,12 @@ pub enum ScoutIgnored {
     /// A Hello, or a MID this build cannot name. Someone else's answer, or not
     /// a question at all.
     NotAScout,
+    /// A Scout whose extension chain this build's preset refuses
+    /// ([`ScoutingExtRule::BUILD`]): the verdict the admission rule gave it.
+    ChainRefused {
+        /// What the admission rule judged the Scout's chain.
+        verdict: ExtAdmission,
+    },
     /// A well-formed Scout asking for roles this node does not have. Carries
     /// the mask so a caller can say WHICH roles were wanted.
     WhatMismatch {
@@ -305,14 +312,29 @@ pub fn answer_scout_from(
     datagram: &[u8],
     asker: Option<IpAddr>,
 ) -> ScoutDecision {
+    answer_scout_under(identity, datagram, asker, ScoutingExtRule::BUILD)
+}
+
+/// [`answer_scout_from`] under the scouting rule `rule`: a Scout whose chain `rule` refuses
+/// is not answered, before any gate reads its body.
+fn answer_scout_under(
+    identity: &ResponderIdentity,
+    datagram: &[u8],
+    asker: Option<IpAddr>,
+    rule: ScoutingExtRule,
+) -> ScoutDecision {
     let frame = match parse_scouting(datagram) {
         Ok(f) => f,
         Err(_) => return ScoutDecision::Ignored(ScoutIgnored::Undecodable),
     };
+    let verdict = frame.ext_admission();
     let body = match frame {
         ScoutingFrame::Scout { body, .. } => body,
         _ => return ScoutDecision::Ignored(ScoutIgnored::NotAScout),
     };
+    if rule.refuses(verdict) {
+        return ScoutDecision::Ignored(ScoutIgnored::ChainRefused { verdict });
+    }
     // Gate 3 before gate 2 deliberately: our own Scout's `what` is whatever we
     // are looking FOR, which routinely includes our own role, so the echo would
     // pass the `what` gate and be answered — to ourselves.
@@ -531,6 +553,62 @@ mod tests {
         match decision {
             ScoutDecision::Answer(bytes) => bytes,
             ScoutDecision::Ignored(why) => panic!("expected a Hello, got Ignored({why:?})"),
+        }
+    }
+
+    /// A Scout asking for every role, with no zid, whose chain is the one unit extension headed
+    /// `ext`.
+    fn scout_with_ext(ext: u8) -> Vec<u8> {
+        let mut wire = scout_wire(0b111, None);
+        wire[0] |= 0x80;
+        wire.push(ext);
+        wire
+    }
+
+    /// A Scout whose chain carries an unknown extension, under each preset's rule: one not marked
+    /// mandatory (`0x05`) is answered under both, and a mandatory one (`0x15`) is read past under
+    /// the zenoh preset's rule and refuses the Scout under the zenoh-pico preset's, before any gate
+    /// reads its body. Turned red by a responder that ignores its rule, or one that refuses an
+    /// entry that is not mandatory.
+    #[test]
+    fn a_scouts_unknown_mandatory_extension_is_the_presets_to_refuse() {
+        let me = peer_identity();
+        for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+            let hello = answered(answer_scout_under(&me, &scout_with_ext(0x05), None, rule));
+            assert!(!hello.is_empty(), "{rule:?} answered with no Hello");
+        }
+        let mandatory = scout_with_ext(0x15);
+        let hello = answered(answer_scout_under(
+            &me,
+            &mandatory,
+            None,
+            ScoutingExtRule::ReadPast,
+        ));
+        assert!(!hello.is_empty());
+        assert_eq!(
+            answer_scout_under(&me, &mandatory, None, ScoutingExtRule::Refuse),
+            ScoutDecision::Ignored(ScoutIgnored::ChainRefused {
+                verdict: ExtAdmission::UnknownMandatory { eid: 0x15 },
+            })
+        );
+    }
+
+    /// The responder answers under the build's rule: a Scout carrying an unknown mandatory
+    /// extension is answered exactly when the build's preset reads past it. Turned red by
+    /// `answer_scout` reading the chain under a rule other than `ScoutingExtRule::BUILD`.
+    #[test]
+    fn the_responder_answers_under_the_builds_rule() {
+        let decision = answer_scout(&peer_identity(), &scout_with_ext(0x15));
+        if ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast {
+            assert!(!answered(decision).is_empty());
+        } else {
+            assert!(
+                matches!(
+                    decision,
+                    ScoutDecision::Ignored(ScoutIgnored::ChainRefused { .. })
+                ),
+                "{decision:?}"
+            );
         }
     }
 

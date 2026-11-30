@@ -85,49 +85,6 @@ impl<S: LinkstateListStorage> Default for LinkstateListIn<S> {
     }
 }
 
-/// The fields of `LinkstateList` in wire order, read by the runtime's one
-/// walker: the codec is read once per event, not on the per-message path
-/// (docs/adr/0155).
-static LINKSTATE_LIST_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
-    use ::sce_forge_runtime::codec::{FieldTable, Gate, Read, Row};
-    const ROWS: &[Row] = &[
-        Row { read: Read::Zint { bits: 64 }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[] }, gate: Gate::Always },
-    ];
-    FieldTable::new(ROWS)
-};
-
-// The stores of `LinkstateList` by the index of each row of LINKSTATE_LIST_FIELDS.
-impl<'f, S: LinkstateListFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for LinkstateListIn<S> {
-    fn number(&mut self, row: usize, value: u64) {
-        if row == 0 {
-                self.num_link_states = value;
-        }
-    }
-    fn read(&mut self, row: usize, cursor: &mut SceReader<'f>, inputs: &[u64]) -> u64 {
-        let _ = inputs;
-        let _out = self;
-        match row {
-            1 => {
-                cursor.hold_with(|cursor| _out.link_states.refill(|_vec| {
-            let mut _full = false;
-            for _ in 0..num_link_states {
-                if cursor.failed() { break; }
-                let _entry = LinkstateOwned::<S>::read(cursor);
-                ::sce_forge_runtime::codec::push_keeping::<_, ::sce_forge_runtime::codec::NoKinds>(_vec, _entry, &mut _full);
-            }
-            if _full {
-                return Err(CodecError::CapacityExceeded);
-            }
-            Ok(())
-        }));
-                0
-            }
-            _ => 0,
-        }
-    }
-}
-
 #[allow(dead_code)]
 impl<S: LinkstateListStorage> LinkstateListIn<S> {
     /// Construct an instance with every field at its own type's
@@ -178,10 +135,34 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    /// The body is the table of its fields, read by the runtime's one walker
-    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: LinkstateListFrom<'f> {
-        ::sce_forge_runtime::codec::read_table(cursor, &LINKSTATE_LIST_FIELDS, &[], _out);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let num_link_states = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        cursor.hold_with(|cursor| _out.link_states.refill(|_vec| {
+            let mut _full = false;
+            for _ in 0..num_link_states {
+                if cursor.failed() { break; }
+                let _entry = LinkstateOwned::<S>::read(cursor);
+                ::sce_forge_runtime::codec::push_keeping::<_, ::sce_forge_runtime::codec::NoKinds>(_vec, _entry, &mut _full);
+            }
+            if _full {
+                return Err(CodecError::CapacityExceeded);
+            }
+            Ok(())
+        }));
+        _out.num_link_states = num_link_states;
+
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -288,7 +269,7 @@ impl LinkstateListWire {
     pub fn write_source<S: LinkstateListSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_link_states: usize = src.link_states().len();
         let _d_num_link_states: u64 = ::sce_forge_runtime::codec::widen_usize(_k_link_states);
-        w.write_vle_u64(_d_num_link_states)?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_num_link_states, 64)?;
         for _e in src.link_states() {
             super::linkstate::LinkstateWire::write_source(&_e, w)?;
         }
@@ -368,6 +349,15 @@ impl<'f, H: LinkstateListHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, 
     }
 }
 
+/// The number each carrier of `LinkstateList` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for LinkstateListView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `LinkstateListView` is what a decode of `LinkstateList` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `LinkstateList` holds it, an embedded body or a variant arm as its
@@ -442,7 +432,7 @@ impl<'a> LinkstateListView<'a> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let num_link_states = cursor.read_vle_u64();
+        let num_link_states = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let link_states: Bounded<ListView<'a, super::linkstate::LinkstateWalk, 0>, { usize::MAX }>;
         {

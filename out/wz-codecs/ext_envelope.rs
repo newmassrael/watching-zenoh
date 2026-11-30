@@ -109,68 +109,6 @@ impl<'f, S: ExtEnvelopeFrom<'f>> ::sce_forge_runtime::codec::ChainRule<'f, ExtEn
     }
 }
 
-/// The fields of `ExtEnvelope` in wire order, read by the runtime's one
-/// walker: the codec is read once per event, not on the per-message path
-/// (docs/adr/0155).
-static EXT_ENVELOPE_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
-    use ::sce_forge_runtime::codec::{FieldTable, Gate, Read, Row};
-    const ROWS: &[Row] = &[
-        Row { read: Read::Uint { bytes: 1, big: true }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[] }, gate: Gate::Always },
-    ];
-    FieldTable::new(ROWS)
-};
-
-// The stores of `ExtEnvelope` by the index of each row of EXT_ENVELOPE_FIELDS.
-impl<'f, S: ExtEnvelopeFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for ExtEnvelopeIn<S> {
-    fn number(&mut self, row: usize, value: u64) {
-        if row == 0 {
-                self.header_flags = value as u8;
-        }
-    }
-    fn read(&mut self, row: usize, cursor: &mut SceReader<'f>, inputs: &[u64]) -> u64 {
-        let _ = inputs;
-        let _out = self;
-        match row {
-            1 => {
-                cursor.hold_with(|cursor| _out.extensions.refill(|_vec| {
-            ::sce_forge_runtime::codec::read_chain_into::<ExtEnvelopeExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
-        }));
-                0
-            }
-            _ => 0,
-        }
-    }
-}
-
-/// A value of `ExtEnvelope` as the rows of `EXT_ENVELOPE_FIELDS` say it, read through
-/// [`ExtEnvelopeSource`] by the runtime's one writer (docs/adr/0155).
-struct ExtEnvelopeRows<'s, S: ?Sized>(&'s S);
-
-impl<S: ExtEnvelopeSource + ?Sized, E: ::core::fmt::Debug> ::sce_forge_runtime::codec::TableSource<E> for ExtEnvelopeRows<'_, S> {
-    fn number(&self, row: usize) -> u64 {
-        match row {
-            0 => {
-                u64::from(self.0.header_flags())
-            }
-            _ => 0,
-        }
-    }
-
-    fn write(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>, inputs: &[u64]) -> Result<(), E> {
-        let _ = inputs;
-        let src = self.0;
-        let w = &mut ::sce_forge_runtime::codec::DynSink(sink);
-        if row == 1 {
-                let _k_extensions: usize = src.extensions().len();
-                for (_i, _e) in src.extensions().enumerate() {
-                    super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
-                }
-        }
-        Ok(())
-    }
-}
-
 #[allow(dead_code)]
 impl<S: ExtEnvelopeStorage> ExtEnvelopeIn<S> {
     /// Construct an instance with every field at its own type's
@@ -221,10 +159,28 @@ impl<S: ExtEnvelopeStorage> ExtEnvelopeIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    /// The body is the table of its fields, read by the runtime's one walker
-    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: ExtEnvelopeFrom<'f> {
-        ::sce_forge_runtime::codec::read_table(cursor, &EXT_ENVELOPE_FIELDS, &[], _out);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header_flags = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        cursor.hold_with(|cursor| _out.extensions.refill(|_vec| {
+            ::sce_forge_runtime::codec::read_chain_into::<ExtEnvelopeExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
+        }));
+        _out.header_flags = header_flags;
+
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -345,7 +301,12 @@ impl ExtEnvelopeWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: ExtEnvelopeSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        ::sce_forge_runtime::codec::write_table(w, &EXT_ENVELOPE_FIELDS, &[], &ExtEnvelopeRows(src))
+        let _k_extensions: usize = src.extensions().len();
+        ::sce_forge_runtime::cold::put_u8(w, src.header_flags())?;
+        for (_i, _e) in src.extensions().enumerate() {
+            super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+        }
+        Ok(())
     }
 
     /// The bytes [`Self::write_source`] writes for `src`, counted with
@@ -421,6 +382,15 @@ impl<'f, H: ExtEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H,
     }
 }
 
+/// The number each carrier of `ExtEnvelope` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ExtEnvelopeView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `ExtEnvelopeView` is what a decode of `ExtEnvelope` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `ExtEnvelope` holds it, an embedded body or a variant arm as its
@@ -435,14 +405,20 @@ impl<'f, H: ExtEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H,
 #[allow(dead_code)]
 pub type ExtEnvelopeExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for ExtEnvelopeExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "ext_envelope", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static EXT_ENVELOPE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "ext_envelope", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct ExtEnvelopeView<'a> {
@@ -504,14 +480,14 @@ impl<'a> ExtEnvelopeView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header_flags = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]
         let extensions: Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>;
         {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ExtEnvelopeExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(::sce_forge_runtime::codec::NonEmptyListView::from_scan(ListView::new(_rest, _count, [])).ok_or(CodecError::NeedMoreBytes).and_then(|_l| Bounded::new(_l).ok_or(CodecError::TooManyElements)));
         }
         Self {

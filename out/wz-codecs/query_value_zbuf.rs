@@ -159,7 +159,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let value_len = cursor.read_vle_u64();
+        let value_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.after_shm = if (after_shm & 0x01u8) != 0 { QueryValueZbufAfterShm::AfterShm { encoding: Default::default(), slices: Default::default(), value_len: Default::default() } } else { QueryValueZbufAfterShm::NotAfterShm { value: Default::default() } };
         if let QueryValueZbufAfterShm::NotAfterShm { value: _p, .. } = &mut _out.after_shm {
             if (after_shm & 0x01u8) == 0 {
@@ -176,7 +176,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
         }
         }
         let slice_count = if (after_shm & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u32();
+            let _v = ::sce_forge_runtime::cold::read_vle_u32(cursor);
             Some(_v)
         } else {
             None
@@ -373,7 +373,7 @@ impl QueryValueZbufWire {
         };
         let _f_d_slice_count: Option<usize> = if _m_slices.clone().is_some() { Some(_k_slices) } else { None };
         let _d_slice_count: u32 = _f_d_slice_count.unwrap_or(0) as u32;
-        w.write_vle_u64(_d_value_len)?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_value_len, 64)?;
         if let Some(_v) = _m_value {
             super::query_value::QueryValueWire::write_source(_v, w)?;
         }
@@ -381,7 +381,7 @@ impl QueryValueZbufWire {
             super::encoding::EncodingWire::write_source(_v, w)?;
         }
         if (after_shm & 0x1) != 0 {
-            w.write_vle_u32(_d_slice_count)?;
+            ::sce_forge_runtime::cold::put_vle(w, u64::from(_d_slice_count), 32)?;
         }
         if let Some(_v) = _m_slices.clone() {
             for _e in _v {
@@ -464,6 +464,15 @@ impl<'f, H: QueryValueZbufHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
     }
 }
 
+/// The number each carrier of `QueryValueZbuf` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryValueZbufView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `QueryValueZbufView` is what a decode of `QueryValueZbuf` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `QueryValueZbuf` holds it, an embedded body or a variant arm as its
@@ -547,7 +556,7 @@ impl<'a> QueryValueZbufView<'a> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let value_len = cursor.read_vle_u64();
+        let value_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let value: Option<QueryValueView<'a>>;
         if (after_shm & 0x01u8) == 0 {
@@ -563,7 +572,7 @@ impl<'a> QueryValueZbufView<'a> {
             encoding = None;
         }
         let slice_count = if (after_shm & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u32();
+            let _v = ::sce_forge_runtime::cold::read_vle_u32(cursor);
             Some(_v)
         } else {
             None

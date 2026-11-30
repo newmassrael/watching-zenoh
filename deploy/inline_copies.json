@@ -30,6 +30,14 @@
         "copies": 39,
         "bytes": 1632
       },
+      "wz_session_core::slot_map::next_in": {
+        "copies": 15,
+        "bytes": 959
+      },
+      "wz_session_core::slot_map::next_from": {
+        "copies": 14,
+        "bytes": 887
+      },
       "wz_session_core::key_arena::as_str": {
         "copies": 68,
         "bytes": 1169
@@ -115,6 +123,14 @@
       "wz_session_core::slot_map::get": {
         "copies": 36,
         "bytes": 2454
+      },
+      "wz_session_core::slot_map::next_in": {
+        "copies": 15,
+        "bytes": 1098
+      },
+      "wz_session_core::slot_map::next_from": {
+        "copies": 14,
+        "bytes": 1016
       },
       "wz_session_core::on_use::base": {
         "copies": 162,
@@ -249,6 +265,10 @@
       "wz_session_core::slot_map::get": {
         "copies": 39,
         "bytes": 1696
+      },
+      "wz_session_core::slot_map::next_from": {
+        "copies": 14,
+        "bytes": 899
       },
       "wz_session_core::bounded::rows": {
         "copies": 100,

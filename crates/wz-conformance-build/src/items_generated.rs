@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-regions", &["core", "pico"]),
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
+    ("scouting-ext-read-past", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose

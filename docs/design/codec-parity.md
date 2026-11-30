@@ -313,3 +313,41 @@ red.)
   whose fields a table states is read and written by the runtime's walker (SCE ADR 0155), the rest
   printed and named by the generator with its reason. No document changes. Held by the regen-diff
   lane, the `wz-codecs` document vectors, `it_zenoh_pico_sys` and the receive window row.
+- **C4, measured (needs a regeneration).** Main's explain of the client
+  (`pico-client-coop-nostd`) at the lane's tip with the codecs regenerated on SCE 29239346e58,
+  against 6a816b6cd1 on 9f512361c4c: the codec job went from 32,316 to 38,635 B (0.912 to 1.090
+  of zenoh-pico's 35,440, the locked WIN lost); the api image's from 64,308 to 75,629 (2.060, over
+  its 1.9598). By who wrote it: generated 8,759 to 10,848, SCE runtime 9,120 to 13,606,
+  hand-written 13,120 to 12,323. The tables did not pay at any count of codecs:
+  - the walker is a fixed cost the client links whole: `read_table` 2,549 B, `write_table` 2,093,
+    `Gate::open` 244 (by body), for the init and open bodies it reads and the handshake messages,
+    the declarations, the interest body and the fragment header it writes;
+  - each table's own code is larger than the printed body it replaces: `init_body` 453 to 710,
+    `open_body` 208 to 375, `decl_kexpr` 275 to 480, `decl_subscriber` 314 to 444,
+    `transport_init`'s `TransportInitRows` alone 308. A `TableSource` is four row matches
+    (`number`, `present`, `said`, `write`) per codec and source type, and its `write` row
+    writes a nested codec through `DynSink`, a second instance of every nested writer
+    (`ExtEntryWire::write_parts_in` and `write_source_in` over `DynSink`);
+  - the language runtime inlined into the job rose 7,231 to 9,159 B.
+  So `xtask` keeps the hot roots and generates the cold codecs printed (`ColdCodecs::Printed`):
+  their fields go through the runtime's out-of-line forms (ADR 0173 decision 3, C10), no table
+  and no walker. Tables come back per codec only when SCE's table form of a codec is smaller than
+  its printed form, which is asked of SCE as SR7. Held as C4 was.
+- **C4, the peer's reading.** At `341ea43f98` regenerated on SCE 29239346e58 the client is back
+  under (32,162, 0.9075) and the api image under its ratchet (64,114), but `pico-peer-coop` went
+  from 34,762 to 36,861 B (1.037 of zenoh-pico's 35,547). Neither the cold codecs nor the hot roots
+  explain it: the growth is the runtime's chain scan whose rule is data (SCE ADR 0173 decision 4),
+  which the pin move brings. `sce_forge_runtime::chain` went from 0 to 2,412 B and `records`
+  from 0 to 411, against `reader` -1,502. The base scanned the peer's chains with four typed
+  `walk_chain` copies of 545 B in all; the tip has `walk_chain_with::<ExtEntryWalk, ()>` at
+  2,289 B (1,645 of them `chain.rs` lines) and `walk_chain_with::<ExtEntryWalk, ChainAdmission>`
+  at 1,394. The client linked the `()` instance at 126 B (its explain at the tables reading; the
+  printed one was not read): its control reads show their chains to
+  `ChainAdmission` (`inbound::read_control`), so it has few hook-less callers. The peer adds the
+  scouting window's Hello reads (`scouting_host::decode_scouted_hello` and
+  `HelloTable::decode_into`, both `ScoutingHelloView::decode` with no hook), and the instance is
+  then built in full at `opt-level = 3`. What the chain's loop does for a hook that does nothing
+  is SCE's to make small (SR7). The wz side could read the Hello through the participant's
+  admission (`ExtCarrier::Scouting(S_MID_HELLO)`, which refuses an unknown mandatory entry as
+  zenoh-pico's `_z_msg_ext_skip_non_mandatories` does), but that changes what the window
+  accepts and is not taken here to buy bytes.

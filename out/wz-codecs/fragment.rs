@@ -142,13 +142,13 @@ impl<S: FragmentStorage> FragmentIn<S> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let sn = cursor.read_vle_u64();
+        let sn = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let payload = {
             let _n = cursor.remaining();
             if _n > 65536 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         let payload = cursor.hold(payload.store::<S, FragmentPayloadField>());
@@ -293,8 +293,10 @@ impl FragmentWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: FragmentSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        w.write_vle_u64(src.sn())?;
-        src.payload().write_to(w)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.sn(), 64)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         Ok(())
     }
 
@@ -371,6 +373,15 @@ impl<'f, H: FragmentHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0>
     }
 }
 
+/// The number each carrier of `Fragment` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for FragmentView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `Fragment` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

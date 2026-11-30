@@ -126,162 +126,6 @@ impl<'f, S: ErrFrom<'f>> ::sce_forge_runtime::codec::ChainRule<'f, ExtEntryOwned
     }
 }
 
-/// The fields of `Err` in wire order, read by the runtime's one
-/// walker: the codec is read once per event, not on the per-message path
-/// (docs/adr/0155).
-static ERR_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
-    use ::sce_forge_runtime::codec::{Bits, Derive, Derived, FieldTable, Gate, Read, Row, Source};
-    const ROWS: &[Row] = &[
-        Row { read: Read::Uint { bytes: 1, big: true }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[Bits::whole(Source::Row(0))] }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[Bits::whole(Source::Row(0))] }, gate: Gate::Always },
-        Row { read: Read::Zint { bits: 64 }, gate: Gate::Always },
-        Row { read: Read::Bytes { len: Bits::whole(Source::Row(3)), max: 4294967295 }, gate: Gate::Always },
-    ];
-    const DERIVED: &[Derive] = &[
-        Derive { into: Bits::range(Source::Row(0), 6, 1), from: Derived::Present(1) },
-        Derive { into: Bits::range(Source::Row(0), 7, 1), from: Derived::Present(2) },
-        Derive { into: Bits::whole(Source::Row(3)), from: Derived::Count(4) },
-    ];
-    FieldTable::with_derived(ROWS, DERIVED)
-};
-
-// The stores of `Err` by the index of each row of ERR_FIELDS.
-impl<'f, S: ErrFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for ErrIn<S> {
-    fn number(&mut self, row: usize, value: u64) {
-        match row {
-            0 => {
-                self.header = value as u8;
-            }
-            3 => {
-                self.payload_len = value;
-            }
-            _ => {},
-        }
-    }
-    fn bytes(&mut self, row: usize, bytes: &'f [u8]) -> Result<(), CodecError> {
-        match row {
-            4 => {
-                let stored = match ::sce_forge_runtime::codec::Bounded::new(bytes) {
-                    Some(value) => value.store::<S, ErrPayloadField>(),
-                    None => Err(CodecError::LengthOutOfRange),
-                };
-                match stored {
-                    Ok(stored) => {
-                        self.payload = stored;
-                        Ok(())
-                    }
-                    Err(refused) => {
-                        self.payload = Default::default();
-                        Err(refused)
-                    }
-                }
-            }
-            _ => Ok(()),
-        }
-    }
-    fn read(&mut self, row: usize, cursor: &mut SceReader<'f>, inputs: &[u64]) -> u64 {
-        let _ = inputs;
-        let _out = self;
-        match row {
-            1 => {
-                let header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                let _ = header;
-                if (header & 0x40u8) != 0 {
-            EncodingOwned::<S>::read_into(cursor, _out.encoding.get_or_insert_with(EncodingOwned::<S>::default));
-        } else {
-            _out.encoding = None;
-        }
-                0
-            }
-            2 => {
-                let header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                let _ = header;
-                if (header & 0x80u8) != 0 {
-            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
-                ::sce_forge_runtime::codec::read_chain_into::<ErrExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
-            }));
-        } else {
-            _out.extensions = None;
-        }
-                0
-            }
-            _ => 0,
-        }
-    }
-}
-
-/// A value of `Err` as the rows of `ERR_FIELDS` say it, read through
-/// [`ErrSource`] by the runtime's one writer (docs/adr/0155).
-struct ErrRows<'s, S: ?Sized>(&'s S);
-
-impl<S: ErrSource + ?Sized, E: ::core::fmt::Debug> ::sce_forge_runtime::codec::TableSource<E> for ErrRows<'_, S> {
-    fn number(&self, row: usize) -> u64 {
-        match row {
-            0 => {
-                u64::from(self.0.header())
-            }
-            _ => 0,
-        }
-    }
-
-    fn present(&self, row: usize) -> bool {
-        match row {
-            1 => {
-                self.0.encoding().is_some()
-            }
-            2 => {
-                self.0.extensions().is_some()
-            }
-            _ => true,
-        }
-    }
-
-    fn byte_count(&self, row: usize) -> usize {
-        match row {
-            4 => {
-                self.0.payload().len()
-            }
-            _ => 0,
-        }
-    }
-
-    fn write_bytes(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>) -> Result<(), E> {
-        match row {
-            4 => {
-                let _v = self.0.payload();
-                _v.write_to(sink)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn write(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>, inputs: &[u64]) -> Result<(), E> {
-        let _ = inputs;
-        let src = self.0;
-        let w = &mut ::sce_forge_runtime::codec::DynSink(sink);
-        match row {
-            1 => {
-                let _h_header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                if let Some(_v) = src.encoding() {
-                    super::encoding::EncodingWire::write_source(_v, w)?;
-                }
-            }
-            2 => {
-                let _h_header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
-                if let Some(_v) = src.extensions() {
-                    for (_i, _e) in _v.enumerate() {
-                        super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
-                    }
-                }
-            }
-            _ => {},
-        }
-        Ok(())
-    }
-}
-
 #[allow(dead_code)]
 impl<S: ErrStorage> ErrIn<S> {
     /// Construct an instance with every field at its own type's
@@ -332,10 +176,50 @@ impl<S: ErrStorage> ErrIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    /// The body is the table of its fields, read by the runtime's one walker
-    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: ErrFrom<'f> {
-        ::sce_forge_runtime::codec::read_table(cursor, &ERR_FIELDS, &[], _out);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        if (header & 0x40u8) != 0 {
+            EncodingOwned::<S>::read_into(cursor, _out.encoding.get_or_insert_with(EncodingOwned::<S>::default));
+        } else {
+            _out.encoding = None;
+        }
+        if (header & 0x80u8) != 0 {
+            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
+                ::sce_forge_runtime::codec::read_chain_into::<ErrExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
+            }));
+        } else {
+            _out.extensions = None;
+        }
+        let payload_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        let payload = {
+            let _len = payload_len;
+            if _len > 4294967295 {
+                cursor.fail(CodecError::LengthOutOfRange);
+            }
+            let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
+        };
+        let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
+        let payload = cursor.hold(payload.store::<S, ErrPayloadField>());
+        _out.header = header;
+        _out.payload_len = payload_len;
+        _out.payload = payload;
+
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -526,7 +410,26 @@ impl ErrWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: ErrSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        ::sce_forge_runtime::codec::write_table(w, &ERR_FIELDS, &[], &ErrRows(src))
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_e_0: bool = src.encoding().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _n_d_payload_len_0: usize = src.payload().len();
+        let _d_payload_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_payload_len_0);
+        let _c_header: u8 = (((src.header() & !0x40) | (u8::from(_p_header_e_0) << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        if let Some(_v) = src.encoding() {
+            super::encoding::EncodingWire::write_source(_v, w)?;
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+            }
+        }
+        ::sce_forge_runtime::cold::put_vle(w, _d_payload_len, 64)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
+        Ok(())
     }
 
     /// The bytes [`Self::write_source`] writes for `src`, counted with
@@ -602,6 +505,18 @@ impl<'f, H: ErrHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for 
     }
 }
 
+/// The number each carrier of `Err` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ErrView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `ErrView` is what a decode of `Err` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Err` holds it, an embedded body or a variant arm as its
@@ -616,14 +531,20 @@ impl<'f, H: ErrHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for 
 #[allow(dead_code)]
 pub type ErrExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for ErrExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static ERR_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrView<'a> {
@@ -700,7 +621,7 @@ impl<'a> ErrView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]
@@ -714,19 +635,19 @@ impl<'a> ErrView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ErrExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &ERR_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
-        let payload_len = cursor.read_vle_u64();
+        let payload_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let payload = {
             let _len = payload_len;
             if _len > 4294967295 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         Self {
