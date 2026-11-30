@@ -23,10 +23,13 @@
 //! Mirrors zenoh 1.5.0 `Replication::spawn_digest_publisher`
 //! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs:125-274`):
 //! the per-interval loop computes the digest off the replication log and
-//! `zenoh_session.put`s it (core.rs:217-257). The keyexpr is the
+//! `zenoh_session.put`s it (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `Ok(_) => tracing::trace!("Published Digest: {digest:?}"),`). The keyexpr is the
 //! `digest_key_expr_formatter` `@-digest/${zid}/${hash_configuration}`
-//! (core.rs:45-48), filled with the replica zid and the configuration
-//! fingerprint (core.rs:136-148).
+//! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `pub digest_key_expr_formatter:`), filled with the replica zid and the configuration
+//! fingerprint (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `zid = replication.zenoh_session.zid(),`).
 //!
 //! ## The publication schedule
 //!
@@ -35,11 +38,11 @@
 //! configured `propagation_delay` before reading the store, jitters the put by
 //! `0..interval/3` to de-correlate a fleet, and subtracts the cycle's own work
 //! from the closing sleep so the PERIOD stays `interval_ms`
-//! (core.rs:161-272). The arithmetic is four pure functions on
-//! [`ReplicationConfig`] (`alignment_delay_ms`, `propagation_delay_ms`,
-//! `publication_delay_ms`, `post_publication_delay_ms`) so the schedule is
-//! testable without a wall clock; this module supplies only the clock reads.
-//! The jitter draws come from
+//! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `pub(crate) fn spawn_digest_publisher(`). The arithmetic is four pure functions on
+//! [`ReplicationConfig`] (`alignment_delay_ms`, `propagation_delay_ms`, `publication_delay_ms`,
+//! `post_publication_delay_ms`) so the schedule is testable without a wall clock; this module
+//! supplies only the clock reads. The jitter draws come from
 //! [`JitterSequence`],
 //! seeded per replica from its zid — see that type for why de-correlation
 //! does not want the entropy port.
@@ -49,7 +52,9 @@
 //! - **Recompute, not an incremental log.** The digest is rebuilt from the
 //!   storage snapshot each tick (the kernel
 //!   [`StorageState::replication_digest`](wz_storage::storage_state::StorageState::replication_digest)
-//!   divergence note), so there is no `latest_updates` swap (core.rs:212-215).
+//!   divergence note), so there is no `latest_updates` swap
+//!   (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//!   @ `std::mem::swap(&mut events, &mut latest_updates_guard);`).
 
 use std::sync::{Arc, Mutex};
 
@@ -71,8 +76,11 @@ use crate::timestamp_source::{wall_clock_ntp64, wall_clock_unix_ms};
 
 /// The keyexpr a replica publishes its Digest on:
 /// `@-digest/<zid-hex>/<config-fp>`. zenoh `digest_key_expr_formatter`
-/// `@-digest/${zid:*}/${hash_configuration:*}` (core.rs:45-48), filled with
-/// the replica zid and the configuration fingerprint (core.rs:136-148).
+/// `@-digest/${zid:*}/${hash_configuration:*}`
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `pub digest_key_expr_formatter:`), filled with the replica zid and the configuration
+/// fingerprint (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `zid = replication.zenoh_session.zid(),`).
 ///
 /// Both components go through zenoh's `keformat` `set<S: Display>` (key_expr
 /// `format/mod.rs:487-493`), i.e. each is rendered via its `Display`: the zid
@@ -97,8 +105,10 @@ pub fn digest_keyexpr(config: &ReplicationConfig, local_zid: &[u8]) -> String {
 /// payload carries no zid; only the keyexpr does), so the aligner can target
 /// that peer's aligner queryable. Returns `None` for a keyexpr that is not a
 /// well-formed digest keyexpr (wrong prefix, missing/empty component, or a
-/// trailing segment). zenoh `digest_key_expr_formatter::parse` (core.rs:333);
-/// wz's keyexprs are plain `/`-delimited, so a split suffices.
+/// trailing segment). zenoh `digest_key_expr_formatter::parse`
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `digest_key_expr_formatter::parse(sample.key_expr())`); wz's keyexprs are plain `/`-delimited,
+/// so a split suffices.
 pub fn digest_keyexpr_zid_hex(keyexpr: &str) -> Option<&str> {
     let (zid_hex, fp) = keyexpr.strip_prefix("@-digest/")?.split_once('/')?;
     // The zid chunk must be canonical lowercase hex -- exactly what
@@ -128,7 +138,9 @@ pub fn digest_keyexpr_zid_hex(keyexpr: &str) -> Option<&str> {
 /// [`DigestPublisher::spawn`] puts on the wire with `PublishOptions::put()`
 /// (`Locality::Any`, so a digest reaches remote replicas; a replica ignores
 /// its own copy via the Remote-only digest subscriber, the R7 atom — zenoh
-/// `zenoh_session.put(digest_key, ..)`, core.rs:244-257).
+/// `zenoh_session.put(digest_key, ..)`,
+/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `Ok(_) => tracing::trace!("Published Digest: {digest:?}"),`).
 fn digest_frame<B: StorageBackend>(
     state: &Arc<Mutex<StorageState<B>>>,
     config: &ReplicationConfig,
@@ -166,10 +178,11 @@ impl DigestPublisher {
     /// [`StorageService`](crate::storage_service::StorageService) (pass
     /// [`StorageService::shared_state`](crate::storage_service::StorageService::shared_state)),
     /// so the published digest reflects the live stored data. The loop is
-    /// zenoh's `spawn_digest_publisher` (core.rs:161-272) — see the module's
-    /// "publication schedule" note for the four sleeps it is built from. The
-    /// frame body is the deterministically tested `digest_frame`; this is
-    /// the timer glue over it.
+    /// zenoh's `spawn_digest_publisher`
+    /// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `pub(crate) fn spawn_digest_publisher(`) — see the module's "publication schedule" note
+    /// for the four sleeps it is built from. The frame body is the deterministically tested
+    /// `digest_frame`; this is the timer glue over it.
     /// The publisher runs on the APPLICATION subsystem
     /// ([`WzRuntime::Application`](crate::runtime_pool::WzRuntime)). Upstream's
     /// storage plugin names no subsystem at all — `tokio::task::spawn`
@@ -239,10 +252,10 @@ impl DigestPublisher {
     /// `FnOnce` is the property, not a convenience: the fleet's interval
     /// boundaries are read from the wall clock exactly once, before the first
     /// cycle, and every later period is kept by the closing sleep on the
-    /// monotonic clock (zenoh core.rs:161-191 splits the two clocks for the
-    /// same reason). A wall-clock step after start-up therefore cannot
-    /// re-align a running publisher, and a change that re-read the reading
-    /// each cycle would have to change this signature to do it.
+    /// monotonic clock (zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `let duration_until_next_interval = {` splits the two clocks for the same reason). A
+    /// wall-clock step after start-up therefore cannot re-align a running publisher, and a change
+    /// that re-read the reading each cycle would have to change this signature to do it.
     pub fn spawn_on_aligned_by<R, T, B, W>(
         handle: tokio::runtime::Handle,
         session: &Session<R, T, Unicast>,
@@ -272,8 +285,9 @@ impl DigestPublisher {
         let task = handle.spawn(crate::runtime_pool::in_caller_span(async move {
             // Align to the interval boundaries the whole fleet shares, rather
             // than to whenever this process happened to start (zenoh
-            // core.rs:161-191). Read once, before the loop: from here on the
-            // period is maintained by the closing sleep below, so the schedule
+            // `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+            // @ `let duration_until_next_interval = {`). Read once, before the loop: from here on
+            // the period is maintained by the closing sleep below, so the schedule
             // never re-reads a clock that could have been stepped.
             clock
                 .sleep(config.alignment_delay_ms(wall_now_unix_ms()))
@@ -288,8 +302,9 @@ impl DigestPublisher {
                 // Wait out the configured propagation delay BEFORE reading the
                 // store, so publications still in transit toward this node have
                 // landed and the digest describes a settled interval
-                // (core.rs:203-209). This is the parameter that
-                // [`ReplicationConfig`] has always hashed into the
+                // (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+                // @ `tokio::time::sleep(configuration.propagation_delay).await;`). This is the
+                // parameter that [`ReplicationConfig`] has always hashed into the
                 // configuration fingerprint that gates digest exchange.
                 clock.sleep(config.propagation_delay_ms()).await;
 
@@ -301,9 +316,10 @@ impl DigestPublisher {
                 drop(state);
 
                 // The JITTER sits between the build and the put, as upstream's
-                // does (core.rs:234-243): it de-correlates when the fleet
-                // TRANSMITS, while the digest still describes the moment the
-                // propagation window closed. Jittering before the build would
+                // does (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+                // @ `let publication_delay = rand::thread_rng().gen_range(0..max_publication_delay);`):
+                // it de-correlates when the fleet TRANSMITS, while the digest still describes the
+                // moment the propagation window closed. Jittering before the build would
                 // move the observation instead.
                 let publication_delay = config.publication_delay_ms(jitter.next_draw());
                 clock.sleep(publication_delay).await;
@@ -313,11 +329,12 @@ impl DigestPublisher {
                 let _ = session.publish(&keyexpr, &bytes, PublishOptions::put());
 
                 // Close the cycle so the PERIOD is interval_ms: the cycle's own
-                // work is subtracted, not added on top (core.rs:262-272).
-                // `Err` = the cycle overran an interval, where upstream warns
-                // and re-enters immediately; re-entering is the honest
-                // response, since sleeping would push the drift further. The
-                // warning is the operator's only sign that the configuration
+                // work is subtracted, not added on top
+                // (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+                // @ `tokio::time::sleep(configuration.interval - digest_update_duration).await;`).
+                // `Err` = the cycle overran an interval, where upstream warns and re-enters
+                // immediately; re-entering is the honest response, since sleeping would push the
+                // drift further. The warning is the operator's only sign that the configuration
                 // defeats itself (a propagation delay past the interval
                 // overruns every cycle).
                 let elapsed = clock.now_monotonic_ms().saturating_sub(cycle_start);
@@ -337,7 +354,8 @@ impl DigestPublisher {
 /// The keyexpr a replica subscribes to for peer Digests:
 /// `@-digest/*/<config-fp>` — any source zid (`*`) but this replica's OWN
 /// configuration fingerprint, so only compatibly-configured replicas' digests
-/// are received. zenoh digest subscriber keyexpr (core.rs:294-298).
+/// are received. zenoh digest subscriber keyexpr
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs` @ `zid = "*",`).
 pub fn digest_subscribe_keyexpr(config: &ReplicationConfig) -> String {
     format!("@-digest/*/{}", config.fingerprint().value())
 }
@@ -346,8 +364,9 @@ pub fn digest_subscribe_keyexpr(config: &ReplicationConfig) -> String {
 /// `now`, diff them, and hand any divergence to `on_diff` along with the peer's
 /// zid hex (`peer_zid_hex`, parsed from the digest keyexpr) so the aligner can
 /// target that peer. zenoh's `spawn_digest_subscriber` per-sample body
-/// (core.rs:331-399) up to the point it queries the aligner — wz produces the
-/// [`DigestDiff`] + peer identity (the typed aligner handoff). A payload that
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `if let Ok(sample) = subscriber.recv_async().await {`) up to the point it queries the aligner
+/// — wz produces the [`DigestDiff`] + peer identity (the typed aligner handoff). A payload that
 /// fails to decode, or a peer on an incompatible configuration
 /// ([`Digest::diff`](wz_storage::storage_replication::Digest::diff) returns
 /// `None` on a config-fingerprint mismatch), is ignored — never fatal. Pure
@@ -386,7 +405,8 @@ fn handle_peer_digest<B: StorageBackend>(
 ///
 /// The subscriber uses [`Locality::Remote`] so a replica does not process its
 /// OWN published digest (zenoh `allowed_origin(Locality::Remote)`,
-/// core.rs:310-317).
+/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `.declare_subscriber(&digest_key_sub)`).
 pub struct DigestSubscriber<R: SessionRuntime> {
     _subscriber: Subscriber<R>,
 }
@@ -927,10 +947,11 @@ mod tests {
     /// plus however long the cycle's own work took.
     ///
     /// zenoh subtracts the elapsed cycle from the closing sleep
-    /// (core.rs:262-272); without that subtraction a replica configured for a
-    /// 1s interval publishes every 1.1s here, and the drift compounds for the
-    /// life of the session. The propagation delay is deliberately non-zero so
-    /// the cycle has real work to absorb — with a zero-work cycle the
+    /// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `tokio::time::sleep(configuration.interval - digest_update_duration).await;`); without
+    /// that subtraction a replica configured for a 1s interval publishes every 1.1s here, and the
+    /// drift compounds for the life of the session. The propagation delay is deliberately non-zero
+    /// so the cycle has real work to absorb — with a zero-work cycle the
     /// compensated and uncompensated schedules are indistinguishable, which
     /// is exactly the measurement this test must not make.
     ///
