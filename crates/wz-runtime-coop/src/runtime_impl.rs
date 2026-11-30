@@ -498,7 +498,7 @@ impl<C: ClockSource> CoopRuntime<C> {
                 store_block,
                 place.memory,
             )
-        }?;
+        };
         // An open that adds cells takes their table of the heap: one the heap refuses places no
         // runtime, the span's count given back with the store.
         let executor = match form {
@@ -518,20 +518,24 @@ impl<C: ClockSource> CoopRuntime<C> {
                 )
             }
         };
-        let inner = RuntimeInner {
-            executor,
-            timers,
-            clock,
+        // SAFETY: as above: the state's part of the span.
+        let claim = unsafe {
+            kept::SharedClaim::<RuntimeInner<C>>::placed(
+                NonNull::new_unchecked(at.wrapping_add(parts.inner)),
+                place.memory,
+            )
+        };
+        let state = claim.value().as_ptr();
+        // SAFETY: the claim's place holds no state yet, and each field is written once through a
+        // pointer to it, where it stays, so no frame moves the state there.
+        let inner = unsafe {
+            ptr::addr_of_mut!((*state).executor).write(executor);
+            ptr::addr_of_mut!((*state).timers).write(timers);
+            ptr::addr_of_mut!((*state).clock).write(clock);
+            claim.written()
         };
         let runtime = Self {
-            // SAFETY: as above: the state's part of the span.
-            inner: unsafe {
-                kept::Shared::placed(
-                    NonNull::new_unchecked(at.wrapping_add(parts.inner)),
-                    inner,
-                    place.memory,
-                )
-            },
+            inner,
             driver: PhantomData,
         };
         // SAFETY: as above: the local set's owner's part of the span.

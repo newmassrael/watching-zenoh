@@ -78,7 +78,7 @@ use crate::atomic::{AtomicBool, Ordering};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::const_layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::kept::{Kept, Shared};
+use crate::kept::{Kept, Shared, SharedClaim};
 
 pub use crate::yield_now::{yield_now, YieldNow};
 
@@ -495,21 +495,20 @@ impl TaskStore {
             }
             block
         };
-        // A store the heap refused a count for has no cell written, so it is forgotten, never
-        // dropped: its drop would read its cells.
-        let store = Self::over(laid, block, true, unfit, |store| {
-            Shared::try_boxed(store).map_err(core::mem::forget).ok()
-        });
-        if store.is_none() && !block.is_null() {
-            // SAFETY: the block was allocated with this layout above, and no store holds it.
-            unsafe { alloc::alloc::dealloc(block, layout) };
-        }
-        store
+        let Some(claim) = SharedClaim::try_new() else {
+            if !block.is_null() {
+                // SAFETY: the block was allocated with this layout above, and no store holds it.
+                unsafe { alloc::alloc::dealloc(block, layout) };
+            }
+            return None;
+        };
+        Some(Self::over(laid, block, true, unfit, claim))
     }
 
     /// The store `laid` lays out, its count at `header` and its block at `block` (null for a
-    /// layout of no bytes), both in memory `memory` keeps: the store holds a count of it, given
-    /// back when the store's last holder lets go, and gives no block back of its own.
+    /// layout of no bytes), both in memory `memory` keeps, written where it stays: the store holds
+    /// a count of it, given back when the store's last holder lets go, and gives no block back of
+    /// its own.
     ///
     /// # Safety
     /// `header` is aligned and valid for a write of `Shared::<TaskStore>::layout()`, `block` for
@@ -520,24 +519,24 @@ impl TaskStore {
         header: NonNull<u8>,
         block: *mut u8,
         memory: NonNull<Kept>,
-    ) -> Option<Shared<Self>> {
-        Self::over(laid, block, false, None, |store| {
-            // SAFETY: the caller's.
-            Some(unsafe { Shared::placed(header, store, memory) })
-        })
+    ) -> Shared<Self> {
+        // SAFETY: the caller's.
+        let claim = unsafe { SharedClaim::placed(header, memory) };
+        Self::over(laid, block, false, None, claim)
     }
 
-    /// The store of the cells `laid` lays out in `block`, held as `hold` holds it: the block is
-    /// the store's to give back when `owns`. The store is held before its cells are written, so
-    /// each cell is written once, naming the count it is held by: the store is not shared and reads
-    /// no cell until this returns it. `None` when `hold` holds none, no cell written.
+    /// The store of the cells `laid` lays out in `block`, written field by field at `claim`,
+    /// where it stays, so no frame moves it there: the block is the store's to give back when
+    /// `owns`. The store is held before its cells are written, so each cell is written once,
+    /// naming the count it is held by: the store is not shared and reads no cell until this
+    /// returns it.
     fn over(
         laid: StoreLayout,
         block: *mut u8,
         owns: bool,
         unfit: Option<fn(&[TaskCell])>,
-        hold: impl FnOnce(Self) -> Option<Shared<Self>>,
-    ) -> Option<Shared<Self>> {
+        claim: SharedClaim<Self>,
+    ) -> Shared<Self> {
         let first: *mut TaskCell = if block.is_null() {
             NonNull::dangling().as_ptr()
         } else {
@@ -551,13 +550,18 @@ impl TaskStore {
             None => (ptr::null_mut(), 0, 0),
         };
         let count = laid.count;
-        let store = hold(Self {
-            cells: ptr::slice_from_raw_parts(first.cast_const(), count),
-            block: if owns { block } else { ptr::null_mut() },
-            layout: laid.layout,
-            cell_bytes: laid.reserved.map(|(.., bytes)| bytes),
-            unfit,
-        })?;
+        let place = claim.value().as_ptr();
+        // SAFETY: the claim's place holds no store yet, and each field is written once through a
+        // pointer to it; the cells the store names are written below, before anything reads them.
+        let store = unsafe {
+            ptr::addr_of_mut!((*place).cells)
+                .write(ptr::slice_from_raw_parts(first.cast_const(), count));
+            ptr::addr_of_mut!((*place).block).write(if owns { block } else { ptr::null_mut() });
+            ptr::addr_of_mut!((*place).layout).write(laid.layout);
+            ptr::addr_of_mut!((*place).cell_bytes).write(laid.reserved.map(|(.., bytes)| bytes));
+            ptr::addr_of_mut!((*place).unfit).write(unfit);
+            claim.written()
+        };
         let owner = Shared::kept(&store).as_ptr().cast_const();
         for at in 0..count {
             // The strides of `count` cells were laid out without overflow, so no product wraps,
@@ -567,7 +571,7 @@ impl TaskStore {
             // one, written once here and read by nothing before.
             unsafe { TaskCell::write_owned(first.add(at), buf, cap, owner) };
         }
-        Some(store)
+        store
     }
 
     /// The store's cells.
