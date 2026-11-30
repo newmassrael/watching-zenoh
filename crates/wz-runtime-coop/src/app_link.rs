@@ -62,6 +62,7 @@ use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::ffi::c_int;
+use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_session_core::app_link_table::{
@@ -75,7 +76,8 @@ use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use crate::group_transport::{
     GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
 };
-use crate::ip_stack::{heap_link, HeapLink};
+use crate::ip_link::{OpenKind, OpenSet, OwnedOpenSet};
+use crate::ip_stack::heap_link;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, RxStore, TxOf, TxStore};
 use crate::session_drive::{
@@ -840,18 +842,18 @@ impl StreamDial for AppStreamDial {
 
 /// A dial of [`AppLinks`] ([`SessionLinks::begin_initiator`]): a link made when it was begun, or
 /// one the program was asked to open and has not reported up.
-pub struct AppDial<N: CountKind = OneTask>(AppDialing<N>);
+pub struct AppDial<N: CountKind = OneTask, F: OpenKind<N> = OpenSet>(AppDialing<N, F>);
 
 /// Where an [`AppDial`] stands.
 // Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
-enum AppDialing<N: CountKind> {
-    Made(Dialled<HeapLink<N>, N>),
-    Pending(PendingAppLink<N>),
+enum AppDialing<N: CountKind, F: OpenKind<N>> {
+    Made(Dialled<F::Pump, N>),
+    Pending(PendingAppLink<N, F>),
 }
 
-impl<N: CountKind> PendingDial<HeapLink<N>, N> for AppDial<N> {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+impl<N: CountKind, F: OpenKind<N>> PendingDial<F::Pump, N> for AppDial<N, F> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<F::Pump, N>, LinkOpenError>> {
         match &mut self.0 {
             AppDialing::Made(made) => made.poll(),
             AppDialing::Pending(pending) => pending.poll(),
@@ -859,8 +861,8 @@ impl<N: CountKind> PendingDial<HeapLink<N>, N> for AppDial<N> {
     }
 }
 
-impl<N: CountKind> From<OpenedLink<HeapLink<N>, N>> for AppDial<N> {
-    fn from(opened: OpenedLink<HeapLink<N>, N>) -> Self {
+impl<N: CountKind, F: OpenKind<N>> From<OpenedLink<F::Pump, N>> for AppDial<N, F> {
+    fn from(opened: OpenedLink<F::Pump, N>) -> Self {
         Self(AppDialing::Made(Dialled::new(opened)))
     }
 }
@@ -868,7 +870,7 @@ impl<N: CountKind> From<OpenedLink<HeapLink<N>, N>> for AppDial<N> {
 /// A link the program was asked to open and has not reported up ([`AppLinks`]'s begun dial):
 /// asked without waiting whether it is up. Dropped before it is, it releases the link, which the
 /// program is told to close.
-struct PendingAppLink<N: CountKind> {
+struct PendingAppLink<N: CountKind, F: OpenKind<N>> {
     held: Option<Held>,
     buffers: Option<LinkBuffers<N>>,
     to: SocketAddr,
@@ -878,10 +880,12 @@ struct PendingAppLink<N: CountKind> {
     owner_waits: OwnerWaits,
     /// Where the link is placed once it is up, as its links' are.
     cells: N::Cells,
+    /// How the link is handed on once it is up, as its links' are.
+    set: PhantomData<fn() -> F>,
 }
 
-impl<N: CountKind> PendingDial<HeapLink<N>, N> for PendingAppLink<N> {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+impl<N: CountKind, F: OpenKind<N>> PendingDial<F::Pump, N> for PendingAppLink<N, F> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<F::Pump, N>, LinkOpenError>> {
         let held = self.held.as_ref()?;
         let handle = held.handle;
         match held.transport.with(|table| table.poll_open(handle, None)) {
@@ -902,7 +906,7 @@ impl<N: CountKind> PendingDial<HeapLink<N>, N> for PendingAppLink<N> {
                         reads_sources: true,
                     };
                     self.owner_waits
-                        .place_datagram::<N>(&self.cells, socket, self.to, rx, tx)
+                        .place_datagram::<N, F>(&self.cells, socket, self.to, rx, tx)
                 } else {
                     let stream = AppStreamSocket {
                         held,
@@ -910,7 +914,7 @@ impl<N: CountKind> PendingDial<HeapLink<N>, N> for PendingAppLink<N> {
                         peer: self.to,
                     };
                     self.owner_waits
-                        .place_stream::<N>(&self.cells, stream, rx, tx)
+                        .place_stream::<N, F>(&self.cells, stream, rx, tx)
                 })
             }
         }
@@ -1372,8 +1376,9 @@ impl GroupReceive for AppGroupReceive {
 /// listener and a `udp/` listen naming an interface a group the program joins, and nothing is a
 /// socket of the system's. A `tls/` locator is not carried. Each link is held to the queue bound
 /// of the session the links are made for. `N` is how the sessions they serve count the handles on
-/// a link.
-pub struct AppLinks<N: CountKind = OneTask> {
+/// a link, and `F` how each link is held ([`OpenKind`]): by counted handles, or by its session's
+/// sink as its one owner ([`Self::owned`]).
+pub struct AppLinks<N: CountKind = OneTask, F: OpenKind<N> = OpenSet> {
     transport: SessionTransport,
     /// The waits of the transport, made with the links: every link they open shares its wake.
     waits: AppWaits,
@@ -1393,6 +1398,8 @@ pub struct AppLinks<N: CountKind = OneTask> {
     /// ([`SessionLinks::lend_groups`]): a table it lent, or the length of each group's own; a
     /// group of links given none has the transport's own buffer.
     group_rx: N::Groups,
+    /// How each link is held once it is placed.
+    set: PhantomData<fn() -> F>,
 }
 
 /// Whether the links of an [`AppLinks`] are waited on by their owner
@@ -1427,34 +1434,34 @@ impl OwnerWaits {
     /// Every datagram link these links dial, finish dialling or accept is placed here: out of
     /// line, since the placement and the driver it builds were a copy at each of the three.
     #[inline(never)]
-    fn place_datagram<N: CountKind>(
+    fn place_datagram<N: CountKind, F: OpenKind<N>>(
         self,
         cells: &N::Cells,
         socket: AppDatagramSocket,
         peer: SocketAddr,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<F::Pump, N>, LinkOpenError> {
         let link =
             heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
                 self.datagram(place.write(UdpDriver::initiator_in(socket, peer, rx, tx)))
             })?;
-        Ok(OpenedLink::behind_tables(link))
+        Ok(F::opened(link))
     }
 
     /// The stream link over `stream`, placed as [`Self::place_datagram`] places a datagram link,
     /// for the same three callers.
     #[inline(never)]
-    fn place_stream<N: CountKind>(
+    fn place_stream<N: CountKind, F: OpenKind<N>>(
         self,
         cells: &N::Cells,
         stream: AppStreamSocket,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<F::Pump, N>, LinkOpenError> {
         let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
             .made(|place| self.stream(StreamDriver::over_in(place, stream, rx, tx)))?;
-        Ok(OpenedLink::behind_tables(link))
+        Ok(F::opened(link))
     }
 }
 
@@ -1476,14 +1483,37 @@ impl AppLinks {
             owner_waits: OwnerWaits(false),
             cells: None,
             group_rx: None,
+            set: PhantomData,
         }
     }
 }
 
-impl<N: CountKind> AppLinks<N> {
+impl<N: CountKind, F: OpenKind<N>> AppLinks<N, F> {
+    /// The same links, each held by one owner, its session's sink, and read by its pump through a
+    /// reference that counts nothing ([`OwnedOpenSet`]): what a session made with
+    /// `crate::owned_session::owned_actions` opens over.
+    #[must_use]
+    pub fn owned(self) -> AppLinks<N, OwnedOpenSet> {
+        AppLinks {
+            transport: self.transport,
+            waits: self.waits,
+            dial: self.dial,
+            datagram_rx: self.datagram_rx,
+            open_bound: self.open_bound,
+            lent: self.lent,
+            owner_waits: self.owner_waits,
+            cells: self.cells,
+            group_rx: self.group_rx,
+            set: PhantomData,
+        }
+    }
+
     /// The same links, for sessions that count the handles on a link as `M` does: asked before a
     /// session is opened over them, which is when it lends them its cells.
-    pub fn counted_by<M: CountKind>(self) -> AppLinks<M> {
+    pub fn counted_by<M: CountKind>(self) -> AppLinks<M, F>
+    where
+        F: OpenKind<M>,
+    {
         debug_assert!(
             self.cells.table().is_none()
                 && self.lent.tables().is_none()
@@ -1500,6 +1530,7 @@ impl<N: CountKind> AppLinks<N> {
             owner_waits: self.owner_waits,
             cells: Default::default(),
             group_rx: Default::default(),
+            set: PhantomData,
         }
     }
 
@@ -1534,17 +1565,17 @@ impl<N: CountKind> AppLinks<N> {
     }
 }
 
-impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
-    type Pump = HeapLink<N>;
+impl<N: CountKind, F: OpenKind<N>> SessionLinks<N> for AppLinks<N, F> {
+    type Pump = F::Pump;
 
-    type Dial = AppDial<N>;
+    type Dial = AppDial<N, F>;
 
     // A group the program joins over its transport, held as this engine's own type.
     type Group = AppGroupTransport;
 
     // A port the program listens on, behind the listener's table: the program's transport is an
     // edge it supplies at run time.
-    type Listener = Box<dyn LinkListener<HeapLink<N>, N>>;
+    type Listener = Box<dyn LinkListener<F::Pump, N>>;
 
     type Waits = AppWaits;
 
@@ -1575,13 +1606,13 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
                     self.open_bound.as_ref(),
                 )?;
                 self.owner_waits
-                    .place_datagram::<N>(&self.cells, socket, ip.at, rx, tx)
+                    .place_datagram::<N, F>(&self.cells, socket, ip.at, rx, tx)
             }
             LinkProto::Tcp => {
                 let (rx, tx) = self.lent.buffers(STREAM_RX_CAPACITY, 0, 0)?;
                 let stream = self.dial.dial(ip.at)?;
                 self.owner_waits
-                    .place_stream::<N>(&self.cells, stream, rx, tx)
+                    .place_stream::<N, F>(&self.cells, stream, rx, tx)
             }
             LinkProto::Tls => Err(LinkOpenError::Unsupported),
         }
@@ -1615,6 +1646,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
             datagram,
             owner_waits: self.owner_waits,
             cells: self.cells,
+            set: PhantomData,
         })))
     }
 
@@ -1631,6 +1663,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
                 lent: self.lent,
                 owner_waits: self.owner_waits,
                 cells: self.cells,
+                set: PhantomData::<fn() -> F>,
             })),
             LinkProto::Udp => {
                 let locator = Locator::udp(ip.at).to_string();
@@ -1648,6 +1681,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
                     lent: self.lent,
                     owner_waits: self.owner_waits,
                     cells: self.cells,
+                    set: PhantomData::<fn() -> F>,
                 }))
             }
             LinkProto::Tls => Err(LinkOpenError::Unsupported),
@@ -1709,7 +1743,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
 }
 
 /// A `udp/` listener of [`AppLinks`]: each source the program accepts on it is a datagram link.
-struct AppDatagramListener<N: CountKind> {
+struct AppDatagramListener<N: CountKind, F: OpenKind<N>> {
     held: Held,
     at: SocketAddr,
     /// The receive buffer each accepted link reads into, as [`AppLinks::with_rx_capacity`] set it.
@@ -1720,14 +1754,16 @@ struct AppDatagramListener<N: CountKind> {
     owner_waits: OwnerWaits,
     /// Where each accepted link is placed, as its links' are.
     cells: N::Cells,
+    /// How each accepted link is held, as its links' are.
+    set: PhantomData<fn() -> F>,
 }
 
-impl<N: CountKind> LinkListener<HeapLink<N>, N> for AppDatagramListener<N> {
+impl<N: CountKind, F: OpenKind<N>> LinkListener<F::Pump, N> for AppDatagramListener<N, F> {
     fn local(&self) -> Locator {
         Locator::udp(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<HeapLink<N>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<F::Pump, N>>, LinkOpenError> {
         let next = self.held.transport.with(|table| {
             table.next_accepted(self.held.handle, None, |handle, remote| {
                 (handle, socket_of(remote))
@@ -1747,7 +1783,7 @@ impl<N: CountKind> LinkListener<HeapLink<N>, N> for AppDatagramListener<N> {
         // have no buffers left for is let go of, not left waiting.
         let (rx, tx) = self.lent.buffers(self.datagram_rx, 0, 0)?;
         self.owner_waits
-            .place_datagram::<N>(&self.cells, socket, peer, rx, tx)
+            .place_datagram::<N, F>(&self.cells, socket, peer, rx, tx)
             .map(Some)
     }
 
@@ -1759,7 +1795,7 @@ impl<N: CountKind> LinkListener<HeapLink<N>, N> for AppDatagramListener<N> {
 }
 
 /// A `tcp/` listener of [`AppLinks`]: each stream the program accepts is a link.
-struct AppLinkListener<N: CountKind> {
+struct AppLinkListener<N: CountKind, F: OpenKind<N>> {
     listener: Box<dyn StreamListen<Stream = AppStreamSocket>>,
     /// Where each accepted link's buffers are taken, as its links' are ([`AppLinks`]).
     lent: N::Buffers,
@@ -1767,20 +1803,22 @@ struct AppLinkListener<N: CountKind> {
     owner_waits: OwnerWaits,
     /// Where each accepted link is placed, as its links' are.
     cells: N::Cells,
+    /// How each accepted link is held, as its links' are.
+    set: PhantomData<fn() -> F>,
 }
 
-impl<N: CountKind> LinkListener<HeapLink<N>, N> for AppLinkListener<N> {
+impl<N: CountKind, F: OpenKind<N>> LinkListener<F::Pump, N> for AppLinkListener<N, F> {
     fn local(&self) -> Locator {
         Locator::tcp(self.listener.local())
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<HeapLink<N>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<F::Pump, N>>, LinkOpenError> {
         let Some(stream) = self.listener.accept()? else {
             return Ok(None);
         };
         let (rx, tx) = self.lent.buffers(STREAM_RX_CAPACITY, 0, 0)?;
         self.owner_waits
-            .place_stream::<N>(&self.cells, stream, rx, tx)
+            .place_stream::<N, F>(&self.cells, stream, rx, tx)
             .map(Some)
     }
 
@@ -3302,6 +3340,7 @@ mod tests {
     #[cfg(feature = "host-lock")]
     #[test]
     fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
+        use crate::ip_stack::HeapLink;
         use crate::session_drive::SessionDatagramLink;
         use std::time::{Duration, Instant};
 
@@ -3377,6 +3416,43 @@ mod tests {
                 "link {at}: a turn of the loop waited ({:?} for 100)",
                 started.elapsed()
             );
+        }
+    }
+
+    /// Links made owned open each link held by its session's sink, the one owner, and read by its
+    /// pump through a reference on that very link: a dialled stream and datagram link, and a begun
+    /// dial once the program reports it up, as the counted links open them. Turned red by an owned
+    /// form that hands a counted handle on, or a pump that reads another link than its sink holds.
+    #[test]
+    fn links_made_owned_hold_each_link_by_its_sink() {
+        use crate::link_cells::{CellOwner, CellRef};
+        use crate::session_drive::SessionDatagramLink;
+        use wz_session_core::link::BoxedLinkDriver;
+
+        let (_script, transport) = transport();
+        let links = AppLinks::new(session(&transport, 64)).owned();
+        let stream = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let datagram = links
+            .open_initiator(Locator::udp(PEER))
+            .expect("a datagram link");
+        let mut begun = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let up = begun
+            .poll()
+            .expect("the program answered up at once")
+            .expect("the link is up");
+        for opened in [stream, datagram, up] {
+            let sink: &CellOwner<dyn BoxedLinkDriver> = &opened.sink;
+            let read: CellRef<dyn SessionDatagramLink> = opened.pump.reference();
+            assert!(
+                core::ptr::addr_eq(
+                    &**sink as *const dyn BoxedLinkDriver,
+                    CellRef::as_ptr(&read)
+                ),
+                "the pump reads the link its sink owns"
+            );
+            assert!(opened.pump.try_recv().is_none());
         }
     }
 }
