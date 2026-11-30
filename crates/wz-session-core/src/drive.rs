@@ -1075,11 +1075,10 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// the attempt under `fail` (the event handed back is `framing.error`) and is dropped under
 /// `ignore`; under `ignore` an Init or Open that reaches an established session is dropped too,
 /// before it is admitted or merged.
+// Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    any(
-        feature = "alloc",
-        all(feature = "codec-frame", feature = "session-slot")
-    ),
+    feature = "codec-frame",
+    any(feature = "alloc", feature = "session-slot"),
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
@@ -1108,11 +1107,10 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Send the held establishment answer again, for a peer that repeated the step it answers.
+// Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    any(
-        feature = "alloc",
-        all(feature = "codec-frame", feature = "session-slot")
-    ),
+    feature = "codec-frame",
+    any(feature = "alloc", feature = "session-slot"),
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
@@ -1130,11 +1128,10 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 /// The establishment message the machine's `state` reads next, or `None` outside the
 /// establishment. The acceptor's OpenAck is sent on the OpenSyn's own step into `Established`,
 /// so no state of the establishment awaits nothing.
+// Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    any(
-        feature = "alloc",
-        all(feature = "codec-frame", feature = "session-slot")
-    ),
+    feature = "codec-frame",
+    any(feature = "alloc", feature = "session-slot"),
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn awaited_in(

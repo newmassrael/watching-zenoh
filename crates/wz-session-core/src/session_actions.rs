@@ -7494,11 +7494,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// of the facts: [`Self::admit_read_peer_region`] and then
     /// [`Self::negotiate_patch_against_peer`]. A region that does not read refuses the Init
     /// (`false`) before the patch is taken, so a refused Init merges neither.
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
+    // bundle's tests, in the builds those compile in.
     #[cfg(all(
         feature = "codec-init-body",
         any(
             feature = "alloc",
             all(feature = "codec-frame", feature = "session-slot")
+        ),
+        any(
+            all(
+                feature = "codec-frame",
+                any(feature = "alloc", feature = "session-slot")
+            ),
+            all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
     pub(crate) fn admit_init_region_and_patch(
@@ -9012,7 +9021,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// delivered was delivered a second time. Spending the nonce here is
     /// what makes the slot behave like the stack value -- the next handshake
     /// draws its own at InitAck ([`Self::draw_cookie_nonce`]).
-    #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
+    // bundle's tests, in the builds those compile in.
+    #[cfg(all(
+        feature = "codec-open-body",
+        feature = "session-unicast-accept",
+        any(
+            all(
+                feature = "codec-frame",
+                any(feature = "alloc", feature = "session-slot")
+            ),
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
+    ))]
     pub(crate) fn admit_open_syn(&self, lease: u64, initial_sn: u64) {
         // Under `handshake-cookie = fixed` the acceptor held what it negotiated and the
         // cookie carries nothing to restore, as in a build without the stateless acceptor
@@ -9100,9 +9121,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// none is held (the build holds none, the answer was too long for the hold of a
     /// `session-slot` build, or the link took no slot for it). The bytes are copied out of the
     /// hold before the send, which takes locks of its own.
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
+    // bundle's tests, in the builds those compile in.
     #[cfg(all(
         any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        any(
+            all(
+                feature = "codec-frame",
+                any(feature = "alloc", feature = "session-slot")
+            ),
+            all(
+                test,
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "tx-lend-only",
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "session-unicast-open"
+            )
+        )
     ))]
     pub(crate) fn resend_held_answer(&self) -> bool {
         // A constant of the build: where the domain holds no slot, nothing below is reached.
@@ -9154,7 +9192,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The OpenAck is judged in the same hold: refused, and nothing of it taken, when no OpenAck
     /// is awaited (`open_ack_awaited`'s question) or when its `0x7` REMOTE-BOUND is present and
     /// invalid (`admit_peer_remote_bound`'s refusal). Its bound is taken with the rest.
-    #[cfg(feature = "codec-open-body")]
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
+    // bundle's tests, in the builds those compile in.
+    #[cfg(all(
+        feature = "codec-open-body",
+        any(
+            all(
+                feature = "codec-frame",
+                any(feature = "alloc", feature = "session-slot")
+            ),
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
+    ))]
     pub(crate) fn admit_open_ack(
         &self,
         lease: u64,
@@ -9621,13 +9670,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The node's answer to the remote's zid, once known; `true` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::reserve`].
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
         target_has_atomic = "ptr",
         any(
             feature = "codec-init-body",
             all(feature = "codec-open-body", feature = "session-unicast-accept")
-        )
+        ),
+        feature = "codec-frame",
+        any(feature = "alloc", feature = "session-slot")
     ))]
     pub(crate) fn link_admitted(&self, remote_zid: Option<&SessionZid>) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
@@ -9642,11 +9694,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// holds its bytes inline), so no build allocates for the question, which the heap-free tests
     /// of the fixed-memory crates hold to: reading it with `peer_zid` is one `Vec` for every
     /// handshake. The two mutexes are taken one after the other and never nested.
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
         target_has_atomic = "ptr",
         feature = "codec-open-body",
-        feature = "session-unicast-accept"
+        feature = "session-unicast-accept",
+        feature = "codec-frame",
+        any(feature = "alloc", feature = "session-slot")
     ))]
     pub(crate) fn link_admitted_for_remote(&self) -> bool {
         if !R::with_mutex_mut(&self.link.link_lease, |slot| slot.is_some()) {
@@ -9662,10 +9717,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The node's answer to an initiator that is about to take the OpenAck; `true` for a link the
     /// node does not guard. See [`crate::link_admission::LinkAdmission::confirm`].
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
         target_has_atomic = "ptr",
-        feature = "codec-open-body"
+        feature = "codec-open-body",
+        feature = "codec-frame",
+        any(feature = "alloc", feature = "session-slot")
     ))]
     pub(crate) fn link_confirmed(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
@@ -9678,10 +9736,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// does not guard. A link it had none for is refused for the node being full and not for a
     /// second link to the node on the other end. See
     /// [`crate::link_admission::LinkAdmission::has_row`].
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
         target_has_atomic = "ptr",
-        any(feature = "codec-init-body", feature = "codec-open-body")
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        feature = "codec-frame",
+        any(feature = "alloc", feature = "session-slot")
     ))]
     pub(crate) fn link_has_row(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| {
@@ -9724,10 +9785,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The node refused this link during its handshake: the peer is told why, with the reason
     /// zenoh gives a link refused for the node it already holds (`MAX_LINKS`), and nothing was
     /// declared over it by either end.
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
         target_has_atomic = "ptr",
-        any(feature = "codec-init-body", feature = "codec-open-body")
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        feature = "codec-frame",
+        any(feature = "alloc", feature = "session-slot")
     ))]
     pub(crate) fn refuse_link(&self) {
         self.send_close_with_reason(CloseReason::MaxLinks);
