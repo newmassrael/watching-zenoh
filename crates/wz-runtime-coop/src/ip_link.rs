@@ -1100,7 +1100,10 @@ impl<N: CountKind> LinkSet<N> for OpenSet {
 /// ([`CountedHandles`]), or one owner, the sink, and references that count nothing
 /// ([`OwnedHandles`]), for a session that keeps each link in a face's row and lets it go in one
 /// known order.
-pub struct ClosedSet<X = NoLink, K = NoKinds, H = CountedHandles>(PhantomData<fn() -> (X, K, H)>);
+pub struct ClosedSet<X = NoLink, K = NoKinds, H = CountedHandles>(SetOf<X, K, H>);
+
+/// What a [`ClosedSet`] names of its kinds: the types alone, no value of any.
+type SetOf<X, K, H> = PhantomData<fn() -> (X, K, H)>;
 
 // Not derived: a derive would ask of `X`, `K` and `H` what the set never holds a value of.
 impl<X, K, H> Clone for ClosedSet<X, K, H> {

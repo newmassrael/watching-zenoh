@@ -301,7 +301,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> RowCell<D, N
 
     /// The link, as its cell holds it.
     pub fn link(&self) -> &D {
-        &*self.cell
+        &self.cell
     }
 }
 

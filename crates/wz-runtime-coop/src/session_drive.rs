@@ -1688,14 +1688,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 /// heap profile's handle sends through ([`SessionHandle`] at its default driver, the handle
 /// [`spawn_session`] runs). A node that opens such sessions over whichever stack it is given asks
 /// its stack for this; a stack whose set is closed sends through its own type, and a session over
-/// it is one whose actions are keyed on that type.
+/// it is one whose actions are keyed on that type. Its links' handles are counted
+/// ([`CountedHandles`]), so the sink is a counted handle on the link's cell.
 ///
 /// Absent under `session-slot`, with [`SessionLinks`].
 #[cfg(not(feature = "session-slot"))]
-pub trait OpenSetLinks: SessionLinks<Pump: SharedPump<Sink = dyn BoxedLinkDriver>> {}
+pub trait OpenSetLinks:
+    SessionLinks<Pump: SharedPump<Sink = dyn BoxedLinkDriver, Handles = CountedHandles>>
+{
+}
 
 #[cfg(not(feature = "session-slot"))]
-impl<L: SessionLinks<Pump: SharedPump<Sink = dyn BoxedLinkDriver>>> OpenSetLinks for L {}
+impl<L: SessionLinks<Pump: SharedPump<Sink = dyn BoxedLinkDriver, Handles = CountedHandles>>>
+    OpenSetLinks for L
+{
+}
 
 /// The accepting end of a stream protocol: a port a node listens on, and the links of the
 /// connections that arrive on it. It is a value the node holds and polls from its loop, like the

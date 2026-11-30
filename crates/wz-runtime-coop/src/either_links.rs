@@ -448,7 +448,12 @@ mod tests {
         assert_eq!(shared.take_rx_dropped(), usize::from(LEFT));
     }
 
-    fn opened<P: crate::session_drive::SharedPump<Sink = dyn BoxedLinkDriver>>(
+    fn opened<
+        P: crate::session_drive::SharedPump<
+            Sink = dyn BoxedLinkDriver,
+            Handles = crate::session_drive::CountedHandles,
+        >,
+    >(
         pump: P,
     ) -> OpenedLink<P> {
         OpenedLink {

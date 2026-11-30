@@ -1297,6 +1297,16 @@ impl<T: ?Sized, N: CountKind> CellRef<T, N> {
         this.value.as_ptr()
     }
 
+    /// The value, or `None` where a debug build finds the owner the reference was made from gone
+    /// ([`Self::owner_lives`]): the refusal every read through the reference asserts it does not
+    /// meet. Outside a debug build, which keeps no generation to tell, always the value.
+    pub fn try_get(this: &Self) -> Option<&T> {
+        // SAFETY: read only while the owner lives, which a debug build checked just now; outside
+        // one, the holder's order keeps every read inside the owner's life (`CellOwner`'s safety
+        // argument).
+        Self::owner_lives(this).then(|| unsafe { this.value.as_ref() })
+    }
+
     /// Whether the owner the reference was made from still owns the value, read off the cell's
     /// word: always `true` outside a debug build, which keeps no generation to tell.
     pub fn owner_lives(this: &Self) -> bool {
@@ -1328,7 +1338,7 @@ impl<T: ?Sized, N: CountKind> Deref for CellRef<T, N> {
 
     fn deref(&self) -> &T {
         debug_assert!(
-            Self::owner_lives(self),
+            Self::try_get(self).is_some(),
             "a cell's value was read through a reference that outlived its owner"
         );
         // SAFETY: a reference is read only while its owner lives (`CellOwner`'s safety
@@ -1509,8 +1519,8 @@ mod tests {
     }
 
     /// A reference read after its owner went is refused in a debug build, even once the cell is
-    /// owned again by the next value placed in it. Turned red by an owner that leaves its
-    /// generation in the word, or a reference that reads without asking it.
+    /// owned again by the next value placed in it: its read answers no value. Turned red by an
+    /// owner that leaves its generation in the word, or a read that does not ask it.
     #[cfg(debug_assertions)]
     #[test]
     fn a_reference_that_outlived_its_owner_is_refused_on_its_read() {
@@ -1524,12 +1534,13 @@ mod tests {
         .ok()
         .expect("the one handle owns");
         let stale = owner.reference();
-        assert!(
-            CellRef::owner_lives(&stale),
+        assert_eq!(
+            CellRef::try_get(&stale).map(Named::name),
+            Some(7),
             "CONTROL: read while the owner lives"
         );
         drop(owner);
-        assert!(!CellRef::owner_lives(&stale), "the owner went");
+        assert!(CellRef::try_get(&stale).is_none(), "the owner went");
         let next = CellOwner::of_only(
             CellRc::place(&cells, Counted(drops.clone()))
                 .ok()
@@ -1538,11 +1549,14 @@ mod tests {
         .ok()
         .expect("the one handle owns");
         assert!(
-            !CellRef::owner_lives(&stale),
+            CellRef::try_get(&stale).is_none(),
             "the cell's next owner is not the stale reference's"
         );
-        let read = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| stale.name()));
-        assert!(read.is_err(), "the stale read is refused before the value");
+        assert_eq!(
+            next.reference().name(),
+            7,
+            "CONTROL: the next owner's own reference reads it"
+        );
         drop(next);
     }
 
