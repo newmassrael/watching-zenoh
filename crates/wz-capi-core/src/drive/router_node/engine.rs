@@ -529,12 +529,17 @@ impl SessionEngine for RouterState {
             // The key the program was lent goes once the subscription is let go of.
             drop(key);
         }
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     // Returns at once: the callback goes with the last call in flight that holds it, and the key
     // the program was lent with the retraction, which ends what the port lent it for.
     fn undeclare_entity_detached(&self, row: EntityRow) {
         let _retracted = self.retract_entity(row);
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -712,6 +717,25 @@ impl SessionEngine for RouterState {
             #[cfg(not(feature = "liveliness-get"))]
             wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
         }
+    }
+
+    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+    ) -> Result<(), Refusal> {
+        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.

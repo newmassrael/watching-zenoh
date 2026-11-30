@@ -529,12 +529,17 @@ impl SessionEngine for SharedSession {
         if let Some(id) = row.as_id() {
             SharedSession::undeclare_entity(self, id);
         }
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     fn undeclare_entity_detached(&self, row: EntityRow) {
         if let Some(id) = row.as_id() {
             SharedSession::undeclare_entity_detached(self, id);
         }
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -778,6 +783,25 @@ impl SessionEngine for SharedSession {
             },
         );
         Ok(issued)
+    }
+
+    // A column of the process's table, walked under its own lock ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+    ) -> Result<(), Refusal> {
+        if crate::column::attach(core::ptr::from_ref(self).cast(), row, machine) {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
