@@ -2300,6 +2300,54 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     assert_eq!(tables.in_use(), 0);
 }
 
+/// A receive buffer lies behind the head that counts its holders, in one cell of the table the
+/// open lends: the plan reads that cell as the buffer, the batch up to the next whole head, and
+/// the head, a row each, so the buffers' row is the advertised batch wherever the batch is a whole
+/// number of heads, and the links' rows' spans are what their lend takes for any batch. Turned red
+/// by a buffers' row that counts the head into the batch, by no row of the heads, or by rows whose
+/// spans leave out the bytes that align a head.
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take() {
+    use wz_session_core::byte_cells::CELL_HEAD;
+
+    for batch in [1024_u16, 1000] {
+        let config = CoopConfig {
+            batch_size: batch,
+            max_faces: BESIDE_DIAL,
+            ..client_config()
+        };
+        let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+        let buffers = row(&plan, "link receive buffers");
+        let heads = row(&plan, "link receive heads");
+        assert_eq!(
+            buffers.entry_bytes,
+            usize::from(batch).next_multiple_of(CELL_HEAD),
+            "a buffer of a batch of {batch}"
+        );
+        assert_eq!(
+            (heads.count, heads.entry_bytes),
+            (buffers.count, CELL_HEAD),
+            "a head for each buffer"
+        );
+        let links: usize = plan
+            .rows()
+            .filter(|row| row.part().starts_with("link "))
+            .map(|row| row.span().expect("within the address space"))
+            .sum();
+        let mut session =
+            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+        let mut lend = session.lender();
+        let _tables = plan.transport().links_from(&mut lend);
+        lend.finish().expect("the plan lays the links out");
+        assert_eq!(
+            session.arena_mut().high_water(),
+            links,
+            "the links' rows are what their lend takes, a batch of {batch}"
+        );
+    }
+}
+
 /// A link's actions and the two halves they hold (the link's own state and the session's kernel)
 /// lie in the link's one cell of the session's table of actions: the dial role's link holds one,
 /// and the link dialled again after the first is lost holds one, the lost link's given back first
@@ -2307,8 +2355,10 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
 /// holds one link, so a lost link whose cell is not given back leaves the next dial no cell.
 /// Turned red by actions held on the heap, which take no cell of the table, or by a cell too small
 /// for the halves beside the actions, which refuses the link.
-/// A session whose tables take their memory on use lends its links no table (`tests::on_use`).
-#[cfg(not(wz_on_use))]
+/// A session whose tables take their memory on use lends its links no table (`tests::on_use`), and
+/// one whose read steps each face's link itself holds the actions in the face's row (the test
+/// below).
+#[cfg(all(wz_round, not(wz_on_use)))]
 #[test]
 fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
     each_seed(|seed| {
@@ -2338,6 +2388,44 @@ fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
             "the lost link's cell to go back and the link dialled again to hold one",
             || engine.faces_up() == 1 && engine.link_actions_in_use() == Some(1),
         );
+    });
+}
+
+/// Where the read steps each face's link itself, a link's actions and their two halves lie in the
+/// face's row, written there at its placing and dropped with the parts that held its wire: the
+/// plan lays out no table of actions, the dial role's link comes up holding none, and the link
+/// dialled again after the first is lost comes up in the same row, the lost link's actions gone
+/// first. Turned red by a placing that takes a cell of a table for the actions, or one that finds
+/// the row's room still holding the lost link's (a debug build asserts it).
+#[cfg(all(not(wz_round), not(wz_on_use)))]
+#[test]
+fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            max_faces: 0,
+            ..sim.config()
+        });
+        sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
+        assert_eq!(
+            engine.link_actions_in_use(),
+            None,
+            "no table of actions is laid out: the row holds them"
+        );
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let _router = sim.stand_in(CatchAll::None);
+        // The read that saw the loss dialled its first round with no stand-in to answer it, so the
+        // link dialled again comes up only past a deadline of the clock (that round's end, then
+        // the redial wait), which reads with the clock standing never reach.
+        sim.steps_with_time(&engine, 10, "the link dialled again up", || {
+            engine.faces_up() == 1
+        });
+        assert_eq!(engine.link_actions_in_use(), None);
     });
 }
 
@@ -2775,7 +2863,11 @@ const LINK_PARTS: [&str; 1] = ["link places"];
 /// The parts of the pool of receive buffers the links share (`RX_POOL_BUFFERS`, at most one for
 /// each link).
 #[cfg(feature = "listen")]
-const RX_PARTS: [&str; 2] = ["link receive flags", "link receive buffers"];
+const RX_PARTS: [&str; 3] = [
+    "link receive flags",
+    "link receive buffers",
+    "link receive heads",
+];
 
 /// The parts of the pool of outbound slots the links share (`TX_POOL_SLOTS`, at most one for each
 /// link).
@@ -3306,6 +3398,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_admission(64);
     #[cfg(all(not(wz_round), not(wz_on_use)))]
     plan.lay_direct_faces(64);
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    plan.lay_group_rows(64);
     #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
     plan.lay_face_places(64);
     plan.settled()

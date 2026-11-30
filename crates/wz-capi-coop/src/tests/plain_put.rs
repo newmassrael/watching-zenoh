@@ -1061,3 +1061,40 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
         router.seen(|s| s.pushes) == 3
     });
 }
+
+/// A put with options for the session alone, whose destination admits no peer, is answered by its
+/// write filter under one take of its own, as no face's take decided it: held back, it answers
+/// `Suppressed` and reaches no link. CONTROL: once a peer's subscriber opens the filter, the same
+/// put is answered as sent. Turned red by a put no face's take decided that is answered as sent
+/// without asking its filter (`CoopEngine::put_on_links`, `CoopEngine::decide_alone`), or that
+/// asks it by more than one take.
+#[test]
+fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = filter_on(&engine, "demo/x");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) > 0
+    });
+    let local =
+        PublishOptions::put().with_locality(wz_session_core::locality::Locality::SessionLocal);
+    let before = takes(&engine);
+    assert_eq!(
+        engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", Some(&local)),
+        FilteredPut::Suppressed,
+        "no subscriber yet: the put is held back"
+    );
+    assert_eq!(takes(&engine) - before, 1, "one take for its answer");
+    router.send(Command::DeclareSubscriber(1, "demo/**"));
+    until(&engine, "the filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    assert!(
+        matches!(
+            engine.publish_filtered(filter, "demo/x", &WireKey::literal(), b"v", Some(&local)),
+            FilteredPut::Sent(Ok(_))
+        ),
+        "CONTROL: the open filter lets it through"
+    );
+    assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
+}

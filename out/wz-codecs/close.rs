@@ -77,7 +77,7 @@ impl Close {
     /// copy (docs/adr/0136, docs/adr/0137).
     #[inline(never)]
     pub fn read(cursor: &mut SceReader<'_>) -> Self {
-        let raw = cursor.take_array::<1>();
+        let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
         let reason = raw[0];
         Self {
             reason,
@@ -204,7 +204,7 @@ impl CloseWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: CloseSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        w.write_u8(src.reason())?;
+        ::sce_forge_runtime::cold::put_u8(w, src.reason())?;
         Ok(())
     }
 
@@ -281,6 +281,15 @@ impl<'f, H: CloseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> fo
     }
 }
 
+/// The number each carrier of `Close` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl ::sce_forge_runtime::codec::EntryCarriers for CloseView {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `Close` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

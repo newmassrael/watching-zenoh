@@ -136,7 +136,7 @@ impl<S: InterestBodyStorage> InterestBodyIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         if (header & 0x10u8) != 0 {
@@ -457,7 +457,7 @@ impl InterestBodyWire {
         if let Some(_o) = over.header_ag {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         if let Some(_v) = src.keyexpr() {
             super::wireexpr::WireexprWire::write_source(_v, w)?;
         }
@@ -537,6 +537,18 @@ impl<'f, H: InterestBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H
     }
 }
 
+/// The number each carrier of `InterestBody` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for InterestBodyView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `InterestBodyView` is what a decode of `InterestBody` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `InterestBody` holds it, an embedded body or a variant arm as its
@@ -607,7 +619,7 @@ impl<'a> InterestBodyView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]

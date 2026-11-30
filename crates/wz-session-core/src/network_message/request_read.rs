@@ -13,25 +13,85 @@
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::request::RequestView;
 
-use crate::ext_admit::{ChainAdmission, ExtAdmission, ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::{ChainAdmission, ExtAdmission};
+#[cfg(not(feature = "storage-profile"))]
+use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+
+#[cfg(feature = "storage-profile")]
+use super::RequestExts;
+use super::RequestRead;
+
+/// What the chain hook keeps of a Request's chains for its dispatch: of the entries it is shown,
+/// each the last of its identity, as a later entry of an identity replaces an earlier one
+/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Request ([`read_request_view`])
+/// where the session tier, the one reader of them, is compiled.
+#[cfg(feature = "storage-profile")]
+impl<'f> RequestExts<'f> {
+    /// The next entry of the Request's own chain.
+    #[inline(always)]
+    pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
+        use crate::ext_header::ext_eid;
+        let eid = ext_eid(entry.header);
+        if eid == ext_eid(crate::query_mode::TARGET_EXT_HEADER) {
+            self.target = Some(entry.clone());
+        }
+        if eid == ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER) {
+            self.qos = Some(entry.clone());
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        if eid == ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
+            self.ts_stack = Some(entry.clone());
+        }
+    }
+
+    /// The next entry of the Query's chain.
+    #[inline(always)]
+    pub(crate) fn keep_query_entry(
+        &mut self,
+        entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'f>,
+    ) {
+        use crate::ext_header::body_eid;
+        let eid = crate::ext_view::ExtEntryView::eid(entry);
+        #[cfg(feature = "query-attachment")]
+        if eid == body_eid::QUERY_ATTACHMENT {
+            self.attachment = Some(entry.clone());
+        }
+        #[cfg(feature = "query-source-info")]
+        if eid == body_eid::SOURCE_INFO {
+            self.source_info = Some(entry.clone());
+        }
+        if eid == body_eid::QUERY_VALUE {
+            self.value = Some(entry.clone());
+        }
+    }
+}
 
 /// The Request at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. The cursor is past the record on success; on an error `out` is not to be read.
+/// body's. Where the session tier is compiled, the entries its dispatch reads are kept in `out`
+/// from the read's one decode of each. The cursor is past the record on success; on an error
+/// `out` is not to be read.
 ///
 /// A build that names no Put or Del a Request carries (no `request-put-del`) judges neither's
 /// chain (the hook leaves it to no rule): such a Request is `Unjudged` past its own chain, as the
 /// owned message's rule says of a body the build does not name.
 pub(super) fn read_request_view<'f>(
     cursor: &mut SceCursor<'f>,
-    out: &mut RequestView<'f>,
+    out: &mut RequestRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
+    #[cfg(feature = "storage-profile")]
+    let mut hook = ChainAdmission::request();
+    #[cfg(not(feature = "storage-profile"))]
     let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
-    RequestView::decode_with(cursor, out, &mut hook)?;
+    RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
+    #[cfg(feature = "storage-profile")]
+    {
+        out.exts = hook.take_request_exts();
+    }
     // A Put or a Del, named by what it is not: the codec names those arms only where some crate
     // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
     #[cfg(not(feature = "request-put-del"))]
     if !matches!(
-        out.body,
+        out.view.body,
         wz_codecs::request::RequestViewVariant::CodecZenohQuery(_)
             | wz_codecs::request::RequestViewVariant::Default { .. }
     ) {
@@ -49,9 +109,9 @@ mod tests {
     /// What the reader reads from `bytes`: the view, how far it read and the verdict.
     fn reading(bytes: &[u8]) -> Result<(RequestView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
-        let mut view = RequestView::default();
-        let admission = read_request_view(&mut cursor, &mut view)?;
-        Ok((view, bytes.len() - cursor.remaining(), admission))
+        let mut read = RequestRead::default();
+        let admission = read_request_view(&mut cursor, &mut read)?;
+        Ok((read.view, bytes.len() - cursor.remaining(), admission))
     }
 
     /// What the generated codec reads from `bytes` and the verdict the rule gives the view it
@@ -165,13 +225,37 @@ mod tests {
         let all = shapes();
         for first in &all {
             for second in &all {
-                let mut view = RequestView::default();
-                let read = read_request_view(&mut SceCursor::new(first), &mut view);
-                assert!(read.is_ok(), "{first:02x?}: {read:?}");
-                let again = read_request_view(&mut SceCursor::new(second), &mut view)
-                    .map(|verdict| (view.clone(), verdict));
+                let mut read = RequestRead::default();
+                let first_read = read_request_view(&mut SceCursor::new(first), &mut read);
+                assert!(first_read.is_ok(), "{first:02x?}: {first_read:?}");
+                let again = read_request_view(&mut SceCursor::new(second), &mut read)
+                    .map(|verdict| (read.view.clone(), verdict));
                 let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
+            }
+        }
+    }
+
+    /// Over every shape, the entries the reader keeps for the dispatch are those walks of the
+    /// view's chains find after the reading, each the last of its identity, whichever order the
+    /// chain holds them in, and a chain the rule refuses included; a binding that held another
+    /// Request's entries keeps this one's alone. Turned red by an entry kept from another chain (a
+    /// Put's or a Del's) or kept first rather than last (`RequestExts::keep_query_entry`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find() {
+        let all = shapes();
+        for shape in &all {
+            let mut read = RequestRead::default();
+            let verdict = read_request_view(&mut SceCursor::new(shape), &mut read);
+            assert!(verdict.is_ok(), "{shape:02x?}: {verdict:?}");
+            assert_eq!(read.exts, RequestExts::walked(&read.view), "{shape:02x?}");
+            for first in &all {
+                let mut held = RequestRead::default();
+                let _ = read_request_view(&mut SceCursor::new(first), &mut held);
+                let verdict = read_request_view(&mut SceCursor::new(shape), &mut held);
+                assert!(verdict.is_ok(), "{first:02x?} then {shape:02x?}");
+                assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
             }
         }
     }

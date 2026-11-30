@@ -324,6 +324,21 @@ compile_error!(
      --build-cargo-args tokio` prints them), or the cooperative one without the tokio engine"
 );
 
+// A library is one of zenoh-pico's two threading arms, and a library of one thread starts no
+// thread, where the tokio engine runs its sessions on threads of its own.
+#[cfg(all(feature = "single-thread", feature = "multi-thread"))]
+compile_error!(
+    "wz-capi-pico: `single-thread` and `multi-thread` each name the threading arm the library is \
+     the drop-in for; a build names one (the default features name `multi-thread`, so build the \
+     single-threaded arm with `--no-default-features`)"
+);
+#[cfg(all(feature = "single-thread", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-pico: `single-thread` is a library of one thread, and the tokio engine runs its \
+     sessions on threads of its own: build the single-threaded arm on the cooperative engine \
+     (`os-host` or `os-zephyr`)"
+);
+
 // A library is for one system: `os-host` a POSIX host's or Windows', `os-zephyr` a Zephyr
 // image's.
 #[cfg(all(feature = "os-host", feature = "os-zephyr"))]

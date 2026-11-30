@@ -2401,7 +2401,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         #[cfg(feature = "codec-response")]
-        if let Some(response) = record.response() {
+        if let Some(response) = record.response_read() {
             self.dispatch_response_in_place(
                 response,
                 MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
@@ -2435,7 +2435,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         spaces: MappingSpaces<'_, PS, OS>,
     ) {
         #[cfg(feature = "codec-response")]
-        if let Some(response) = record.response() {
+        if let Some(response) = record.response_read() {
             self.dispatch_response_in_place(
                 response,
                 MappingSpaces::from_sender(spaces, record.sender()),

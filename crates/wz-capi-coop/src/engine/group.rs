@@ -143,6 +143,9 @@ type MemberTable = MulticastDispatcher<GROUP_MEMBERS>;
 /// the member (`TablePlace`).
 type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS>;
 
+/// The join a group's row holds ([`GroupSlot`]), with the place of its row in the face table.
+type RowJoin<K, C, G> = (usize, GroupFace<K, C, G>);
+
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
 /// the config states and kept where it lies for the session's life: the group's current join, held
 /// from its first by the place of its row in the face table; the transport, transmit state and
@@ -153,7 +156,7 @@ type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS
 pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     // The join goes first, then what its handles reached, the row in its own order, then the
     // member table.
-    held: core::cell::UnsafeCell<Option<(usize, GroupFace<K, C, G>)>>,
+    held: core::cell::UnsafeCell<Option<RowJoin<K, C, G>>>,
     /// The place of the group's session, where the read steps it, which the group's read slot
     /// alone reaches (`GroupPump`), across the group's joins.
     #[cfg(not(wz_round))]
@@ -183,7 +186,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// The join the row holds, with the place of its row in the face table.
-    fn held(&self) -> Option<&(usize, GroupFace<K, C, G>)> {
+    fn held(&self) -> Option<&RowJoin<K, C, G>> {
         // SAFETY: the join is changed only with the table held alone (`GroupTable`'s `&mut`),
         // so no reference to it is live beside this shared one.
         unsafe { &*self.held.get() }.as_ref()
@@ -516,7 +519,7 @@ where
         transport: G,
         cells: JoinCells<X>,
         make: impl FnOnce(FaceLink<G>) -> Option<GroupCore<K, C, G>>,
-    ) -> Option<(FaceLink<G>, GroupStage<K, C, G>, GroupShared<'static, X>)> {
+    ) -> Option<JoinHandles<K, C, G, X>> {
         let link_at = self.link.get().cast::<FaceLinkCell<G>>();
         let core_at = self.core.get().cast::<GroupCore<K, C, G>>();
         let cells_at = self.cells.get().cast::<JoinCells<X>>();
@@ -549,6 +552,8 @@ where
 }
 
 // Under bounds a holder of the row's handle reads it by in its drop: the cells name no transport.
+// Its one holder is the pump of the form that keeps no round (`GroupPump`).
+#[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource, G, X: 'static> GroupRow<K, C, G, X> {
     /// The cells of the join placed last; `None` before the first.
     fn cells(&self) -> Option<GroupShared<'static, X>> {
@@ -587,6 +592,10 @@ type FaceLink<G> = GroupLink<G>;
 
 /// The cell of the stack's group transport, placed in the group's row ([`GroupRow`]).
 type FaceLinkCell<G> = GroupLinkCell<G>;
+
+/// The handles a join holds what it placed in its group's row by (`GroupRow::place`): its
+/// transport, its transmit state and its cells.
+type JoinHandles<K, C, G, X> = (FaceLink<G>, GroupStage<K, C, G>, GroupShared<'static, X>);
 
 /// The group's transport as its session holds it, in either form: the half that sends in the cell
 /// the group's face shares, which a publish on any thread writes through, and the half that
@@ -1225,8 +1234,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         Some((face, parts))
     }
 
-    /// Whether this join waits with `pace`, the session's one pace.
-    #[cfg(all(test, feature = "std", feature = "app-transport"))]
+    /// Whether this join waits with `pace`, the session's one pace: read where the engine's reader
+    /// of it is compiled (`CoopEngine::groups_wait_with_the_sessions_pace`).
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
     pub(super) fn waits_with(&self, pace: &Rc<dyn Pace>) -> bool {
         Rc::ptr_eq(&self.pace, pace)
     }
@@ -1613,7 +1623,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
         self.table().map_or(0, |table| {
             table
-                .members_in_arrival()
+                .members()
                 .filter(|member| member.whatami.is_some())
                 .count()
         })
@@ -3278,16 +3288,18 @@ mod place_tests {
     }
 
     /// The stage of a group the tests send nothing through, over a socket of its own, as the
-    /// session reads it: no frame held, every number at its start. Its transport and transmit state
-    /// are left to the heap for as long as the tests run, as a session's row holds them.
-    fn idle_stage() -> &'static dyn GroupTxAnswers {
+    /// session reads it: no frame held, every number at its start. It states the JOIN of the
+    /// session of `params`, as a join's stage is made of its session's parameters. Its transport
+    /// and transmit state are left to the heap for as long as the tests run, as a session's row
+    /// holds them.
+    fn idle_stage(params: &MulticastParams) -> &'static dyn GroupTxAnswers {
         type Runtime =
             super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>;
         let socket = Socket(Rc::new(RefCell::new(Wire::default())));
         let cell = alloc::boxed::Box::leak(alloc::boxed::Box::new(GroupLinkCell::new(socket)));
         let core = GroupTxCore::<Runtime, _>::joined(
             GroupLink::of(cell),
-            &params(),
+            params,
             &SessionLimits::BUILD,
             |_link| Idle,
             <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
@@ -3317,7 +3329,7 @@ mod place_tests {
             transport: Socket(Rc::clone(wire)),
             params: params(),
             shared: shared.unnamed(),
-            stage: idle_stage(),
+            stage: idle_stage(&params()),
             #[cfg(feature = "connectivity")]
             watch: None,
             due: None,
@@ -3349,7 +3361,7 @@ mod place_tests {
     impl EventSink for Reading {
         fn event(&mut self, event: IterationEvent<'_, '_>) {
             if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
-                self.seen.push(table_of(&self.members).members().count());
+                self.seen.push(table_of(self.members).members().count());
             }
         }
     }
@@ -3365,11 +3377,15 @@ mod place_tests {
         let member_wire = Rc::new(RefCell::new(Wire::default()));
         let member_shared = join_cells();
         let mut member = GroupPlace::empty();
+        let member_params = MulticastParams {
+            zid: wz_session_core::session_zid::SessionZid::from_array(zid),
+            ..params()
+        };
+        // The JOIN leaves through the stage, which states the member's own zid: a stage of the
+        // receiving session's would be read as the session's own JOIN and admit no member.
         member.build(GroupSessionSeed {
-            params: MulticastParams {
-                zid: wz_session_core::session_zid::SessionZid::from_array(zid),
-                ..params()
-            },
+            stage: idle_stage(&member_params),
+            params: member_params,
             ..seed(&member_wire, &member_shared)
         });
         assert!(shell.step(&mut member).is_none());
@@ -3406,16 +3422,16 @@ mod place_tests {
         };
         arrive(&silent, at_silent, 0);
         arrive(&talking, at_talking, 0);
-        assert_eq!(table_of(&members).members().count(), 2);
+        assert_eq!(table_of(members).members().count(), 2);
         arrive(&talking, at_talking, 4_000);
         assert_eq!(
-            table_of(&members).members().count(),
+            table_of(members).members().count(),
             2,
             "CONTROL: no lease passed yet"
         );
         arrive(&talking, at_talking, 6_000);
         let left: alloc::vec::Vec<SocketAddr> =
-            table_of(&members).members().map(|m| m.locator).collect();
+            table_of(members).members().map(|m| m.locator).collect();
         assert_eq!(
             left,
             [at_talking],
@@ -3507,13 +3523,13 @@ mod place_tests {
             "the datagram stays in the socket"
         );
         assert!(!place.read_to_bound());
-        assert_eq!(table_of(&members).members().count(), 0);
+        assert_eq!(table_of(members).members().count(), 0);
         assert!(shell.step(&mut place).is_none());
         assert!(
             wire.borrow().inbound.is_empty(),
             "CONTROL: a sink that takes it reads it"
         );
-        assert_eq!(table_of(&members).members().count(), 1);
+        assert_eq!(table_of(members).members().count(), 1);
     }
 
     /// The sink a step hands a member's arrival to reads the group's member table, as the face
@@ -3534,7 +3550,7 @@ mod place_tests {
             ..seed(&wire, &shared)
         });
         assert_eq!(
-            table_of(&members).members().count(),
+            table_of(members).members().count(),
             0,
             "CONTROL: no member yet"
         );
@@ -3588,16 +3604,16 @@ mod place_tests {
         let from = SocketAddr::from(([127, 0, 0, 1], 7447));
         first.borrow_mut().inbound.push_back((join, from));
         assert!(shell.step(&mut group).is_none());
-        let came = table_of(&members)
+        let came = table_of(members)
             .members_in_arrival()
             .next()
             .expect("the member was admitted");
         assert_eq!(
-            table_of(&members).take_untold(),
+            table_of(members).take_untold(),
             Some((FaceEventKind::Up, came))
         );
         assert_eq!(
-            table_of(&members).first_untold(),
+            table_of(members).first_untold(),
             None,
             "CONTROL: everything told"
         );
@@ -3611,12 +3627,12 @@ mod place_tests {
             ..seed(&second, &again)
         });
         assert_eq!(
-            table_of(&members).members_in_arrival().count(),
+            table_of(members).members_in_arrival().count(),
             0,
             "the member went with the last session"
         );
         assert_eq!(
-            table_of(&members).take_untold(),
+            table_of(members).take_untold(),
             Some((FaceEventKind::Down, came)),
             "its departure is held in the renewed table"
         );

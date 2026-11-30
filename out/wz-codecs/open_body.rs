@@ -154,17 +154,17 @@ impl<S: OpenBodyStorage> OpenBodyIn<S> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let lease = cursor.read_vle_u64();
-        let initial_sn = cursor.read_vle_u64();
+        let lease = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        let initial_sn = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let cookie_len = if (a & 0x01u8) == 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
         };
         let cookie = if let Some(_len) = cookie_len {
             let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };
@@ -321,13 +321,15 @@ impl OpenBodyWire {
         };
         let _f_d_cookie_len: Option<usize> = if src.cookie().is_some() { Some(_n_d_cookie_len_0) } else { None };
         let _d_cookie_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_cookie_len.unwrap_or(0));
-        w.write_vle_u64(src.lease())?;
-        w.write_vle_u64(src.initial_sn())?;
+        ::sce_forge_runtime::cold::put_vle(w, src.lease(), 64)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.initial_sn(), 64)?;
         if (a & 0x1) == 0 {
-            w.write_vle_u64(_d_cookie_len)?;
+            ::sce_forge_runtime::cold::put_vle(w, _d_cookie_len, 64)?;
         }
         if let Some(_v) = src.cookie() {
-            _v.write_to(w)?;
+            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
+                ::sce_forge_runtime::cold::put_slice(w, _s)?;
+            }
         }
         Ok(())
     }
@@ -405,6 +407,15 @@ impl<'f, H: OpenBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1>
     }
 }
 
+/// The number each carrier of `OpenBody` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for OpenBodyView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `OpenBody` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

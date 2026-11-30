@@ -190,7 +190,7 @@ impl<S: ErrStorage> ErrIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         if (header & 0x40u8) != 0 {
@@ -205,14 +205,14 @@ impl<S: ErrStorage> ErrIn<S> {
         } else {
             _out.extensions = None;
         }
-        let payload_len = cursor.read_vle_u64();
+        let payload_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let payload = {
             let _len = payload_len;
             if _len > 4294967295 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         let payload = cursor.hold(payload.store::<S, ErrPayloadField>());
@@ -416,7 +416,7 @@ impl ErrWire {
         let _n_d_payload_len_0: usize = src.payload().len();
         let _d_payload_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_payload_len_0);
         let _c_header: u8 = (((src.header() & !0x40) | (u8::from(_p_header_e_0) << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         if let Some(_v) = src.encoding() {
             super::encoding::EncodingWire::write_source(_v, w)?;
         }
@@ -425,8 +425,10 @@ impl ErrWire {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
             }
         }
-        w.write_vle_u64(_d_payload_len)?;
-        src.payload().write_to(w)?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_payload_len, 64)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         Ok(())
     }
 
@@ -503,6 +505,18 @@ impl<'f, H: ErrHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for 
     }
 }
 
+/// The number each carrier of `Err` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ErrView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `ErrView` is what a decode of `Err` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Err` holds it, an embedded body or a variant arm as its
@@ -517,14 +531,20 @@ impl<'f, H: ErrHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for 
 #[allow(dead_code)]
 pub type ErrExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for ErrExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static ERR_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrView<'a> {
@@ -601,7 +621,7 @@ impl<'a> ErrView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]
@@ -615,19 +635,19 @@ impl<'a> ErrView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ErrExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &ERR_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
-        let payload_len = cursor.read_vle_u64();
+        let payload_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let payload = {
             let _len = payload_len;
             if _len > 4294967295 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         Self {

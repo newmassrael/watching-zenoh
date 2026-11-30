@@ -147,7 +147,7 @@ impl<S: SerialEnvelopeStorage> SerialEnvelopeIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let payload_len = {
@@ -160,7 +160,7 @@ impl<S: SerialEnvelopeStorage> SerialEnvelopeIn<S> {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = _len as usize;
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         let payload = cursor.hold(payload.store::<S, SerialEnvelopePayloadField>());
@@ -327,14 +327,16 @@ impl SerialEnvelopeWire {
     pub fn write_source<S: SerialEnvelopeSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _n_d_payload_len_0: usize = src.payload().len();
         let _d_payload_len: u16 = _n_d_payload_len_0 as u16;
-        w.write_u8(src.header())?;
-        w.write_u8((_d_payload_len & 0xFF) as u8)?;
-        w.write_u8((_d_payload_len >> 8 & 0xFF) as u8)?;
-        src.payload().write_to(w)?;
-        w.write_u8((src.crc32() & 0xFF) as u8)?;
-        w.write_u8((src.crc32() >> 8 & 0xFF) as u8)?;
-        w.write_u8((src.crc32() >> 16 & 0xFF) as u8)?;
-        w.write_u8((src.crc32() >> 24 & 0xFF) as u8)?;
+        ::sce_forge_runtime::cold::put_u8(w, src.header())?;
+        ::sce_forge_runtime::cold::put_u8(w, (_d_payload_len & 0xFF) as u8)?;
+        ::sce_forge_runtime::cold::put_u8(w, (_d_payload_len >> 8 & 0xFF) as u8)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
+        ::sce_forge_runtime::cold::put_u8(w, (src.crc32() & 0xFF) as u8)?;
+        ::sce_forge_runtime::cold::put_u8(w, (src.crc32() >> 8 & 0xFF) as u8)?;
+        ::sce_forge_runtime::cold::put_u8(w, (src.crc32() >> 16 & 0xFF) as u8)?;
+        ::sce_forge_runtime::cold::put_u8(w, (src.crc32() >> 24 & 0xFF) as u8)?;
         Ok(())
     }
 
@@ -411,6 +413,15 @@ impl<'f, H: SerialEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
     }
 }
 
+/// The number each carrier of `SerialEnvelope` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for SerialEnvelopeView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `SerialEnvelope` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

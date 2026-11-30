@@ -27,9 +27,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::session_drive::OpenSetLinks;
-use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+use wz_runtime_coop::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopLocalSet};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
@@ -176,12 +175,12 @@ where
         let live: Vec<&SessionHandle<C>> =
             self.manager.sessions().map(|(_, s)| s.actions()).collect();
         self.declared
-            .retain(|(done, _)| live.iter().any(|a| CellRc::as_ptr(a) == *done));
+            .retain(|(done, _)| live.iter().any(|a| CoopActions::as_ptr(a) == *done));
         for actions in live {
             if !actions.is_established() {
                 continue;
             }
-            let key = CellRc::as_ptr(actions);
+            let key = CoopActions::as_ptr(actions);
             let row = match self.declared.iter().position(|(done, _)| *done == key) {
                 Some(row) => row,
                 None => {

@@ -171,6 +171,61 @@ rule places is UNCLASSIFIED, and either library's unclassified bytes over
 brings is given an area in that commit. A rule that placed nothing in a run is printed, so a
 renamed module is seen.
 
+## The heap boundary
+
+zenoh-pico's dynamic memory goes through the C library (`malloc`, `realloc` and `free` are
+imports of its library), while wz's goes through cells of its own inside its library: an arena's
+counted spans, a session's link cells, the byte tables links borrow, the process pools and the slot
+an object is placed in. The two are compared in one area, `heap` (owner's ruling, 2026-11-30,
+docs/design/size-boundary-and-job-ratchets.md): the wz owner rules of the cells name it, and on the
+zenoh-pico side it holds the allocator zenoh-pico's image links, which the reference library does
+not carry. That allocator is the ledger's `allocator`: picolibc's malloc family, vendored verbatim
+under its `tree` and pinned by each file's sha256 (a file that differs fails before anything is
+built), compiled by the reference's compiler with the flags of an object of the reference's shared
+target (read from the `compile_commands.json` of its CMake tree, less zenoh-pico's defines, include
+paths and outputs, `reference_compile_flags`) and two headers of macros and declarations that give
+its files what picolibc's own headers would (`ALLOCATOR_CDEFS`, `ALLOCATOR_LOCK`). Each function of
+its `api` the reference's library imports (`nm -D --undefined-only`) is forced into a shared link
+of its archive with no C library (`-Wl,-u,NAME`), so the linker pulls what an image linking that C
+library carries; a function imported that its files do not define fails. What the allocator calls
+in turn (`memset`, `sbrk`, the lock hooks) stays the C library's and the platform's, as zenoh-pico's
+own calls to them are. The image is read as the reference is, its addresses moved past every
+address of the reference (`ALLOCATOR_ADDRESS_BASE`), and a file of its tree is owned
+`allocator/<its path in the tree>`. The cost gate's reference and the text it reads are unchanged.
+
+For one transition the ledger's `transition` says what the boundary before read: the area it adds,
+the area each wz owner rule of it held before, and the zenoh-pico owner rules counted nowhere before
+(null). Each case prints its areas and its total under that boundary beside the new ones
+(`boundary_before`); the rows grade the new boundary only, under which no area but `heap` gains a
+byte on either side.
+
+## The jobs
+
+An area's ratio holds the area's bytes, not where in it they are: a change that removes a body of
+one job and writes its work again in another job of the same area lands at the area's ratio. So
+each case is also read by JOB, a unit of work both libraries do (the session, the tasks, the
+transports, the links, the codec, the doors, ...), and held per job
+(docs/design/size-boundary-and-job-ratchets.md section 4). The ledger's `jobs` holds the jobs,
+the families of a job that has them (the doors', from docs/design/edge-parity.md), and per side an
+ordered table of rows: a byte goes to the first row whose `owner`, a regular expression, matches
+its owner label (`piece_label`: a wz `crate::module`, a zenoh-pico file, or the label of a byte of
+no source line) and whose `name`, when stated, matches a name of its body (`job_of`). A byte of a
+job with families no family row places is that job's `other` family, and a byte no row places is
+the job `other`, reported and held like any job, so an owner a change brings is seen, not
+dropped. zenoh-pico's rows
+place the link and transport values and the scout doors of its `api.c` with connectivity and
+scouting, where wz places the same work, so a job compares like with like.
+
+Each case prints its jobs and families on both sides with their ratio, ceiling and target. A case
+the ledger's `ceilings` names is held: each job's and family's wz bytes at most its ceiling, with no
+tolerance (the wz build is reproducible, so a byte more is a byte a change brought); a reading
+under it prints the lower ceilings to commit; a null ceiling is unfilled and fails with the value
+this run reads. The ceilings this run reads are printed in every mode, never above the ledger's.
+`--check` also compares the ledger's ceilings with the ledger at `WZ_SIZE_LEDGER_BASE`
+(`origin/main` when unset) and fails a ceiling raised, unfilled or dropped there
+(`raised_ceilings`), so a ceiling only moves down; a base git cannot read is said and compares
+nothing. `targets` are a design's bytes for a job or family, printed beside and never graded.
+
 ## The ratchet
 
 Each area of each case has a row, with the rule of a row of the pico ceiling (pico_host_ceiling.py,
@@ -245,7 +300,8 @@ is the design.
 
 ## Where it runs
 
-Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds nothing of its own.
+Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds nothing of its own but
+zenoh-pico's allocator, a few files compiled and linked beside each reference.
 Each case `--check`, `--measure` or `--explain` reads leaves its FRAMES RECORD
 (`frames-<case>.json.gz` beside the explain reports, `frames_path`): the frames of its wz build
 as this gate read them for its areas, with the sha256 of that build's bytes. inline_copies_gate.py,
@@ -288,6 +344,8 @@ import os
 import pathlib
 import posixpath
 import re
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -311,9 +369,10 @@ from pico_host_ceiling import (  # noqa: E402  (the one rule of a ratio row)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "deploy" / "size_ledger.json"
-LEDGER_SCHEMA = 3
+LEDGER_SCHEMA = 4
 TABLE_KEYS = frozenset(("about", "schema", "cases", "base_case", "unclassified_bytes_at_most",
-                        "unattributed_bytes_at_most", "areas", "rules"))
+                        "unattributed_bytes_at_most", "areas", "rules", "allocator", "transition",
+                        "jobs"))
 SIDES = ("wz", "pico")
 RULE_KINDS = ("names", "owners")
 # The segment separator of an owner path on each side: a Rust path and a source path.
@@ -369,6 +428,27 @@ NO_OWNER = "(no owner)"
 OUT_TREE = "out"
 # The owner of a zenoh-pico reference's source outside the export: the C toolchain's headers.
 TOOLCHAIN_OWNER = "toolchain"
+# The owner of a source file of zenoh-pico's allocator, the directory of the reference it is built
+# in, and the address its image is read at: past every address of a reference library, so no body
+# of the one is read as a body of the other (module doc, "The heap boundary").
+ALLOCATOR_OWNER = "allocator"
+ALLOCATOR_BUILD = "allocator"
+ALLOCATOR_ADDRESS_BASE = 1 << 48
+ALLOCATOR_KEYS = frozenset(("about", "tree", "upstream", "tag", "commit", "api", "sources",
+                            "files"))
+TRANSITION_KEYS = frozenset(("about", "area", "wz", "pico"))
+C_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+# The job a byte no row of its side places is in, and the family of a job's byte no family row
+# places (module doc, "The jobs"); the keys of the ledger's `jobs`, of a row and of a case's
+# ceilings; and the variable that names the ledger a change's ceilings are compared with.
+JOB_OTHER = "other"
+JOBS_KEYS = frozenset(("about", "ids", "families", "wz", "pico", "ceilings"))
+JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name"))
+CEILING_KEYS = frozenset(("date", "wz_at_most", "targets"))
+LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
+LEDGER_BASE_DEFAULT = "origin/main"
 # How a source file's owner was read (module doc, "Who wrote a byte").
 BY_PATH = "path"
 BY_INCLUDE = "include site"
@@ -2293,15 +2373,25 @@ def wz_source_origins(paths: Iterable[str], reader: RustSources) -> dict[str, st
     return {path: source_origin(reader.checkout_file(path)) for path in paths}
 
 
-def pico_source_owners(spans: list[Span],
-                       exports: Iterable[str]) -> dict[str, tuple[str | None, str | None]]:
+def pico_source_owners(spans: list[Span], exports: Iterable[str],
+                       allocator: Iterable[str] = ()) -> dict[str, tuple[str | None, str | None]]:
     """Each source file of the zenoh-pico reference -> its path in the export (`exports`, the
-    export's directory as the binary and as this host write it), or the C toolchain's."""
+    export's directory as the binary and as this host write it), `allocator/` and its path in the
+    tree of zenoh-pico's allocator (`allocator`, that tree written both ways), or the C
+    toolchain's."""
     roots = [e.rstrip("/") + "/" for e in exports]
+    held = [a.rstrip("/") + "/" for a in allocator]
     out: dict[str, tuple[str | None, str | None]] = {}
     for path in sorted({span.source for span in spans if span.source is not None}):
         rel = next((path[len(root):] for root in roots if path.startswith(root)), None)
-        out[path] = (rel if rel is not None else f"{TOOLCHAIN_OWNER}/{path.lstrip('/')}", BY_PATH)
+        kept = next((path[len(root):] for root in held if path.startswith(root)), None)
+        if rel is not None:
+            owner = rel
+        elif kept is not None:
+            owner = f"{ALLOCATOR_OWNER}/{kept}"
+        else:
+            owner = f"{TOOLCHAIN_OWNER}/{path.lstrip('/')}"
+        out[path] = (owner, BY_PATH)
     return out
 
 
@@ -2685,6 +2775,105 @@ def rule_findings(table: object, case_ids: Iterable[str]) -> list[str]:
             if area not in named:
                 out.append(f"{where}: no {side} rule names the area {area!r}, so its {side} side "
                            f"would read no byte")
+    return (out + allocator_findings(table.get("allocator")) + transition_findings(table, ids)
+            + jobs_findings(table, list(cases) if isinstance(cases, dict) else []))
+
+
+def relative_path(text: object) -> bool:
+    """Whether `text` is a path relative to a directory it cannot leave."""
+    if not isinstance(text, str) or not text or text.startswith("/"):
+        return False
+    parts = text.split("/")
+    return ".." not in parts and "" not in parts
+
+
+def allocator_findings(spec: object, root: pathlib.Path = ROOT) -> list[str]:
+    """What keeps the ledger's `allocator` from naming one pinned allocator whose files in the
+    checkout under `root` are the ones it pins (module doc, "The heap boundary")."""
+    where = f"{LEDGER.relative_to(ROOT)}: allocator"
+    if not isinstance(spec, dict):
+        return [f"{where} is no object: the allocator zenoh-pico's image links is counted from it"]
+    out = [f"{where} has the unknown key {key!r}" for key in sorted(set(spec) - ALLOCATOR_KEYS)]
+    missing = sorted(ALLOCATOR_KEYS - {"about"} - set(spec))
+    if missing:
+        return out + [f"{where} states no {', '.join(missing)}"]
+    if not relative_path(spec["tree"]):
+        out.append(f"{where}: tree {spec['tree']!r} is no relative path of the checkout")
+    for key in ("upstream", "tag"):
+        if not isinstance(spec[key], str) or not spec[key]:
+            out.append(f"{where}: {key} is empty")
+    if not isinstance(spec["commit"], str) or not COMMIT_ID.fullmatch(spec["commit"]):
+        out.append(f"{where}: commit is no full commit id of its upstream")
+    api = spec["api"]
+    if (not isinstance(api, list) or not api
+            or not all(isinstance(name, str) and C_NAME.fullmatch(name) for name in api)
+            or len(set(api)) != len(api)):
+        out.append(f"{where}: api is no list of distinct C function names")
+    files = spec["files"]
+    if (not isinstance(files, dict) or not files
+            or not all(relative_path(rel) and isinstance(digest, str)
+                       and SHA256_HEX.fullmatch(digest) for rel, digest in files.items())):
+        return out + [f"{where}: files is no object of each file's path in the tree and its sha256"]
+    sources = spec["sources"]
+    if (not isinstance(sources, list) or not sources
+            or not all(isinstance(rel, str) and rel in files and rel.endswith(".c")
+                       for rel in sources)):
+        out.append(f"{where}: sources is no list of the .c files of files that are compiled")
+    if out:
+        return out
+    tree = root / spec["tree"]
+    for rel, digest in sorted(files.items()):
+        path = tree / rel
+        if not path.is_file():
+            out.append(f"{where}: {spec['tree']}/{rel} is missing")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            out.append(f"{where}: {spec['tree']}/{rel} is not the file the ledger pins (sha256 "
+                       f"{digest}): the allocator is {spec['tag']} as its upstream has it, and "
+                       f"another is a new pin")
+    return out
+
+
+def transition_findings(table: dict, ids: list[str]) -> list[str]:
+    """What keeps the ledger's `transition`, when it has one, from saying where each byte of the
+    area it adds was before (module doc, "The heap boundary"): the area, and per side each owner
+    rule of that area with the area it held, or null where it was counted nowhere. A name rule of
+    that area is refused, as a name places no file whose earlier area a rule could say."""
+    transition = table.get("transition")
+    if transition is None:
+        return []
+    where = f"{LEDGER.relative_to(ROOT)}: transition"
+    if not isinstance(transition, dict):
+        return [f"{where} is no object"]
+    out = [f"{where} has the unknown key {key!r}"
+           for key in sorted(set(transition) - TRANSITION_KEYS)]
+    area = transition.get("area")
+    if not isinstance(area, str) or area not in ids:
+        return out + [f"{where}: area {area!r} is no declared area"]
+    rules = table.get("rules")
+    for side in SIDES:
+        before = transition.get(side)
+        if not isinstance(before, dict):
+            out.append(f"{where}: {side} is no object of the {side} owner rules of {area!r}, each "
+                       f"with the area it held before (null: counted nowhere)")
+            continue
+        spec = rules.get(side) if isinstance(rules, dict) else None
+        if (not isinstance(spec, dict) or not isinstance(spec.get("owners"), dict)
+                or not isinstance(spec.get("names"), dict)):
+            continue
+        owners = spec["owners"]
+        for key, was in before.items():
+            if owners.get(key) != area:
+                out.append(f"{where}: {side} names {key!r}, which is no {side} owner rule of "
+                           f"{area!r}")
+            if was is not None and (not isinstance(was, str) or was not in ids or was == area):
+                out.append(f"{where}: {side} says {key!r} held {was!r} before, which is no "
+                           f"declared area other than {area!r}")
+        out += [f"{where}: the {side} owner rule {key!r} places bytes in {area!r}, and {side} does "
+                f"not say where they were before" for key, placed in owners.items()
+                if placed == area and key not in before]
+        out += [f"{where}: the {side} name rule {key!r} places bytes in {area!r}, which the "
+                f"boundary before cannot give an area; place them by an owner rule"
+                for key, placed in spec["names"].items() if placed == area]
     return out
 
 
@@ -2814,6 +3003,322 @@ def table_lines(table: dict, rows: Mapping[str, object], wz: Tally, pico: Tally)
                  f"bytes of wz, {pico.unattributed_bytes} of zenoh-pico, "
                  f"{'no limit yet' if limit is None else f'at most {limit} each'}")
     return lines
+
+
+def boundary_before(transition: Mapping[str, object], side: str, pieces: Iterable[Piece],
+                    rules: Rules, areas: list[str]) -> tuple[dict[str, int], int]:
+    """One side's bytes of each area and its total as the boundary before `transition` read them
+    (module doc, "The heap boundary"): a byte of the added area goes back to the area its owner rule
+    held, or is left out where that rule was counted nowhere; every other byte reads as it does."""
+    moved = transition["area"]
+    held = transition[side]
+    assert isinstance(held, dict)
+    by_area = {area: 0 for area in areas if area != moved}
+    total = 0
+    for piece in pieces:
+        area = piece.area
+        if area == moved:
+            prefix = owner_rule(rules, piece.owner) if piece.owner is not None else None
+            if prefix in held and held[prefix] is None:
+                continue
+            area = held.get(prefix) if prefix is not None else None
+        total += piece.size
+        if area in by_area:
+            by_area[area] += piece.size
+    return by_area, total
+
+
+def before_lines(table: dict, pieces: Mapping[str, list[Piece]]) -> list[str]:
+    """Each area and the total under the boundary before the ledger's `transition`, for the one
+    transition it is kept for; none when the ledger has none."""
+    transition = table.get("transition")
+    if not isinstance(transition, dict):
+        return []
+    areas = area_ids(table)
+    read = {side: boundary_before(transition, side, pieces[side], side_rules(table, side), areas)
+            for side in SIDES}
+    (wz, wz_total), (pico, pico_total) = read["wz"], read["pico"]
+    lines = [f"  size-ledger:   before the {transition['area']} area (printed for one transition; "
+             f"the rows grade the table above):"]
+    for aid in wz:
+        ratio = f"{wz[aid] / pico[aid]:.4f}" if pico[aid] else "-"
+        lines.append(f"  size-ledger:   {aid:<10} {wz[aid]:>9} {pico[aid]:>11} {ratio:>8}")
+    total = f"{wz_total / pico_total:.4f}" if pico_total else "-"
+    lines.append(f"  size-ledger:   {'total':<10} {wz_total:>9} {pico_total:>11} {total:>8}")
+    return lines
+
+
+# ── the per-job ratchet ────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class JobRow:
+    """One row of a side's job table: the job (and family) of a byte whose owner label `owner`
+    matches and, when `name` is stated, a name of whose body it matches."""
+    job: str
+    family: str | None
+    owner: re.Pattern[str]
+    name: re.Pattern[str] | None
+
+
+def job_rows(table: dict, side: str) -> tuple[JobRow, ...]:
+    return tuple(JobRow(row["job"], row.get("family"), re.compile(row["owner"]),
+                        re.compile(row["name"]) if "name" in row else None)
+                 for row in table["jobs"][side])
+
+
+def job_families(table: dict) -> dict[str, list[str]]:
+    """Each job that has families -> its declared families."""
+    families = table["jobs"].get("families", {})
+    return {job: [entry["id"] for entry in listed] for job, listed in families.items()}
+
+
+def job_keys(table: dict) -> list[str]:
+    """Every key a case's job ceilings state, in order: each job, each of its families and its
+    `other` family after it, and the job `other` last."""
+    families = job_families(table)
+    out: list[str] = []
+    for entry in table["jobs"]["ids"]:
+        job = entry["id"]
+        out.append(job)
+        if job in families:
+            out += [f"{job}/{family}" for family in (*families[job], JOB_OTHER)]
+    return out + [JOB_OTHER]
+
+
+def job_of(rows: Iterable[JobRow], families: Mapping[str, list[str]], label: str,
+           names: Iterable[str]) -> tuple[str, str | None]:
+    """The job and the family of a byte of owner label `label` in a body of `names`: the first row
+    that places it; a job with families whose row names none puts it in its `other` family; no row
+    puts it in the job `other`, which is reported and ratcheted like every job, never dropped."""
+    names = tuple(names)
+    for row in rows:
+        if row.owner.search(label) and (row.name is None
+                                        or any(row.name.search(name) for name in names)):
+            if row.family is None and row.job in families:
+                return row.job, JOB_OTHER
+            return row.job, row.family
+    return JOB_OTHER, None
+
+
+def job_bytes(pieces: Iterable[Piece], rows: tuple[JobRow, ...],
+              families: Mapping[str, list[str]], keys: list[str]) -> dict[str, int]:
+    """One side's bytes of each job and each family (`keys`), each piece by its owner label
+    (`piece_label`) and the names of its body."""
+    out = {key: 0 for key in keys}
+    seen: dict[tuple[str, tuple[str, ...]], tuple[str, str | None]] = {}
+    for piece in pieces:
+        label = piece_label(piece)
+        names = tuple(sorted({clone_base(symbol.name) for symbol in piece.body.names}))
+        placed = seen.get((label, names))
+        if placed is None:
+            placed = seen[(label, names)] = job_of(rows, families, label, names)
+        job, family = placed
+        out[job] += piece.size
+        if family is not None:
+            out[f"{job}/{family}"] += piece.size
+    return out
+
+
+def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int],
+               date: str) -> tuple[list[str], list[str], dict]:
+    """The findings and the notes of a case's wz job bytes against its ceilings, and the ceilings
+    this reading sets: each key at the lower of its ceiling and its reading, the reading where the
+    ceiling is unfilled, so a printed ceiling is never above the ledger's."""
+    at_most = ceiling.get("wz_at_most")
+    assert isinstance(at_most, dict)
+    where = LEDGER.relative_to(ROOT)
+    findings: list[str] = []
+    lower: list[str] = []
+    tighter: dict[str, int] = {}
+    for key, reading in wz.items():
+        bound = at_most.get(key)
+        if type(bound) is not int:
+            findings.append(f"{case_id}: job {key}: wz reads {reading} B and its ceiling in "
+                            f"{where} is unfilled; commit the ceilings this run prints")
+            tighter[key] = reading
+        elif reading > bound:
+            findings.append(f"{case_id}: job {key}: wz reads {reading} B, {reading - bound} "
+                            f"over its ceiling {bound} (set {ceiling.get('date')}): the job's work "
+                            f"was written again larger, or grew; take the bytes back in the job, "
+                            f"as a ceiling only moves down")
+            tighter[key] = bound
+        else:
+            if reading < bound:
+                lower.append(f"{key} {bound} -> {reading}")
+            tighter[key] = reading
+    changed = tighter != {key: at_most.get(key) for key in wz}
+    row: dict = {"date": date if changed else ceiling.get("date"), "wz_at_most": tighter}
+    if "targets" in ceiling:
+        row["targets"] = ceiling["targets"]
+    notes = ([f"{case_id}: jobs under their ceilings ({', '.join(lower)}); commit the lower "
+              f"ceilings this run prints"] if lower else [])
+    return findings, notes, row
+
+
+def job_lines(keys: list[str], wz: Mapping[str, int], pico: Mapping[str, int],
+              ceiling: Mapping[str, object] | None) -> list[str]:
+    """A case's jobs on both sides, each family under its job, with its ceiling and target."""
+    at_most = ceiling.get("wz_at_most", {}) if isinstance(ceiling, Mapping) else {}
+    targets = ceiling.get("targets", {}) if isinstance(ceiling, Mapping) else {}
+    assert isinstance(at_most, dict) and isinstance(targets, dict)
+    lines = [f"  size-ledger:   {'job':<24} {'wz':>9} {'zenoh-pico':>11} {'ratio':>8} "
+             f"{'ceiling':>9} {'target':>9}"]
+    for key in keys:
+        shown = f"  {key.split('/', 1)[1]}" if "/" in key else key
+        ratio = f"{wz[key] / pico[key]:.4f}" if pico[key] else "-"
+        bound = at_most.get(key)
+        target = targets.get(key)
+        lines.append(f"  size-ledger:   {shown:<24} {wz[key]:>9} {pico[key]:>11} {ratio:>8} "
+                     f"{'-' if bound is None else bound:>9} {'-' if target is None else target:>9}")
+    return lines
+
+
+def raised_ceilings(before: object, table: object) -> list[str]:
+    """Each job ceiling of `before` (the ledger a change starts from) that `table` raises, leaves
+    unfilled or drops: a ceiling only moves down."""
+    def ceilings(of: object) -> dict:
+        jobs = of.get("jobs") if isinstance(of, dict) else None
+        found = jobs.get("ceilings") if isinstance(jobs, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    where = LEDGER.relative_to(ROOT)
+    now = ceilings(table)
+    out: list[str] = []
+    for case_id, then in sorted(ceilings(before).items()):
+        was = then.get("wz_at_most") if isinstance(then, dict) else None
+        held = now.get(case_id)
+        held = held.get("wz_at_most") if isinstance(held, dict) else None
+        held = held if isinstance(held, dict) else {}
+        for key, bound in sorted(was.items() if isinstance(was, dict) else []):
+            if type(bound) is not int:
+                continue
+            new = held.get(key)
+            if type(new) is not int:
+                out.append(f"{case_id}: job {key}: its ceiling of {bound} B is gone or unfilled in "
+                           f"{where}; a ceiling only moves down")
+            elif new > bound:
+                out.append(f"{case_id}: job {key}: its ceiling moved up from {bound} to {new} B in "
+                           f"{where}; a ceiling only moves down")
+    return out
+
+
+def base_ledger(ref: str) -> tuple[object, str]:
+    """The ledger as `ref` holds it, or None and why git could not read it there."""
+    done = subprocess.run(["git", "-C", str(ROOT), "show",
+                           f"{ref}:{LEDGER.relative_to(ROOT).as_posix()}"],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        said = done.stderr.strip().splitlines()
+        return None, said[-1] if said else f"git show exited {done.returncode}"
+    try:
+        return json.loads(done.stdout), ""
+    except ValueError as e:
+        return None, f"it does not read: {e}"
+
+
+def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
+    """What keeps the ledger's `jobs` from classifying every byte into one declared job and
+    family and holding the cases it names to a ceiling for each."""
+    where = f"{LEDGER.relative_to(ROOT)}: jobs"
+    jobs = table.get("jobs")
+    if not isinstance(jobs, dict):
+        return [f"{where} is no object: each case's jobs are held there"]
+    out = [f"{where} has the unknown key {key!r}" for key in sorted(set(jobs) - JOBS_KEYS)]
+    missing = sorted(JOBS_KEYS - {"about", "families"} - set(jobs))
+    if missing:
+        return out + [f"{where} states no {', '.join(missing)}"]
+    ids: list[str] = []
+    for n, entry in enumerate(jobs["ids"] if isinstance(jobs["ids"], list) else [None]):
+        if (not isinstance(entry, dict) or set(entry) != {"id", "title"}
+                or not isinstance(entry["id"], str) or not AREA_ID.fullmatch(entry["id"])
+                or entry["id"] == JOB_OTHER or entry["id"] in ids
+                or not isinstance(entry["title"], str) or not entry["title"].strip()):
+            out.append(f"{where}: ids entry {n} is no distinct id of the form {AREA_ID.pattern} "
+                       f"(not {JOB_OTHER!r}) with a title")
+            continue
+        ids.append(entry["id"])
+    families_spec = jobs.get("families", {})
+    families: dict[str, list[str]] = {}
+    if not isinstance(families_spec, dict):
+        out.append(f"{where}: families is no object of each job's families")
+        families_spec = {}
+    for job, listed in families_spec.items():
+        if job not in ids or not isinstance(listed, list):
+            out.append(f"{where}: families of {job!r}, which is no declared job, or no list")
+            continue
+        seen: list[str] = []
+        for entry in listed:
+            if (not isinstance(entry, dict) or set(entry) != {"id", "title"}
+                    or not isinstance(entry["id"], str) or not AREA_ID.fullmatch(entry["id"])
+                    or entry["id"] == JOB_OTHER or entry["id"] in seen):
+                out.append(f"{where}: a family of {job!r} is no distinct id with a title")
+                continue
+            seen.append(entry["id"])
+        families[job] = seen
+    if out:
+        return out
+    placed: dict[str, set[str]] = {"wz": set(), "pico": set()}
+    for side in SIDES:
+        rows = jobs[side]
+        if not isinstance(rows, list) or not rows:
+            out.append(f"{where}: {side} is no list of rows")
+            continue
+        for n, row in enumerate(rows):
+            if (not isinstance(row, dict) or not {"job", "owner"} <= set(row)
+                    or not set(row) <= JOB_ROW_KEYS):
+                out.append(f"{where}: {side} row {n} must state its job and owner, and may state "
+                           f"its family and name")
+                continue
+            if row["job"] not in ids:
+                out.append(f"{where}: {side} row {n} names {row['job']!r}, which is no "
+                           f"declared job")
+                continue
+            family = row.get("family")
+            if family is not None and family not in families.get(row["job"], []):
+                out.append(f"{where}: {side} row {n} names the family {family!r}, which is no "
+                           f"declared family of {row['job']!r}")
+                continue
+            for key in ("owner", "name"):
+                if key in row:
+                    try:
+                        re.compile(row[key])
+                    except (re.error, TypeError) as e:
+                        out.append(f"{where}: {side} row {n}'s {key} is no regular expression "
+                                   f"({e})")
+            placed[side].add(row["job"] if family is None else f"{row['job']}/{family}")
+    out += [f"{where}: no wz row places the job {job!r}" for job in ids
+            if not any(key == job or key.startswith(f"{job}/") for key in placed["wz"])]
+    out += [f"{where}: no wz row places the family {job}/{family}" for job, listed in
+            families.items() for family in listed if f"{job}/{family}" not in placed["wz"]]
+    if out:
+        return out
+    keys = set(job_keys(table))
+    known = set(case_ids)
+    ceilings = jobs["ceilings"]
+    if not isinstance(ceilings, dict):
+        return out + [f"{where}: ceilings is no object of each case's ceilings"]
+    for case_id, ceiling in ceilings.items():
+        if case_id not in known:
+            out.append(f"{where}: ceilings of {case_id!r}, which is no case of the ledger")
+            continue
+        if (not isinstance(ceiling, dict) or not {"date", "wz_at_most"} <= set(ceiling)
+                or not set(ceiling) <= CEILING_KEYS or not isinstance(ceiling["date"], str)):
+            out.append(f"{where}: the ceilings of {case_id} state their date and wz_at_most, and "
+                       f"may state targets")
+            continue
+        at_most = ceiling["wz_at_most"]
+        if not isinstance(at_most, dict) or set(at_most) != keys:
+            out.append(f"{where}: the ceilings of {case_id} state exactly every job, every family "
+                       f"and {JOB_OTHER!r}")
+        elif not all(bound is None or (type(bound) is int and bound >= 0)
+                     for bound in at_most.values()):
+            out.append(f"{where}: a ceiling of {case_id} is no byte count and not null")
+        targets = ceiling.get("targets", {})
+        if (not isinstance(targets, dict) or not set(targets) <= keys
+                or not all(type(t) is int and t >= 0 for t in targets.values())):
+            out.append(f"{where}: the targets of {case_id} are no byte counts of its jobs")
+    return out
 
 
 # ── what holds an area's bytes: --explain ──────────────────────────────────────────────────────
@@ -3157,6 +3662,191 @@ def write_explain(report: dict, path: pathlib.Path) -> object:
     return previous
 
 
+# ── zenoh-pico's allocator: the heap boundary ──────────────────────────────────────────────────
+
+# What picolibc's <sys/cdefs.h> gives the allocator's files when GCC builds picolibc, for a host
+# whose C library is another (module doc, "The heap boundary"). The compiler reads it before the
+# first line of each file, so it includes no header: one would fix the C library's feature macros
+# before the files state theirs. Macros only, so it brings no code.
+ALLOCATOR_CDEFS_NAME = "wz-picolibc-cdefs.h"
+ALLOCATOR_CDEFS = """\
+#ifndef WZ_PICOLIBC_CDEFS_H
+#define WZ_PICOLIBC_CDEFS_H
+#define __disable_sanitizer
+#define __align_up(x, y) \\
+    ((__typeof__(x))(((__UINTPTR_TYPE__)(x) + ((y) - 1)) & (~((y) - 1))))
+#define __strong_reference(sym, aliassym) \\
+    extern __typeof(sym) aliassym __attribute__((__alias__(#sym)))
+#define __GNUCLIKE_PRAGMA_DIAGNOSTIC 1
+#define __HAVE_BUILTIN_MUL_OVERFLOW 1
+#endif
+"""
+# What picolibc's <sys/lock.h> gives them in its default build, which is not single-threaded: the
+# allocator's lock is a call into the retargetable lock hooks, which the platform defines, as it
+# defines the mutex zenoh-pico's own code takes. Declarations and macros only.
+ALLOCATOR_LOCK = """\
+#ifndef __SYS_LOCK_H__
+#define __SYS_LOCK_H__
+struct __lock;
+typedef struct __lock *_LOCK_T;
+void __retarget_lock_acquire_recursive(_LOCK_T lock);
+void __retarget_lock_release_recursive(_LOCK_T lock);
+extern struct __lock __lock___libc_recursive_mutex;
+#define __LIBC_LOCK() __retarget_lock_acquire_recursive(&__lock___libc_recursive_mutex)
+#define __LIBC_UNLOCK() __retarget_lock_release_recursive(&__lock___libc_recursive_mutex)
+#endif
+"""
+# The arguments of a compile that name zenoh-pico's own build rather than how it compiles: alone,
+# with the argument after them, or joined to their value.
+_COMPILE_ALONE = frozenset(("-c", "-MD", "-MMD", "-MP"))
+_COMPILE_WITH_VALUE = frozenset(("-o", "-MF", "-MT", "-MQ", "-D", "-U", "-I", "-isystem", "-iquote",
+                                 "-idirafter", "-include", "-imacros"))
+_COMPILE_JOINED = ("-D", "-U", "-I", "-MF", "-MT", "-MQ")
+# The one define of a compile that is the build type's and not zenoh-pico's.
+_BUILD_TYPE_DEFINE = "NDEBUG"
+
+
+def reference_compile_flags(arguments: list[str], source: str) -> list[str]:
+    """How one compile of the reference compiles (`arguments`, its compiler first): its arguments
+    less zenoh-pico's defines (the build type's `NDEBUG` is kept), its include paths, its
+    dependency outputs, its output and its source `source`."""
+    out: list[str] = []
+    at = 1
+    while at < len(arguments):
+        arg = arguments[at]
+        if arg in _COMPILE_WITH_VALUE:
+            if arg == "-D" and at + 1 < len(arguments) and arguments[at + 1] == _BUILD_TYPE_DEFINE:
+                out += [arg, arguments[at + 1]]
+            at += 2
+            continue
+        at += 1
+        if arg == f"-D{_BUILD_TYPE_DEFINE}":
+            out.append(arg)
+        elif arg not in _COMPILE_ALONE and arg != source and not arg.startswith(_COMPILE_JOINED):
+            out.append(arg)
+    return out
+
+
+def reference_compile(build: pathlib.Path) -> tuple[str, list[str]]:
+    """The compiler and the flags (`reference_compile_flags`) of an object of zenoh-pico's shared
+    target, read from the `compile_commands.json` its CMake writes in its tree `build`; a
+    RuntimeError when that file names none."""
+    path = build / "compile_commands.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise RuntimeError(f"{path} does not read: {e}") from e
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+            continue
+        arguments = entry.get("arguments")
+        if not isinstance(arguments, list):
+            arguments = shlex.split(entry.get("command", "") or "")
+        output = entry.get("output")
+        if not isinstance(output, str) and "-o" in arguments[:-1]:
+            output = arguments[arguments.index("-o") + 1]
+        if arguments and isinstance(output, str) and PICO_TARGET_OBJECTS.name in output.split("/"):
+            return arguments[0], reference_compile_flags(arguments, entry["file"])
+    raise RuntimeError(f"{path} names no compile of an object of {PICO_TARGET_OBJECTS.name}, whose "
+                       f"flags the allocator is compiled with")
+
+
+def imported_names(listing: str) -> set[str]:
+    """The names an `nm -D --undefined-only` listing names, without their symbol version."""
+    out: set[str] = set()
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ("U", "w", "v"):
+            out.add(parts[1].split("@", 1)[0])
+    return out
+
+
+def defined_names(listing: str) -> set[str]:
+    """The names an `nm --defined-only` listing of an archive defines (its member lines skipped)."""
+    return {parts[2] for parts in (line.split() for line in listing.splitlines())
+            if len(parts) == 3 and parts[1] not in ("U", "w", "v")}
+
+
+def allocator_definitions(tree: pathlib.Path, files: Iterable[str]) -> dict[str, set[str]]:
+    """Each function the allocator's files under `tree` define -> its owners, `allocator/` and the
+    path of each file that defines it."""
+    owners: dict[str, set[str]] = {}
+    for rel in sorted(files):
+        for name in c_definitions((tree / rel).read_text(encoding="utf-8", errors="replace")):
+            owners.setdefault(name, set()).add(f"{ALLOCATOR_OWNER}/{rel}")
+    return owners
+
+
+def moved_symbols(symbols: Iterable[Symbol], by: int) -> list[Symbol]:
+    return [replace(symbol, address=symbol.address + by) for symbol in symbols]
+
+
+def moved_spans(spans: Iterable[Span], by: int) -> list[Span]:
+    return [replace(span, start=span.start + by, end=span.end + by) for span in spans]
+
+
+@dataclass(frozen=True)
+class AllocatorRead:
+    """zenoh-pico's allocator as one reference links it: its text symbols and line spans at
+    `ALLOCATOR_ADDRESS_BASE` on, the functions of it the reference imports, and its tree as the
+    build's line tables and as this host write it."""
+    symbols: list[Symbol]
+    spans: list[Span]
+    imports: tuple[str, ...]
+    tree: tuple[str, ...]
+
+
+def read_allocator(spec: Mapping[str, object], work: pathlib.Path, env: Mapping[str, str],
+                   prefixes: build_normalization.Prefixes) -> AllocatorRead:
+    """Build the allocator the reference in `work` links (the ledger's `allocator`, `spec`) as
+    that reference was built, and read it (module doc, "The heap boundary"). Built in the
+    reference's directory with it held, as two cases can share the reference."""
+    tree = ROOT / str(spec["tree"])
+    written = (mapped_path(str(tree), prefixes), str(tree))
+    listing = subprocess.run(["nm", "-D", "--undefined-only", str(work / PICO_LIBRARY)],
+                             capture_output=True, text=True, check=True).stdout
+    imported = imported_names(listing)
+    api = spec["api"]
+    sources = spec["sources"]
+    files = spec["files"]
+    assert isinstance(api, list) and isinstance(sources, list) and isinstance(files, dict)
+    wanted = [name for name in api if name in imported]
+    if not wanted:
+        return AllocatorRead([], [], (), written)
+    compiler, flags = reference_compile(work / "build")
+    out = work / ALLOCATOR_BUILD
+    host = out / "host"
+    with cost.reference_held(work):
+        shutil.rmtree(out, ignore_errors=True)
+        (host / "sys").mkdir(parents=True)
+        (host / ALLOCATOR_CDEFS_NAME).write_text(ALLOCATOR_CDEFS, encoding="utf-8")
+        (host / "sys" / "lock.h").write_text(ALLOCATOR_LOCK, encoding="utf-8")
+        objects: list[str] = []
+        for rel in sources:
+            obj = out / f"{pathlib.PurePosixPath(rel).name}.o"
+            cost.run_quiet([compiler, *flags, "-I", str(host), "-include",
+                            str(host / ALLOCATOR_CDEFS_NAME), "-c", str(tree / rel),
+                            "-o", str(obj)], env)
+            objects.append(str(obj))
+        archive = out / "liballocator.a"
+        cost.run_quiet(["ar", "rcs", str(archive), *objects], env)
+        defined = defined_names(subprocess.run(
+            ["nm", "--defined-only", str(archive)], capture_output=True, text=True,
+            check=True).stdout)
+        missing = [name for name in wanted if name not in defined]
+        if missing:
+            raise RuntimeError(f"the reference imports {', '.join(missing)}, which no file of "
+                               f"{spec['tree']} defines, so the allocator it links would be read "
+                               f"short")
+        image = out / "liballocator.so"
+        cost.run_quiet([compiler, "-shared", "-nostdlib", "-o", str(image),
+                        *(f"-Wl,-u,{name}" for name in wanted), str(archive)], env)
+        spans, _ = read_library(image)
+        symbols = pico_symbols(nm_text(image), allocator_definitions(tree, files), {})
+    return AllocatorRead(moved_symbols(symbols, ALLOCATOR_ADDRESS_BASE),
+                         moved_spans(spans, ALLOCATOR_ADDRESS_BASE), tuple(wanted), written)
+
+
 # ── reading the case ───────────────────────────────────────────────────────────────────────────
 
 
@@ -3177,6 +3867,11 @@ class CaseRead:
     # (`library_digest`), which the frames record carries.
     frames: list[Frame]
     wz_digest: str
+    # zenoh-pico's allocator (`read_allocator`), whose symbols and spans are the reference's too:
+    # its tree as the build's line tables and as this host write it, and what of it the reference
+    # imports; empty when the ledger names none.
+    allocator_tree: tuple[str, ...] = ()
+    allocator_imports: tuple[str, ...] = ()
 
 
 def nm_text(lib: pathlib.Path) -> str:
@@ -3195,12 +3890,14 @@ def object_symbols(objects_dir: pathlib.Path) -> dict[str, set[str]]:
 
 def read_case(case: cost.Case, env: Mapping[str, str],
               prefixes: build_normalization.Prefixes,
-              target_dir: pathlib.Path | None = None) -> tuple[CaseRead | None, list[str]]:
+              target_dir: pathlib.Path | None = None,
+              allocator: Mapping[str, object] | None = None) -> tuple[CaseRead | None, list[str]]:
     """Build the case and its zenoh-pico reference as Layer C1cs does (both are the cost gate's
     builds, so a run after it builds nothing again) and read the symbols and the line spans of
     each build, whose file without debug information is the one the cost gate measured; or say
     why a figure read from them would be none. The case is built in `target_dir`, its own
-    directory (`capability_cost_gate.case_target`) when not given."""
+    directory (`capability_cost_gate.case_target`) when not given. `allocator` is the ledger's
+    allocator, read beside the reference as the code its image links (`read_allocator`)."""
     got = cost.build(case, env, prefixes, target_dir=target_dir)
     asked = wz_config.pico_reference(wz_config.load_decl(), cost.case_features(case))
     link, cflags = cost.reference_build(got.link_args)
@@ -3221,16 +3918,28 @@ def read_case(case: cost.Case, env: Mapping[str, str],
             spans[side], frames[side] = read_library(lib)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
+    held: AllocatorRead | None = None
+    if allocator is not None and not findings:
+        try:
+            held = read_allocator(allocator, work, env, prefixes)
+        except (DwarfError, elf_facts.ElfError, RuntimeError, OSError,
+                subprocess.CalledProcessError) as e:
+            findings.append(f"{reference}: the allocator it links ({allocator.get('tree')}) could "
+                            f"not be built or read: {e}")
     if findings:
         return None, findings
     compiled = {rel for files in built.values() for rel in files if rel.endswith(".c")}
     definitions = pico_definitions(work / "src", compiled)
     wz, unread = wz_symbols(nm_text(wz_lib))
     pico = pico_symbols(nm_text(work / PICO_LIBRARY), definitions, built)
+    if held is not None:
+        pico += held.symbols
+        spans["pico"] = spans["pico"] + held.spans
     export = str(work / "src")
     return CaseRead(wz, pico, unread, ref.pin, ref.toolchain, spans,
                     (mapped_path(export, prefixes), export), frames["wz"],
-                    library_digest(wz_lib)), []
+                    library_digest(wz_lib), held.tree if held is not None else (),
+                    held.imports if held is not None else ()), []
 
 
 def rust_roots(prefixes: build_normalization.Prefixes) -> list[tuple[str, pathlib.Path]]:
@@ -3277,7 +3986,8 @@ def count_case(read: CaseRead, table: dict, prefixes: build_normalization.Prefix
     by_symbol = {side: tally_bodies(*placed[side], areas) for side in SIDES}
     reader = RustSources(rust_roots(prefixes), ROOT)
     sources = {"wz": wz_source_owners(read.spans["wz"], placed["wz"][0], reader),
-               "pico": pico_source_owners(read.spans["pico"], read.pico_export)}
+               "pico": pico_source_owners(read.spans["pico"], read.pico_export,
+                                          read.allocator_tree)}
     pieces = {side: attribute(placed[side][0], read.spans[side], sources[side], rules[side], areas)
               for side in SIDES}
     return Counted(tally_pieces(*pieces["wz"], areas), tally_pieces(*pieces["pico"], areas),
@@ -3303,6 +4013,14 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) 
         print(f"  size-ledger: no case of {LEDGER.relative_to(ROOT)}: {unknown}", file=sys.stderr)
         return 2
     rc = 0
+    base_ref = os.environ.get(LEDGER_BASE_VARIABLE) or LEDGER_BASE_DEFAULT
+    before, unread_base = base_ledger(base_ref)
+    if before is None:
+        print(f"  size-ledger: note: the ledger at {base_ref} could not be read "
+              f"({unread_base}), so no job ceiling was compared with it; set "
+              f"{LEDGER_BASE_VARIABLE} to the ref a change starts from")
+    else:
+        rows_found += raised_ceilings(before, table)
     for finding in rows_found:
         if measure_only:
             print(f"  size-ledger: note: {finding}")
@@ -3345,7 +4063,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
     each area against its row of `rows`, and in explain mode say what holds each area's bytes."""
     measure_only = mode != "check"
     try:
-        read, refused = read_case(case, env, prefixes)
+        read, refused = read_case(case, env, prefixes, allocator=table.get("allocator"))
     except READ_ERRORS as e:
         print(f"  size-ledger FAIL: {case.id}: the case or its reference could not be read: {e}",
               file=sys.stderr)
@@ -3361,9 +4079,14 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
           f"table names (inlined language runtime code by its caller's, code of no line by its "
           f"frame's, else by its body's symbols), against zenoh-pico "
           f"{read.pin} as the same build ({read.toolchain}; both linked by {linker})")
-    for line in table_lines(table, rows, wz, pico):
+    for line in table_lines(table, rows, wz, pico) + before_lines(table, counted.pieces):
         print(line)
     notes: list[str] = []
+    spec = table.get("allocator")
+    if read.allocator_imports and isinstance(spec, dict):
+        notes.append(f"zenoh-pico's allocator is {spec['tag']} of {spec['upstream']} "
+                     f"({spec['tree']}), the closure of {', '.join(read.allocator_imports)} the "
+                     f"reference imports, compiled as the reference was")
     if read.unread:
         notes.append(f"{len(read.unread)} wz symbol(s) begin _R and do not read as v0, so no "
                      f"owner places them in the symbol reading: "
@@ -3392,6 +4115,23 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         graded, said = grade_areas(rows, readings, measure_command(case.id))
         findings += graded
         notes += said
+    keys = job_keys(table)
+    families = job_families(table)
+    by_job = {side: job_bytes(counted.pieces[side], job_rows(table, side), families, keys)
+              for side in SIDES}
+    ceiling = table["jobs"]["ceilings"].get(case.id)
+    print(f"  size-ledger: {case.id}: function bytes by job (`jobs` of "
+          f"{LEDGER.relative_to(ROOT)}), each byte by its owner and the names of its body:")
+    for line in job_lines(keys, by_job["wz"], by_job["pico"], ceiling):
+        print(line)
+    if isinstance(ceiling, dict):
+        graded, said, ceiling_set = grade_jobs(case.id, ceiling, by_job["wz"], today)
+        findings += graded
+        notes += said
+    else:
+        ceiling_set = {"date": today, "wz_at_most": by_job["wz"]}
+        notes.append(f"no job ceilings hold this case; {measure_command(case.id)} prints the ones "
+                     f"its reading sets")
     for note in notes:
         print(f"  size-ledger: {case.id}: {note}")
     if readings:
@@ -3401,6 +4141,9 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         for n, (area, reading) in enumerate(readings.items(), 1):
             row = ceiling_row(reading, row_debt(rows.get(area)))
             print(f"    {format_row(area, row)}{',' if n < len(readings) else ''}")
+    print(f"  size-ledger: {case.id}: the job ceilings this run reads (`jobs`, `ceilings`, "
+          f"{json.dumps(case.id)}; never above the ledger's):")
+    print(f"    {json.dumps(case.id)}: {json.dumps(ceiling_set)}")
     rc = 0
     for finding in findings:
         if measure_only:
@@ -4174,21 +4917,34 @@ def cmd_explain_dll(case_id: str, dll: pathlib.Path, pdb: pathlib.Path | None,
 # ── one feature at a time: --per-feature ────────────────────────────────────────────────────────
 
 
+#: The selectors a build of the pico ABI holds one of (`crates/wz-capi-pico/src/lib.rs`, its
+#: `compile_error!`s): a step whose feature turns one on drops each feature of the chain its row
+#: names, so the chain from a base of one arm reaches a case of the other.
+EXCLUSIVE_SELECTORS: dict[str, frozenset[str]] = {
+    "single-thread": frozenset({"multi-thread", "engine-tokio"}),
+    "multi-thread": frozenset({"single-thread"}),
+    "engine-tokio": frozenset({"single-thread"}),
+}
+
+
 def feature_steps(start: list[str], target: list[str], enabled: Callable[[list[str]], set[str]]
                   ) -> tuple[list[tuple[str, list[str]]], list[str]]:
     """The chain from the features `start` to those of `target`: each feature of `target`, in
     its order, that the features before it do not already turn on (`enabled`, cargo's resolution
-    of a list), with the list its step builds (`start` and every feature added up to it); and the
-    features `start` turns on that `target` does not, which every step keeps."""
+    of a list), with the list its step builds (`start` and every feature added up to it, less
+    those a selector it turns on excludes, `EXCLUSIVE_SELECTORS`); and the features `start` turns
+    on that `target` does not and no step dropped, which every step keeps."""
     current = list(start)
     steps: list[tuple[str, list[str]]] = []
     for feature in target:
         if feature in enabled(current):
             continue
-        current = [*current, feature]
+        refused = set().union(*(EXCLUSIVE_SELECTORS.get(on, frozenset())
+                                for on in enabled([feature])))
+        current = [*(f for f in current if f not in refused), feature]
         steps.append((feature, current))
-    goal = enabled(target)
-    return steps, sorted(f for f in enabled(start) if f not in goal)
+    goal, still = enabled(target), enabled(current)
+    return steps, sorted(f for f in enabled(start) if f not in goal and f in still)
 
 
 def step_id(base_id: str, features: list[str]) -> str:
@@ -4231,6 +4987,8 @@ class Step:
     switches: Mapping[str, int]
     wz: Mapping[str, int]
     pico: Mapping[str, int]
+    #: The features of the step before it this step's selector excludes (`EXCLUSIVE_SELECTORS`).
+    drops: tuple[str, ...] = ()
 
 
 def per_feature_report(case_id: str, base_id: str, pin: str, toolchain: str, date: str,
@@ -4243,7 +5001,7 @@ def per_feature_report(case_id: str, base_id: str, pin: str, toolchain: str, dat
         wz = added_bytes(before.wz, step.wz)
         pico = added_bytes(before.pico, step.pico)
         rows.append({"feature": step.feature, "features": list(step.features),
-                     "turns_on": list(step.turns_on),
+                     "turns_on": list(step.turns_on), "drops": list(step.drops),
                      "switches": switch_moves(before.switches, step.switches),
                      "wz": dict(step.wz), "pico": dict(step.pico), "wz_added": wz,
                      "pico_added": pico, "excess": {key: wz[key] - pico[key] for key in wz}})
@@ -4273,6 +5031,8 @@ def per_feature_lines(report: dict, areas: list[str]) -> list[str]:
     for n, step in enumerate(report["steps"], 1):
         wz, pico, excess = step["wz_added"], step["pico_added"], step["excess"]
         also = f", which turns on {', '.join(step['turns_on'])}" if step["turns_on"] else ""
+        if step.get("drops"):
+            also += f", dropping {', '.join(step['drops'])}, which it is refused beside"
         moved = (f"zenoh-pico {', '.join(step['switches'])}" if step["switches"]
                  else "zenoh-pico built as before: no switch of its answers it")
         lines.append(f"{head}: step {n} +{step['feature']}{also} ({moved}): "
@@ -4366,7 +5126,7 @@ def cmd_per_feature(only: Iterable[str]) -> int:
         if on not in measured:
             step = replace(base, id=step_id(base.id, features), features=",".join(features),
                            features_from=None)
-            added = features[len(start):]
+            added = [f for f in features if f not in start]
             print(f"  size-ledger per-feature: reading {step.id} "
                   f"({'+' + ', +'.join(added) if added else 'the base'})")
             try:
@@ -4375,7 +5135,8 @@ def cmd_per_feature(only: Iterable[str]) -> int:
                 kept_list.write_text("".join(f"{f}\n" for f in features), encoding="utf-8")
                 # The steps build one after another, all in the base case's directory: one of
                 # each step's own would build every dependency again for each step.
-                read, refused = read_case(step, env, prefixes, cost.case_target(base))
+                read, refused = read_case(step, env, prefixes, cost.case_target(base),
+                                          allocator=table.get("allocator"))
             except READ_ERRORS as e:
                 print(f"  size-ledger FAIL: {step.id}: the build or its reference could not be "
                       f"read: {e}", file=sys.stderr)
@@ -4395,14 +5156,16 @@ def cmd_per_feature(only: Iterable[str]) -> int:
         chain, kept = feature_steps(start, [f for f in lists[case_id].split(",") if f], enabled)
         steps: list[Step] = []
         before: set[str] = set()
+        listed: list[str] = start
         for feature, features in [(None, start), *chain]:
             got = measure(features)
             if got is None:
                 break
             on = enabled(features)
             also = tuple(sorted(on - before - {feature})) if feature is not None else ()
-            steps.append(Step(feature, tuple(features), also, *got))
-            before = on
+            drops = tuple(f for f in listed if f not in features)
+            steps.append(Step(feature, tuple(features), also, *got, drops))
+            before, listed = on, features
         if len(steps) != len(chain) + 1:
             rc = 1
             continue
@@ -5875,6 +6638,33 @@ def cmd_selftest() -> int:
            == ([("b", ["a", "b"]), ("d", ["a", "b", "d"])], [])
            and feature_steps(["a", "x"], ["b"], turned_on) == ([("b", ["a", "x", "b"])], ["x"])
            and feature_steps(["a"], ["a"], turned_on) == ([], []))
+    arms = {"a": [], "b": [], "single-thread": [], "multi-thread": [],
+            "mt-aggregate": ["multi-thread"]}
+
+    def arm_on(features: list[str]) -> set[str]:
+        return wz_config.enabled_features(arms, features)
+
+    expect("a step whose selector excludes a feature of the chain drops it, directly or through "
+           "a feature that turns the selector on, and the base's dropped selector is not kept",
+           feature_steps(["a", "single-thread"], ["multi-thread", "b"], arm_on)
+           == ([("multi-thread", ["a", "multi-thread"]), ("b", ["a", "multi-thread", "b"])],
+               ["a"])
+           and feature_steps(["single-thread", "a"], ["mt-aggregate"], arm_on)
+           == ([("mt-aggregate", ["a", "mt-aggregate"])], ["a"])
+           and feature_steps(["a", "single-thread"], ["b"], arm_on)
+           == ([("b", ["a", "single-thread", "b"])], ["a", "single-thread"]))
+    dropping = per_feature_lines(per_feature_report(
+        "t", "base", "p", "cc 1", "2026-11-30", [],
+        [Step(None, ("single-thread",), (), {}, {"x": 1, UNCLASSIFIED_AREA: 0,
+                                                 UNATTRIBUTED_AREA: 0},
+              {"x": 1, UNCLASSIFIED_AREA: 0, UNATTRIBUTED_AREA: 0}),
+         Step("multi-thread", ("multi-thread",), (), {}, {"x": 2, UNCLASSIFIED_AREA: 0,
+                                                          UNATTRIBUTED_AREA: 0},
+              {"x": 1, UNCLASSIFIED_AREA: 0, UNATTRIBUTED_AREA: 0}, ("single-thread",))]), ["x"])
+    expect("a step that drops a selector says so",
+           any(line.startswith("  size-ledger per-feature: t: step 1 +multi-thread, dropping "
+                               "single-thread, which it is refused beside")
+               for line in dropping))
     forty = [f"capability-number-{n:02d}-of-a-long-chain" for n in range(40)]
     long_step = step_id("pico-client-coop-nostd", ["os-host", "link-udp", *forty])
     expect("a step of forty features is named under NAME_MAX, by its list and nothing else",
@@ -5977,6 +6767,241 @@ def cmd_selftest() -> int:
            and unread(gzip.compress(json.dumps(
                {**record, "frames": [[1, 2, 0, -1, -1, -1, -1, "7", -1, -1]]}).encode(),
                mtime=0)))
+
+    # The heap boundary (module doc, "The heap boundary").
+    expect("a compile of the reference reads as its flags, less zenoh-pico's defines, include "
+           "paths, dependency outputs, output and source, with the build type's NDEBUG kept",
+           reference_compile_flags(
+               ["/usr/bin/cc", "-DZENOH_LINUX", "-Dzenohpico_shared_EXPORTS", "-I/r/build/include",
+                "-I", "/r/src/include", "-ffile-prefix-map=/c=/wz", "-g1", "-O3", "-DNDEBUG",
+                "-std=gnu11", "-fPIC", "-MD", "-MT", "x.o", "-MF", "x.o.d", "-o",
+                "CMakeFiles/zenohpico_shared.dir/src/api/api.c.o", "-c", "/r/src/src/api/api.c"],
+               "/r/src/src/api/api.c")
+           == ["-ffile-prefix-map=/c=/wz", "-g1", "-O3", "-DNDEBUG", "-std=gnu11", "-fPIC"])
+    expect("a separated NDEBUG define is kept and any other separated define is not",
+           reference_compile_flags(["cc", "-D", "NDEBUG", "-D", "Z_X=1", "-O2"], "a.c")
+           == ["-D", "NDEBUG", "-O2"])
+    with tempfile.TemporaryDirectory() as tmp:
+        build = pathlib.Path(tmp)
+        commands = build / "compile_commands.json"
+        commands.write_text(json.dumps([
+            {"directory": tmp, "file": "/r/a.c",
+             "command": "/usr/bin/cc -DX -O3 -o CMakeFiles/zenohpico_static.dir/a.c.o -c /r/a.c"},
+            {"directory": tmp, "file": "/r/a.c",
+             "command": "/usr/bin/cc -DX -O2 -fPIC -o CMakeFiles/zenohpico_shared.dir/a.c.o "
+                        "-c /r/a.c"},
+        ]), encoding="utf-8")
+        compiled = reference_compile(build)
+        commands.write_text("[]", encoding="utf-8")
+        try:
+            reference_compile(build)
+            named_none = False
+        except RuntimeError:
+            named_none = True
+    expect("the reference's compile is its shared target's, read from compile_commands.json, and a "
+           "tree whose file names none fails",
+           compiled == ("/usr/bin/cc", ["-O2", "-fPIC"]) and named_none)
+    expect("an import listing names its functions without their versions, and an archive listing "
+           "what its members define",
+           imported_names("                 U free@GLIBC_2.2.5\n"
+                          "                 U malloc@GLIBC_2.2.5\n"
+                          "                 w __gmon_start__\n")
+           == {"free", "malloc", "__gmon_start__"}
+           and defined_names("\nmalloc.c.o:\n0000000000000000 T malloc\n                 U sbrk\n"
+                             "free.c.o:\n0000000000000000 T __malloc_free\n"
+                             "0000000000000000 T free\n")
+           == {"malloc", "__malloc_free", "free"})
+    expect("the allocator's headers define what its files ask of picolibc's, and open no body",
+           all(f"#define {name}" in ALLOCATOR_CDEFS
+               for name in ("__disable_sanitizer", "__align_up", "__strong_reference",
+                            "__GNUCLIKE_PRAGMA_DIAGNOSTIC", "__HAVE_BUILTIN_MUL_OVERFLOW"))
+           and "#define __LIBC_LOCK()" in ALLOCATOR_LOCK
+           and "#define __LIBC_UNLOCK()" in ALLOCATOR_LOCK
+           and "{" not in ALLOCATOR_CDEFS + ALLOCATOR_LOCK)
+    expect("a file of the allocator's tree is owned allocator/ and its path, beside the export and "
+           "the toolchain",
+           pico_source_owners([Span(0, 1, "/wz/p/src/src/api/api.c"),
+                               Span(1, 2, "/wz/v/m/libc/stdlib/malloc.c"),
+                               Span(2, 3, "/usr/include/string.h")],
+                              ("/wz/p/src",), ("/wz/v/m", "/home/x/v/m"))
+           == {"/wz/p/src/src/api/api.c": ("src/api/api.c", BY_PATH),
+               "/wz/v/m/libc/stdlib/malloc.c": ("allocator/libc/stdlib/malloc.c", BY_PATH),
+               "/usr/include/string.h": ("toolchain/usr/include/string.h", BY_PATH)})
+    base = ALLOCATOR_ADDRESS_BASE
+    expect("the allocator's symbols and spans are read past every address of the reference",
+           moved_symbols([Symbol(0x10, 4, "malloc", ("allocator/m.c",))], base)
+           == [Symbol(base + 0x10, 4, "malloc", ("allocator/m.c",))]
+           and moved_spans([Span(0x10, 0x14, "/m.c", None, True)], 8)
+           == [Span(0x18, 0x1C, "/m.c", None, True)])
+    heap_areas = ["doors", "driver", "heap"]
+    heap_table = {"rules": {"pico": {"names": {}, "owners": {"src": "doors", "allocator": "heap"}},
+                            "wz": {"names": {}, "owners": {"a": "driver", "a::cells": "heap"}}}}
+    heap_rules = {side: side_rules(heap_table, side) for side in SIDES}
+    pico_heap = [Symbol(0x100, 8, "z_put", ("src/api.c",)),
+                 Symbol(base + 0x10, 8, "malloc", ("allocator/libc/stdlib/malloc.c",))]
+    pico_heap_spans = [Span(0x100, 0x108, "/e/src/api.c"),
+                       Span(base + 0x10, base + 0x18, "/v/libc/stdlib/malloc.c")]
+    pico_bodies, _ = place_bodies(pico_heap, heap_rules["pico"], heap_areas)
+    pico_pieces, _ = attribute(pico_bodies, pico_heap_spans,
+                               pico_source_owners(pico_heap_spans, ("/e",), ("/v",)),
+                               heap_rules["pico"], heap_areas)
+    wz_heap = [Symbol(0x100, 10, "_Rcells", ("a::cells",))]
+    wz_heap_spans = [Span(0x100, 0x104, "/w/cells.rs"), Span(0x104, 0x10A, "/w/a.rs")]
+    wz_bodies, _ = place_bodies(wz_heap, heap_rules["wz"], heap_areas)
+    wz_pieces, _ = attribute(wz_bodies, wz_heap_spans,
+                             {"/w/cells.rs": ("a::cells", BY_PATH), "/w/a.rs": ("a", BY_PATH)},
+                             heap_rules["wz"], heap_areas)
+    heap_transition = {"area": "heap", "wz": {"a::cells": "driver"}, "pico": {"allocator": None}}
+    expect("the allocator's bytes are zenoh-pico's heap and a cell's are wz's",
+           tally_pieces(pico_pieces, set(), heap_areas).by_area
+           == {"doors": 8, "driver": 0, "heap": 8}
+           and tally_pieces(wz_pieces, set(), heap_areas).by_area
+           == {"doors": 0, "driver": 6, "heap": 4})
+    expect("the boundary before gives a cell's bytes back to the area its rule held and leaves the "
+           "allocator's out, the total with them",
+           boundary_before(heap_transition, "wz", wz_pieces, heap_rules["wz"], heap_areas)
+           == ({"doors": 0, "driver": 10}, 10)
+           and boundary_before(heap_transition, "pico", pico_pieces, heap_rules["pico"], heap_areas)
+           == ({"doors": 8, "driver": 0}, 8))
+    vendored = []
+    if isinstance(committed, dict) and isinstance(committed.get("allocator"), dict):
+        spec = committed["allocator"]
+        vendored = [(ROOT / spec["tree"] / rel).read_text(encoding="utf-8")
+                    for rel in spec["files"] if (ROOT / spec["tree"] / rel).is_file()]
+    expect("the macros the allocator's headers give are the ones its vendored files use",
+           bool(vendored) and all(any(name in text for text in vendored)
+                                  for name in ("__disable_sanitizer", "__align_up",
+                                               "__strong_reference", "__LIBC_LOCK",
+                                               "__HAVE_BUILTIN_MUL_OVERFLOW")))
+    if isinstance(committed, dict) and isinstance(committed.get("allocator"), dict):
+        def refused(change: Callable[[dict], object], said: str) -> bool:
+            table = json.loads(json.dumps(committed))
+            change(table)
+            return any(said in finding for finding in ledger_findings(table, cases))
+
+        expect("an allocator file that is not the one pinned, and a ledger with no allocator, are "
+               "refused",
+               refused(lambda t: t["allocator"]["files"].update(
+                   {"libc/stdlib/malloc.c": "0" * 64}), "is not the file the ledger pins")
+               and refused(lambda t: t.pop("allocator"), "allocator is no object"))
+        expect("an allocator api with a name twice, and a source it does not pin, are refused",
+               refused(lambda t: t["allocator"].update({"api": ["malloc", "malloc"]}),
+                       "api is no list")
+               and refused(lambda t: t["allocator"]["sources"].append("libc/stdlib/x.c"),
+                           "sources is no list"))
+        expect("a heap owner rule the transition does not give an earlier area is refused",
+               refused(lambda t: t["rules"]["wz"]["owners"].update({"zz": "heap"}),
+                       "does not say where they were before"))
+        expect("a name rule placing bytes in the added area is refused",
+               refused(lambda t: t["rules"]["wz"]["names"].update({"^zz$": "heap"}),
+                       "the boundary before cannot give an area"))
+        expect("a transition naming an earlier area not declared, or a rule not of its area, is "
+               "refused",
+               refused(lambda t: t["transition"]["wz"].update({"wz_runtime_coop::kept": "ghost"}),
+                       "no declared area other than")
+               and refused(lambda t: t["transition"]["wz"].update({"wz_capi_pico": "doors"}),
+                           "which is no wz owner rule of 'heap'"))
+        expect("the committed ledger moves the cells to heap and counts the allocator there",
+               committed["rules"]["pico"]["owners"].get(ALLOCATOR_OWNER) == "heap"
+               and all(committed["rules"]["wz"]["owners"].get(owner) == "heap"
+                       for owner in committed["transition"]["wz"]))
+
+    # The jobs (module doc, "The jobs").
+    jobs_table = {"jobs": {
+        "ids": [{"id": "doors", "title": "d"}, {"id": "heap", "title": "h"}],
+        "families": {"doors": [{"id": "payload", "title": "p"}]},
+        "wz": [{"job": "heap", "owner": "^a::cells(::|$)"},
+               {"job": "doors", "family": "payload", "owner": "^a", "name": "bytes"},
+               {"job": "doors", "owner": "^a"}],
+        "pico": [{"job": "doors", "owner": "^src/api/"}],
+        "ceilings": {}}}
+    job_keys_ = job_keys(jobs_table)
+    job_rows_ = job_rows(jobs_table, "wz")
+    families_ = job_families(jobs_table)
+    expect("a ledger's job keys are each job, its families and its other family, and other last",
+           job_keys_ == ["doors", "doors/payload", "doors/other", "heap", "other"])
+    expect("a byte goes to the first row its owner and its body's names match; a job's byte no "
+           "family row places is its other family, and a byte no row places is the job other",
+           job_of(job_rows_, families_, "a::cells", ["x"]) == ("heap", None)
+           and job_of(job_rows_, families_, "a::b", ["z_bytes_len"]) == ("doors", "payload")
+           and job_of(job_rows_, families_, "a::b", ["z_put"]) == ("doors", "other")
+           and job_of(job_rows_, families_, "b::c", ["z_bytes_len"]) == ("other", None))
+
+    def job_piece(owner_: str, name: str, size: int) -> Piece:
+        symbol = Symbol(0, size, name, (owner_,))
+        return Piece(Body(0, size, (symbol,), "doors", symbol), size, "/x.rs", owner_, "doors")
+
+    by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
+                         job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
+                        job_rows_, families_, job_keys_)
+    expect("a side's bytes sum by job and by family, and an owner no row places is counted in "
+           "other, not dropped",
+           by_job_ == {"doors": 11, "doors/payload": 5, "doors/other": 6, "heap": 4, "other": 7})
+    ceiling_ = {"date": "2026-11-30", "targets": {"doors": 9},
+                "wz_at_most": {"doors": 10, "doors/payload": 6, "doors/other": None, "heap": 4,
+                               "other": 0}}
+    graded_, said_, set_ = grade_jobs("c", ceiling_, by_job_, "2026-12-01")
+    expect("a job over its ceiling fails, the job other included, and an unfilled ceiling fails",
+           any(f.startswith("c: job doors:") and "over its ceiling 10" in f for f in graded_)
+           and any(f.startswith("c: job other:") for f in graded_)
+           and any(f.startswith("c: job doors/other:") and "unfilled" in f for f in graded_)
+           and not any(f.startswith(("c: job heap:", "c: job doors/payload:")) for f in graded_))
+    expect("a job under its ceiling passes and the ceilings printed are each the lower of the "
+           "ceiling and the reading (the reading where unfilled), its targets kept",
+           any("doors/payload 6 -> 5" in n for n in said_)
+           and set_ == {"date": "2026-12-01", "targets": {"doors": 9},
+                        "wz_at_most": {"doors": 10, "doors/payload": 5, "doors/other": 6,
+                                       "heap": 4, "other": 0}})
+    expect("a case's jobs print one line each, a family under its job",
+           len(job_lines(job_keys_, by_job_, dict.fromkeys(job_keys_, 0), ceiling_))
+           == len(job_keys_) + 1
+           and any(line.split()[1] == "payload"
+                   for line in job_lines(job_keys_, by_job_, dict.fromkeys(job_keys_, 0), None)))
+
+    def with_ceilings(values: dict) -> dict:
+        return {"jobs": {"ceilings": {"c": {"date": "d", "wz_at_most": values}}}}
+
+    expect("a ceiling moved down or filled passes, and one moved up, unfilled or dropped fails",
+           raised_ceilings(with_ceilings({"doors": 10, "heap": 4, "x": None}),
+                           with_ceilings({"doors": 9, "heap": 4, "x": 3})) == []
+           and len(raised_ceilings(with_ceilings({"doors": 10}),
+                                   with_ceilings({"doors": 11}))) == 1
+           and len(raised_ceilings(with_ceilings({"doors": 10}),
+                                   with_ceilings({"doors": None}))) == 1
+           and len(raised_ceilings(with_ceilings({"doors": 10}), with_ceilings({}))) == 1
+           and raised_ceilings(None, with_ceilings({"doors": 10})) == [])
+    if isinstance(committed, dict) and isinstance(committed.get("jobs"), dict):
+        def jobs_refused(change: Callable[[dict], object], said: str) -> bool:
+            table = json.loads(json.dumps(committed))
+            change(table)
+            return any(said in finding for finding in ledger_findings(table, cases))
+
+        twin = "pico-api-coop-nostd"
+        expect("a job row naming no declared job or family, or no regular expression, is refused",
+               jobs_refused(lambda t: t["jobs"]["wz"].append({"job": "ghost", "owner": "x"}),
+                            "which is no declared job")
+               and jobs_refused(lambda t: t["jobs"]["wz"].append(
+                   {"job": "doors", "family": "ghost", "owner": "x"}), "no declared family")
+               and jobs_refused(lambda t: t["jobs"]["pico"].append({"job": "doors", "owner": "("}),
+                                "no regular expression"))
+        expect("a declared job no wz row places, and a ledger with no jobs, are refused",
+               jobs_refused(lambda t: t["jobs"]["ids"].append({"id": "lonely", "title": "l"}),
+                            "no wz row places the job 'lonely'")
+               and jobs_refused(lambda t: t.pop("jobs"), "jobs is no object"))
+        expect("ceilings of no case of the ledger, or missing a job, are refused",
+               jobs_refused(lambda t: t["jobs"]["ceilings"].update(
+                   {"ghost": t["jobs"]["ceilings"][twin]}), "which is no case of the ledger")
+               and jobs_refused(lambda t: t["jobs"]["ceilings"][twin]["wz_at_most"].pop(JOB_OTHER),
+                                "state exactly every job"))
+        held_ceilings = committed["jobs"]["ceilings"]
+        expect("the committed ledger holds the twin and the release client to a ceiling for every "
+               "job, the doors' families unfilled until measured, and the twin's doors targets "
+               "sum to zenoh-pico's doors",
+               {twin, "pico-client-coop-nostd"} <= set(held_ceilings)
+               and all(type(held_ceilings[c]["wz_at_most"][key]) is int
+                       for c in (twin, "pico-client-coop-nostd")
+                       for key in job_keys(committed) if "/" not in key)
+               and sum(held_ceilings[twin]["targets"].values()) == 31_798)
 
     dll_selftest(expect)
 

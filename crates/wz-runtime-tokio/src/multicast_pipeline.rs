@@ -622,14 +622,14 @@ impl DeferredSender for Shared {
         self.deferred.flush(|deferred| {
             let _ = self.push_now(deferred);
         });
-        // No TX body codec: nothing can be pushed, so nothing was deferred.
+        // No TX body codec: nothing can be pushed, so nothing was deferred and the queue is empty.
         #[cfg(not(any(
             feature = "codec-push",
             feature = "codec-response",
             feature = "codec-response-final",
             any(feature = "liveliness-token", feature = "declare-subscriber")
         )))]
-        self.deferred.flush(|deferred| match deferred {});
+        self.deferred.flush(drop);
     }
 }
 

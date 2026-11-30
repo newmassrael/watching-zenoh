@@ -55,7 +55,9 @@ wz_runtime_coop::with_heap_link_seams! {
         use super::*;
         use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-        use wz_runtime_coop::session_drive::{Locator, PendingDial, SessionDatagramLink, SessionLinks};
+        use wz_runtime_coop::session_drive::{
+            LinkListener, Locator, PendingDial, SessionDatagramLink, SessionLinks,
+        };
         use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
 

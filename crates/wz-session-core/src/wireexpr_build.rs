@@ -98,12 +98,13 @@ pub fn key_wireexpr<S: for<'x> WireexprFrom<'x>>(
     })
 }
 
-/// The header bits a message naming `key` carries for it: [`NAMED_FLAG`] when text follows the id.
+/// The header bits a message naming `key` carries for it: [`MAPPING_FLAG`], since a key is named
+/// in the sender's space ([`key_wireexpr`]), and [`NAMED_FLAG`] when text follows the id.
 pub const fn key_flags(key: crate::wire_key::WireKey<'_>) -> u8 {
     if key.suffix().is_some() {
-        NAMED_FLAG
+        MAPPING_FLAG | NAMED_FLAG
     } else {
-        0
+        MAPPING_FLAG
     }
 }
 
@@ -112,10 +113,16 @@ pub const fn key_flags(key: crate::wire_key::WireKey<'_>) -> u8 {
 /// A literal keyexpr (a suffix) always carries it.
 pub const NAMED_FLAG: u8 = 0x20;
 
+/// The header `M` (Mapping) bit of a message naming a key, uniform across Push / Request / Response,
+/// the declarations and an interest's body (zenoh `flag::M = 1 << 6`): the key's id is in the sender's
+/// mapping (`WireexprLocal`). A writer writes it from the key's arm and a reader keeps the header it
+/// read, so a message built with it is the message its own bytes read back as.
+pub const MAPPING_FLAG: u8 = 0x40;
+
 /// Re-express a message's keyexpr fields as the literal `suffix` — the SSOT
 /// behind `set_{push,request,response}_keyexpr_literal`: set the `keyexpr` field
-/// to a literal ([`literal_wireexpr`]) AND the header's [`NAMED_FLAG`], which a
-/// literal keyexpr always carries. The two MUST stay in sync — a clear `N` with a
+/// to a literal ([`literal_wireexpr`]) AND the header's [`NAMED_FLAG`] and
+/// [`MAPPING_FLAG`], which a literal keyexpr always carries. The two MUST stay in sync — a clear `N` with a
 /// suffix-bearing wireexpr offset-shifts the peer's decode of the following body.
 /// Takes the two fields by `&mut` (disjoint borrows of the message struct) so the
 /// per-message wrappers are a one-line delegation with no duplicated logic.
@@ -125,6 +132,6 @@ pub fn set_literal_keyexpr_fields<S: for<'x> WireexprFrom<'x>>(
     suffix: &str,
 ) -> Result<(), CodecError> {
     *keyexpr = literal_wireexpr(suffix)?;
-    *header |= NAMED_FLAG;
+    *header |= NAMED_FLAG | MAPPING_FLAG;
     Ok(())
 }

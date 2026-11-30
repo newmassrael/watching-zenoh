@@ -14,9 +14,7 @@
 
 // An endpoint's text is cut at an ASCII separator by the locator grammar's one cut, which reads it a
 // byte at a time and searches for no character's encoding.
-use wz_session_core::locator_grammar::{
-    split_byte, split_locator_and_config, split_once_byte as cut,
-};
+use wz_session_core::locator_grammar::{read_endpoint, split_byte, split_once_byte as cut};
 
 /// The most config keys a link pico declares reads: the raweth link's four ([`config_keys`]).
 const MAX_KEYS: usize = 4;
@@ -55,8 +53,9 @@ pub(crate) struct PicoEndpoint<'a> {
 impl<'a> PicoEndpoint<'a> {
     /// Read `endpoint` as pico's link of `keys` reads it.
     pub(crate) fn read(endpoint: &'a str, keys: &'static [&'static str]) -> Self {
-        // The locator and the config, the text up to its first cut scanned once for both.
-        let (locator, config) = split_locator_and_config(endpoint);
+        // The locator and the config, by the grammar's one reader of an endpoint.
+        let parts = read_endpoint(endpoint);
+        let (locator, config) = (parts.locator, parts.config);
         // Read into the value handed back, so no value is built apart and then moved in.
         let mut read = Self {
             locator,

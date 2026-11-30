@@ -178,7 +178,7 @@ impl<S: TransportCloseStorage> TransportCloseIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         Close::read_into(cursor, &mut _out.body);
@@ -397,7 +397,7 @@ impl TransportCloseWire {
         if let Some(_o) = over.header_s {
             _c_header = (_c_header & !0x20) | (u8::from(_o) << 5);
         }
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         super::close::CloseWire::write_source(src.body(), w)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
@@ -480,6 +480,18 @@ impl<'f, H: TransportCloseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
     }
 }
 
+/// The number each carrier of `TransportClose` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for TransportCloseView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `TransportCloseView` is what a decode of `TransportClose` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `TransportClose` holds it, an embedded body or a variant arm as its
@@ -494,14 +506,20 @@ impl<'f, H: TransportCloseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
 #[allow(dead_code)]
 pub type TransportCloseExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for TransportCloseExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "transport_close", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static TRANSPORT_CLOSE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "transport_close", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportCloseView<'a> {
@@ -574,7 +592,7 @@ impl<'a> TransportCloseView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]
@@ -584,7 +602,7 @@ impl<'a> TransportCloseView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, TransportCloseExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &TRANSPORT_CLOSE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

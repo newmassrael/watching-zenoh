@@ -786,10 +786,11 @@ unsafe fn count_of<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
 /// let go of once, here, and not used again.
 pub(crate) unsafe fn retire_entity<T, K: KeptPast>(object: *mut T) {
     let at = object.cast::<Answering<T, K>>();
-    // SAFETY: the caller's: the place holds an `Answering<T, K>` its owner lets go of once, here;
-    // the object alone is dropped, as a closure may still read what is kept beside it.
+    // SAFETY: the caller's: the place holds an `Answering<T, K>` its owner lets go of once, here,
+    // its object first (`repr(C)`, a `ManuallyDrop<T>` laid out as a `T`); the object alone is
+    // dropped, as a closure may still read what is kept beside it.
     unsafe {
-        core::mem::ManuallyDrop::drop(&mut (*at).value);
+        drop_by(object.cast(), drop_of::<T>());
         retire_answering(at);
     }
 }
@@ -936,8 +937,54 @@ unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
 /// `object` is a live handle [`Slot::fill`], [`Slot::fill_in_place`] or `Box::into_raw` made for
 /// a `T`, and is not used again.
 pub(crate) unsafe fn release<T>(object: *mut T) {
-    core::ptr::drop_in_place(object);
-    give_back(NonNull::new_unchecked(object.cast::<MaybeUninit<T>>()));
+    // SAFETY: the caller's: a live `T` in a place taken for one, a `Box`'s laid out as a `T`.
+    unsafe {
+        release_laid(
+            object.cast(),
+            drop_of::<T>(),
+            core::alloc::Layout::new::<T>(),
+        )
+    }
+}
+
+/// The drop of an object's type, handed the place the object lies at: `drop_in_place` of that type
+/// itself, so a release calls the type's own drop rather than carry a copy of it at each door.
+type DropObject = unsafe fn(*mut u8);
+
+/// The drop of a `T` as a release is handed it.
+const fn drop_of<T>() -> DropObject {
+    // SAFETY: `T` is `Sized`, so `*mut T` and `*mut u8` are pointers with no metadata, which the
+    // Rust reference's rules of function pointer ABI compatibility pass alike: a call through the
+    // `unsafe fn(*mut u8)` is a call of `drop_in_place::<T>` with the same address. A release hands
+    // it the place of a `T` only.
+    unsafe { core::mem::transmute::<unsafe fn(*mut T), DropObject>(core::ptr::drop_in_place::<T>) }
+}
+
+/// Drop the object at `object` with its type's `drop_value`. Out of line, so the drop is a call
+/// through the pointer at every door that retires an entity.
+///
+/// # Safety
+/// `object` is a live object of the type `drop_value` drops, dropped once, here.
+#[inline(never)]
+unsafe fn drop_by(object: *mut u8, drop_value: DropObject) {
+    // SAFETY: the caller's.
+    unsafe { drop_value(object) }
+}
+
+/// Drop the object at `object` with its type's `drop_value` and give its place, laid out by
+/// `layout`, back to where it lies ([`give_back_laid`]). One body for every type a slot or a box
+/// holds.
+///
+/// # Safety
+/// As [`release`]'s, for an object of the type `drop_value` drops, laid out by `layout`.
+#[inline(never)]
+unsafe fn release_laid(object: *mut u8, drop_value: DropObject, layout: core::alloc::Layout) {
+    // SAFETY: the caller's: the object is dropped once, then its place, which is not null, given
+    // back once.
+    unsafe {
+        drop_value(object);
+        give_back_laid(NonNull::new_unchecked(object), layout);
+    }
 }
 
 /// Drop the object of an entity at `object` and give its place back to where it lies: the
@@ -949,14 +996,24 @@ pub(crate) unsafe fn release<T>(object: *mut T) {
 /// again.
 #[cfg(not(feature = "engine-tokio"))]
 pub(crate) unsafe fn release_entity<T>(object: *mut T) {
-    // SAFETY: the caller's: a live object, dropped once, in an `InSession<T>` whose lender was
-    // written when its place was lent, which goes back once, here.
+    // SAFETY: the caller's: a live `T` in an `InSession<T>` whose lender lies `LENDER_AT` in.
+    unsafe { release_lent(object.cast(), drop_of::<T>(), InSession::<T>::LENDER_AT) }
+}
+
+/// Drop the object at `object` with its type's `drop_value` and give its place back to the
+/// session that lent it, its lender read `lender_at` bytes in. One body for every kind of entity.
+///
+/// # Safety
+/// `object` is a live object of the type `drop_value` drops, in a place [`Lender::lend_into`]
+/// lent with its lender at `lender_at`; it is dropped and its place given back once, here.
+#[cfg(not(feature = "engine-tokio"))]
+#[inline(never)]
+unsafe fn release_lent(object: *mut u8, drop_value: DropObject, lender_at: usize) {
+    // SAFETY: the caller's: the object is dropped once, then its place, which is not null and
+    // holds no live object, goes back once.
     unsafe {
-        core::ptr::drop_in_place(object);
-        give_back_lent_place(
-            NonNull::new_unchecked(object.cast()),
-            InSession::<T>::LENDER_AT,
-        );
+        drop_value(object);
+        give_back_lent_place(NonNull::new_unchecked(object), lender_at);
     }
 }
 
@@ -1121,6 +1178,27 @@ mod tests {
         // SAFETY: a live `Box::into_raw` handle, released once.
         unsafe { release(object) };
         assert_eq!(drops.get(), 1);
+    }
+
+    /// A release drops its object once, at the place the object lies, through the one body every
+    /// type shares, whatever the type's alignment. Turned red by a release handed another place
+    /// than the object's, or a drop of another type.
+    #[test]
+    fn a_release_drops_its_object_once_where_it_lies() {
+        #[repr(align(64))]
+        struct Placed64<'a>(&'a core::cell::Cell<(usize, usize)>);
+        impl Drop for Placed64<'_> {
+            fn drop(&mut self) {
+                let (drops, _) = self.0.get();
+                self.0.set((drops + 1, self as *const Self as usize));
+            }
+        }
+        let seen = core::cell::Cell::new((0, 0));
+        let object = Box::into_raw(Box::new(Placed64(&seen)));
+        let at = object as usize;
+        // SAFETY: a live `Box::into_raw` handle, released once.
+        unsafe { release(object) };
+        assert_eq!(seen.get(), (1, at), "dropped once, where it lies");
     }
 
     /// The shared give-back hands a heap place back with the layout its `Box` was allocated by,

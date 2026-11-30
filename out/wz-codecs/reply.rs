@@ -254,11 +254,11 @@ impl<S: ReplyStorage> ReplyIn<S> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let consolidation = if (header & 0x20u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -626,9 +626,9 @@ impl ReplyWire {
         let _p_header_c_0: bool = _s_consolidation.is_some();
         let _p_header_z_0: bool = _s_extensions.clone().is_some();
         let _c_header: u8 = (((_s_header & !0x20) | (u8::from(_p_header_c_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         if let Some(_v) = _s_consolidation {
-            w.write_vle_u64(_v)?;
+            ::sce_forge_runtime::cold::put_vle(w, _v, 64)?;
         }
         if let Some(_v) = _s_extensions.clone() {
             for (_i, _e) in _v.enumerate() {
@@ -790,6 +790,18 @@ impl<'f, H: ReplyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> fo
     }
 }
 
+/// The number each carrier of `Reply` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ReplyView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `ReplyView` is what a decode of `Reply` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Reply` holds it, an embedded body or a variant arm as its
@@ -821,14 +833,20 @@ impl<'a> Default for ReplyViewVariant<'a> {
 #[allow(dead_code)]
 pub type ReplyExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for ReplyExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "reply", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static REPLY_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "reply", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplyView<'a> {
@@ -899,11 +917,11 @@ impl<'a> ReplyView<'a> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let consolidation = if (header & 0x20u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -912,7 +930,7 @@ impl<'a> ReplyView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, ReplyExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &REPLY_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

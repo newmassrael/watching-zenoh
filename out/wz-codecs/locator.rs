@@ -143,14 +143,14 @@ impl<S: LocatorStorage> LocatorIn<S> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let locator_len = cursor.read_vle_u64();
+        let locator_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let locator = {
             let _len = locator_len;
             if _len > 255 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = _len as usize;
-            let raw = cursor.take_slice(_n);
+            let raw = ::sce_forge_runtime::cold::take_slice(cursor, _n);
             cursor.settle(core::str::from_utf8(raw).map_err(|_| CodecError::InvalidUtf8))
         };
         let locator = cursor.settle(::sce_forge_runtime::codec::Bounded::new(locator).ok_or(CodecError::LengthOutOfRange));
@@ -284,8 +284,8 @@ impl LocatorWire {
     pub fn write_source<S: LocatorSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _n_d_locator_len_0: usize = src.locator().len();
         let _d_locator_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_locator_len_0);
-        w.write_vle_u64(_d_locator_len)?;
-        w.write_bytes(src.locator().into_inner().as_bytes())?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_locator_len, 64)?;
+        ::sce_forge_runtime::cold::put_slice(w, src.locator().into_inner().as_bytes())?;
         Ok(())
     }
 
@@ -362,6 +362,15 @@ impl<'f, H: LocatorHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> 
     }
 }
 
+/// The number each carrier of `Locator` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for LocatorView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `Locator` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

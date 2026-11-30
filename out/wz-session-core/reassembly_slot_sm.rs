@@ -946,3 +946,383 @@ impl<A: ReassemblySlotActions + 'static> StatePolicy for ReassemblySlotPolicy<A>
         self.session_id
     }
 }
+
+
+
+// ======================================================================
+// The machine a host names (docs/adr/0159)
+// ======================================================================
+
+/// The form the machine a host names is printed in: its own transition body,
+/// since its document is of the compiled class (docs/adr/0159).
+pub const REASSEMBLY_SLOT_FORM: ::sce_rust_runtime::MachineForm = ::sce_rust_runtime::MachineForm::Compiled;
+
+/// The machine a host names: the document's own transition body
+/// (docs/adr/0159). `Engine` over the same policy is printed too, for a host
+/// that queues its events or posts them from other threads.
+pub type ReassemblySlotMachine<A> = ReassemblySlotCompiled<A>;
+
+// Each state's onentry, onexit and initial content, and each transition's
+// guard and content, as one function of the policy that the effects below
+// call (docs/adr/0159).
+impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
+    fn sce_content_0(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="begin_chain">
+            self.actions.begin_chain();
+    }
+
+    fn sce_content_1(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="begin_chain">
+            self.actions.begin_chain();
+
+            // W3C SCXML G.7: <sce:action name="finalize_message">
+            self.actions.finalize_message();
+    }
+
+    fn sce_content_2(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="append_fragment_payload">
+            self.actions.append_fragment_payload();
+    }
+
+    fn sce_content_3(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="finalize_message">
+            self.actions.finalize_message();
+    }
+
+    fn sce_content_4(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="abort_ooo">
+            self.actions.abort_ooo();
+    }
+
+    fn sce_content_5(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="abort_peer_drop">
+            self.actions.abort_peer_drop();
+    }
+
+    fn sce_content_6(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="abort_evicted">
+            self.actions.abort_evicted();
+    }
+
+    fn sce_content_7(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="abort_codec">
+            self.actions.abort_codec();
+    }
+
+    fn sce_content_8(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="record_timeout">
+            self.actions.record_timeout();
+    }
+
+    fn sce_content_9(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="reset_slot">
+            self.actions.reset_slot();
+    }
+
+    fn sce_content_10(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="reset_slot">
+            self.actions.reset_slot();
+    }
+
+    fn sce_content_11(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="reset_slot">
+            self.actions.reset_slot();
+    }
+
+}
+
+/// The machine printed as its own transition body (docs/adr/0159): the policy,
+/// and what its run keeps.
+///
+/// Driven as `Engine` drives the same policy, and answering as it answers:
+/// `initialize`, `process_event`, `process_event_with` and `stop` run what the
+/// engine runs, in the order it runs it, and through `Deref` the machine
+/// answers its current state, whether its run ended in a top-level final, the
+/// counts of the events it discarded, of those it never looked at and of the
+/// error events no transition answered, and, with the runtime's
+/// `transition-observer` feature, each transition it takes, by the names
+/// `EngineState` answers them. It links none of the engine: one event is the
+/// door every delivery meets and one `match` on the state and the event.
+pub struct ReassemblySlotCompiled<A: ReassemblySlotActions + 'static> {
+    policy: ReassemblySlotPolicy<A>,
+    run: ::sce_rust_runtime::CompiledRun<ReassemblySlotState, ReassemblySlotEvent>,
+}
+
+impl<A: ReassemblySlotActions + 'static> ReassemblySlotCompiled<A> {
+    /// Held when a machine is built: the document of a compiled machine takes
+    /// the reactive turn (docs/adr/0148), which the runtime answers from the
+    /// tables and the policy, so the generator's class and the runtime's
+    /// cannot part in silence.
+    const REACTIVE: () = assert!(
+        <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::REACTIVE_TURN,
+        "the document of a compiled machine takes the reactive turn (docs/adr/0148)"
+    );
+
+    /// A machine over `policy` that has not started, as `Engine::new` builds
+    /// one. A `const fn`, so a bare-metal program can place one in a `static`.
+    pub const fn new(policy: ReassemblySlotPolicy<A>) -> Self {
+        let () = Self::REACTIVE;
+        Self {
+            policy,
+            run: ::sce_rust_runtime::CompiledRun::new(ReassemblySlotState::Empty),
+        }
+    }
+
+    /// A machine over `policy` that has not started, written into `slot`, as
+    /// `Engine::new_in_place` writes one: the slot may be uninitialised, and
+    /// what it held is overwritten without being dropped.
+    pub fn new_in_place(slot: &mut ::core::mem::MaybeUninit<Self>, policy: ReassemblySlotPolicy<A>) -> &mut Self {
+        slot.write(Self::new(policy))
+    }
+
+    /// The policy the machine runs.
+    pub fn policy(&self) -> &ReassemblySlotPolicy<A> {
+        &self.policy
+    }
+
+    /// The host the `<sce:action>` operations are dispatched to.
+    pub fn actions(&self) -> &A {
+        self.policy.actions()
+    }
+
+    /// Enter the initial configuration: the run starts, and the states the
+    /// document's initial transition enters are entered in entry order. A run
+    /// whose entry reaches a top-level final ends at once. Its start cannot be
+    /// refused: the document needs no script engine.
+    pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
+        self.run.start();
+        self.sce_effect_12();
+        Ok(())
+    }
+
+    /// Take `event`, which carries no data, as `Engine::process_event` takes
+    /// it: through the door every delivery meets, then the first candidate of
+    /// the state's cell for it whose guard holds, and its effect. An event no
+    /// transition takes is counted as discarded, and one told a machine that
+    /// is not running as unseen, as `Engine::process_event` counts them.
+    #[inline(never)]
+    pub fn process_event(&mut self, event: ReassemblySlotEvent) {
+        self.sce_deliver(event, ::core::option::Option::None);
+    }
+
+    /// Take `event` with `event_data`, its data, lent for this call alone, as
+    /// `Engine::process_event_with` takes it (docs/adr/0124): data its door
+    /// refuses is answered as the engine answers it, and every guard that
+    /// reads `_event.data` reads it in place.
+    #[inline(never)]
+    pub fn process_event_with(&mut self, event: ReassemblySlotEvent, event_data: <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+        self.sce_deliver(event, ::core::option::Option::Some(event_data));
+    }
+
+    /// The one body of `process_event` and `process_event_with`: the door
+    /// the engine holds the delivery to, then the selection for what it
+    /// delivers. A delivery it refuses takes no transition: the
+    /// `error.execution` taken in its place is selected for, and counted as
+    /// unhandled where nothing takes it, or, with none to take, the delivery
+    /// is counted as discarded, as the engine counts them.
+    fn sce_deliver(&mut self, event: ReassemblySlotEvent, lent: ::core::option::Option<<ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+        if !self.run.is_running() {
+            self.run.refuse(event);
+            return;
+        }
+        match ::sce_rust_runtime::compiled::door::<ReassemblySlotPolicy<A>>(event, lent) {
+            ::sce_rust_runtime::compiled::Door::Delivered(held) => {
+                let sce_event_data = <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::event_data(&held);
+                self.sce_select(event, sce_event_data, ::sce_rust_runtime::compiled::Untaken::Discarded);
+            }
+            ::sce_rust_runtime::compiled::Door::InPlace(error, held) => {
+                let sce_event_data = <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::event_data(&held);
+                self.sce_select(error, sce_event_data, ::sce_rust_runtime::compiled::Untaken::Unhandled);
+            }
+            ::sce_rust_runtime::compiled::Door::Refused => self.run.discard(event),
+        }
+    }
+
+    /// The selection for `event`, whose data the guards read as
+    /// `sce_event_data`: the first candidate of the state's cell for it whose
+    /// guard holds, and its effect; when no transition takes it, the event is
+    /// counted as `untaken` says, the constant its caller states.
+    fn sce_select(&mut self, event: ReassemblySlotEvent, sce_event_data: <ReassemblySlotPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+        match self.run.get_current_state() {
+            ReassemblySlotState::Empty => match event {
+                ReassemblySlotEvent::FragmentLast => {
+                    self.run.observe(ReassemblySlotState::Empty, 1);
+                    self.sce_effect_0();
+                    return;
+                }
+                ReassemblySlotEvent::FragmentMore => {
+                    self.run.observe(ReassemblySlotState::Empty, 0);
+                    self.sce_effect_1();
+                    return;
+                }
+                _ => {}
+            },
+            ReassemblySlotState::Receiving => match event {
+                ReassemblySlotEvent::CodecError => {
+                    self.run.observe(ReassemblySlotState::Receiving, 5);
+                    self.sce_effect_2();
+                    return;
+                }
+                ReassemblySlotEvent::FragmentDrop => {
+                    self.run.observe(ReassemblySlotState::Receiving, 3);
+                    self.sce_effect_3();
+                    return;
+                }
+                ReassemblySlotEvent::FragmentLast => {
+                    self.run.observe(ReassemblySlotState::Receiving, 1);
+                    self.sce_effect_4();
+                    return;
+                }
+                ReassemblySlotEvent::FragmentMore => {
+                    self.run.observe(ReassemblySlotState::Receiving, 0);
+                    self.sce_effect_5();
+                    return;
+                }
+                ReassemblySlotEvent::FragmentOoo => {
+                    self.run.observe(ReassemblySlotState::Receiving, 2);
+                    self.sce_effect_6();
+                    return;
+                }
+                ReassemblySlotEvent::ReassemblyTimeout => {
+                    self.run.observe(ReassemblySlotState::Receiving, 6);
+                    self.sce_effect_7();
+                    return;
+                }
+                ReassemblySlotEvent::SlotEvict => {
+                    self.run.observe(ReassemblySlotState::Receiving, 4);
+                    self.sce_effect_8();
+                    return;
+                }
+                _ => {}
+            },
+            ReassemblySlotState::Complete => match event {
+                ReassemblySlotEvent::SlotRelease => {
+                    self.run.observe(ReassemblySlotState::Complete, 0);
+                    self.sce_effect_9();
+                    return;
+                }
+                _ => {}
+            },
+            ReassemblySlotState::TimedOut => match event {
+                ReassemblySlotEvent::SlotRelease => {
+                    self.run.observe(ReassemblySlotState::TimedOut, 0);
+                    self.sce_effect_10();
+                    return;
+                }
+                _ => {}
+            },
+            ReassemblySlotState::Aborted => match event {
+                ReassemblySlotEvent::SlotRelease => {
+                    self.run.observe(ReassemblySlotState::Aborted, 0);
+                    self.sce_effect_11();
+                    return;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        self.run.untaken(event, untaken);
+    }
+
+    /// Stop the run: one that has not ended exits every active state, the
+    /// atomic state first, as Appendix D's exitInterpreter exits them, and
+    /// takes no event after. A run that ended was exited when it ended.
+    pub fn stop(&mut self) {
+        if self.run.is_running() {
+            match self.run.get_current_state() {
+                _ => {}
+            }
+        }
+        self.run.exit();
+    }
+
+    fn sce_effect_0(&mut self) {
+        self.policy.sce_content_1();
+        self.run.enter(ReassemblySlotState::Complete);
+    }
+
+    fn sce_effect_1(&mut self) {
+        self.policy.sce_content_0();
+        self.run.enter(ReassemblySlotState::Receiving);
+    }
+
+    fn sce_effect_2(&mut self) {
+        self.policy.sce_content_7();
+        self.run.enter(ReassemblySlotState::Aborted);
+    }
+
+    fn sce_effect_3(&mut self) {
+        self.policy.sce_content_5();
+        self.run.enter(ReassemblySlotState::Aborted);
+    }
+
+    fn sce_effect_4(&mut self) {
+        self.policy.sce_content_3();
+        self.run.enter(ReassemblySlotState::Complete);
+    }
+
+    fn sce_effect_5(&mut self) {
+        self.policy.sce_content_2();
+        self.run.enter(ReassemblySlotState::Receiving);
+    }
+
+    fn sce_effect_6(&mut self) {
+        self.policy.sce_content_4();
+        self.run.enter(ReassemblySlotState::Aborted);
+    }
+
+    fn sce_effect_7(&mut self) {
+        self.policy.sce_content_8();
+        self.run.enter(ReassemblySlotState::TimedOut);
+    }
+
+    fn sce_effect_8(&mut self) {
+        self.policy.sce_content_6();
+        self.run.enter(ReassemblySlotState::Aborted);
+    }
+
+    fn sce_effect_9(&mut self) {
+        self.policy.sce_content_9();
+        self.run.enter(ReassemblySlotState::Empty);
+    }
+
+    fn sce_effect_10(&mut self) {
+        self.policy.sce_content_10();
+        self.run.enter(ReassemblySlotState::Empty);
+    }
+
+    fn sce_effect_11(&mut self) {
+        self.policy.sce_content_11();
+        self.run.enter(ReassemblySlotState::Empty);
+    }
+
+    fn sce_effect_12(&mut self) {
+        self.run.enter(ReassemblySlotState::Empty);
+    }
+}
+
+impl<A: ReassemblySlotActions + 'static> ::core::ops::Deref for ReassemblySlotCompiled<A> {
+    type Target = ::sce_rust_runtime::CompiledRun<ReassemblySlotState, ReassemblySlotEvent>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.run
+    }
+}
+
+impl<A: ReassemblySlotActions + 'static> ::core::ops::DerefMut for ReassemblySlotCompiled<A> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.run
+    }
+}

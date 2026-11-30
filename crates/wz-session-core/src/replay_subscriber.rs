@@ -47,11 +47,12 @@
 //! The deadline comparison is the generated `tick_elapsed` ([`crate::wrapping_ticks`]).
 
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::limit_binding::Quota;
-use crate::replay_round::{ReplayRoundActions, ReplayRoundEvent, ReplayRoundPolicy};
+use crate::replay_round::{
+    ReplayRoundActions, ReplayRoundEvent, ReplayRoundMachine, ReplayRoundPolicy,
+};
 use crate::session_zid::ZID_MAX;
 use crate::wrapping_ticks::{elapsed, MAX_TIMEOUT_TICKS};
 
@@ -266,7 +267,7 @@ pub struct ReplaySubscriber<'a> {
     /// The first round is over: nothing is held any more.
     released: bool,
     counts: Counts,
-    engine: Engine<ReplayRoundPolicy<RoundBinding>>,
+    engine: ReplayRoundMachine<RoundBinding>,
 }
 
 impl<'a> ReplaySubscriber<'a> {
@@ -309,7 +310,7 @@ impl<'a> ReplaySubscriber<'a> {
             }
         };
         slots.fill(PublisherSlot::EMPTY);
-        let mut engine = Engine::new(ReplayRoundPolicy::new_with_checked_session_id(
+        let mut engine = ReplayRoundMachine::new(ReplayRoundPolicy::new_with_checked_session_id(
             ROUND_SESSION_ID,
             RoundBinding {
                 duties: DutyOutbox::default(),

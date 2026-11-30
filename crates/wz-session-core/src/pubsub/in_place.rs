@@ -519,7 +519,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
 // deliver what the copying path delivers and be counted, and the self-echo rule
 // must hold on both. The allocation count of the path is the lwIP harness's
 // (`wz-session-lwip/tests/rx_frame_allocations.rs`), which runs it end to end.
-#[cfg(all(test, feature = "alloc", feature = "pubsub-put"))]
+// A Push is lent only by a build that reads one off the wire (`rx-push`).
+#[cfg(all(test, feature = "alloc", feature = "pubsub-put", feature = "rx-push"))]
 mod tests {
     use super::*;
     use crate::driver_loop::IterationEvent;
@@ -674,13 +675,13 @@ mod tests {
             true,
         );
         let (mut lent, seen) = recording("demo/*");
-        let record = InPlaceRecord::of_frame(
+        let mut record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&push),
             false,
             7,
             crate::qos::Priority::DEFAULT,
-        )
-        .with_effective_qos(given);
+        );
+        record.set_effective_qos(given);
         lent.dispatch_iteration_event(IterationEvent::InPlace(record));
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1, "the Put is delivered");

@@ -274,9 +274,7 @@ struct RouterLog {
     puts: RefCell<Vec<Vec<u8>>>,
 }
 
-type Actions = wz_runtime_coop::link_cells::CellRc<
-    SessionLinkActions<CoopRuntime<StepClock>, CoopTime<StepClock>>,
->;
+type Actions = wz_runtime_coop::session_runtime::SessionHandle<StepClock>;
 
 /// The two sessions under test and the router fixture, all on one local set.
 struct TwoSessions {

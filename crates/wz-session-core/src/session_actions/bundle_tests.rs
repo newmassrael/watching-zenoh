@@ -4017,9 +4017,11 @@ mod link_stamps {
             lease_checks(&mut timers, &mut engine, &actions, 101).is_empty(),
             "a step before the expiry it holds reads nothing and judges nothing"
         );
-        let mut fresh = TransportTimers::new(SessionTimeouts::spec_defaults());
+        // The due is the link's word, which every timers of the link read: re-armed, it is read
+        // anew by the next step.
+        actions.link.rearm();
         assert_eq!(
-            lease_checks(&mut fresh, &mut engine, &actions, 101),
+            lease_checks(&mut timers, &mut engine, &actions, 101),
             [LeaseCheckOutcome::Expired],
             "CONTROL: a step that reads the lease at 101 judges it expired"
         );
@@ -4178,9 +4180,11 @@ mod link_stamps {
             held,
             "the step was told a due read anew"
         );
-        let mut fresh = TransportTimers::new(SessionTimeouts::spec_defaults());
+        // The due is the link's word, which every timers of the link read: re-armed, it is read
+        // anew by the next step.
+        actions.link.rearm();
         assert_eq!(
-            fresh.next_due_ms(&engine, &*actions, 10 + 1 + lease),
+            timers.next_due_ms(&engine, &*actions, 10 + 1 + lease),
             now,
             "CONTROL: timers that read the lease now answer its earlier wake"
         );

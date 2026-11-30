@@ -1,4 +1,4 @@
-// SCE-MAP: query_value_zbuf:56 :: _forge_body
+// SCE-MAP: query_value_zbuf:57 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
@@ -18,6 +18,7 @@ use sce_forge_runtime::codec::VecSink;
 
 use sce_forge_runtime::codec::{Bounded, ListView};
 use super::encoding::EncodingView;
+use super::query_value::QueryValueView;
 use super::zbuf_slice::ZbufSliceView;
 
 // pub API: codecs are intended for cross-crate consumption (SCE_FORGE.md
@@ -25,16 +26,8 @@ use super::zbuf_slice::ZbufSliceView;
 // subset of fixtures, so unused-but-pub fields/methods would otherwise
 // trigger dead_code on every codec build.
 use super::encoding::EncodingOwned;
+use super::query_value::QueryValueOwned;
 use super::zbuf_slice::ZbufSliceOwned;
-/// The field `value` of `QueryValueZbuf`, which a storage profile
-/// answers for by this type.
-#[allow(dead_code)]
-pub struct QueryValueZbufValueField;
-
-impl ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::SceBytes<4294967295, ::sce_forge_runtime::portable::Inline>;
-}
-
 /// The field `slices` of `QueryValueZbuf`, which a storage profile
 /// answers for by this type.
 #[allow(dead_code)]
@@ -46,29 +39,29 @@ impl ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> for ::sce_
 
 /// What `QueryValueZbufIn` and the codecs it holds ask of a storage profile.
 #[allow(dead_code)]
-pub trait QueryValueZbufStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField> + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingStorage + super::zbuf_slice::ZbufSliceStorage {}
+pub trait QueryValueZbufStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingStorage + super::query_value::QueryValueStorage + super::zbuf_slice::ZbufSliceStorage {}
 
-impl<S: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField> + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingStorage + super::zbuf_slice::ZbufSliceStorage> QueryValueZbufStorage for S {}
+impl<S: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingStorage + super::query_value::QueryValueStorage + super::zbuf_slice::ZbufSliceStorage> QueryValueZbufStorage for S {}
 
 /// What `QueryValueZbufIn<Lent<'a, D>>` asks of the profile `D`: how it holds
 /// the lists of `QueryValueZbuf` and of the codecs it holds, since the lent
 /// form borrows every byte string and text from the frame (docs/adr/0077 §7).
 #[allow(dead_code)]
-pub trait QueryValueZbufLentStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingLentStorage + super::zbuf_slice::ZbufSliceLentStorage {}
+pub trait QueryValueZbufLentStorage: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingLentStorage + super::query_value::QueryValueLentStorage + super::zbuf_slice::ZbufSliceLentStorage {}
 
-impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingLentStorage + super::zbuf_slice::ZbufSliceLentStorage> QueryValueZbufLentStorage for D {}
+impl<D: ::core::fmt::Debug + Clone + PartialEq + ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField> + super::encoding::EncodingLentStorage + super::query_value::QueryValueLentStorage + super::zbuf_slice::ZbufSliceLentStorage> QueryValueZbufLentStorage for D {}
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside QueryValueZbufStorage: how it stores each field of that frame.
 #[allow(dead_code)]
-pub trait QueryValueZbufFrom<'f>: QueryValueZbufStorage + ::sce_forge_runtime::codec::StoresBytes<'f, QueryValueZbufValueField> + super::encoding::EncodingFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f> {}
+pub trait QueryValueZbufFrom<'f>: QueryValueZbufStorage + super::encoding::EncodingFrom<'f> + super::query_value::QueryValueFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f> {}
 
-impl<'f, S: QueryValueZbufStorage + ::sce_forge_runtime::codec::StoresBytes<'f, QueryValueZbufValueField> + super::encoding::EncodingFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f>> QueryValueZbufFrom<'f> for S {}
+impl<'f, S: QueryValueZbufStorage + super::encoding::EncodingFrom<'f> + super::query_value::QueryValueFrom<'f> + super::zbuf_slice::ZbufSliceFrom<'f>> QueryValueZbufFrom<'f> for S {}
 
 /// The group `QueryValueZbufAfterShm` as `QueryValueZbufOwned` holds it, in the storage
 /// profile `S`.
 #[allow(dead_code)]
-pub type QueryValueZbufAfterShmOwned<S> = QueryValueZbufAfterShm<EncodingOwned<S>, ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField>>::List<ZbufSliceOwned<S>>, 4294967295>, ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField>>::Bytes, 4294967295>>;
+pub type QueryValueZbufAfterShmOwned<S> = QueryValueZbufAfterShm<EncodingOwned<S>, ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<QueryValueZbufSlicesField>>::List<ZbufSliceOwned<S>>, 4294967295>, QueryValueOwned<S>>;
 
 // `QueryValueZbufIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `QueryValueZbuf<'a>` is it on `Lent`, which
@@ -166,20 +159,15 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let value_len = cursor.read_vle_u64();
-        let value = if (after_shm & 0x01u8) == 0 {
-            let _len = value_len;
-            if _len > 4294967295 {
-                cursor.fail(CodecError::LengthOutOfRange);
-            }
-            let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
-        } else {
-            None
-        };
-        let value = cursor.settle(value.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
-        let value = cursor.hold(value.map(|_v| _v.store::<S, QueryValueZbufValueField>()).transpose());
+        let value_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.after_shm = if (after_shm & 0x01u8) != 0 { QueryValueZbufAfterShm::AfterShm { encoding: Default::default(), slices: Default::default(), value_len: Default::default() } } else { QueryValueZbufAfterShm::NotAfterShm { value: Default::default() } };
+        if let QueryValueZbufAfterShm::NotAfterShm { value: _p, .. } = &mut _out.after_shm {
+            if (after_shm & 0x01u8) == 0 {
+            cursor.within(value_len, |_inner| QueryValueOwned::<S>::read_into(_inner, _p));
+        } else {
+            cursor.fail(CodecError::PresentIfMismatch);
+        }
+        }
         if let QueryValueZbufAfterShm::AfterShm { encoding: _p, .. } = &mut _out.after_shm {
             if (after_shm & 0x01u8) != 0 {
             EncodingOwned::<S>::read_into(cursor, _p);
@@ -188,7 +176,7 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
         }
         }
         let slice_count = if (after_shm & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u32();
+            let _v = ::sce_forge_runtime::cold::read_vle_u32(cursor);
             Some(_v)
         } else {
             None
@@ -211,13 +199,8 @@ impl<S: QueryValueZbufStorage> QueryValueZbufIn<S> {
             cursor.fail(CodecError::PresentIfMismatch);
         }
         }
-        match &mut _out.after_shm {
-            QueryValueZbufAfterShm::AfterShm { value_len: _p_value_len, .. } => {
+        if let QueryValueZbufAfterShm::AfterShm { value_len: _p_value_len, .. } = &mut _out.after_shm {
             *_p_value_len = value_len;
-            }
-            QueryValueZbufAfterShm::NotAfterShm { value: _p_value, .. } => {
-            *_p_value = value.unwrap_or_default();
-            }
         }
         _out.slice_count = slice_count;
 
@@ -295,18 +278,18 @@ impl<Encoding: Default, Slices: Default, Value: Default> Default for QueryValueZ
 /// encode computes those from what is ([`QueryValueZbufWire::encode_source`]).
 pub trait QueryValueZbufSource {
     /// The fields `after_shm` decides, held together (docs/adr/0065 §6 R4).
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>>;
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource>;
 }
 
 impl<T: QueryValueZbufSource + ?Sized> QueryValueZbufSource for &T {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
         (**self).after_shm()
     }
 }
 
 /// The group `QueryValueZbufAfterShm` as `QueryValueZbufParts` holds it.
 #[allow(dead_code)]
-pub type QueryValueZbufAfterShmParts<'a> = QueryValueZbufAfterShm<&'a super::encoding::EncodingParts<'a>, ::sce_forge_runtime::codec::Bounded<&'a [super::zbuf_slice::ZbufSliceParts<'a>], 4294967295>, ::sce_forge_runtime::codec::Bytes<'a, 4294967295>>;
+pub type QueryValueZbufAfterShmParts<'a> = QueryValueZbufAfterShm<&'a super::encoding::EncodingParts<'a>, ::sce_forge_runtime::codec::Bounded<&'a [super::zbuf_slice::ZbufSliceParts<'a>], 4294967295>, &'a super::query_value::QueryValueParts<'a>>;
 
 /// A value of `QueryValueZbuf` held in the types a caller already has: a source
 /// ([`QueryValueZbufSource`]) whose lists are slices within their bounds and whose
@@ -319,7 +302,7 @@ pub struct QueryValueZbufParts<'a> {
 }
 
 impl<'a> QueryValueZbufSource for QueryValueZbufParts<'a> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: *encoding, slices: slices.iter(), value_len: *value_len },
             QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: *value },
@@ -328,19 +311,19 @@ impl<'a> QueryValueZbufSource for QueryValueZbufParts<'a> {
 }
 
 impl<S: QueryValueZbufStorage> QueryValueZbufSource for QueryValueZbufOwned<S> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.list_iter(), value_len: *value_len },
-            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: value.as_bytes() },
+            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value },
         }
     }
 }
 
 impl<'a> QueryValueZbufSource for QueryValueZbufView<'a> {
-    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
+    fn after_shm(&self) -> QueryValueZbufAfterShm<&impl super::encoding::EncodingSource, ::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::zbuf_slice::ZbufSliceSource> + Clone, 4294967295>, &impl super::query_value::QueryValueSource> {
         match &self.after_shm {
             QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding, slices: slices.iter(), value_len: *value_len },
-            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: *value },
+            QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value },
         }
     }
 }
@@ -379,26 +362,26 @@ impl QueryValueZbufWire {
         };
         let after_shm: u8 = u8::from(matches!(QueryValueZbufSource::after_shm(src), QueryValueZbufAfterShm::AfterShm { .. }));
         let _k_slices: usize = _m_slices.clone().map_or(0, |_l| _l.len());
-        let _n_d_value_len_0: usize = match _m_value {
-            Some(_v) => _v.len(),
+        let _s_value: usize = match _m_value {
+            Some(_v) => super::query_value::QueryValueWire::count_source(_v),
             None => 0,
         };
-        let _f_d_value_len: Option<usize> = if _m_value.is_some() { Some(_n_d_value_len_0) } else { None };
+        let _f_d_value_len: Option<usize> = if _m_value.is_some() { Some(_s_value) } else { None };
         let _d_value_len: u64 = match _f_d_value_len {
             Some(_n) => ::sce_forge_runtime::codec::widen_usize(_n),
             None => _m_value_len.unwrap_or_default(),
         };
         let _f_d_slice_count: Option<usize> = if _m_slices.clone().is_some() { Some(_k_slices) } else { None };
         let _d_slice_count: u32 = _f_d_slice_count.unwrap_or(0) as u32;
-        w.write_vle_u64(_d_value_len)?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_value_len, 64)?;
         if let Some(_v) = _m_value {
-            _v.write_to(w)?;
+            super::query_value::QueryValueWire::write_source(_v, w)?;
         }
         if let Some(_v) = _m_encoding {
             super::encoding::EncodingWire::write_source(_v, w)?;
         }
         if (after_shm & 0x1) != 0 {
-            w.write_vle_u32(_d_slice_count)?;
+            ::sce_forge_runtime::cold::put_vle(w, u64::from(_d_slice_count), 32)?;
         }
         if let Some(_v) = _m_slices.clone() {
             for _e in _v {
@@ -454,9 +437,9 @@ impl QueryValueZbufWire {
 /// codec's and those of every codec it reads. Every type that is all of them is one,
 /// `()` among them.
 #[allow(dead_code)]
-pub trait QueryValueZbufHook<'f>: super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+pub trait QueryValueZbufHook<'f>: super::query_value::QueryValueHook<'f> + super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
 
-impl<'f, H: ?Sized> QueryValueZbufHook<'f> for H where H: super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
+impl<'f, H: ?Sized> QueryValueZbufHook<'f> for H where H: super::query_value::QueryValueHook<'f> + super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
 
 /// How a list of `QueryValueZbuf` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -481,6 +464,15 @@ impl<'f, H: QueryValueZbufHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
     }
 }
 
+/// The number each carrier of `QueryValueZbuf` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryValueZbufView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `QueryValueZbufView` is what a decode of `QueryValueZbuf` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `QueryValueZbuf` holds it, an embedded body or a variant arm as its
@@ -497,7 +489,7 @@ pub type QueryValueZbufSlicesWalk = super::zbuf_slice::ZbufSliceWalk;
 
 /// The group `QueryValueZbufAfterShm` as `QueryValueZbufView` holds it.
 #[allow(dead_code)]
-pub type QueryValueZbufAfterShmView<'a> = QueryValueZbufAfterShm<EncodingView<'a>, Bounded<ListView<'a, super::zbuf_slice::ZbufSliceWalk, 0>, 4294967295>, ::sce_forge_runtime::codec::Bytes<'a, 4294967295>>;
+pub type QueryValueZbufAfterShmView<'a> = QueryValueZbufAfterShm<EncodingView<'a>, Bounded<ListView<'a, super::zbuf_slice::ZbufSliceWalk, 0>, 4294967295>, QueryValueView<'a>>;
 
 #[allow(dead_code)]
 #[derive(Default, Debug, Clone, PartialEq)]
@@ -564,18 +556,14 @@ impl<'a> QueryValueZbufView<'a> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let value_len = cursor.read_vle_u64();
-        let value = if (after_shm & 0x01u8) == 0 {
-            let _len = value_len;
-            if _len > 4294967295 {
-                cursor.fail(CodecError::LengthOutOfRange);
-            }
-            let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
+        let value_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        #[allow(clippy::needless_late_init)]
+        let value: Option<QueryValueView<'a>>;
+        if (after_shm & 0x01u8) == 0 {
+            value = cursor.within(value_len, |_inner| Some(QueryValueView::read_with(_inner, _hook)));
         } else {
-            None
-        };
-        let value = cursor.settle(value.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
+            value = None;
+        }
         #[allow(clippy::needless_late_init)]
         let encoding: Option<EncodingView<'a>>;
         if (after_shm & 0x01u8) != 0 {
@@ -584,7 +572,7 @@ impl<'a> QueryValueZbufView<'a> {
             encoding = None;
         }
         let slice_count = if (after_shm & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u32();
+            let _v = ::sce_forge_runtime::cold::read_vle_u32(cursor);
             Some(_v)
         } else {
             None
@@ -660,8 +648,8 @@ impl<'a> QueryValueZbufView<'a> {
                 _out.after_shm = QueryValueZbufAfterShm::AfterShm { encoding: _o_encoding, slices: _o_slices, value_len: _o_value_len };
             }
             QueryValueZbufAfterShm::NotAfterShm { value } => {
-                let mut _o_value: ::sce_forge_runtime::codec::Bounded<<::sce_forge_runtime::codec::Lent<'a, D> as ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField>>::Bytes, 4294967295> = Default::default();
-                _o_value = *value;
+                let mut _o_value: QueryValueOwned<::sce_forge_runtime::codec::Lent<'a, D>> = Default::default();
+                value.into_builder(&mut _o_value)?;
                 _out.after_shm = QueryValueZbufAfterShm::NotAfterShm { value: _o_value };
             }
         }
@@ -742,7 +730,7 @@ impl<'a, D> QueryValueZbufIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Q
     /// `CodecError::CapacityExceeded` for a value it cannot hold.
     pub fn try_into_owned_in<S: QueryValueZbufFrom<'a>>(self) -> Result<QueryValueZbufOwned<S>, CodecError> {
         Ok(QueryValueZbufOwned {
-            after_shm: match self.after_shm { QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: encoding.try_into_owned_in::<S>()?, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in::<S>())?, value_len }, QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: value.store::<S, QueryValueZbufValueField>()? }, },
+            after_shm: match self.after_shm { QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: encoding.try_into_owned_in::<S>()?, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in::<S>())?, value_len }, QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: value.try_into_owned_in::<S>()? }, },
             slice_count: self.slice_count,
         })
     }
@@ -793,8 +781,8 @@ impl<S: QueryValueZbufStorage> QueryValueZbufOwned<S> {
                 _out.after_shm = QueryValueZbufAfterShm::AfterShm { encoding: _o_encoding, slices: _o_slices, value_len: _o_value_len };
             }
             QueryValueZbufAfterShm::NotAfterShm { value } => {
-                let mut _o_value: ::sce_forge_runtime::codec::Bounded<<::sce_forge_runtime::codec::Lent<'o, S> as ::sce_forge_runtime::codec::HoldsBytes<QueryValueZbufValueField>>::Bytes, 4294967295> = Default::default();
-                _o_value = value.as_bytes();
+                let mut _o_value: QueryValueOwned<::sce_forge_runtime::codec::Lent<'o, S>> = Default::default();
+                value.as_borrowed_into(&mut _o_value);
                 _out.after_shm = QueryValueZbufAfterShm::NotAfterShm { value: _o_value };
             }
         }
@@ -820,9 +808,9 @@ impl<S: QueryValueZbufStorage> QueryValueZbufOwned<S> {
 /// that each byte string and text of `QueryValueZbuf` and of the codecs it
 /// holds is built from the origin by the container the profile holds it in.
 #[allow(dead_code)]
-pub trait QueryValueZbufOrigin: QueryValueZbufStorage + ::sce_forge_runtime::codec::OriginStorage + ::sce_forge_runtime::codec::OriginBytes<QueryValueZbufValueField> + super::encoding::EncodingOrigin + super::zbuf_slice::ZbufSliceOrigin {}
+pub trait QueryValueZbufOrigin: QueryValueZbufStorage + ::sce_forge_runtime::codec::OriginStorage + super::encoding::EncodingOrigin + super::query_value::QueryValueOrigin + super::zbuf_slice::ZbufSliceOrigin {}
 
-impl<S: QueryValueZbufStorage + ::sce_forge_runtime::codec::OriginStorage + ::sce_forge_runtime::codec::OriginBytes<QueryValueZbufValueField> + super::encoding::EncodingOrigin + super::zbuf_slice::ZbufSliceOrigin> QueryValueZbufOrigin for S {}
+impl<S: QueryValueZbufStorage + ::sce_forge_runtime::codec::OriginStorage + super::encoding::EncodingOrigin + super::query_value::QueryValueOrigin + super::zbuf_slice::ZbufSliceOrigin> QueryValueZbufOrigin for S {}
 
 #[allow(dead_code)]
 impl<'a, D> QueryValueZbufIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: QueryValueZbufLentStorage {
@@ -839,7 +827,7 @@ impl<'a, D> QueryValueZbufIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Q
     /// `--owned-origin` as well.
     pub fn try_into_owned_in_origin<S: QueryValueZbufOrigin>(self, origin: &<S as ::sce_forge_runtime::codec::OriginStorage>::Origin) -> Result<QueryValueZbufOwned<S>, CodecError> {
         Ok(QueryValueZbufOwned {
-            after_shm: match self.after_shm { QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: encoding.try_into_owned_in_origin::<S>(origin)?, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in_origin::<S>(origin))?, value_len }, QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<QueryValueZbufValueField>>::bytes_from(origin, value.into_inner()))? }, },
+            after_shm: match self.after_shm { QueryValueZbufAfterShm::AfterShm { encoding, slices, value_len } => QueryValueZbufAfterShm::AfterShm { encoding: encoding.try_into_owned_in_origin::<S>(origin)?, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in_origin::<S>(origin))?, value_len }, QueryValueZbufAfterShm::NotAfterShm { value } => QueryValueZbufAfterShm::NotAfterShm { value: value.try_into_owned_in_origin::<S>(origin)? }, },
             slice_count: self.slice_count,
         })
     }

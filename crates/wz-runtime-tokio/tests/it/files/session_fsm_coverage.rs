@@ -33,10 +33,9 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason, SessionActionsBinding,
@@ -49,7 +48,7 @@ use wz_runtime_tokio_test_support::{fixture_session_init_params, LifecycleRecord
 /// concurrent test scenarios cannot contend on shared state.
 fn fresh_engine() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let driver: Arc<dyn BoxedLinkDriver + Send + Sync> =
         Arc::new(LifecycleRecordingDriver::default());
@@ -60,7 +59,7 @@ fn fresh_engine() -> (
     (actions, engine)
 }
 
-fn drive_to_established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     engine.process_event(E::InitAckReceived);

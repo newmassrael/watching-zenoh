@@ -173,7 +173,8 @@ use crate::qos::Priority;
     feature = "declare-interest",
     feature = "liveliness-token",
 ))]
-use crate::transport_tx::{size_hint, Conduit, SizeHint};
+// `size_hint` is named by its path at each send: its senders' gates differ from this union.
+use crate::transport_tx::{Conduit, SizeHint};
 
 // R2763 — the §2.5 entropy port, held by the bundle so the acceptor can draw a
 // fresh cookie nonce per handshake. Unconditional, like the `cookie_nonce`
@@ -3035,7 +3036,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         // The reply's own size: a Response has no size constant (its payload's bound is a u32
         // length), and the link lends a slot of this size. A reply the writer refuses is refused
         // by the encode below too.
-        let size = size_hint(|| writer.encoded_len().unwrap_or(0));
+        let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let _ = self
             .dispatch_network_message_at(
                 DispatchStage::Fresh,
@@ -11280,7 +11281,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 reliable,
                 encoded.qos(),
-                size_hint(|| push.encoded_len()),
+                crate::transport_tx::size_hint(|| push.encoded_len()),
                 class,
                 as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| push.write(sink)),
             ),
@@ -11960,7 +11961,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::declaration(
                 what.qos(),
                 true,
-                size_hint(|| what.encoded_len()),
+                crate::transport_tx::size_hint(|| what.encoded_len()),
                 as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(what, sink)),
             ),
         )
@@ -12194,7 +12195,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                size_hint(|| crate::tx_buf::encoded_len(&encode)),
+                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
                 &encode,
             ),
         )
@@ -12491,7 +12492,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
         // dispatch's own run of the writer refuses it with the same error, which it reports.
-        let size = size_hint(|| match form {
+        let size = crate::transport_tx::size_hint(|| match form {
             PushForm::Head(head) => head.len_with(value),
             PushForm::Plain => crate::lent_push::plain_put_len(mapping_id, suffix, value, qos),
             #[cfg(feature = "transport-tx-lend")]
@@ -12637,7 +12638,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     priority,
                     reliable,
                     crate::sample::QosLevel::DEFAULT,
-                    size_hint(|| crate::lent_push::literal_put_len(keyexpr_suffix, value)),
+                    crate::transport_tx::size_hint(|| {
+                        crate::lent_push::literal_put_len(keyexpr_suffix, value)
+                    }),
                     class,
                     as_encoder(&|sink| {
                         crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(sink)
@@ -12863,7 +12866,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     Priority::DEFAULT,
                     reliable,
                     crate::sample::QosLevel::DEFAULT,
-                    size_hint(|| crate::lent_push::literal_del_len(keyexpr_suffix)),
+                    crate::transport_tx::size_hint(|| {
+                        crate::lent_push::literal_del_len(keyexpr_suffix)
+                    }),
                     crate::stats::NetworkStatsClass::unread(),
                     as_encoder(&|sink| crate::lent_push::literal_del(keyexpr_suffix)?.encode(sink)),
                 ),
@@ -15023,7 +15028,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The query's own size, counted off the layout its writer writes: a Request has no size
         // constant, and the link lends a slot of this size. A query the writer refuses counts as
         // zero and is refused by the encode below with its own error.
-        let size = size_hint(|| writer.encoded_len().unwrap_or(0));
+        let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let ended = self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::query(
@@ -15129,7 +15134,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 crate::tx_buf::WireWrite::write_wire(&response_final, sink)
             };
             // A lend-only build measures nothing: every frame of it asks for the whole batch budget.
-            let len = size_hint(|| crate::lent_control::response_final_len(request_id, qos));
+            let len = crate::transport_tx::size_hint(|| {
+                crate::lent_control::response_final_len(request_id, qos)
+            });
             let _ = self
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,

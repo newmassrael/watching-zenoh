@@ -329,7 +329,9 @@ impl<F: CellFlag> CountedByteCells<F> {
         unsafe { &(*self.head_at(at).as_ptr()).refs }
     }
 
-    /// Lend a free buffer, its count 1, or `None` when every one has a holder.
+    /// Lend a free buffer, its count 1, or `None` when every one has a holder. Out of line, one
+    /// body for each form of the flag: the scan is a loop, which each site would carry whole.
+    #[inline(never)]
     pub fn claim(&self) -> Option<CountedBuf<F>> {
         let at = (0..self.count).find(|&at| self.refs(at).take())?;
         Some(CountedBuf {
@@ -348,7 +350,8 @@ impl<F: CellFlag> CountedByteCells<F> {
         self.count
     }
 
-    /// How many buffers have a holder.
+    /// How many buffers have a holder. Out of line, as [`Self::claim`] is.
+    #[inline(never)]
     pub fn in_use(&self) -> usize {
         (0..self.count)
             .filter(|&at| self.refs(at).get(Ordering::Relaxed) != 0)
@@ -620,7 +623,9 @@ impl<F: CellFlag> LentByteCells<F> {
         unsafe { &*self.taken.as_ptr().add(at) }
     }
 
-    /// Lend a free buffer, or `None` when every one is out.
+    /// Lend a free buffer, or `None` when every one is out. Out of line, one body for each form
+    /// of the flag: the scan and the flag's take are a loop, which each site would carry whole.
+    #[inline(never)]
     pub fn claim(&self) -> Option<ByteBuf<F>> {
         let at = (0..self.count).find(|&at| self.flag(at).take())?;
         // SAFETY: `at` is below `count`, so the flag and the cell's bytes are inside the table's
@@ -649,7 +654,9 @@ impl<F: CellFlag> LentByteCells<F> {
         self.count
     }
 
-    /// How many buffers are lent.
+    /// How many buffers are lent. Out of line, as [`Self::claim`] is: a count over the flags
+    /// unrolls into a long loop at each site that reads it.
+    #[inline(never)]
     pub fn in_use(&self) -> usize {
         (0..self.count)
             .filter(|&at| self.flag(at).load(Ordering::Relaxed))

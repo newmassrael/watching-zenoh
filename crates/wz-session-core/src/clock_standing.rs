@@ -16,10 +16,9 @@
 //! that flaps between synchronised and not is the thing an operator looks for, and a count of it
 //! costs one word.
 
-use sce_rust_runtime::Engine;
-
 use crate::clock_quality::{
-    ClockQualityActions, ClockQualityEvent, ClockQualityPolicy, ClockQualityState,
+    ClockQualityActions, ClockQualityEvent, ClockQualityMachine, ClockQualityPolicy,
+    ClockQualityState,
 };
 use crate::duty_outbox::DutyOutbox;
 use sce_rust_runtime::helpers::session_id::SessionId;
@@ -48,7 +47,7 @@ impl ClockQualityActions for QualityBinding {
 
 /// The standing of a node's clock, and the machine that moves it.
 pub struct ClockStanding {
-    engine: Engine<ClockQualityPolicy<QualityBinding>>,
+    engine: ClockQualityMachine<QualityBinding>,
     changes: u32,
 }
 
@@ -61,7 +60,7 @@ impl Default for ClockStanding {
 impl ClockStanding {
     /// A clock no reference has been acquired for: `Unsynchronized`.
     pub fn new() -> Self {
-        let mut engine = Engine::new(ClockQualityPolicy::new_with_checked_session_id(
+        let mut engine = ClockQualityMachine::new(ClockQualityPolicy::new_with_checked_session_id(
             CLOCK_QUALITY_SESSION_ID,
             QualityBinding::default(),
         ));

@@ -148,7 +148,7 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let num_link_states = cursor.read_vle_u64();
+        let num_link_states = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         cursor.hold_with(|cursor| _out.link_states.refill(|_vec| {
             let mut _full = false;
             for _ in 0..num_link_states {
@@ -269,7 +269,7 @@ impl LinkstateListWire {
     pub fn write_source<S: LinkstateListSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_link_states: usize = src.link_states().len();
         let _d_num_link_states: u64 = ::sce_forge_runtime::codec::widen_usize(_k_link_states);
-        w.write_vle_u64(_d_num_link_states)?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_num_link_states, 64)?;
         for _e in src.link_states() {
             super::linkstate::LinkstateWire::write_source(&_e, w)?;
         }
@@ -349,6 +349,15 @@ impl<'f, H: LinkstateListHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, 
     }
 }
 
+/// The number each carrier of `LinkstateList` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for LinkstateListView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `LinkstateListView` is what a decode of `LinkstateList` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `LinkstateList` holds it, an embedded body or a variant arm as its
@@ -423,7 +432,7 @@ impl<'a> LinkstateListView<'a> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let num_link_states = cursor.read_vle_u64();
+        let num_link_states = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let link_states: Bounded<ListView<'a, super::linkstate::LinkstateWalk, 0>, { usize::MAX }>;
         {

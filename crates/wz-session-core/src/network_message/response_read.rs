@@ -13,17 +13,109 @@
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::response::ResponseView;
 
-use crate::ext_admit::{ChainAdmission, ExtAdmission, ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::{ChainAdmission, ExtAdmission};
+#[cfg(not(feature = "storage-profile"))]
+use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+
+#[cfg(feature = "storage-profile")]
+use super::ResponseExts;
+use super::ResponseRead;
+
+/// What the chain hook keeps of a Response's chains for its delivery: of the entries it is shown,
+/// each the last of its identity, as a later entry of an identity replaces an earlier one
+/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Response ([`read_response_view`])
+/// where the session tier, the one reader of them, is compiled.
+#[cfg(feature = "storage-profile")]
+impl<'f> ResponseExts<'f> {
+    /// The next entry of the Response's own chain.
+    #[inline(always)]
+    pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
+        let eid = crate::ext_header::ext_eid(entry.header);
+        if eid == crate::ext_header::network_eid::RESPONDER {
+            self.responder = Some(entry.clone());
+        }
+        if eid == crate::ext_header::network_eid::QOS {
+            self.qos = Some(entry.clone());
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
+            self.ts_stack = true;
+        }
+    }
+
+    /// The next entry of a Reply's body's chain, whose attachment is of the identity `attachment`.
+    #[inline(always)]
+    pub(crate) fn keep_body_entry(
+        &mut self,
+        entry: &wz_codecs::ext_entry::ExtEntryView<'f>,
+        attachment: u8,
+    ) {
+        let eid = crate::ext_header::ext_eid(entry.header);
+        #[cfg(all(
+            feature = "pubsub-attachment",
+            any(
+                feature = "pubsub-put",
+                feature = "pubsub-delete",
+                feature = "query-reply"
+            )
+        ))]
+        if eid == attachment {
+            self.attachment = Some(entry.clone());
+        }
+        #[cfg(all(
+            feature = "reply-source-info",
+            any(
+                feature = "pubsub-put",
+                feature = "pubsub-delete",
+                feature = "query-reply"
+            )
+        ))]
+        if eid == crate::ext_header::body_eid::SOURCE_INFO {
+            self.source_info = Some(entry.clone());
+        }
+        // Read only where the delivery reads a body's attachment, or either of its entries.
+        #[cfg(not(all(
+            feature = "pubsub-attachment",
+            any(
+                feature = "pubsub-put",
+                feature = "pubsub-delete",
+                feature = "query-reply"
+            )
+        )))]
+        let _ = attachment;
+        #[cfg(not(all(
+            any(feature = "pubsub-attachment", feature = "reply-source-info"),
+            any(
+                feature = "pubsub-put",
+                feature = "pubsub-delete",
+                feature = "query-reply"
+            )
+        )))]
+        let _ = eid;
+    }
+}
 
 /// The Response at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. The cursor is past the record on success; on an error `out` is not to be read.
+/// body's. Where the session tier is compiled, the entries its delivery reads are kept in `out`
+/// from the read's one decode of each. The cursor is past the record on success; on an error
+/// `out` is not to be read.
 pub(super) fn read_response_view<'f>(
     cursor: &mut SceCursor<'f>,
-    out: &mut ResponseView<'f>,
+    out: &mut ResponseRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Response));
-    ResponseView::decode_with(cursor, out, &mut hook)?;
-    Ok(hook.verdict())
+    #[cfg(feature = "storage-profile")]
+    {
+        let mut hook = ChainAdmission::response();
+        ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
+        out.exts = hook.take_response_exts();
+        Ok(hook.verdict())
+    }
+    #[cfg(not(feature = "storage-profile"))]
+    {
+        let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Response));
+        ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
+        Ok(hook.verdict())
+    }
 }
 
 #[cfg(test)]
@@ -33,9 +125,9 @@ mod tests {
     /// What the reader reads from `bytes`: the view, how far it read and the verdict.
     fn reading(bytes: &[u8]) -> Result<(ResponseView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
-        let mut view = ResponseView::default();
-        let admission = read_response_view(&mut cursor, &mut view)?;
-        Ok((view, bytes.len() - cursor.remaining(), admission))
+        let mut read = ResponseRead::default();
+        let admission = read_response_view(&mut cursor, &mut read)?;
+        Ok((read.view, bytes.len() - cursor.remaining(), admission))
     }
 
     /// What the generated codec reads from `bytes` and the verdict the rule gives the view it
@@ -188,15 +280,47 @@ mod tests {
         let all = shapes();
         for first in &all {
             for second in &all {
-                let mut view = ResponseView::default();
-                let read = read_response_view(&mut SceCursor::new(first), &mut view);
-                assert!(read.is_ok(), "{first:02x?}: {read:?}");
-                let again = read_response_view(&mut SceCursor::new(second), &mut view)
-                    .map(|verdict| (view.clone(), verdict));
+                let mut read = ResponseRead::default();
+                let first_read = read_response_view(&mut SceCursor::new(first), &mut read);
+                assert!(first_read.is_ok(), "{first:02x?}: {first_read:?}");
+                let again = read_response_view(&mut SceCursor::new(second), &mut read)
+                    .map(|verdict| (read.view.clone(), verdict));
                 let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
         }
+    }
+
+    /// Over every shape, the entries the reader keeps for the delivery are those walks of the
+    /// view's chains find after the reading, each the last of its identity, whichever order the
+    /// chain holds them in, and a chain the rule refuses included; a binding that held another
+    /// Response's entries keeps this one's alone. Turned red by an entry kept from another chain
+    /// (the Reply's own, an Err's) or kept first rather than last (`ResponseExts::keep_own_entry`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find() {
+        let all = shapes();
+        let mut kept_any = 0usize;
+        for shape in &all {
+            let mut read = ResponseRead::default();
+            let verdict = read_response_view(&mut SceCursor::new(shape), &mut read);
+            assert!(verdict.is_ok(), "{shape:02x?}: {verdict:?}");
+            assert_eq!(read.exts, ResponseExts::walked(&read.view), "{shape:02x?}");
+            if read.exts != ResponseExts::default() {
+                kept_any += 1;
+            }
+            for first in &all {
+                let mut held = ResponseRead::default();
+                let _ = read_response_view(&mut SceCursor::new(first), &mut held);
+                let verdict = read_response_view(&mut SceCursor::new(shape), &mut held);
+                assert!(verdict.is_ok(), "{first:02x?} then {shape:02x?}");
+                assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
+            }
+        }
+        assert!(
+            kept_any >= 2,
+            "the corpus carries entries the delivery reads: {kept_any}"
+        );
     }
 
     /// Cut anywhere, a Response is refused with the codec's error, and with any one byte changed to

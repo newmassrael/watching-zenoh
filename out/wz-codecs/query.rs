@@ -194,24 +194,24 @@ impl<S: QueryStorage> QueryIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let consolidation = if (header & 0x20u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
         };
         let parameters_len = if (header & 0x40u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
         };
         let parameters = if let Some(_len) = parameters_len {
             let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };
@@ -476,15 +476,17 @@ impl QueryWire {
         let _f_d_parameters_len: Option<usize> = if src.parameters().is_some() { Some(_n_d_parameters_len_0) } else { None };
         let _d_parameters_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_parameters_len.unwrap_or(0));
         let _c_header: u8 = (((((src.header() & !0x20) | (u8::from(_p_header_c_0) << 5)) & !0x40) | (u8::from(_p_header_p_0) << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         if let Some(_v) = src.consolidation() {
-            w.write_vle_u64(_v)?;
+            ::sce_forge_runtime::cold::put_vle(w, _v, 64)?;
         }
         if (_c_header & 0x40) != 0 {
-            w.write_vle_u64(_d_parameters_len)?;
+            ::sce_forge_runtime::cold::put_vle(w, _d_parameters_len, 64)?;
         }
         if let Some(_v) = src.parameters() {
-            _v.write_to(w)?;
+            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
+                ::sce_forge_runtime::cold::put_slice(w, _s)?;
+            }
         }
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.into_iter().enumerate() {
@@ -567,6 +569,18 @@ impl<'f, H: QueryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> fo
     }
 }
 
+/// The number each carrier of `Query` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `QueryView` is what a decode of `Query` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Query` holds it, an embedded body or a variant arm as its
@@ -597,6 +611,8 @@ impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::
     }
 }
 
+// The scan of `extensions` reads this rule as a type and not as data: the chain carries a test of an entry's identifier to the next entry, which is no bit range of a carrier
+// (docs/adr/0173).
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::query_ext_entry::QueryExtEntryView<'b>> for QueryExtensionsChain {
     const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" };
 
@@ -682,24 +698,24 @@ impl<'a> QueryView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let consolidation = if (header & 0x20u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
         };
         let parameters_len = if (header & 0x40u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
         };
         let parameters = if let Some(_len) = parameters_len {
             let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };

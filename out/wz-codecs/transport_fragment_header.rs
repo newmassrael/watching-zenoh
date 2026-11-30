@@ -175,10 +175,10 @@ impl<S: TransportFragmentHeaderStorage> TransportFragmentHeaderIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let sn = cursor.read_vle_u64();
+        let sn = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         if (header & 0x80u8) != 0 {
             cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
                 ::sce_forge_runtime::codec::read_chain_into::<TransportFragmentHeaderExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
@@ -418,8 +418,8 @@ impl TransportFragmentHeaderWire {
         if let Some(_o) = over.header_m {
             _c_header = (_c_header & !0x40) | (u8::from(_o) << 6);
         }
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.sn())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.sn(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
@@ -501,6 +501,18 @@ impl<'f, H: TransportFragmentHeaderHook<'f>> ::sce_forge_runtime::codec::ListWal
     }
 }
 
+/// The number each carrier of `TransportFragmentHeader` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for TransportFragmentHeaderView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `TransportFragmentHeaderView` is what a decode of `TransportFragmentHeader` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `TransportFragmentHeader` holds it, an embedded body or a variant arm as its
@@ -515,14 +527,20 @@ impl<'f, H: TransportFragmentHeaderHook<'f>> ::sce_forge_runtime::codec::ListWal
 #[allow(dead_code)]
 pub type TransportFragmentHeaderExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for TransportFragmentHeaderExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "transport_fragment_header", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "transport_fragment_header", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportFragmentHeaderView<'a> {
@@ -595,15 +613,15 @@ impl<'a> TransportFragmentHeaderView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let sn = cursor.read_vle_u64();
+        let sn = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, TransportFragmentHeaderExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

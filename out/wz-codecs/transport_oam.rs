@@ -257,10 +257,10 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let id = cursor.read_vle_u64();
+        let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         if (header & 0x80u8) != 0 {
             cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill(|_vec| {
                 ::sce_forge_runtime::codec::read_chain_into::<TransportOamExtensionsChain, _, 0>(cursor, _vec, [], &mut [])
@@ -618,8 +618,8 @@ impl TransportOamWire {
         let _d_header_enc: u8 = src.body().tag();
         let _p_header_z_0: bool = src.extensions().is_some();
         let _c_header: u8 = (((src.header() & !0x60) | (_d_header_enc << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.id())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
@@ -659,8 +659,8 @@ impl TransportOamWire {
         let _d_header_enc: u8 = 0;
         let _p_header_z_0: bool = src.extensions().is_some();
         let _c_header: u8 = (((src.header() & !0x60) | (_d_header_enc << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.id())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
@@ -695,8 +695,8 @@ impl TransportOamWire {
         let _d_header_enc: u8 = 1;
         let _p_header_z_0: bool = src.extensions().is_some();
         let _c_header: u8 = (((src.header() & !0x60) | (_d_header_enc << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.id())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
@@ -731,8 +731,8 @@ impl TransportOamWire {
         let _d_header_enc: u8 = 2;
         let _p_header_z_0: bool = src.extensions().is_some();
         let _c_header: u8 = (((src.header() & !0x60) | (_d_header_enc << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.id())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
@@ -767,8 +767,8 @@ impl TransportOamWire {
         let _d_header_enc: u8 = tag.get();
         let _p_header_z_0: bool = src.extensions().is_some();
         let _c_header: u8 = (((src.header() & !0x60) | (_d_header_enc << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.id())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.id(), 64)?;
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.enumerate() {
                 super::ext_entry::ExtEntryWire::write_source_in(&_e, w, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
@@ -851,6 +851,18 @@ impl<'f, H: TransportOamHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H
     }
 }
 
+/// The number each carrier of `TransportOam` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for TransportOamView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `TransportOamView` is what a decode of `TransportOam` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `TransportOam` holds it, an embedded body or a variant arm as its
@@ -883,14 +895,20 @@ impl<'a> Default for TransportOamViewVariant<'a> {
 #[allow(dead_code)]
 pub type TransportOamExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for TransportOamExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "transport_oam", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static TRANSPORT_OAM_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "transport_oam", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 #[allow(dead_code)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct TransportOamView<'a> {
@@ -949,15 +967,15 @@ impl<'a> TransportOamView<'a> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let id = cursor.read_vle_u64();
+        let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, TransportOamExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &TRANSPORT_OAM_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

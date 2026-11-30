@@ -61,7 +61,6 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use sce_forge_runtime::codec::{SceCursor, SliceSink};
-use sce_rust_runtime::Engine;
 use wz_codecs::scout::{Scout, ScoutParts};
 use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
@@ -83,7 +82,7 @@ use crate::session_zid::SessionZid;
 // policy dispatches through).
 use crate::scouting::ScoutingActions as ScoutingActionsTrait;
 use crate::scouting::{
-    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingInject, ScoutingPolicy, ScoutingState,
+    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingMachine, ScoutingPolicy, ScoutingState,
 };
 
 /// Shared host state for one active-scouting window.
@@ -1091,7 +1090,7 @@ impl<A: ActionsReach> ScoutingActionsTrait for ScoutActionsBinding<A> {
 }
 
 /// The scouting machine a host pumps, its actions reaching their state through `A`.
-pub type ScoutEngine<A> = Engine<ScoutingPolicy<ScoutActionsBinding<A>>>;
+pub type ScoutEngine<A> = ScoutingMachine<ScoutActionsBinding<A>>;
 
 /// Build a scouting engine over the generated policy, parameterised over a
 /// [`ScoutActionsBinding`] wrapping a clone of `actions`. The caller retains `actions` and pumps
@@ -1103,7 +1102,7 @@ pub fn new_scouting_engine<R: Runtime, K: HelloRecord<R>>(
 }
 
 fn engine_over<A: ActionsReach>(reach: A) -> ScoutEngine<A> {
-    Engine::new(ScoutingPolicy::new_with_checked_session_id(
+    ScoutingMachine::new(ScoutingPolicy::new_with_checked_session_id(
         SCOUTING_SESSION_ID,
         ScoutActionsBinding { reach },
     ))
@@ -1128,16 +1127,20 @@ pub const SCOUTING_WHAT_DEFAULT: u8 = 0x03;
 pub const SCOUT_TICK_MS: u64 = 50;
 
 /// Parse a `udp/ADDR:PORT` multicast locator. An IPv6 group is bracketed, as a socket address
-/// writes it (`udp/[ff05::231]:7446`). The address is read by the image's one reader of address
-/// text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s `FromStr`
-/// reads, so a scout links no second reader of it.
+/// writes it (`udp/[ff05::231]:7446`). The text is cut by the grammar's one reader of an endpoint
+/// ([`crate::locator_grammar::read_endpoint`]) and the address read by the image's one reader of
+/// address text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s
+/// `FromStr` reads, so a scout links no second reader of either.
 ///
-/// `None` for anything a UDP scouting window cannot bind, so an unsupported locator FAILS the
-/// scout rather than silently falling back to the default group: a scout that searches somewhere
-/// the caller did not ask about is worse than an error.
+/// `None` for anything a UDP scouting window cannot bind, a `?` or `#` part among them, so an
+/// unsupported locator FAILS the scout rather than silently falling back to the default group: a
+/// scout that searches somewhere the caller did not ask about is worse than an error.
 pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
-    let rest = locator.strip_prefix("udp/")?;
-    let addr = crate::address_text::read_socket_addr(rest.as_bytes())?;
+    let parts = crate::locator_grammar::read_endpoint(locator);
+    if parts.scheme != "udp" || parts.tail {
+        return None;
+    }
+    let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())?;
     Some((addr.ip(), addr.port()))
 }
 
@@ -1525,3 +1528,6 @@ impl<S: WindowHolding> Drop for ScoutWindowPlace<S> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scouting_probe;

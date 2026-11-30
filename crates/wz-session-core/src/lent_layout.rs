@@ -182,6 +182,10 @@ impl<'w> Layout<'w> {
 ///
 /// The one store of every laid-out message, so no writer states the three places itself. `lay`'s
 /// refusal is the store's; a message refused, or one that does not fit, keeps nothing in the sink.
+///
+/// Out of line: inlined, each sender's closure that writes a get, a reply or a publication held
+/// a copy of it, where a call is a few bytes and `lay` is reached through its reference anyway.
+#[inline(never)]
 pub(crate) fn store_tx<B: TxBuf<Error = CodecError> + ?Sized>(
     sink: &mut TxSink<'_, B>,
     windowless: bool,
@@ -301,6 +305,10 @@ impl IdentityBody {
     /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked that
     /// `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would be
     /// refused as `BufferOverflow`, not cut.
+    ///
+    /// Out of line: a reply makes two (its responder and its source info), a publication and a
+    /// get one each, and each inlined copy of the array and its layout cost more than the call.
+    #[inline(never)]
     pub(crate) fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
         let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
         let mut out = Layout::window(&mut bytes);

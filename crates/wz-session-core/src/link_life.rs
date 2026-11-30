@@ -60,11 +60,10 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::unicast_link::{
-    UnicastLinkActions, UnicastLinkEvent, UnicastLinkPolicy, UnicastLinkState,
+    UnicastLinkActions, UnicastLinkEvent, UnicastLinkMachine, UnicastLinkPolicy, UnicastLinkState,
 };
 
 /// The id the link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
@@ -440,7 +439,7 @@ const FROM_HANDSHAKING: WalkEvents = WalkEvents {
 
 /// The one link of a session that holds one face, with its life's machine.
 pub struct UnicastLink {
-    engine: Engine<UnicastLinkPolicy<LinkBinding>>,
+    engine: UnicastLinkMachine<LinkBinding>,
     data: LinkData,
 }
 
@@ -472,8 +471,8 @@ impl UnicastLink {
                 has_been_up: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
-                .cast::<MaybeUninit<Engine<UnicastLinkPolicy<LinkBinding>>>>();
-            Engine::new_in_place(
+                .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
+            UnicastLinkMachine::new_in_place(
                 engine,
                 UnicastLinkPolicy::new_with_checked_session_id(
                     UNICAST_LINK_SESSION_ID,
@@ -934,6 +933,25 @@ pub fn carry<I: LinkIo>(
         };
         effects = life.input(input, now_us);
     }
+}
+
+/// A look at a face's life: `input`, what the face brings at `now_us`, told to the life `io` holds,
+/// and its effects carried out with `io` ([`carry`]): when the life is next to be looked at,
+/// `None` for no time of its own or a face that holds no life (gone, or taken out by the look).
+/// [`SessionEnded`] once the life ends the session. The one body every owner's look at a life
+/// runs, under whatever lock the owner keeps the life under.
+// Always inlined, as `carry` is: each owner has one look of its own, out of line.
+#[inline(always)]
+pub fn look<I: LinkIo>(
+    io: &mut I,
+    input: LinkInput,
+    now_us: u64,
+) -> Result<Option<u64>, SessionEnded> {
+    let Some(life) = io.life() else {
+        return Ok(None);
+    };
+    let effects = life.input(input, now_us);
+    carry(io, effects, now_us)
 }
 
 #[cfg(test)]
@@ -1767,8 +1785,7 @@ mod tests {
         /// Tell the life `input` at the owner's clock and carry out what it answers.
         fn give(&mut self, input: LinkInput) -> Result<Option<u64>, SessionEnded> {
             let now_us = self.clock_us;
-            let effects = self.life.input(input, now_us);
-            carry(self, effects, now_us)
+            look(self, input, now_us)
         }
     }
 
@@ -1827,6 +1844,23 @@ mod tests {
             let held = self.held;
             self.life.read_departure(|| held)
         }
+    }
+
+    /// A look at a face whose owner holds no life tells nothing and asks no I/O: the face has no
+    /// time of its own. Turned red by a look that carries effects of a life it could not reach.
+    #[test]
+    fn a_look_at_a_face_with_no_life_asks_nothing() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        let mut io = Recording::<false>::over(link, 0);
+        io.gone = true;
+        assert_eq!(look(&mut io, LinkInput::Open, 0), Ok(None));
+        assert!(io.asked.is_empty(), "no I/O: {:?}", io.asked);
+        assert_eq!(
+            io.life.phase(),
+            LinkPhase::Idle,
+            "the life was told nothing"
+        );
     }
 
     /// The carrier feeds what each I/O came to back to the life as its next input, at the time

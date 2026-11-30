@@ -91,7 +91,7 @@ impl LinkstateWeight {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let weight = cursor.read_vle_u64();
+        let weight = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.weight = weight;
 
     }
@@ -218,7 +218,7 @@ impl LinkstateWeightWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: LinkstateWeightSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        w.write_vle_u64(src.weight())?;
+        ::sce_forge_runtime::cold::put_vle(w, src.weight(), 64)?;
         Ok(())
     }
 
@@ -295,6 +295,15 @@ impl<'f, H: LinkstateWeightHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f
     }
 }
 
+/// The number each carrier of `LinkstateWeight` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl ::sce_forge_runtime::codec::EntryCarriers for LinkstateWeightView {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `LinkstateWeight` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

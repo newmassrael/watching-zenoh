@@ -17,11 +17,10 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::policy::HandshakeStrayMessage;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
@@ -33,7 +32,7 @@ use wz_runtime_tokio_test_support::{
 };
 use wz_session_wire_fixtures::{craft_initack_wire, craft_openack_wire};
 
-type TestEngine = Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>;
+type TestEngine = SessionFsmUnicastMachine<SessionActionsBinding>;
 
 /// Every value of the policy, for a test whose message no value replays.
 const ALL_VALUES: [HandshakeStrayMessage; 3] = [

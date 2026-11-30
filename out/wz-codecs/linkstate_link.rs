@@ -91,7 +91,7 @@ impl LinkstateLink {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let psid = cursor.read_vle_u64();
+        let psid = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.psid = psid;
 
     }
@@ -218,7 +218,7 @@ impl LinkstateLinkWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: LinkstateLinkSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        w.write_vle_u64(src.psid())?;
+        ::sce_forge_runtime::cold::put_vle(w, src.psid(), 64)?;
         Ok(())
     }
 
@@ -295,6 +295,15 @@ impl<'f, H: LinkstateLinkHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, 
     }
 }
 
+/// The number each carrier of `LinkstateLink` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl ::sce_forge_runtime::codec::EntryCarriers for LinkstateLinkView {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `LinkstateLink` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

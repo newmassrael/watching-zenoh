@@ -2125,10 +2125,10 @@ fn walk_query_ext_chain(c: &mut SpanCursor<'_>) -> Result<Vec<Field>, CodecError
     let mut after_shm = false;
     while c.remaining() != 0 {
         let header = c.peek_u8()?;
-        // The codec's own rule (`query_ext_entry.scxml`): the ZBuf entry right
-        // after the marker is read in its sliced shape, whatever its identity.
+        // The codec's own rule (`query_ext_entry.scxml`): the value's entry, told by its
+        // identity, is read in its sliced shape right after the marker; any other ZBuf is plain.
         let sliced = after_shm
-            && (header & crate::ext_header::EXT_ENC_MASK) == crate::ext_header::EXT_ENC_ZBUF;
+            && crate::ext_header::ext_eid(header) == crate::ext_header::body_eid::QUERY_VALUE;
         let (z, field) = if sliced {
             walk_query_sliced_value(c)?
         } else {

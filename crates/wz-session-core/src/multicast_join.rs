@@ -236,14 +236,21 @@ pub fn encode_join_into<S: SceSink>(
 /// an array of [`JOIN_MAX_BYTES`] on its stack, where the loop does not name the
 /// sink the codec writes through. `CodecError::BufferOverflow` when `out` is too
 /// small.
+///
+/// Laid out over the one output every message written from its parts is laid out over
+/// (`lent_layout::Layout`), so the Join's writer and its extension entries' are the
+/// copies that output already holds, not a second set over a slice sink.
 pub fn encode_join_into_slice(
     params: &MulticastParams,
     tx_sn: &MulticastTxConduits,
     out: &mut [u8],
 ) -> Result<usize, CodecError> {
-    let mut sink = sce_forge_runtime::codec::SliceSink::new(out);
-    encode_join_into(params, tx_sn, &mut sink)?;
-    Ok(sink.position())
+    let room = out.len();
+    let mut layout = crate::lent_layout::Layout::window(out);
+    let Ok(()) = encode_join_into(params, tx_sn, &mut layout);
+    // A store past the window leaves no room counted: the datagram did not fit.
+    let left = layout.left().ok_or(CodecError::BufferOverflow)?;
+    Ok(room.wrapping_sub(left))
 }
 
 /// A bound on one JOIN datagram [`encode_join_into`] writes, for a caller that
@@ -674,6 +681,44 @@ mod tests {
             widest <= JOIN_MAX_BYTES,
             "the bound fits the widest datagram written ({widest})"
         );
+    }
+
+    /// The datagram the slice writer lays out is the one a slice sink is written with for the same
+    /// params and conduits, at the same length, for a one- and a sixteen-byte zid, a default and a
+    /// departing config, and conduits fresh and moved; a slice one byte short of it is refused,
+    /// never cut. Turned red by a slice writer that reports another length than it laid out
+    /// (`room.wrapping_sub(left)`), or that answers a short slice with a datagram.
+    #[test]
+    fn the_slice_writer_writes_the_sinks_datagram_and_refuses_one_byte_short() {
+        use sce_forge_runtime::codec::SliceSink;
+        let mut compared = 0usize;
+        for zid in [&[0x01u8][..], &[0x5a; 16][..]] {
+            for p in [protocol_default_params(zid), params(zid)] {
+                for advance in [0usize, 200] {
+                    let mut tx = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+                    for _ in 0..advance {
+                        tx.mint(crate::qos::Priority::from_wire(0), true);
+                    }
+                    let mut expected = [0u8; JOIN_MAX_BYTES];
+                    let mut sink = SliceSink::new(&mut expected);
+                    encode_join_into(&p, &tx, &mut sink).expect("fits its bound");
+                    let len = sink.position();
+                    let mut slot = [0u8; JOIN_MAX_BYTES];
+                    let written =
+                        encode_join_into_slice(&p, &tx, &mut slot).expect("fits its bound");
+                    assert_eq!(written, len, "the length laid out");
+                    assert_eq!(&slot[..written], &expected[..len], "the bytes laid out");
+                    let mut short = [0u8; JOIN_MAX_BYTES];
+                    assert_eq!(
+                        encode_join_into_slice(&p, &tx, &mut short[..len - 1]),
+                        Err(CodecError::BufferOverflow),
+                        "a slice one byte short is refused"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 2 * 2 * 2, "the matrix ran");
     }
 
     /// The QoS body is written into an array the build proves holds its widest form: SNs at the

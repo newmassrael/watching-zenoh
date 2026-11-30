@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8884cb9bcacfa6035bb8992caefde8d816bcdf2427694ae8b8bf205709f13f25
+// source-hash: 8a29bb3f7df99887e0727f4e601896ac690d09f94a49addf838ab69cc9e4c43c
 // source: clock_quality.scxml
 
 
@@ -783,6 +783,272 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
     // docs/adr/0045: this session's own id, the one its host gave.
     fn own_session_id(&self) -> &str {
         self.session_id
+    }
+}
+
+
+
+// ======================================================================
+// The machine a host names (docs/adr/0159)
+// ======================================================================
+
+/// The form the machine a host names is printed in: its own transition body,
+/// since its document is of the compiled class (docs/adr/0159).
+pub const CLOCK_QUALITY_FORM: ::sce_rust_runtime::MachineForm = ::sce_rust_runtime::MachineForm::Compiled;
+
+/// The machine a host names: the document's own transition body
+/// (docs/adr/0159). `Engine` over the same policy is printed too, for a host
+/// that queues its events or posts them from other threads.
+pub type ClockQualityMachine<A> = ClockQualityCompiled<A>;
+
+// Each state's onentry, onexit and initial content, and each transition's
+// guard and content, as one function of the policy that the effects below
+// call (docs/adr/0159).
+impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
+    fn sce_enter_0(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="quality_changed">
+            self.actions.quality_changed();
+    }
+
+    fn sce_enter_1(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="quality_changed">
+            self.actions.quality_changed();
+    }
+
+    #[cfg(feature = "clock-source")] fn sce_enter_2(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="quality_changed">
+            self.actions.quality_changed();
+    }
+
+    #[cfg(feature = "clock-source")] fn sce_enter_3(&mut self) {
+
+            // W3C SCXML G.7: <sce:action name="quality_changed">
+            self.actions.quality_changed();
+    }
+
+}
+
+/// The machine printed as its own transition body (docs/adr/0159): the policy,
+/// and what its run keeps.
+///
+/// Driven as `Engine` drives the same policy, and answering as it answers:
+/// `initialize`, `process_event`, `process_event_with` and `stop` run what the
+/// engine runs, in the order it runs it, and through `Deref` the machine
+/// answers its current state, whether its run ended in a top-level final, the
+/// counts of the events it discarded, of those it never looked at and of the
+/// error events no transition answered, and, with the runtime's
+/// `transition-observer` feature, each transition it takes, by the names
+/// `EngineState` answers them. It links none of the engine: one event is the
+/// door every delivery meets and one `match` on the state and the event.
+pub struct ClockQualityCompiled<A: ClockQualityActions + 'static> {
+    policy: ClockQualityPolicy<A>,
+    run: ::sce_rust_runtime::CompiledRun<ClockQualityState, ClockQualityEvent>,
+}
+
+impl<A: ClockQualityActions + 'static> ClockQualityCompiled<A> {
+    /// Held when a machine is built: the document of a compiled machine takes
+    /// the reactive turn (docs/adr/0148), which the runtime answers from the
+    /// tables and the policy, so the generator's class and the runtime's
+    /// cannot part in silence.
+    const REACTIVE: () = assert!(
+        <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::REACTIVE_TURN,
+        "the document of a compiled machine takes the reactive turn (docs/adr/0148)"
+    );
+
+    /// A machine over `policy` that has not started, as `Engine::new` builds
+    /// one. A `const fn`, so a bare-metal program can place one in a `static`.
+    pub const fn new(policy: ClockQualityPolicy<A>) -> Self {
+        let () = Self::REACTIVE;
+        Self {
+            policy,
+            run: ::sce_rust_runtime::CompiledRun::new(ClockQualityState::Unsynchronized),
+        }
+    }
+
+    /// A machine over `policy` that has not started, written into `slot`, as
+    /// `Engine::new_in_place` writes one: the slot may be uninitialised, and
+    /// what it held is overwritten without being dropped.
+    pub fn new_in_place(slot: &mut ::core::mem::MaybeUninit<Self>, policy: ClockQualityPolicy<A>) -> &mut Self {
+        slot.write(Self::new(policy))
+    }
+
+    /// The policy the machine runs.
+    pub fn policy(&self) -> &ClockQualityPolicy<A> {
+        &self.policy
+    }
+
+    /// The host the `<sce:action>` operations are dispatched to.
+    pub fn actions(&self) -> &A {
+        self.policy.actions()
+    }
+
+    /// Enter the initial configuration: the run starts, and the states the
+    /// document's initial transition enters are entered in entry order. A run
+    /// whose entry reaches a top-level final ends at once. Its start cannot be
+    /// refused: the document needs no script engine.
+    pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
+        self.run.start();
+        #[cfg(not(feature = "clock-source"))] self.sce_effect_1();
+        #[cfg(feature = "clock-source")] self.sce_effect_3();
+        Ok(())
+    }
+
+    /// Take `event`, which carries no data, as `Engine::process_event` takes
+    /// it: through the door every delivery meets, then the first candidate of
+    /// the state's cell for it whose guard holds, and its effect. An event no
+    /// transition takes is counted as discarded, and one told a machine that
+    /// is not running as unseen, as `Engine::process_event` counts them.
+    #[inline(never)]
+    pub fn process_event(&mut self, event: ClockQualityEvent) {
+        self.sce_deliver(event, ::core::option::Option::None);
+    }
+
+    /// Take `event` with `event_data`, its data, lent for this call alone, as
+    /// `Engine::process_event_with` takes it (docs/adr/0124): data its door
+    /// refuses is answered as the engine answers it, and every guard that
+    /// reads `_event.data` reads it in place.
+    #[inline(never)]
+    pub fn process_event_with(&mut self, event: ClockQualityEvent, event_data: <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+        self.sce_deliver(event, ::core::option::Option::Some(event_data));
+    }
+
+    /// The one body of `process_event` and `process_event_with`: the door
+    /// the engine holds the delivery to, then the selection for what it
+    /// delivers. A delivery it refuses takes no transition: the
+    /// `error.execution` taken in its place is selected for, and counted as
+    /// unhandled where nothing takes it, or, with none to take, the delivery
+    /// is counted as discarded, as the engine counts them.
+    fn sce_deliver(&mut self, event: ClockQualityEvent, lent: ::core::option::Option<<ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+        if !self.run.is_running() {
+            self.run.refuse(event);
+            return;
+        }
+        match ::sce_rust_runtime::compiled::door::<ClockQualityPolicy<A>>(event, lent) {
+            ::sce_rust_runtime::compiled::Door::Delivered(held) => {
+                let sce_event_data = <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::event_data(&held);
+                self.sce_select(event, sce_event_data, ::sce_rust_runtime::compiled::Untaken::Discarded);
+            }
+            ::sce_rust_runtime::compiled::Door::InPlace(error, held) => {
+                let sce_event_data = <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::event_data(&held);
+                self.sce_select(error, sce_event_data, ::sce_rust_runtime::compiled::Untaken::Unhandled);
+            }
+            ::sce_rust_runtime::compiled::Door::Refused => self.run.discard(event),
+        }
+    }
+
+    /// The selection for `event`, whose data the guards read as
+    /// `sce_event_data`: the first candidate of the state's cell for it whose
+    /// guard holds, and its effect; when no transition takes it, the event is
+    /// counted as `untaken` says, the constant its caller states.
+    fn sce_select(&mut self, event: ClockQualityEvent, sce_event_data: <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+        match self.run.get_current_state() {
+            ClockQualityState::Unsynchronized => match event {
+                ClockQualityEvent::SyncAcquired => {
+                    self.run.observe(ClockQualityState::Unsynchronized, 0);
+                    self.sce_effect_0();
+                    return;
+                }
+                _ => {}
+            },
+            ClockQualityState::Synchronized => match event {
+                ClockQualityEvent::SyncLost => {
+                    self.run.observe(ClockQualityState::Synchronized, 0);
+                    self.sce_effect_1();
+                    return;
+                }
+                _ => {}
+            },
+            #[cfg(feature = "clock-source")] ClockQualityState::Holdover => match event {
+                ClockQualityEvent::HoldoverExpired => {
+                    self.run.observe(ClockQualityState::Holdover, 1);
+                    self.sce_effect_2();
+                    return;
+                }
+                ClockQualityEvent::SyncAcquired => {
+                    self.run.observe(ClockQualityState::Holdover, 0);
+                    self.sce_effect_0();
+                    return;
+                }
+                _ => {}
+            },
+            #[cfg(feature = "clock-source")] ClockQualityState::FreeRunning => match event {
+                ClockQualityEvent::SyncAcquired => {
+                    self.run.observe(ClockQualityState::FreeRunning, 0);
+                    self.sce_effect_0();
+                    return;
+                }
+                _ => {}
+            },
+            _ => {},
+        }
+        self.run.untaken(event, untaken);
+    }
+
+    /// Stop the run: one that has not ended exits every active state, the
+    /// atomic state first, as Appendix D's exitInterpreter exits them, and
+    /// takes no event after. A run that ended was exited when it ended.
+    pub fn stop(&mut self) {
+        if self.run.is_running() {
+            match self.run.get_current_state() {
+                _ => {}
+            }
+        }
+        self.run.exit();
+    }
+
+    fn sce_effect_0(&mut self) {
+        self.sce_entries_0();
+        self.run.enter(ClockQualityState::Synchronized);
+    }
+
+    fn sce_effect_1(&mut self) {
+        self.sce_entries_1();
+        #[cfg(not(feature = "clock-source"))] self.run.enter(ClockQualityState::Unsynchronized);
+        #[cfg(feature = "clock-source")] self.run.enter(ClockQualityState::Holdover);
+    }
+
+    #[cfg(feature = "clock-source")] fn sce_effect_2(&mut self) {
+        self.sce_entries_2();
+        self.run.enter(ClockQualityState::FreeRunning);
+    }
+
+    #[cfg(feature = "clock-source")] fn sce_effect_3(&mut self) {
+        self.sce_entries_3();
+        self.run.enter(ClockQualityState::Unsynchronized);
+    }
+
+    fn sce_entries_0(&mut self) {
+        self.policy.sce_enter_1();
+    }
+
+    fn sce_entries_1(&mut self) {
+        #[cfg(not(feature = "clock-source"))] self.policy.sce_enter_0();
+        #[cfg(feature = "clock-source")] self.policy.sce_enter_2();
+    }
+
+    #[cfg(feature = "clock-source")] fn sce_entries_2(&mut self) {
+        self.policy.sce_enter_3();
+    }
+
+    #[cfg(feature = "clock-source")] fn sce_entries_3(&mut self) {
+        self.policy.sce_enter_0();
+    }
+}
+
+impl<A: ClockQualityActions + 'static> ::core::ops::Deref for ClockQualityCompiled<A> {
+    type Target = ::sce_rust_runtime::CompiledRun<ClockQualityState, ClockQualityEvent>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.run
+    }
+}
+
+impl<A: ClockQualityActions + 'static> ::core::ops::DerefMut for ClockQualityCompiled<A> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.run
     }
 }
 

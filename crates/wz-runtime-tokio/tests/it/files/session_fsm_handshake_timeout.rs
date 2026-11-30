@@ -23,10 +23,9 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason, SessionActionsBinding,
@@ -36,7 +35,7 @@ use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDri
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
@@ -49,7 +48,7 @@ fn fresh_setup() -> (
 /// Initiator activation through to SentInitSyn (the state that arms
 /// `init_ack.timeout`): OutboundStart -> LinkOpening, LinkOpened -> Opening
 /// (initial child SentInitSyn).
-fn drive_to_sent_init_syn(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_sent_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
@@ -58,7 +57,7 @@ fn drive_to_sent_init_syn(engine: &mut Engine<SessionFsmUnicastPolicy<SessionAct
 /// One step further: InitAck received moves the config to GotInitAck (the
 /// state that arms `open_ack.timeout`). The `init_ack.timeout` armed back in
 /// SentInitSyn is now stale.
-fn drive_to_got_init_ack(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_got_init_ack(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     drive_to_sent_init_syn(engine);
     engine.process_event(E::InitAckReceived);
     assert_eq!(engine.get_current_state(), S::GotInitAck);
@@ -159,7 +158,7 @@ fn stale_init_ack_timeout_in_got_init_ack_is_discarded() {
 /// Accepting activation through to AwaitingInitSyn — the state whose onentry
 /// arms `accepting.inactivity_timeout` (R311fb): InboundStart -> Accepting
 /// (initial child AwaitingInitSyn).
-fn drive_to_awaiting_init_syn(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_awaiting_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::InboundStart);
     assert_eq!(engine.get_current_state(), S::AwaitingInitSyn);
 }

@@ -162,11 +162,11 @@ use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{RowCount, RowCounts};
-#[cfg(not(wz_on_use))]
-use wz_session_core::byte_cells::CountedByteCells;
 #[cfg(wz_on_use)]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
+#[cfg(not(wz_on_use))]
+use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
 #[cfg(wz_lent)]
 use wz_session_core::key_arena::KeySpace;
@@ -267,6 +267,7 @@ pub enum ArenaPart {
     EndpointTexts,
     LinkReceiveFlags,
     LinkReceiveBuffers,
+    LinkReceiveHeads,
     LinkTransmitFlags,
     LinkTransmitSlots,
     LinkPlaces,
@@ -369,6 +370,7 @@ impl ArenaPart {
             Self::EndpointTexts => ("endpoint texts", "MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS"),
             Self::LinkReceiveFlags => ("link receive flags", RX_BASIS),
             Self::LinkReceiveBuffers => ("link receive buffers", RX_BASIS),
+            Self::LinkReceiveHeads => ("link receive heads", RX_BASIS),
             Self::LinkTransmitFlags => ("link transmit flags", TX_BASIS),
             Self::LinkTransmitSlots => ("link transmit slots", TX_BASIS),
             Self::LinkPlaces => ("link places", LINK_BASIS),
@@ -500,10 +502,10 @@ impl ArenaPart {
 /// The texts of the endpoints the session dials and listens on: one row of both tables, none where
 /// the tables take their memory on use, whose texts take their own rows as they are written.
 const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
-/// The links' receive flags and buffers and transmit flags and slots, and with `listen` their
-/// places: none where the tables take their memory on use, whose links take their own as they
-/// open.
-const LINK_ROWS: usize = (4 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
+/// The links' receive flags, buffers and the heads that count each buffer's holders, their
+/// transmit flags and slots, and with `listen` their places: none where the tables take their
+/// memory on use, whose links take their own as they open.
+const LINK_ROWS: usize = (5 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
 /// The round's records where the arena lends them, the callbacks they owe, its keys and the round
 /// itself, where the open places them in the arena (`wz_lent`); a region holds them otherwise:
 /// the round keeps no area, since every record is read where it lies, and a round of one thread
@@ -558,10 +560,6 @@ const OBSERVER_ROWS: usize = cfg!(wz_lent) as usize;
 /// holds them otherwise. A get, its callback and the replies it holds back are rows of the
 /// session's tables (`ENTITY_ROWS`).
 const GET_ROWS: usize = cfg!(all(feature = "query", wz_lent)) as usize;
-/// The faces' sets where the arena lends them (`wz_lent`), and the index of the held ones where
-/// the build takes faces beside its dial role's (`TAKES_FACES`): a session of that face alone knows
-/// it holds the first set, and one whose tables take their memory on use counts both.
-const FACE_ROWS: usize = cfg!(wz_lent) as usize * (1 + TAKES_FACES as usize);
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]), and their places, one
 /// for each set of face tables, where the arena lends them (`wz_lent`); a region holds its
 /// one set's place otherwise.
@@ -625,7 +623,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + HANDED_ROWS
     + OBSERVER_ROWS
     + GET_ROWS
-    + FACE_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + OWED_ROWS
@@ -2398,15 +2395,24 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // takes its own as it opens, and none is laid out.
         #[cfg(not(wz_on_use))]
         {
-            // Each receive buffer lies behind the head that counts its holders, as the table is
-            // lent (`Arena::counted_cells_bytes`): a cell is the head and the buffer.
+            // Each receive buffer lies behind the head that counts its holders, the two one cell
+            // of the table as it is lent (`Arena::counted_cells_bytes`). The plan reads the cell
+            // as its two parts: the buffer, the batch up to the next head (the batch itself where
+            // it is a whole number of heads), and the head, so the buffers' row is the batch the
+            // session advertises and the two rows' spans are the cells' span whatever the batch.
+            let buffer = match CountedByteCells::<core::cell::Cell<bool>>::stride_for(link_bytes) {
+                Some(cell) => cell.saturating_sub(CELL_HEAD),
+                None => usize::MAX,
+            };
             self.put_table(
                 [ArenaPart::LinkReceiveFlags, ArenaPart::LinkReceiveBuffers],
                 self.transport.rx_buffers,
-                match CountedByteCells::<core::cell::Cell<bool>>::stride_for(link_bytes) {
-                    Some(cell) => cell,
-                    None => usize::MAX,
-                },
+                buffer,
+            );
+            self.put(
+                ArenaPart::LinkReceiveHeads,
+                self.transport.rx_buffers,
+                CELL_HEAD,
             );
             self.put_table(
                 [ArenaPart::LinkTransmitFlags, ArenaPart::LinkTransmitSlots],

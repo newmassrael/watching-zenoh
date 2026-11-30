@@ -1,6 +1,6 @@
 {
-  "about": "The size ledger of the pico C ABI's libraries (docs/c-abi-architecture.md principle P9; the gate is scripts/lib/size_ledger_gate.py, Layer C1cs). For each case of scripts/lib/capability_cost_gate.py `cases` names, one feature bundle each (the release client, its on-use form, the cooperative peer, and the Linux twin of the Windows release's like-for-like library), the function bytes of its library and of zenoh-pico built as the same build, each body counted once however many names its address carries, each byte of it given to the source file the line table of that build names (the build carries its line tables, and what is measured and shipped is it with its debug information taken off; for inlined code, the inlined function's file, except inlined language runtime code (Rust's standard library, a C toolchain's headers), which goes to the file of its innermost caller outside the runtime, on both sides; and for bytes of no source line, the file the function of the innermost frame holding them is declared in), divided into the AREAS of the architecture by the RULES below, which every case shares, and each area's ratio held by the case's row for it in `cases`. `base_case` is the case `--per-feature` steps from to each other case, one feature at a time, printing what each feature adds to each area on each side. A row follows the rule of a row of deploy/pico_host_ceiling.json (scripts/lib/pico_host_ceiling.py, the one implementation): locked at WIN, or a ratchet, `ratio_at_most`, the ratio of the reading it was set from rounded up to four places, under the open-debt item the area is registered under; `wz_text` and `pico_text` of a reading are the area's function bytes. A ratchet only moves down: a reading over it by more than the tolerance fails, a reading under it by more prints the tighter row to commit. A row whose ratio_at_most is null is unfilled and fails with the row this run reads; --measure prints every row. RULES, per side: `owners` are prefixes of the owner of a byte's source file (for wz the crate::module the file is, by its path in its crate or, for code a crate includes, by the module its functions are named in; for zenoh-pico the file's path in the export, and `toolchain/...` for the C toolchain's headers), the longest match at a segment boundary placing it; `names` are regular expressions over a symbol's name (its compiler clone suffix removed), the first match in this file's order giving the area of the bytes of the body's own file. Bytes no rule places are unclassified, and either side's over `unclassified_bytes_at_most` fail the gate: what a change brings is given an area in the commit that brings it. Bytes no line and no frame give a source go to the area the body's symbols are placed in by these rules, else are unclassified under the owner their symbols carry; only those of a body whose names carry no owner and match no name rule are unattributed, in no area, and either side's over `unattributed_bytes_at_most` fail; null is unfilled and fails with what the run reads.",
-  "schema": 3,
+  "about": "The size ledger of the pico C ABI's libraries (docs/c-abi-architecture.md principle P9; the gate is scripts/lib/size_ledger_gate.py, Layer C1cs). For each case of scripts/lib/capability_cost_gate.py `cases` names, one feature bundle each (the release client, its on-use form, the cooperative peer, and the Linux twin of the Windows release's like-for-like library), the function bytes of its library and of zenoh-pico built as the same build, each body counted once however many names its address carries, each byte of it given to the source file the line table of that build names (the build carries its line tables, and what is measured and shipped is it with its debug information taken off; for inlined code, the inlined function's file, except inlined language runtime code (Rust's standard library, a C toolchain's headers), which goes to the file of its innermost caller outside the runtime, on both sides; and for bytes of no source line, the file the function of the innermost frame holding them is declared in), divided into the AREAS of the architecture by the RULES below, which every case shares, and each area's ratio held by the case's row for it in `cases`. `base_case` is the case `--per-feature` steps from to each other case, one feature at a time, printing what each feature adds to each area on each side. A row follows the rule of a row of deploy/pico_host_ceiling.json (scripts/lib/pico_host_ceiling.py, the one implementation): locked at WIN, or a ratchet, `ratio_at_most`, the ratio of the reading it was set from rounded up to four places, under the open-debt item the area is registered under; `wz_text` and `pico_text` of a reading are the area's function bytes. A ratchet only moves down: a reading over it by more than the tolerance fails, a reading under it by more prints the tighter row to commit. A row whose ratio_at_most is null is unfilled and fails with the row this run reads; --measure prints every row. RULES, per side: `owners` are prefixes of the owner of a byte's source file (for wz the crate::module the file is, by its path in its crate or, for code a crate includes, by the module its functions are named in; for zenoh-pico the file's path in the export, and `toolchain/...` for the C toolchain's headers), the longest match at a segment boundary placing it; `names` are regular expressions over a symbol's name (its compiler clone suffix removed), the first match in this file's order giving the area of the bytes of the body's own file. Bytes no rule places are unclassified, and either side's over `unclassified_bytes_at_most` fail the gate: what a change brings is given an area in the commit that brings it. Bytes no line and no frame give a source go to the area the body's symbols are placed in by these rules, else are unclassified under the owner their symbols carry; only those of a body whose names carry no owner and match no name rule are unattributed, in no area, and either side's over `unattributed_bytes_at_most` fail; null is unfilled and fails with what the run reads. The area `heap` compares allocator code with allocator code (docs/design/size-boundary-and-job-ratchets.md): on the wz side the owners of its no-heap cells, on the zenoh-pico side the allocator its image links, which the reference library imports from the C library and does not carry. `allocator` pins that allocator: picolibc's malloc family vendored verbatim under `tree`, each file by its sha256, built by the gate with the reference's compiler and flags and linked as the closure of the functions of `api` the reference imports; its files are owned `allocator/<path in the tree>`. `transition` says, for one transition, where the bytes of the added area were before (the area each of its owner rules held, null where they were counted nowhere), and each case prints its areas and total under that boundary beside the new ones; the rows grade the new boundary.",
+  "schema": 4,
   "base_case": "pico-client-coop-nostd",
   "unclassified_bytes_at_most": 1024,
   "unattributed_bytes_at_most": 0,
@@ -11,7 +11,8 @@
     {"id": "driver", "title": "runtime and driver (executor, timers, links, platform)"},
     {"id": "keyexpr", "title": "key expressions (canonization, matching)"},
     {"id": "codec", "title": "wire codec (message encoders and decoders)"},
-    {"id": "language", "title": "language support (Rust core, alloc and drop glue, and the out-of-line bodies of the standard library; heapless; zenoh-pico's collections, buffers and utilities)"}
+    {"id": "language", "title": "language support (Rust core, alloc and drop glue, and the out-of-line bodies of the standard library; heapless; zenoh-pico's collections, buffers and utilities)"},
+    {"id": "heap", "title": "dynamic memory (wz's no-heap cells; the allocator zenoh-pico's image links)"}
   ],
   "cases": {
     "pico-client-coop-nostd": {
@@ -21,7 +22,8 @@
       "driver": {"ratio_at_most": 1.4213, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 22810, "pico_text": 16049, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 10088, "pico_text": 13490, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 31798, "pico_text": 35440, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 17953, "pico_text": 45028, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
+      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-26", "wz_text": 17953, "pico_text": 45028, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
+      "heap": {"ratio_at_most": 3.7233, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 5663, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
     },
     "pico-client-coop-nostd-on-use": {
       "sessions": {"ratio_at_most": 2.4473, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 67318, "pico_text": 27508, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
@@ -30,7 +32,8 @@
       "driver": {"ratio_at_most": 1.4379, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 23076, "pico_text": 16049, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 8006, "pico_text": 13490, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 27405, "pico_text": 35440, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
-      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 5631, "pico_text": 45028, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}}
+      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 5631, "pico_text": 45028, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
+      "heap": {"ratio_at_most": 3.6832, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 5602, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
     },
     "pico-peer-coop": {
       "sessions": {"ratio_at_most": 3.2825, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 99761, "pico_text": 30392, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
@@ -39,7 +42,8 @@
       "driver": {"ratio_at_most": 3.023, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 50060, "pico_text": 16560, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 8147, "pico_text": 13490, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 35504, "pico_text": 35547, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
-      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 36126, "pico_text": 46674, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
+      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 36126, "pico_text": 46674, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
+      "heap": {"ratio_at_most": 4.6963, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 7143, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
     },
     "pico-api-coop-nostd": {
       "sessions": {"ratio_at_most": 5.4234, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 298980, "pico_text": 55128, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
@@ -48,7 +52,150 @@
       "driver": {"ratio_at_most": 5.5441, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 144627, "pico_text": 26087, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 9253, "pico_text": 14439, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "codec": {"ratio_at_most": 1.9598, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 71938, "pico_text": 36707, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "language": {"ratio_at_most": 1.2217, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-27", "wz_text": 72672, "pico_text": 59485, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
+      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 33043, "pico_text": 59485, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
+      "heap": {"ratio_at_most": 7.3183, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 11131, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
+    }
+  },
+  "allocator": {
+    "about": "The allocator zenoh-pico's image links, counted in the heap area: picolibc's malloc family as its upstream has it at the tag and commit below, its files vendored verbatim under tree at their upstream paths, built in picolibc's default configuration as GCC builds it (docs/design/size-boundary-and-job-ratchets.md section 2.1).",
+    "tree": "vendor/picolibc-malloc",
+    "upstream": "https://github.com/picolibc/picolibc",
+    "tag": "1.8.12",
+    "commit": "2ae376c6cdf4fef90ca2388ecf7a07457fa63cff",
+    "api": ["malloc", "free", "realloc", "calloc"],
+    "sources": ["libc/stdlib/malloc.c", "libc/stdlib/free.c", "libc/stdlib/realloc.c", "libc/stdlib/calloc.c"],
+    "files": {
+      "libc/stdlib/local-malloc.h": "82a81acd0ac5b60f0e9fb1c7e8207cf78c18b7528ceefa0cff7bf100c2aaae89",
+      "libc/stdlib/malloc.c": "395df0e825823418e649078c2f533655e61bd6d0e2dd15ed51722e42dc4a08c3",
+      "libc/stdlib/free.c": "4d2c32f1f32e0d23d24fa2898fa9c00fb6b96a8fcc7a6ed70d955567a62578f0",
+      "libc/stdlib/realloc.c": "32734f454d79da45c1e1bac3b5499b9698488f6a8d520888aa105e5ba4369a38",
+      "libc/stdlib/calloc.c": "d4898bf63640e8d2c764c01b3ea296d014c2d2b032fa4743a0df1a1fdfea7985",
+      "libc/stdlib/mul_overflow.h": "443de890187528329d756c41c934e2700b7db0542778099eb155af47ef0bb596"
+    }
+  },
+  "transition": {
+    "about": "The boundary before the heap area, printed beside the new one for one transition: the area each heap owner rule held, and the zenoh-pico allocator counted nowhere. Removed once the heap rows are filled and a hosted run has read both.",
+    "area": "heap",
+    "wz": {
+      "wz_session_core::byte_cells": "driver",
+      "wz_runtime_coop::kept": "driver",
+      "wz_runtime_coop::link_cells": "driver",
+      "wz_capi_pico::process_pool": "doors",
+      "wz_capi_pico::object_slot": "doors"
+    },
+    "pico": {
+      "allocator": null
+    }
+  },
+  "jobs": {
+    "about": "The jobs of the per-job ratchet (docs/design/size-boundary-and-job-ratchets.md section 4): units of work both libraries do, each byte of each side given to the first row of its side whose `owner` matches the byte's owner label (a wz crate::module, a zenoh-pico file, or the label of a byte of no source line) and whose `name`, when stated, matches a name of the body that holds it. A row may name a `family` of its job; a byte of a job with families that no family row places is that job's `other` family, and a byte no row places is the job `other`. `ceilings` holds per case each job's and each family's wz bytes at most: a reading over it fails, one under it prints the lower ceilings to commit, a null one is unfilled and fails with the value this run reads, and --check refuses a ceiling the ledger at WZ_SIZE_LEDGER_BASE (origin/main when unset) held lower, so a ceiling only moves down. `targets` are the bytes a design asks a job or family to reach; they are printed, not graded. The doors families and the zenoh-pico rows of its link and transport values and its scout doors (placed with connectivity and scouting, where wz places that work) are the edge parity design's (docs/design/edge-parity.md, step E0).",
+    "ids": [
+      {"id": "session", "title": "the session: its tables, interest and primitives (wz: the engine, the port and session-core; zenoh-pico: session/, net/ and interest)"},
+      {"id": "tasks", "title": "the read and lease tasks and the executor"},
+      {"id": "unicast", "title": "the unicast transport and the transport common to both"},
+      {"id": "multicast", "title": "the multicast (group) transport and its sockets"},
+      {"id": "links", "title": "the links: unicast sockets and the link layer"},
+      {"id": "codec", "title": "the wire codec"},
+      {"id": "doors", "title": "the C ABI doors"},
+      {"id": "advanced", "title": "the advanced publisher and subscriber"},
+      {"id": "connectivity", "title": "connectivity events and the link and transport values"},
+      {"id": "scouting", "title": "scouting and the hello doors"},
+      {"id": "keyexpr", "title": "key expressions"},
+      {"id": "text", "title": "text: locators, endpoints, configuration, ids"},
+      {"id": "system", "title": "system: locks, clock, platform"},
+      {"id": "collections", "title": "collections and language support"},
+      {"id": "heap", "title": "dynamic memory: the heap area"},
+      {"id": "machines", "title": "SCE's table engine (the interpreter)"}
+    ],
+    "families": {
+      "doors": [
+        {"id": "query-get", "title": "query and get"},
+        {"id": "pubsub", "title": "pubsub: declare, write, matching"},
+        {"id": "payload", "title": "payload values: bytes, slice, string, writer, reader, serde, encoding, channels"},
+        {"id": "keyexpr", "title": "key expressions"},
+        {"id": "ownership", "title": "ownership, closures, codes"},
+        {"id": "session", "title": "session and info: open, close, zp_, config"},
+        {"id": "liveliness", "title": "liveliness"},
+        {"id": "connectivity", "title": "connectivity and info lines in doors"},
+        {"id": "advanced", "title": "advanced lines in doors"}
+      ]
+    },
+    "wz": [
+      {"job": "machines", "owner": "^sce_rust_runtime|session_fsm"},
+      {"job": "advanced", "owner": "wz_ext_pubsub|advanced|time_range|wz_node_time|last_timestamp|ntp64|timestamp_visibility|^wz_capi_port::ext_listeners(::|$)"},
+      {"job": "connectivity", "owner": "connectivity|link_events|transport_events|ext_listeners"},
+      {"job": "scouting", "owner": "scout|hello"},
+      {"job": "multicast", "owner": "multicast|group|::join\\b|member|datagram_peer|wz_session_mcu|join_decode|host_group"},
+      {"job": "keyexpr", "owner": "keyexpr_canon|keyexpr_match|named_key"},
+      {"job": "codec", "owner": "^wz_codecs|^sce_forge_runtime|lent_control|lent_response|lent_request|lent_push|lent_layout|network_message|inbound|ext_admit|ext_view|ext_chain|ext_header|frame_encode|handshake_encode|tx_buf::encode|codec_owned|wire_id|vle\\b|extpatch|declare_ext_keyexpr|encoding_ids|init_body"},
+      {"job": "heap", "owner": "^wz_runtime_coop::(kept|link_cells)(::|$)|^wz_session_core::byte_cells(::|$)|^wz_capi_pico::(process_pool|object_slot)(::|$)"},
+      {"job": "system", "owner": "wz_host_sync|plane_lock|wz_capi_pico::sync|portable_atomic|wz_capi_pico::os|wz_capi_pico::platform|runtime_coop::time|^wz_runtime_posix$|wz_runtime_posix::(time|clock)|^core::sync|alloc::sync|^wz_runtime_coop::cs(::|$)|runtime_cell"},
+      {"job": "text", "owner": "text_out|address_text|locator_grammar|locator_text|interfaces|endpoint|zid_hex|credential_identity|wz_capi_pico::config|wz_capi_pico::zid|string_array|core::net|session_zid"},
+      {"job": "session", "owner": "^wz_capi_port|^wz_capi_coop"},
+      {"job": "tasks", "owner": "wz_runtime_coop::(faces|session_drive|transport::state|threads|ticker)|driver_loop|transport_timers|tx_lease|tx_deadline|drive\\b|wz_session_core::lease|due_word"},
+      {"job": "links", "owner": "wz_runtime_coop|wz_runtime_posix"},
+      {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission"},
+      {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|once_built|^sce_portable_bytes"},
+      {"job": "doors", "family": "advanced", "owner": "^wz_capi_pico", "name": "ze_|advanced|Advanced"},
+      {"job": "doors", "family": "connectivity", "owner": "^wz_capi_pico", "name": "z_info_(links|transports)|z_links?_|z_transports?_|z_closure_(link|transport)|connectivity|link_events|transport_events"},
+      {"job": "doors", "family": "liveliness", "owner": "^wz_capi_pico", "name": "liveliness|Liveliness|token|Token"},
+      {"job": "doors", "family": "keyexpr", "owner": "^wz_capi_pico", "name": "keyexpr|Keyexpr|KeyExpr|KeyText|key_from|key_compose|extended_from|canoniz"},
+      {"job": "doors", "family": "query-get", "owner": "^wz_capi_pico", "name": "quer|Quer|repl|Repl|^_?z_get|get_door|GetLeg|Getter|getter"},
+      {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico", "name": "publish|Publish|subscri|Subscri|^_?z_put|^_?z_delete|matching|Matching|sample|Sample|pubsub"},
+      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico", "name": "bytes|Bytes|slice|Slice|string|String|serde|serializ|Serializ|encoding|Encoding|fifo|Fifo|ring_|Ring|channel|Channel|handlers|writer|Writer|reader|Reader"},
+      {"job": "doors", "family": "session", "owner": "^wz_capi_pico", "name": "z_open|z_close|zp_|_config|config_|Config|session_place|SessionPlace|zid|Zid|z_id_"},
+      {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico", "name": "closure|Closure|_drop|_take|_null|_check|_loan|_move|_clone|TypeFacts|abi"},
+      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico::(bytes|serde|encoding|handlers|slice|string)(::|$)"},
+      {"job": "doors", "family": "query-get", "owner": "^wz_capi_pico::(query|get|reply|queryable|querier)(::|$)"},
+      {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico::pubsub(::|$)"},
+      {"job": "doors", "family": "keyexpr", "owner": "^wz_capi_pico::keyexpr(::|$)"},
+      {"job": "doors", "family": "liveliness", "owner": "^wz_capi_pico::liveliness(::|$)"},
+      {"job": "doors", "family": "session", "owner": "^wz_capi_pico::(session|session_place)(::|$)"},
+      {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico::(abi|closures?)(::|$)"},
+      {"job": "doors", "owner": "^wz_capi_pico"},
+      {"job": "session", "owner": "^wz_session_core"}
+    ],
+    "pico": [
+      {"job": "heap", "owner": "^allocator/"},
+      {"job": "collections", "owner": "^toolchain/"},
+      {"job": "connectivity", "owner": "^src/api/api\\.c$", "name": "^_?z_(info|links?|transports?)_|^_?z_closure_(link|transport)"},
+      {"job": "scouting", "owner": "^src/api/api\\.c$", "name": "^_?z_scout|hello"},
+      {"job": "advanced", "owner": "advanced|time_range|seqnumber"},
+      {"job": "connectivity", "owner": "api/connectivity"},
+      {"job": "scouting", "owner": "scout"},
+      {"job": "multicast", "owner": "transport/multicast|link/multicast|udp_multicast"},
+      {"job": "keyexpr", "owner": "keyexpr"},
+      {"job": "text", "owner": "link/endpoint|link/config|/address\\.c|common/endpoints|net/config|utils/string|utils/uuid|protocol/config"},
+      {"job": "codec", "owner": "protocol/(codec|definitions|core|ext)|protocol/codec\\.c"},
+      {"job": "links", "owner": "system/unix/network"},
+      {"job": "system", "owner": "src/system/|utils/sleep|utils/pointers|collections/atomic|platform"},
+      {"job": "tasks", "owner": "runtime/|transport/unicast/(read|lease)|transport/common/(read|lease)"},
+      {"job": "links", "owner": "src/link/|link/transport|link/link\\.h|link/endpoint\\.h|transport/raweth"},
+      {"job": "unicast", "owner": "transport/"},
+      {"job": "collections", "owner": "collections|iobuf|utils/"},
+      {"job": "doors", "family": "advanced", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?ze_|advanced"},
+      {"job": "doors", "family": "liveliness", "owner": "^src/api/liveliness\\.c$"},
+      {"job": "doors", "family": "payload", "owner": "^src/api/(serialization|encoding)\\.c$|^include/zenoh-pico/api/serialization\\.h$"},
+      {"job": "doors", "family": "liveliness", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "liveliness|token"},
+      {"job": "doors", "family": "keyexpr", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "keyexpr"},
+      {"job": "doors", "family": "query-get", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "quer|repl|^_?z_get"},
+      {"job": "doors", "family": "pubsub", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "publisher|subscriber|^_?z_put|^_?z_delete|matching|sample"},
+      {"job": "doors", "family": "payload", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "bytes|slice|string|serializ|encoding|fifo|ring|channel|writer|reader"},
+      {"job": "doors", "family": "session", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?z_open|^_?z_close|^_?zp_|config|session|z_info_zid|^_?z_id_"},
+      {"job": "doors", "family": "ownership", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "closure|_drop$|_take|_null$|_check$|_loan|_move$|_clone$"},
+      {"job": "doors", "owner": "src/api/|include/zenoh-pico/api/"},
+      {"job": "session", "owner": "session/|net/"}
+    ],
+    "ceilings": {
+      "pico-api-coop-nostd": {
+        "date": "2026-11-30",
+        "wz_at_most": {"session": 167726, "tasks": 28087, "unicast": 22898, "multicast": 55681, "links": 16573, "codec": 63994, "doors": 53586, "doors/query-get": 16482, "doors/pubsub": 7904, "doors/payload": 8883, "doors/keyexpr": 5071, "doors/ownership": 514, "doors/session": 4338, "doors/liveliness": 1742, "doors/connectivity": 880, "doors/advanced": 4787, "doors/other": 2985, "advanced": 38504, "connectivity": 6958, "scouting": 8983, "keyexpr": 11551, "text": 20022, "system": 25954, "collections": 42680, "heap": 11131, "machines": 8358, "other": 0},
+        "targets": {"doors/query-get": 5000, "doors/pubsub": 4100, "doors/payload": 9850, "doors/keyexpr": 1750, "doors/ownership": 3700, "doors/session": 2250, "doors/liveliness": 1000, "doors/connectivity": 800, "doors/advanced": 2400, "doors/other": 948}
+      },
+      "pico-client-coop-nostd": {
+        "date": "2026-11-30",
+        "wz_at_most": {"session": 43728, "tasks": 10690, "unicast": 13843, "multicast": 561, "links": 8813, "codec": 32328, "doors": 26341, "doors/query-get": 0, "doors/pubsub": 6380, "doors/payload": 8465, "doors/keyexpr": 4772, "doors/ownership": 1443, "doors/session": 2748, "doors/liveliness": 0, "doors/connectivity": 0, "doors/advanced": 1723, "doors/other": 810, "advanced": 56, "connectivity": 0, "scouting": 0, "keyexpr": 9786, "text": 5180, "system": 5599, "collections": 14374, "heap": 5663, "machines": 5163, "other": 0}
+      }
     }
   },
   "rules": {
@@ -63,6 +210,8 @@
         "wz_capi_pico::handlers": "language",
         "wz_capi_pico::os": "driver",
         "wz_capi_pico::platform": "driver",
+        "wz_capi_pico::process_pool": "heap",
+        "wz_capi_pico::object_slot": "heap",
         "wz_capi_port": "doors",
         "wz_ext_pubsub": "doors",
         "wz_capi_coop": "sessions",
@@ -118,13 +267,15 @@
         "wz_session_core::ext_body_rules": "sessions",
         "wz_session_core::link": "driver",
         "wz_session_core::driver_loop": "driver",
-        "wz_session_core::byte_cells": "driver",
+        "wz_session_core::byte_cells": "heap",
         "wz_session_core::entropy": "driver",
         "wz_session_core::bounded": "language",
         "wz_session_core::text_out": "language",
         "wz_session_mcu": "driver",
         "wz_node_time": "driver",
         "wz_runtime_coop": "driver",
+        "wz_runtime_coop::kept": "heap",
+        "wz_runtime_coop::link_cells": "heap",
         "wz_runtime_coop::reassembly_rx": "transport",
         "wz_runtime_posix": "driver",
         "wz_host_sync": "driver",
@@ -182,7 +333,8 @@
         "include/zenoh-pico/system": "driver",
         "src/link": "driver",
         "include/zenoh-pico/link": "driver",
-        "toolchain": "language"
+        "toolchain": "language",
+        "allocator": "heap"
       }
     }
   }

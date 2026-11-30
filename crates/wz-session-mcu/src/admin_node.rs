@@ -52,7 +52,7 @@ use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::session_drive::{
     spawn_session, OpenSetLinks, OpenedLink, SessionDriveConfig, SessionRole,
 };
-use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+use wz_runtime_coop::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopTime};
 use wz_session_core::driver_loop::DriverOutcome;
 use wz_session_core::limits::SessionLimits;
@@ -232,7 +232,7 @@ where
             // which holds it. A bind that fails is retried next tick.
             if let Some((_, ended)) = self.acceptor.take() {
                 self.declared
-                    .retain(|done| CellRc::as_ptr(done) != CellRc::as_ptr(&ended));
+                    .retain(|done| CoopActions::as_ptr(done) != CoopActions::as_ptr(&ended));
             }
             self.acceptor = self.listen();
         }
@@ -290,14 +290,14 @@ where
             .collect();
         self.declared.retain(|done| {
             live.iter()
-                .any(|a| CellRc::as_ptr(a) == CellRc::as_ptr(done))
+                .any(|a| CoopActions::as_ptr(a) == CoopActions::as_ptr(done))
         });
         for actions in live {
             if actions.is_established()
                 && !self
                     .declared
                     .iter()
-                    .any(|done| CellRc::as_ptr(done) == CellRc::as_ptr(actions))
+                    .any(|done| CoopActions::as_ptr(done) == CoopActions::as_ptr(actions))
                 && declare_admin(actions, &self.admin_key, &self.config_key)
             {
                 self.declared.push(actions.clone());

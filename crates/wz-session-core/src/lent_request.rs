@@ -13,32 +13,32 @@
 //!
 //! The bytes are the codec's: the description is presented to the entry of `RequestWire` for a
 //! Query (`encode_codec_zenoh_query`) as the envelope's parts and a source of the Query of this
-//! module's own, which presents what lies in several places as a run of slices (SCE ADR 0171,
-//! decision 7): the parameters and the `_anyke` flag after them, and a value's encoding head, its
-//! schema and its payload. Nothing is copied together. A value's encoding head is laid out here:
-//! every ZBuf entry of a Query, the attachment and the source info as well as the value, is read
-//! as one codec (`query_value_zbuf`), so the value's body cannot be described as an encoding and
-//! a payload without describing the other entries so too. The timestamp stack a query starts is
-//! the last envelope extension.
+//! module's own, which presents the parameters and the `_anyke` flag after them as one run of
+//! slices (SCE ADR 0171, decision 7). The Query's chain is the codec's parts: the value as its
+//! encoding and its payload (`query_value`, the entry chosen by its identity), the source info
+//! and the attachment as plain ZBuf bodies. Nothing is copied together and no byte of a value is
+//! laid out here. The timestamp stack a query starts is the last envelope extension.
 //!
 //! [`GetParts`]: crate::query_parts::GetParts
 
 use sce_forge_runtime::codec::{
     Bounded, BoundedIter, ByteRun, CodecError, Gathered, Lawful, SceSink,
 };
-use wz_codecs::encoding::{EncodingParts as CodecEncodingParts, EncodingSource};
+use wz_codecs::encoding::EncodingParts as CodecEncodingParts;
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-use wz_codecs::ext_unit::{ExtUnitParts, ExtUnitSource};
-use wz_codecs::ext_zint::{ExtZintParts, ExtZintSource};
+use wz_codecs::ext_zbuf::ExtZbufParts;
+use wz_codecs::ext_zint::ExtZintParts;
 use wz_codecs::query::{QueryExtensionsLaw, QuerySource};
+use wz_codecs::query_ext_body::{QueryExtBodyParts, QueryExtBodyPartsBody};
 use wz_codecs::query_ext_entry::{
-    QueryExtEntryEnvelopeSource, QueryExtEntrySource, QueryExtEntryVariantSource,
+    QueryExtEntryDefaultArm, QueryExtEntryParts, QueryExtEntryPartsBody, QueryExtEntrySource,
+    QueryExtEntryUnknownTag,
 };
-use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufSource};
+use wz_codecs::query_value::QueryValueParts;
+use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufParts};
 use wz_codecs::request::{RequestEnvelopeParts, RequestWire};
 use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
 use wz_codecs::wireexpr_local::WireexprLocalParts;
-use wz_codecs::zbuf_slice::{ZbufSliceParts, ZbufSliceSource};
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64};
@@ -60,16 +60,6 @@ const QUERY_HEADER: u8 = 0x03;
 /// mandatory, the timeout not.
 const TARGET_HEADER: u8 = ext_identity(TARGET_EXT_ID, true, EXT_ENC_Z64);
 const TIMEOUT_HEADER: u8 = ext_identity(TIMEOUT_EXT_ID, false, EXT_ENC_Z64);
-
-/// The longest schema an encoding carries (the codec's bound on `Encoding::schema`).
-const SCHEMA_MAX: usize = 255;
-
-/// The longest body a ZBuf extension carries: upstream reads its length as a `u32`.
-const ZBUF_MAX: usize = 4_294_967_295;
-
-/// The longest encoding head a value's body starts with: the id word's five VLE bytes and the
-/// schema length's two.
-const ENCODING_HEAD_MAX: usize = 5 + 2;
 
 /// The entries the envelope's chain holds at most: the QoS, the target, the timeout, the stack.
 const ENVELOPE_ENTRIES: usize = 4;
@@ -113,7 +103,7 @@ impl<'a> RequestWriter<'a> {
     /// written through [`Self::encode_tx`], which stores a get in the window its buffer lends).
     /// `LengthOutOfRange`, before a byte is written, for what the owned builder refuses: a key
     /// suffix past the protocol's `u16` length, parameters, a value or an attachment past its
-    /// `u32` length, a schema past `SCHEMA_MAX`, and a source info whose id is not 1 to 16 bytes.
+    /// `u32` length, a schema past the codec's 255 bytes, and a source info whose id is not 1 to 16 bytes.
     pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
         let mut out = Layout::in_turn(sink);
         self.write_layout(&mut out)?;
@@ -223,29 +213,54 @@ impl<'a> RequestWriter<'a> {
         let parameters = parameter_pieces
             .as_ref()
             .and_then(|pieces| Bounded::new(Gathered::new(pieces)));
-        let mut head = [0u8; ENCODING_HEAD_MAX];
-        let value_run = sent_value(&query)
-            .map(|(encoding, payload)| value_pieces(&mut head, encoding, payload))
+        // The Query's chain as the codec's parts: the value by its own arm (an encoding and a
+        // payload), every other entry a plain ZBuf body under the arm for an identity no arm names.
+        let value = sent_value(&query);
+        let value_encoding = value
+            .map(|(encoding, _)| {
+                Ok::<_, CodecError>(CodecEncodingParts {
+                    packed_id: encoding_word(encoding),
+                    // Refused past the codec's 255 bytes, as the owned builder refuses it.
+                    schema: encoding.schema.map(crate::codec_owned::sent).transpose()?,
+                })
+            })
             .transpose()?;
+        let value_parts = value
+            .zip(value_encoding.as_ref())
+            .map(|((_, payload), encoding)| {
+                Ok::<_, CodecError>(QueryValueParts {
+                    encoding,
+                    payload: crate::codec_owned::sent(payload)?,
+                })
+            })
+            .transpose()?;
+        let value_zbuf = value_parts.as_ref().map(|value| QueryValueZbufParts {
+            after_shm: QueryValueZbufAfterShm::NotAfterShm { value },
+        });
         let identity = sent_source_info(&query)
             .map(|info| {
                 crate::lent_layout::IdentityBody::new(source_zid(info)?, info.eid, Some(info.sn))
             })
             .transpose()?;
-        let identity_pieces = identity.as_ref().map(|identity| [identity.value()]);
-        let attachment_pieces = sent_attachment(&query).map(|bytes| [bytes]);
+        let identity_zbuf = identity
+            .as_ref()
+            .map(|identity| zbuf_parts(identity.value()))
+            .transpose()?;
+        let identity_body = identity_zbuf.as_ref().map(plain_body);
+        let attachment_zbuf = sent_attachment(&query).map(zbuf_parts).transpose()?;
+        let attachment_body = attachment_zbuf.as_ref().map(plain_body);
         let present = [
-            value_run
+            value_zbuf.as_ref().map(|body| QueryExtEntryParts {
+                header: body_eid::QUERY_VALUE,
+                body: QueryExtEntryPartsBody::CodecZenohQueryValueZbuf(body),
+            }),
+            identity_body
                 .as_ref()
-                .map(|pieces| GetEntry::new(body_eid::QUERY_VALUE, pieces))
+                .map(|body| plain_entry(body_eid::SOURCE_INFO, body))
                 .transpose()?,
-            identity_pieces
+            attachment_body
                 .as_ref()
-                .map(|pieces| GetEntry::new(body_eid::SOURCE_INFO, pieces))
-                .transpose()?,
-            attachment_pieces
-                .as_ref()
-                .map(|pieces| GetEntry::new(body_eid::QUERY_ATTACHMENT, pieces))
+                .map(|body| plain_entry(body_eid::QUERY_ATTACHMENT, body))
                 .transpose()?,
         ];
         // The slots past the entries there are copies of the first, which the list leaves out.
@@ -259,8 +274,7 @@ impl<'a> RequestWriter<'a> {
             Some(slots) => {
                 let list =
                     Bounded::new(&*filled(slots, present)).ok_or(CodecError::InconsistentSource)?;
-                // Every entry here is the plain form, which says the input clear, as the law asks
-                // of an entry that follows no marker.
+                // No entry here follows a marker, so each says the input clear, as the law asks.
                 Some(Lawful::new((), list).ok_or(CodecError::InconsistentSource)?)
             }
             None => None,
@@ -276,12 +290,13 @@ impl<'a> RequestWriter<'a> {
 }
 
 /// The Query of a get as the codec's Query reads it: its consolidation, its parameters as the
-/// stated bytes and the `_anyke` flag after them, and its chain, each entry a ZBuf body presented
-/// as the run of slices it lies in.
+/// stated bytes and the `_anyke` flag after them, and its chain in the codec's parts.
 struct GetQuery<'q> {
     consolidation: Option<u64>,
     parameters: Option<Bounded<Gathered<'q>, { usize::MAX }>>,
-    extensions: Option<Lawful<Bounded<&'q [GetEntry<'q>], { usize::MAX }, 1>, QueryExtensionsLaw>>,
+    extensions: Option<
+        Lawful<Bounded<&'q [QueryExtEntryParts<'q>], { usize::MAX }, 1>, QueryExtensionsLaw>,
+    >,
 }
 
 impl QuerySource for GetQuery<'_> {
@@ -309,103 +324,36 @@ impl QuerySource for GetQuery<'_> {
     }
 }
 
-/// An entry of a get's Query chain: its header, without the chain bit the codec sets, and its ZBuf
-/// body.
-#[derive(Clone, Copy)]
-struct GetEntry<'p> {
+/// A plain ZBuf body of `bytes`, refused as `LengthOutOfRange` past the `u32` length upstream
+/// reads a ZBuf body with.
+fn zbuf_parts(bytes: &[u8]) -> Result<ExtZbufParts<'_>, CodecError> {
+    Ok(ExtZbufParts {
+        value: crate::codec_owned::sent(bytes)?,
+    })
+}
+
+/// `zbuf` as the body of an entry whose identity no arm of the Query's entry names: read by its
+/// encoding, a ZBuf.
+fn plain_body<'p>(zbuf: &'p ExtZbufParts<'p>) -> QueryExtBodyParts<'p> {
+    QueryExtBodyParts {
+        body: QueryExtBodyPartsBody::CodecZenohExtZbuf(zbuf),
+    }
+}
+
+/// The entry `header` whose body `body` is read under the arm for an identity no arm names (the
+/// source info, the attachment). `InconsistentSource` for a header that is the value's identity or
+/// whose encoding is not the body's, which no caller here writes.
+fn plain_entry<'p>(
     header: u8,
-    body: GetBody<'p>,
-}
-
-impl<'p> GetEntry<'p> {
-    /// The entry `header` whose body is `pieces` in order, refused as `LengthOutOfRange` past
-    /// the `u32` length upstream reads a ZBuf body with.
-    fn new(header: u8, pieces: &'p [&'p [u8]]) -> Result<Self, CodecError> {
-        Ok(Self {
-            header,
-            body: GetBody {
-                value: crate::codec_owned::sent(Gathered::new(pieces))?,
-            },
-        })
-    }
-}
-
-impl QueryExtEntryEnvelopeSource for GetEntry<'_> {
-    fn header(&self) -> u8 {
-        self.header
-    }
-}
-
-impl QueryExtEntrySource for GetEntry<'_> {
-    fn body(
-        &self,
-    ) -> QueryExtEntryVariantSource<
-        '_,
-        impl ExtUnitSource,
-        impl ExtZintSource,
-        impl QueryValueZbufSource,
-        impl ExtUnitSource,
-    > {
-        let body: QueryExtEntryVariantSource<
-            '_,
-            ExtUnitParts,
-            ExtZintParts,
-            GetBody<'_>,
-            ExtUnitParts,
-        > = QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(&self.body);
-        body
-    }
-}
-
-/// A ZBuf body of a get's Query chain in its plain form, the one an entry that follows no marker
-/// has: its bytes, as the run of slices they lie in.
-#[derive(Clone, Copy)]
-struct GetBody<'p> {
-    value: Bounded<Gathered<'p>, ZBUF_MAX>,
-}
-
-impl QueryValueZbufSource for GetBody<'_> {
-    fn after_shm(
-        &self,
-    ) -> QueryValueZbufAfterShm<
-        &impl EncodingSource,
-        BoundedIter<impl Iterator<Item = impl ZbufSliceSource> + Clone, ZBUF_MAX>,
-        Bounded<impl ByteRun, ZBUF_MAX>,
-    > {
-        let plain: QueryValueZbufAfterShm<
-            &CodecEncodingParts<'_>,
-            BoundedIter<core::slice::Iter<'_, ZbufSliceParts<'_>>, ZBUF_MAX>,
-            Bounded<Gathered<'_>, ZBUF_MAX>,
-        > = QueryValueZbufAfterShm::NotAfterShm { value: self.value };
-        plain
-    }
-}
-
-/// A value's body as the slices it lies in: the encoding's head laid out in `head` (the id word,
-/// and the schema's length when there is one), the schema, the payload. `LengthOutOfRange` for a
-/// schema past `SCHEMA_MAX`.
-fn value_pieces<'p>(
-    head: &'p mut [u8; ENCODING_HEAD_MAX],
-    encoding: EncodingParts<'p>,
-    payload: &'p [u8],
-) -> Result<[&'p [u8]; 3], CodecError> {
-    let schema = encoding.schema.unwrap_or_default();
-    if schema.len() > SCHEMA_MAX {
-        return Err(CodecError::LengthOutOfRange);
-    }
-    let laid = {
-        let mut out = Layout::window(&mut head[..]);
-        out.vle(u64::from(encoding_word(encoding)));
-        if encoding.schema.is_some() {
-            out.vle(schema.len() as u64);
-        }
-        // Five bytes of the word and two of a length of at most 255 always fit the head.
-        let left = out.left().ok_or(CodecError::BufferOverflow)?;
-        ENCODING_HEAD_MAX.saturating_sub(left)
-    };
-    let head: &'p [u8] = head;
-    let head = head.get(..laid).ok_or(CodecError::BufferOverflow)?;
-    Ok([head, schema, payload])
+    body: &'p QueryExtBodyParts<'p>,
+) -> Result<QueryExtEntryParts<'p>, CodecError> {
+    let arm = QueryExtEntryUnknownTag::new(header)
+        .and_then(|tag| QueryExtEntryDefaultArm::new(tag, body))
+        .ok_or(CodecError::InconsistentSource)?;
+    Ok(QueryExtEntryParts {
+        header,
+        body: QueryExtEntryPartsBody::Default(arm),
+    })
 }
 
 /// The parameters the Query carries, as the bytes stated and the flag written after them
@@ -692,12 +640,27 @@ mod tests {
         assert_eq!(writer.encoded_len(), Err(CodecError::LengthOutOfRange));
     }
 
+    /// An entry of the Query's chain other than its value is the arm no identity names, and the
+    /// value's identity is not one of those. Turned red by `plain_entry` building its arm without
+    /// `QueryExtEntryUnknownTag::new`'s refusal of the value's identity.
+    #[test]
+    fn a_plain_entry_is_the_arm_no_identity_names_and_never_the_value() {
+        let zbuf = zbuf_parts(b"att").expect("three bytes are a ZBuf body");
+        let body = plain_body(&zbuf);
+        let entry = plain_entry(body_eid::QUERY_ATTACHMENT, &body).expect("an attachment");
+        assert!(matches!(entry.body, QueryExtEntryPartsBody::Default(_)));
+        assert_eq!(
+            plain_entry(body_eid::QUERY_VALUE, &body).err(),
+            Some(CodecError::InconsistentSource)
+        );
+    }
+
     /// What the owned builder refuses, the writer refuses, before a byte is written: a source
     /// info naming no id, and a schema past the codec's bound.
     #[test]
     fn what_the_owned_builder_refuses_the_writer_refuses() {
         let nobody = SourceInfo::default();
-        let long_schema = [b's'; SCHEMA_MAX + 1];
+        let long_schema = [b's'; 256];
         let refused = [
             QueryParts {
                 source_info: Some(&nobody),

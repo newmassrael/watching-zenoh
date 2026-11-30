@@ -19,8 +19,9 @@
 //! declaration spells it (`MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2`). Items apply left to right, so a
 //! limit named twice takes the later count. Where the build has process pools, `NAME` may also be
 //! one of the values a program holds apart from any session (`HELD_SAMPLES`,
-//! `HELD_SMALL_PAYLOAD_BLOCKS`, ...): the first open reserves those pools from its statement and
-//! fixes them, so a later open that states more of one is refused (`crate::process_pool`).
+//! `HELD_SMALL_PAYLOAD_BLOCKS`, ...): the pools are one region sized by the build's counts, or the
+//! counts a program reserved, and an open that states more of one than it holds is refused
+//! (`crate::process_pool`).
 
 #[cfg(feature = "config-limits")]
 use wz_session_core::limit_binding::{LimitEntry, LimitValue};
