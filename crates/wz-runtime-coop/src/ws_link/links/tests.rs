@@ -15,7 +15,7 @@ use wz_session_core::ws_link::{
 use super::*;
 use crate::ip_stack::OwnedHeapLink;
 use crate::link_storage::{RxStore, TxStore};
-use crate::session_drive::{Dialled, LinkProto, NoWaits};
+use crate::session_drive::{Dialled, LinkProto, NoWaits, SessionDatagramLink};
 use crate::stream_link::StreamEnds;
 
 /// One TCP connection of the test: the bytes the link reads, the bytes it wrote, whether the

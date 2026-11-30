@@ -880,7 +880,7 @@ mod tests {
     use wz_session_core::reliability::Reliability;
 
     use crate::ip_stack::OwnedHeapLink;
-    use crate::session_drive::{Dialled, NoWaits, UnixpipePath};
+    use crate::session_drive::{Dialled, NoWaits, SessionDatagramLink, UnixpipePath};
 
     /// The bytes written into a FIFO and not read yet.
     type Queue = Rc<RefCell<VecDeque<u8>>>;
