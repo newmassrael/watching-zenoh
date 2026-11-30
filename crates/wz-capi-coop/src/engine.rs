@@ -430,6 +430,20 @@ type DeclWatchesOf = NoDeclWatches;
 )))]
 struct NoDeclWatches;
 
+/// How the session's state holds the legs of its gets (`SessionParts::Gets`): by value where the
+/// open lends or counts them, by the handle of its region's field where the build lays them out
+/// there, nothing where the session asks no get.
+#[cfg(all(feature = "query", any(wz_lent, wz_on_use)))]
+type GetsStore = registry::Legs;
+#[cfg(all(feature = "query", not(any(wz_lent, wz_on_use))))]
+type GetsStore = RegionField<registry::Legs>;
+#[cfg(not(feature = "query"))]
+type GetsStore = NoGets;
+
+/// The gets' part of a session that asks no get: no leg is held.
+#[cfg(not(feature = "query"))]
+struct NoGets;
+
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
 /// (`SessionParts::Keys`): the session's key arena, where the tables take their memory at the open.
 #[cfg(not(wz_on_use))]
@@ -982,6 +996,9 @@ struct SessionLent {
     /// Where each dispatch hands what the application's rows match: handles of the plane and the
     /// round, before both, so it goes before them.
     delivery: RoundDelivery,
+    /// The legs of the session's gets, lent from the arena, counted, or the handle of the region's
+    /// field, which the session's state holds as its gets' part.
+    gets: GetsStore,
     /// Reached by each dispatch through the delivery's handle, which counts nothing.
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane>,
@@ -1399,6 +1416,11 @@ fn lend_session(
         feature = "declarations-synced-event"
     )))]
     let decl_watches = NoDeclWatches;
+    // The legs of the session's gets, its state's gets' part, lent before the registry as all that
+    // may refuse is: each relation the rows its count of legs on every face states.
+    #[cfg(all(feature = "query", wz_lent))]
+    let gets = registry::Legs::lent(arena.arena_mut(), keys, plan.gets().legs())
+        .map_err(ArenaRefused::Lend)?;
     // The runtime's place and the engine's, lent before the registry: from the registry on nothing
     // of the lend refuses, so the registry, written where the lend keeps it, is let go of there by
     // its maker alone (`Registry::init_at`). Every span an arena lends starts on one alignment, so
@@ -1438,7 +1460,6 @@ fn lend_session(
             keys,
             RegistryRows {
                 app: plan.tables(),
-                gets: plan.gets(),
                 peers: plan.peers(),
             },
         )
@@ -1456,13 +1477,21 @@ fn lend_session(
             &plan.tables(),
         )
     };
+    // SAFETY: as the registry's; the region's legs are the state's gets' part, handed once.
+    #[cfg(all(feature = "query", not(any(wz_lent, wz_on_use))))]
+    let gets = unsafe { RegistryRegion::gets(StateRegion::registry_at(state.as_ptr())) };
     // The application's tables and the faces', made by value and counted from the rows the plan
     // counts for them, none taking a row before its first, their keys counted against the state's
     // budget; the session's one table set holds its tokens as rows, as above.
     #[cfg(wz_on_use)]
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
     #[cfg(wz_on_use)]
-    let registry = Registry::counted(resolve_limits(config), keys, plan.gets(), plan.peers());
+    let registry = Registry::counted(resolve_limits(config), keys, plan.peers());
+    // The legs of the session's gets, each relation taking its memory at its first leg.
+    #[cfg(all(feature = "query", wz_on_use))]
+    let gets = registry::Legs::counted(plan.gets().legs());
+    #[cfg(not(feature = "query"))]
+    let gets = NoGets;
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
     // refuses from here, and each field but the registry, which its maker wrote above where the
     // lend lends the registry, is written once, below, from the local it was made in.
@@ -1479,6 +1508,7 @@ fn lend_session(
         addr_of_mut!((*at).registry).write(registry);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
         addr_of_mut!((*at).delivery).write(delivery);
+        addr_of_mut!((*at).gets).write(gets);
         #[cfg(feature = "queryable")]
         addr_of_mut!((*at).plane).write(plane);
         addr_of_mut!((*at).handle_place).write(handle_place);
@@ -1521,6 +1551,7 @@ fn lend_session(
             registry: _,
             decl_watches: _,
             delivery: _,
+            gets: _,
             #[cfg(feature = "queryable")]
                 plane: _,
             handle_place: _,
@@ -3682,7 +3713,7 @@ fn cancel_next_get(
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
         tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    hand.state.registry.forget_get(handle, hand.faces);
+    hand.state.gets.forget(handle, hand.faces);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -4116,8 +4147,8 @@ impl SessionParts for CoopSession {
     type Queryables = Placed<QueryPlane>;
     #[cfg(not(feature = "queryable"))]
     type Queryables = ();
-    /// A get is a row of the session's tables: nothing is kept apart.
-    type Gets = ();
+    /// A get is a row of the session's tables; the legs it is asked by on each face are kept apart.
+    type Gets = GetsStore;
     /// Asked by every link's gate before it reads a record (`crate::round::RoundGate`): owned
     /// here, in the session's arena, and reached by the gates through handles of it.
     #[cfg(wz_round)]
@@ -5487,12 +5518,7 @@ impl LegRid {
 /// last, which then ends the get; any other leaves the asker's own leg keeping the get standing.
 #[cfg(feature = "query")]
 fn forget_unsent_leg(hand: Dispatch<'_>, face: FaceId, get: PendingGetHandle) {
-    let forgot = hand
-        .state
-        .registry
-        .legs
-        .forget_query_on(hand.faces, face, get)
-        > 0;
+    let forgot = hand.state.gets.forget_query_on(hand.faces, face, get) > 0;
     if forgot {
         let _ = tables_mut(&mut hand.state.app).end_leg(get);
     }
@@ -7819,6 +7845,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     self.session
                         .registry
                         .remove_face(&mut self.transport.links, held);
+                    #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+                    self.session.gets.face_went(held);
                     self.transport.links.drop_face(at_place);
                     return Err(refused);
                 }
@@ -8275,6 +8303,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.session
                 .registry
                 .remove_face(&mut self.transport.links, HeldFace::new(at, id));
+            #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+            self.session.gets.face_went(HeldFace::new(at, id));
             self.transport.links.drop_face(at);
         }
     }
@@ -8698,6 +8728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
         self.session.registry.faces_ended();
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+        self.session.gets.faces_ended();
         // Each link's task sees its end. The one link a read steps itself is no task: its session
         // goes with the face that holds it (`direct`).
         #[cfg(wz_round)]
@@ -9493,7 +9525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*session).plane).write(core::ptr::read(&lent.plane));
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*session).plane).write(());
-            addr_of_mut!((*session).gets).write(());
+            addr_of_mut!((*session).gets).write(core::ptr::read(&lent.gets));
             #[cfg(wz_round)]
             addr_of_mut!((*session).lane).write(core::ptr::read(&lent.samples));
             #[cfg(not(wz_round))]
@@ -9738,6 +9770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 registry: _,
                 decl_watches: _,
                 delivery: _,
+                gets: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
                 handle_place: _,
@@ -11135,7 +11168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Core {
                 session, transport, ..
             } = &mut core.0;
-            let registry = &mut session.registry;
+            let gets = &mut session.gets;
             let tables = tables_mut(&mut session.app);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
             let Some((handle, end)) = found else {
@@ -11172,7 +11205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // every leg leaves the session's legs as it ends. Only a get its deadline ended may
             // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                registry.forget_get(handle, &mut transport.links);
+                gets.forget(handle, &mut transport.links);
             }
             drop(core);
             current = None;
@@ -13695,12 +13728,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let interest_id = u64::from(interest_id);
                 let leg_id = registry::snapshot_leg(interest_id);
                 let app = &mut core.session.app;
-                let registry = &mut core.session.registry;
+                let gets = &mut core.session.gets;
                 // A face the session no longer holds, or a session with no row for one more leg of
                 // a snapshot, is not asked.
-                if !Registry::asks(&core.transport.links, face)
-                    || !registry.legs.snapshots.has_room()
-                {
+                if !Registry::asks(&core.transport.links, face) || !gets.snapshots.has_room() {
                     return LegTurn::Skipped;
                 }
                 // The snapshot's row, begun at its first leg: no consolidation and no key gate,
@@ -13747,10 +13778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 // One DeclFinal: the face's peer's. Held before the Interest goes out, so no
                 // answer can arrive before its leg.
-                let held =
-                    registry
-                        .legs
-                        .hold_snapshot(&mut core.transport.links, face, leg_id, snapshot);
+                let held = gets.hold_snapshot(&mut core.transport.links, face, leg_id, snapshot);
                 if !held {
                     let _ = tables_mut(app).end_leg(snapshot);
                     return LegTurn::Skipped;
@@ -13770,7 +13798,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if !sent {
                     // Nothing went out: the leg goes, and with it its count on the snapshot's row.
                     let app = &mut core.session.app;
-                    let forgot = core.session.registry.legs.forget_snapshot_on(
+                    let forgot = core.session.gets.forget_snapshot_on(
                         &mut core.transport.links,
                         face,
                         snapshot,
@@ -13844,7 +13872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if !Registry::asks(&*hand.faces, face) {
             return LegHeld::Gone;
         }
-        if !hand.state.registry.legs.queries.has_room() {
+        if !hand.state.gets.queries.has_room() {
             return LegHeld::NoRoom;
         }
         let (get, begun) = match *ask.get {
@@ -13894,8 +13922,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rid = rid.of(get);
         let held = hand
             .state
-            .registry
-            .legs
+            .gets
             .hold_query(&mut *hand.faces, face, rid, get, finals);
         if !held {
             // A leg counted beside the asker's goes with it; the asker's own leg, still the

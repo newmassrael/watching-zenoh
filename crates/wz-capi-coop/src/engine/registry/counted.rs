@@ -12,10 +12,8 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
 
-#[cfg(feature = "query")]
-use super::Legs;
 use super::{App, AppHold, Registry};
-use crate::arena::{ArenaRefused, FacePeers, GetTables};
+use crate::arena::{ArenaRefused, FacePeers};
 
 impl AppHold {
     /// The application's half of a session that holds nothing and has been told nothing, made by
@@ -35,27 +33,19 @@ impl AppHold {
 
 impl Registry {
     /// A session's registry that holds nothing and has been told nothing, made by value: what
-    /// builds each face's set of `peers`' rows of its peer's tables as the face is made, and the
-    /// legs of the session's gets, `gets` counting them where it asks them, every table holding no
-    /// row until its first and held to `limits`, every key counted against `keys`, the session's
-    /// key budget.
+    /// builds each face's set of `peers`' rows of its peer's tables as the face is made, every
+    /// table holding no row until its first and held to `limits`, every key counted against
+    /// `keys`, the session's key budget.
     pub(in crate::engine) fn counted(
         limits: &SessionLimits,
         keys: BudgetKeys,
-        gets: GetTables,
         peers: FacePeers,
     ) -> Self {
         let sets = super::sets::SetSource::counted(keys, &peers, *limits);
-        #[cfg(not(feature = "query"))]
-        let _ = gets;
         Self {
             sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             owed: super::owed::Owed::counted(&peers, limits),
-            #[cfg(feature = "query")]
-            legs: Legs::counted(gets.legs()),
-            #[cfg(feature = "local-queryable")]
-            local_replies: wz_session_core::reply::ReplyReceive::default(),
             faces_written: 0,
             #[cfg(all(
                 feature = "liveliness",
@@ -93,7 +83,11 @@ mod tests {
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::reply_stage::FinalStaging;
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "liveliness",
+        any(feature = "listen", feature = "group")
+    ))]
     use wz_session_core::slot_observer::RequesterRows;
 
     /// A registry of the on-use form, counted at the open, holds the application's tables at the
@@ -115,7 +109,7 @@ mod tests {
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
-        let mut registry = Registry::counted(&limits, keys, plan.gets(), plan.peers());
+        let mut registry = Registry::counted(&limits, keys, plan.peers());
         let tables = &app.tables;
         assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
@@ -164,13 +158,6 @@ mod tests {
         faces: usize,
         dial: bool,
     ) -> (AppHold, Registry) {
-        let gets = GetTables {
-            rows: RequesterRows {
-                queries: 1,
-                liveliness_gets: 0,
-            },
-            tables: faces + usize::from(cfg!(feature = "local-queryable")),
-        };
         let peers = FacePeers {
             rows: PeerRows {
                 pending_declares: 1,
@@ -191,7 +178,7 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let registry = Registry::counted(limits, keys, gets, peers);
+        let registry = Registry::counted(limits, keys, peers);
         (app, registry)
     }
 
@@ -364,7 +351,15 @@ mod tests {
         // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let (app, registry) = many(&limits, keys, 3, true);
-        let mut state = super::super::test_faces::state_of(app, registry, keys);
+        // The legs of the session's gets, counted apart from the registry, as the open counts them.
+        #[cfg(feature = "query")]
+        let gets = super::super::Legs::counted(RequesterRows {
+            queries: 3,
+            liveliness_gets: 0,
+        });
+        #[cfg(not(feature = "query"))]
+        let gets = crate::engine::NoGets;
+        let mut state = super::super::test_faces::state_of(app, registry, keys, gets);
         let mut faces = TestFaces::with_dial(&mut state.registry);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
