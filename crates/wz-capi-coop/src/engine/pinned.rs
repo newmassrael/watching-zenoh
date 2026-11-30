@@ -60,7 +60,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
                 // takes a share of that buffer.
                 #[cfg(not(wz_on_use))]
-                let sample = sample.with_payload_cell(held.0.payload_cell(sample.payload));
+                let sample = {
+                    let cell = held.0.payload_cell(sample.payload);
+                    sample.with_payload_cell(cell)
+                };
                 Some(sample)
             }
             Ok(None) => None,
