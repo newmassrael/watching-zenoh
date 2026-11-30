@@ -60,7 +60,6 @@ impl MemberTags {
             held: Vec::new(),
             #[cfg(all(
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -81,7 +80,6 @@ pub(crate) struct MemberDeclarations {
     held: Vec<u64>,
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -92,7 +90,6 @@ pub(crate) struct MemberDeclarations {
 /// The keyexpr ids one member holds declared, in rows of its own.
 #[cfg(all(
     feature = "session-unicast",
-    any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     not(feature = "multicast-ingress-gate")
@@ -105,7 +102,6 @@ struct MemberKeyexprs {
 
 #[cfg(all(
     feature = "session-unicast",
-    any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     not(feature = "multicast-ingress-gate")
@@ -164,7 +160,6 @@ impl MemberKeyexprs {
 /// alias is bound for it (`MemberDeclarations::scope_lent`).
 #[cfg(all(
     feature = "session-unicast",
-    any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     not(feature = "multicast-ingress-gate"),
@@ -180,7 +175,6 @@ impl MemberDeclarations {
     /// The tag the member's records reach the observer under.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -230,7 +224,6 @@ impl MemberDeclarations {
     pub(crate) fn owes_retractions(&self) -> bool {
         #[cfg(all(
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -279,7 +272,6 @@ impl MemberDeclarations {
     /// retracts is noted, and one of a new id past the ids it may hold is refused.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -339,7 +331,6 @@ impl MemberDeclarations {
             id: self.scoped(id),
             #[cfg(all(
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -352,7 +343,6 @@ impl MemberDeclarations {
         });
         #[cfg(all(
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -366,7 +356,6 @@ impl MemberDeclarations {
         }
         #[cfg(not(all(
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -389,7 +378,6 @@ pub(crate) enum DeclKind {
     /// A keyexpr, by the member's own id: retracted lent, under the member's tag.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -407,7 +395,6 @@ impl DeclKind {
             Self::Token => Some(2),
             #[cfg(all(
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -437,7 +424,6 @@ pub(crate) struct Retraction {
     /// The tag of the member that held it, which the lent form is handed under.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -457,7 +443,6 @@ impl Retraction {
             DeclKind::Token => build_undeclare_token(self.id),
             #[cfg(all(
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -473,7 +458,6 @@ impl Retraction {
     /// form the owned one is, with no extension.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -522,7 +506,6 @@ impl Retraction {
     /// The tag of the member that held it, which its lent form is handed under.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -646,7 +629,6 @@ mod tests {
     /// The lent Declare a frame read in place carries for `declare`.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -665,7 +647,6 @@ mod tests {
     /// What `member` makes of the keyexpr declaration (`declared`) or retraction of `id`.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -699,7 +680,6 @@ mod tests {
     /// declared again, and a retraction frees a row for the next.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -740,7 +720,6 @@ mod tests {
     /// tag, and nothing of another member's.
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -793,7 +772,6 @@ mod tests {
         feature = "codec-close",
         feature = "rx-control",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -856,7 +834,6 @@ mod tests {
         feature = "rx-control",
         feature = "rx-in-place",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")

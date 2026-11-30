@@ -2077,7 +2077,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -7040,7 +7039,6 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")

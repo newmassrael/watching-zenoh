@@ -1593,7 +1593,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -1619,7 +1618,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -3487,7 +3485,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -3512,7 +3509,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -3562,7 +3558,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             feature = "codec-close",
             not(all(
                 feature = "session-unicast",
-                not(feature = "transport-stats"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")

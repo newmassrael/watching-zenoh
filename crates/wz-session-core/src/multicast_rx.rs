@@ -31,18 +31,13 @@
 //! A build with no allocator, and a heap build whose every record is lent
 //! and that reads a unicast frame where it lies (`session-unicast`), read a group's `Frame` and a
 //! completed chain where they lie and lend each record, as the unicast receive does: nothing of
-//! the batch is decoded into an owned message. A heap build that keeps the counters of
-//! `transport-stats`, strips a namespace (`routing-namespace`), resolves a member's aliases
-//! (`multicast-declarations`) or gates what a member sends (`multicast-ingress-gate`) reads
-//! owned messages, and decodes the batch owned. A datagram whose transport keeps it is read by
-//! `dispatch_multicast_inbound_kept` (`reassembly`), which stops before a record the host has no room for.
-//!
-//! The walk of a datagram its transport keeps lends in a build with the counters too: a host
-//! that keeps its datagram places only what lies in it, and the counters read each record lent
-//! by the class read off it, as they read an owned message by its own. So a heap build with
-//! `transport-stats` hands a group's records in two forms, owned from the walks of a whole
-//! datagram and lent from the walk of a kept one, and the steps both walks share (a member's
-//! departure, a fragment, a chain's end) take the form of the walk that reached them.
+//! the batch is decoded into an owned message. The counters of `transport-stats` read each record
+//! lent by the class read off it, as they read an owned message by its own, so they keep a build in
+//! that form. A heap build that strips a namespace (`routing-namespace`), resolves a member's
+//! aliases (`multicast-declarations`) or gates what a member sends (`multicast-ingress-gate`)
+//! reads owned messages, and decodes the batch owned. A datagram whose transport keeps it is read
+//! by `dispatch_multicast_inbound_kept` (`reassembly`), which stops before a record the host has
+//! no room for, and lends its records in every build that has it.
 
 use core::net::SocketAddr;
 
@@ -52,7 +47,6 @@ use core::net::SocketAddr;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -64,7 +58,6 @@ use crate::driver_loop::IterationEvent;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -86,7 +79,6 @@ use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -102,7 +94,6 @@ use wz_codecs::whatami::WhatAmI;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -114,7 +105,6 @@ use crate::multicast_dispatch::count_received_network_messages;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -141,7 +131,6 @@ use crate::multicast_stats::MulticastStatsRecorder;
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -158,7 +147,6 @@ const WHOLE_WALK_LENDS: bool = cfg!(any(
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -567,7 +555,6 @@ where
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -723,7 +710,6 @@ where
             not(feature = "alloc"),
             all(
                 feature = "session-unicast",
-                not(feature = "transport-stats"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -744,7 +730,6 @@ where
             feature = "alloc",
             not(all(
                 feature = "session-unicast",
-                not(feature = "transport-stats"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -915,7 +900,6 @@ where
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -950,7 +934,6 @@ struct FrameRead {
     not(feature = "alloc"),
     all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1025,7 +1008,6 @@ where
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1035,7 +1017,6 @@ where
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1338,7 +1319,6 @@ fn reassembling_tail<
         not(feature = "alloc"),
         all(
             feature = "session-unicast",
-            not(feature = "transport-stats"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -1397,7 +1377,6 @@ fn reassembling_tail<
                 feature = "alloc",
                 not(all(
                     feature = "session-unicast",
-                    not(feature = "transport-stats"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")
@@ -1491,7 +1470,6 @@ fn retract_departed<
 {
     #[cfg(all(
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1516,7 +1494,6 @@ fn retract_departed<
     }
     #[cfg(not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1910,7 +1887,6 @@ where
     feature = "alloc",
     not(all(
         feature = "session-unicast",
-        not(feature = "transport-stats"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -3146,5 +3122,132 @@ mod control_extent_tests {
         #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
         assert!(control_extent(&unit).is_none());
         assert_eq!(multicast_message_len(&unit), None);
+    }
+}
+
+/// A group's whole datagram in a build that keeps the counters: its records are lent and counted
+/// off each record, as the walk of a kept datagram counts them.
+#[cfg(all(
+    test,
+    feature = "transport-stats",
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-push",
+    feature = "alloc",
+    feature = "session-unicast",
+    not(feature = "routing-namespace"),
+    not(feature = "multicast-declarations"),
+    not(feature = "multicast-ingress-gate")
+))]
+mod counted_lent_tests {
+    use super::*;
+    use crate::multicast_dispatch::MulticastConfig;
+    use crate::multicast_join::encode_join;
+    use crate::sn::{self, MulticastTxConduits};
+    use alloc::vec::Vec;
+    use core::cell::Cell;
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_codecs::whatami::WhatAmI;
+    use wz_codecs_test_support::TestWire as _;
+
+    const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
+
+    fn params(zid: &[u8]) -> MulticastParams {
+        MulticastParams {
+            whatami: WhatAmI::Peer,
+            zid: crate::session_zid::SessionZid::new(zid)
+                .expect("a 1 to 16 byte zid, not all zero"),
+            lease_ms: 5_000,
+            join_interval_ms: 1,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos: false,
+            compression: false,
+            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+            link_rx: crate::session_init_params::LinkRxConf::default(),
+            join_rule: GroupJoinRule::Pico,
+            max_sessions: None,
+            policy: crate::policy::SessionPolicy::defaults(),
+            limits: crate::limits::SessionLimits::BUILD,
+        }
+    }
+
+    /// What the walk told the counters: records lent, messages owned.
+    #[derive(Default)]
+    struct Counted {
+        lent: Cell<usize>,
+        owned: Cell<usize>,
+    }
+
+    impl MulticastStatsRecorder for Counted {
+        fn network_message_received(
+            &self,
+            _zid: &[u8],
+            _msg: &crate::network_message::NetworkMessage,
+        ) {
+            self.owned.set(self.owned.get() + 1);
+        }
+
+        fn network_record_received(
+            &self,
+            zid: &[u8],
+            _priority: crate::qos::Priority,
+            _class: &crate::stats::NetworkStatsClass,
+        ) {
+            assert_eq!(zid, [0x22; 4], "counted on the member that sent it");
+            self.lent.set(self.lent.get() + 1);
+        }
+    }
+
+    /// A member's beacon and then a frame of one Push, in one datagram: the Push is handed lent,
+    /// no owned batch is, and the counters are told of it once, off the record. The CONTROL is the
+    /// member the beacon admitted. Turned red by a build with the counters that decodes a group's
+    /// whole datagram owned (`dispatch_multicast_message`'s owned `Frame` arm).
+    #[test]
+    fn a_whole_datagram_is_lent_and_counted_off_its_records() {
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        let member = params(&[0x22; 4]);
+        let mut unit = encode_join(
+            &member,
+            &MulticastTxConduits::new(sn::mask_from_res(member.seq_num_res)),
+        );
+        unit.extend_from_slice(&[
+            wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
+            0x00,
+        ]);
+        unit.extend(
+            crate::push_build::build_push_literal("demo/counted", b"v")
+                .expect("a literal put")
+                .encode_to_vec(),
+        );
+        let counted = Counted::default();
+        let (mut lent, mut owned) = (0usize, 0usize);
+        let next = dispatch_multicast_inbound(
+            &mut d,
+            &params(&[0x11; 4]),
+            &unit,
+            PEER,
+            1_000,
+            &mut |event| match event {
+                IterationEvent::InPlace(_) => lent += 1,
+                IterationEvent::Poll(_) => owned += 1,
+                _ => {}
+            },
+            &counted,
+        );
+        assert!(matches!(next, MulticastRxNext::Done), "got {next:?}");
+        assert!(d.peer_index_by_src(PEER).is_some(), "CONTROL: admitted");
+        assert_eq!((lent, owned), (1, 0), "the Push lent, no owned batch");
+        assert_eq!(
+            (counted.lent.get(), counted.owned.get()),
+            (1, 0),
+            "counted once, off the record"
+        );
     }
 }

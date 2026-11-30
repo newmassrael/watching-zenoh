@@ -2430,7 +2430,6 @@ pub(crate) struct RecordCarrier {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")

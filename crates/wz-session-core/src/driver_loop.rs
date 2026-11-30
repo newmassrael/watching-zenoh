@@ -782,7 +782,6 @@ mod lent_delivery {
                     feature = "alloc",
                     feature = "codec-declare",
                     feature = "session-unicast",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate"),
@@ -1040,7 +1039,6 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1051,7 +1049,6 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1196,7 +1193,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate"),
@@ -1207,7 +1203,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate"),
@@ -1270,7 +1265,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -1281,7 +1275,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -1357,7 +1350,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -1370,7 +1362,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate")
@@ -1386,7 +1377,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -1408,7 +1398,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -1429,7 +1418,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate")
@@ -1795,7 +1783,6 @@ pub trait EventSink {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")
@@ -1846,7 +1833,6 @@ impl EventSink for Unread {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")
@@ -1941,7 +1927,6 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
                 all(
                     feature = "session-unicast",
                     feature = "alloc",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate")
@@ -1994,7 +1979,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -2014,7 +1998,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate"),
@@ -2029,7 +2012,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate"),
@@ -2170,7 +2152,6 @@ pub(crate) fn lent_in_place<'r, 'f>(
             all(
                 feature = "session-unicast",
                 feature = "alloc",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -2201,7 +2182,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -2238,7 +2218,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                     feature = "alloc",
                     feature = "codec-declare",
                     feature = "session-unicast",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate"),
@@ -2298,7 +2277,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             all(
                 feature = "session-unicast",
                 feature = "alloc",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -2325,7 +2303,6 @@ pub struct LentWalk<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -2358,7 +2335,6 @@ pub struct LentWalk<'a> {
             all(
                 feature = "session-unicast",
                 feature = "alloc",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate")
@@ -2399,7 +2375,6 @@ impl<'a> LentWalk<'a> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate"),
@@ -2447,7 +2422,6 @@ impl<'a> LentWalk<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -2473,7 +2447,6 @@ impl<'a> LentWalk<'a> {
     feature = "alloc",
     feature = "codec-declare",
     feature = "session-unicast",
-    any(not(feature = "transport-stats"), feature = "reassembly"),
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
     not(feature = "multicast-ingress-gate"),
@@ -2613,7 +2586,6 @@ pub(crate) struct ChainFace<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -2663,7 +2635,6 @@ impl<'a> ChainFace<'a> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate"),
@@ -2697,7 +2668,6 @@ impl<'a> ChainFace<'a> {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
         not(feature = "multicast-ingress-gate"),
@@ -2793,7 +2763,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             feature = "alloc",
             feature = "codec-declare",
             feature = "session-unicast",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
             not(feature = "multicast-ingress-gate"),
@@ -2838,7 +2807,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                     all(
                         feature = "session-unicast",
                         feature = "alloc",
-                        any(not(feature = "transport-stats"), feature = "reassembly"),
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
                         not(feature = "multicast-ingress-gate")
@@ -2867,7 +2835,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate"),
@@ -2893,7 +2860,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                     all(
                         feature = "session-unicast",
                         feature = "alloc",
-                        any(not(feature = "transport-stats"), feature = "reassembly"),
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
                         not(feature = "multicast-ingress-gate")
@@ -3378,7 +3344,6 @@ mod admission_tests {
                     feature = "alloc",
                     feature = "codec-declare",
                     feature = "session-unicast",
-                    any(not(feature = "transport-stats"), feature = "reassembly"),
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
                     not(feature = "multicast-ingress-gate"),
@@ -3451,7 +3416,6 @@ mod admission_tests {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
                 not(feature = "multicast-ingress-gate"),
