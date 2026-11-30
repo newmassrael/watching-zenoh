@@ -321,7 +321,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             crate::stats_registry::LinkSlot,
         ),
     ) {
-        let Some(slot) = R::with_mutex_mut(&link.stats_slot, |slot| *slot) else {
+        let Some(slot) = link.stats_slot() else {
             return;
         };
         self.metrics(|metrics| record(metrics, slot));
@@ -672,8 +672,8 @@ pub struct LinkTx<R: SessionRuntime> {
     /// The handle on the link this half sends by ([`SessionRuntime::LinkPlace`]), resolved by
     /// each send under the place's hold ([`Self::hold`]): the half keeps no link of its own.
     place: R::LinkPlace,
-    /// The facts of the link the session reads ([`crate::link_facts`]), copied from the driver
-    /// where the link was placed and written again by the placement of the next one
+    /// The facts of the link the session reads ([`crate::link_facts`]), written from the driver
+    /// where the link was placed and again by the placement of the next one
     /// ([`Self::place_facts`]); no read of them asks the driver.
     facts: crate::link_facts::PlacedFacts<R>,
     /// F2 — is the transport currently accepting data sends? `false` at
@@ -723,9 +723,12 @@ pub struct LinkTx<R: SessionRuntime> {
     /// Interior-mutable because the core that records can CHANGE: a link that
     /// joins a multilink aggregate is re-opened in the PRIMARY's partition and
     /// its slot rewritten there, since the slot is an index into one
-    /// partition and means nothing in another.
+    /// partition and means nothing in another. A word of the runtime's
+    /// (`LinkSlot::word_of`) and not a lock: every send that counts on the link reads it, and it
+    /// is written whole where the link is placed or joins an aggregate, so a load serves a send
+    /// and no lock is taken for it.
     #[cfg(feature = "transport-stats")]
-    pub stats_slot: R::Mutex<Option<crate::stats_registry::LinkSlot>>,
+    stats_slot: R::Word,
     /// R3122 (session-extshm) -- this link's handoff as a SENDER: the counters its Open message
     /// declared to its peer and the chunks kept confirmed against them, or `None` when the
     /// message declared the block `Disabled` (a link that is not reliable, an authenticator that
@@ -764,27 +767,24 @@ impl<R: SessionRuntime> LinkTx<R> {
         driver: R::LinkSink,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
-        let place = R::place_link(driver);
-        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
         Self::over_place(
-            place,
-            facts,
+            R::place_link(driver),
             #[cfg(feature = "transport-stats")]
             stats_slot,
         )
     }
 
-    /// [`Self::new`] over a link already placed: `place`, whose link's facts are `facts`
-    /// ([`crate::link_facts::LinkFacts::placed_in`]), for a maker that read them first.
+    /// [`Self::new`] over a link already placed: `place`, whose link's facts are written from
+    /// the link it holds ([`crate::link_facts::PlacedFacts::placed_in`]).
     #[inline]
     pub fn over_place(
         place: R::LinkPlace,
-        facts: crate::link_facts::LinkFacts,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        let facts = crate::link_facts::PlacedFacts::placed_in(&place);
         Self {
             place,
-            facts: crate::link_facts::PlacedFacts::of(facts),
+            facts,
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
@@ -792,7 +792,9 @@ impl<R: SessionRuntime> LinkTx<R> {
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]
-            stats_slot: R::new_mutex(stats_slot),
+            stats_slot: <R::Word as crate::runtime_cell::WordCell>::new(
+                crate::stats_registry::LinkSlot::word_of(stats_slot),
+            ),
             #[cfg(feature = "session-extshm")]
             shm_tx: R::new_mutex(None),
             #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
@@ -819,17 +821,72 @@ impl<R: SessionRuntime> LinkTx<R> {
         self.facts.words()
     }
 
-    /// Every fact of the link its placement copied, its ends and its subject among them.
+    /// The link's slot in the registry partition that records on it, `None` where it has none:
+    /// one load of its word.
+    #[cfg(feature = "transport-stats")]
     #[inline]
-    pub fn placed_facts(&self) -> &crate::link_facts::PlacedFacts<R> {
-        &self.facts
+    pub(crate) fn stats_slot(&self) -> Option<crate::stats_registry::LinkSlot> {
+        crate::stats_registry::LinkSlot::of_word(crate::runtime_cell::WordCell::load(
+            &self.stats_slot,
+            core::sync::atomic::Ordering::Acquire,
+        ))
     }
 
-    /// Write the facts of the link placed in this half's place, the link a reconnect dialled:
-    /// what every read of the facts answers from here on. Called while no frame is sent on the
-    /// link, its send gate closed.
-    pub fn place_facts(&self, facts: crate::link_facts::LinkFacts) {
-        self.facts.place(facts);
+    /// Write the link's slot, `None` for none: one store of its word.
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
+        crate::runtime_cell::WordCell::store(
+            &self.stats_slot,
+            crate::stats_registry::LinkSlot::word_of(slot),
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Take the link's slot out, leaving none: the slot it held, `None` where it held none. One
+    /// exchange of its word, so two takes never both answer the slot.
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn take_stats_slot(&self) -> Option<crate::stats_registry::LinkSlot> {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering;
+        let mut word = self.stats_slot.load(Ordering::Acquire);
+        loop {
+            match self
+                .stats_slot
+                .compare_exchange(word, 0, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(held) => return crate::stats_registry::LinkSlot::of_word(held),
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// The two ends of the link this half sends by, asked of the link itself under its place's
+    /// hold and lent to `read`: `None` for a link that names none
+    /// ([`crate::link::BoxedLinkDriver::link_ends`]) and for a place that resolves to no link, one
+    /// retired. Asked when read and not copied where the link is placed, since no send reads them
+    /// (`crate::link_facts`).
+    pub fn with_ends<X>(&self, read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X) -> X {
+        match self.hold() {
+            Some(link) => read(crate::link::BoxedLinkDriver::link_ends(&*link)),
+            None => read(None),
+        }
+    }
+
+    /// The subject of the link this half sends by, asked of the link itself under its place's hold
+    /// and lent to `read`, as its ends are ([`Self::with_ends`]).
+    #[cfg(feature = "alloc")]
+    pub fn with_subject<X>(&self, read: impl FnOnce(Option<&crate::link::LinkSubject>) -> X) -> X {
+        match self.hold() {
+            Some(link) => read(crate::link::BoxedLinkDriver::link_subject(&*link)),
+            None => read(None),
+        }
+    }
+
+    /// Write the facts of the link placed in this half's place, the link a reconnect dialled,
+    /// from that link: what every read of the facts answers from here on. Called while no frame
+    /// is sent on the link, its send gate closed.
+    pub fn place_facts(&self) {
+        self.facts.place_in(&self.place);
     }
 
     /// Ask the link this half sends by to leave every data frame to its own writer, and remember
@@ -3440,7 +3497,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             Option<crate::stats_registry::LinkSlot>,
         ) -> U,
     ) -> U {
-        let slot = R::with_mutex_mut(&self.link.stats_slot, |slot| *slot);
+        let slot = self.link.stats_slot();
         self.tx.metrics(|metrics| f(metrics, slot))
     }
 

@@ -649,6 +649,21 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// Put the parts `make` makes in the place, made where the place keeps them, as the face's
+    /// link is made: no value of the whole parts moves in, and the parts the place held go where
+    /// they lie rather than moving out to the caller, so a link's parts are not copied on their
+    /// way into the place. Their drop runs under the place's hold, so this is for a holder that
+    /// let go of the last link's parts first (a placement drops its last link before it places
+    /// the next): what goes here then is nothing. What was owed to the link the place held is not
+    /// the new link's, nor is what it was read to be.
+    pub fn hold_made(&self, make: impl FnOnce() -> FaceHeld<P>) {
+        self.place.with_place(|place| {
+            self.owed.store(0, Ordering::SeqCst);
+            self.facts.clear();
+            *place = Some(make());
+        });
+    }
+
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
     /// the link go with it.
     pub fn take(&self) -> Option<FaceHeld<P>> {
@@ -656,6 +671,18 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             self.facts.clear();
             place.take()
         })
+    }
+
+    /// Drop the parts the place holds where they lie, as the face's link goes, waiting for whatever
+    /// holds the place now: no value of the whole parts moves out to be dropped. The drop runs as
+    /// a lend of the place ([`FacePlace::with_place_lent`]), so a part whose drop tried the place
+    /// would find it held rather than reach the parts it is a part of. The facts of the link go
+    /// with it.
+    pub fn drop_parts(&self) {
+        self.place.with_place_lent(|place| {
+            self.facts.clear();
+            *place = None;
+        });
     }
 
     /// [`Self::hold`] that waits for nothing: the parts the place held, or `parts` handed back
@@ -936,8 +963,10 @@ pub struct ReadFacts {
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]).
     pub waits_for_buffer: bool,
-    /// The reason of the Close the link's session staged ([`FaceSession::close_reason`]).
-    pub close_reason: Option<CloseReason>,
+    /// The Close the link's session staged ([`FaceSession::close_reason`]), as the session's word
+    /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
+    /// only where it is read ([`Self::close_reason`]).
+    pub close_word: u64,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -947,50 +976,31 @@ const READ_HOLDS_INPUT: u32 = 1 << 1;
 /// The bit of a read's word that is its link's wait for a buffer
 /// ([`ReadFacts::waits_for_buffer`]).
 const READ_WAITS_FOR_BUFFER: u32 = 1 << 2;
-/// Where a read's word holds its link's Close: one past the reason's code, none at zero.
+/// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
-
-/// Every Close a read's word names, at its code ([`close_code`]).
-const CLOSE_REASONS: [CloseReason; 8] = [
-    CloseReason::Generic,
-    CloseReason::Unsupported,
-    CloseReason::Invalid,
-    CloseReason::MaxSessions,
-    CloseReason::MaxLinks,
-    CloseReason::Expired,
-    CloseReason::Unresponsive,
-    CloseReason::ConnectionToSelf,
-];
-
-/// The code of `reason` in a read's word: its place in [`CLOSE_REASONS`]. A match, so a reason
-/// added to the session's set is a build error here until the table holds it too.
-fn close_code(reason: CloseReason) -> u32 {
-    match reason {
-        CloseReason::Generic => 0,
-        CloseReason::Unsupported => 1,
-        CloseReason::Invalid => 2,
-        CloseReason::MaxSessions => 3,
-        CloseReason::MaxLinks => 4,
-        CloseReason::Expired => 5,
-        CloseReason::Unresponsive => 6,
-        CloseReason::ConnectionToSelf => 7,
-    }
-}
+/// The byte of a read's word its link's Close is held in.
+const READ_CLOSE_MASK: u64 = 0xff;
 
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
-    /// whose session is `established` and staged the Close `close_reason`.
+    /// whose session is `established` and staged the Close its word `close_word` names
+    /// (`CloseReason::word_of`).
     pub fn of_link<L: ?Sized + SessionDatagramLink>(
         link: &L,
         established: bool,
-        close_reason: Option<CloseReason>,
+        close_word: u64,
     ) -> Self {
         Self {
             established,
             holds_input: link.holds_input(),
             waits_for_buffer: waits_for_buffer(link),
-            close_reason,
+            close_word,
         }
+    }
+
+    /// The Close the link's session staged, read off its word ([`Self::close_word`]).
+    pub fn close_reason(&self) -> Option<CloseReason> {
+        CloseReason::of_word(self.close_word)
     }
 
     /// The facts as a step of the link that took `took` (a unit of its input, or none) leaves
@@ -1017,23 +1027,18 @@ impl ReadFacts {
         if self.waits_for_buffer {
             word |= READ_WAITS_FOR_BUFFER;
         }
-        if let Some(reason) = self.close_reason {
-            word |= close_code(reason).saturating_add(1) << READ_CLOSE_SHIFT;
-        }
+        // The session's words of its reasons fit the byte; one that did not would read as none.
+        word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
     }
 
     /// The facts `word` holds ([`Self::word`]).
     fn of_word(word: u32) -> Self {
-        let close = (word >> READ_CLOSE_SHIFT) & 0xff;
         Self {
             established: word & READ_ESTABLISHED != 0,
             holds_input: word & READ_HOLDS_INPUT != 0,
             waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0,
-            close_reason: close
-                .checked_sub(1)
-                .and_then(|code| CLOSE_REASONS.get(code as usize))
-                .copied(),
+            close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
         }
     }
 }
@@ -1432,7 +1437,7 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
     }
 
     fn close_reason(&self) -> Option<CloseReason> {
-        self.facts().close_reason
+        self.facts().close_reason()
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -5337,7 +5342,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: false,
-            close_reason: Some(CloseReason::Expired),
+            close_word: CloseReason::word_of(Some(CloseReason::Expired)),
         });
         site.facts().tell_node(&node);
         assert!(at.holds_input(), "the input the read told");
@@ -5448,25 +5453,29 @@ mod tests {
         );
     }
 
-    /// Every fact a read tells is read back as it was told, each Close by its own code, and a
-    /// word told over another replaces it whole. Turned red by a word that shares a bit between
-    /// two facts, or a code that names another reason (`close_code` out of step with
-    /// `CLOSE_REASONS`).
+    /// Every fact a read tells is read back as it was told, each Close by the session's own word
+    /// of it and read as the reason that word names, and a word told over another replaces it
+    /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
+    /// moved in the read's word.
     #[test]
     fn a_reads_word_holds_every_fact_it_was_told() {
         let facts = SiteFacts::new();
         assert_eq!(facts.read(), ReadFacts::default(), "CONTROL: nothing told");
-        for (code, reason) in CLOSE_REASONS.iter().enumerate() {
-            assert_eq!(close_code(*reason) as usize, code, "{reason:?} at its code");
+        assert_eq!(facts.read().close_reason(), None, "CONTROL: no Close told");
+        // Every word the session gives a reason, and none.
+        for close_word in 0..=8u64 {
+            let reason = CloseReason::of_word(close_word);
+            assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
             for bits in 0..8u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
-                    close_reason: Some(*reason),
+                    close_word,
                 };
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
+                assert_eq!(facts.read().close_reason(), reason, "{reason:?}");
             }
         }
         facts.tell(ReadFacts::default());
@@ -5490,7 +5499,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: true,
-            close_reason: Some(CloseReason::Generic),
+            close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(
             told.after_step(true),
@@ -5504,6 +5513,164 @@ mod tests {
                 ..told
             },
             "no input to read at once"
+        );
+    }
+
+    /// Parts that count their drops in `dropped`, named by `number`.
+    struct NumberedParts {
+        number: u32,
+        dropped: Ended,
+    }
+
+    impl Drop for NumberedParts {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // SAFETY: the parts hold an atomic count and a number, nothing bound to a thread.
+    unsafe impl FaceParts for NumberedParts {}
+
+    impl WireParts for NumberedParts {
+        type Wire = ApartWire;
+
+        #[cfg(feature = "resource-snapshot")]
+        type Count = Ended;
+
+        fn wire(&self) -> Option<&ApartWire> {
+            None
+        }
+
+        fn pay(&mut self, _owed: u32) {}
+    }
+
+    /// The parts numbered `number`, counting their drops in `dropped`, made as a placement makes
+    /// them.
+    fn numbered(number: u32, dropped: &Ended) -> impl FnOnce() -> FaceHeld<NumberedParts> {
+        let dropped = Ended::clone(dropped);
+        move || FaceHeld::gather(move || NumberedParts { number, dropped })
+    }
+
+    /// Parts made in the place are the ones read from it, and the parts it held before go once,
+    /// as the parts placed go once the place is emptied; the facts the read told of the last link
+    /// go with it. Turned red by `FaceSite::hold_made` that leaves the last parts in the place,
+    /// drops them twice or not at all, or keeps the last link's facts.
+    #[test]
+    fn parts_made_in_the_place_retire_the_last_once_and_are_the_ones_read() {
+        let (first, second) = (Ended::default(), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, NumberedParts>::empty();
+        let number =
+            |site: &FaceSite<_, NumberedParts>| site.lend(|held| held.lend(|parts| parts.number));
+        assert_eq!(number(&site), None, "CONTROL: an empty place lends nothing");
+
+        site.hold_made(numbered(1, &first));
+        assert_eq!(number(&site), Some(1), "the parts made in the place");
+        assert_eq!(first.load(Ordering::SeqCst), 0, "placed, not dropped");
+        site.facts().tell_node(&SessionZid::from_array([1; 16]));
+
+        site.hold_made(numbered(2, &second));
+        assert_eq!(number(&site), Some(2), "the next parts are the ones read");
+        assert_eq!(first.load(Ordering::SeqCst), 1, "the last parts went once");
+        assert_eq!(second.load(Ordering::SeqCst), 0);
+        assert!(site.facts().node().is_none(), "the last link's node went");
+
+        drop(site.take());
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            1,
+            "emptied, the parts go once"
+        );
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "and the last ones not again"
+        );
+    }
+
+    /// What a part's drop found when it tried the place it lay in.
+    const FOUND_HELD: u32 = 1;
+    const FOUND_EMPTY: u32 = 2;
+    const FOUND_LENT: u32 = 3;
+
+    /// The site of the test below, whose parts try it.
+    type TryingSite = FaceSite<crate::sync::Confined<TestOwner>, TryingParts>;
+
+    /// Parts whose drop tries the place they lay in and records what it found: a re-entry of the
+    /// place from inside the drop of its own parts.
+    struct TryingParts {
+        site: *const TryingSite,
+        found: Ended,
+    }
+
+    impl Drop for TryingParts {
+        fn drop(&mut self) {
+            // SAFETY: the site outlives its parts, in the test's frame.
+            let site = unsafe { &*self.site };
+            let found = match site.try_lend(|_| ()) {
+                Lend::Held => FOUND_HELD,
+                Lend::Empty => FOUND_EMPTY,
+                Lend::Lent(()) => FOUND_LENT,
+            };
+            self.found.store(found, Ordering::SeqCst);
+        }
+    }
+
+    // SAFETY: the parts hold a pointer to a site of the test's one thread and an atomic count.
+    unsafe impl FaceParts for TryingParts {}
+
+    impl WireParts for TryingParts {
+        type Wire = ApartWire;
+
+        #[cfg(feature = "resource-snapshot")]
+        type Count = Ended;
+
+        fn wire(&self) -> Option<&ApartWire> {
+            None
+        }
+
+        fn pay(&mut self, _owed: u32) {}
+    }
+
+    /// Parts dropped where they lie find their place held if their drop tries it: the drop is a
+    /// lend of the place, so a part that reached the place from its own drop is refused rather
+    /// than handed the parts being dropped. The place is empty after, and its facts gone.
+    /// CONTROL: parts taken out of the place and dropped after find it empty, as the drop of a
+    /// value moved out does. Turned red by `FaceSite::drop_parts` dropping the parts under an
+    /// unmarked hold of the place (the try lent the parts it is dropping) or leaving them.
+    #[test]
+    fn parts_dropped_in_place_find_their_place_held() {
+        let site = TryingSite::empty();
+        let trying = |found: &Ended| {
+            let parts = TryingParts {
+                site: &site,
+                found: Ended::clone(found),
+            };
+            // SAFETY: the parts hold no handle on a cell of a link.
+            unsafe { FaceHeld::gathered(parts) }
+        };
+
+        let in_place = Ended::default();
+        assert!(site.hold(trying(&in_place)).is_none());
+        site.facts().tell_node(&SessionZid::from_array([4; 16]));
+        site.drop_parts();
+        assert_eq!(
+            in_place.load(Ordering::SeqCst),
+            FOUND_HELD,
+            "the drop found it held"
+        );
+        assert!(site.take().is_none(), "the place is empty after");
+        assert!(
+            site.facts().node().is_none(),
+            "the link's facts went with it"
+        );
+
+        let moved = Ended::default();
+        assert!(site.hold(trying(&moved)).is_none());
+        drop(site.take());
+        assert_eq!(
+            moved.load(Ordering::SeqCst),
+            FOUND_EMPTY,
+            "CONTROL: parts moved out and dropped after find the place empty"
         );
     }
 

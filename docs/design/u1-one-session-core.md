@@ -651,6 +651,34 @@ its place (`hold_link`). The tokio crate's 57 `LinkSink: Send + Sync` bounds are
 was paired with the bundle's own). `LinkSink` stays: it is the type a link is handed to a session
 in, which `place_link` places.
 
+**The placement's copies, removed.** What K4a copied at a placement and no send reads is asked of
+the link when it is read: its ends (`LinkTx::with_ends`, and `LinkSeed::open` asks the link in the
+place for the stats labels) and its subject (`LinkTx::with_subject`); the lock that held each is
+gone. The facts a send reads are written from the driver straight into `FactWords`, each asked of
+the driver once and each word written once (`FactWords::place`); `LinkFacts`, the value copied
+between the driver and the words, is gone, and a reconnect's `link_placed` writes the facts from
+the link its place holds (`PlacedFacts::place_in`). Read on the client form's explain: the copy of
+the ends was some 565 B of `place_link_session`, the subject's clone 345 B.
+
+**What the explain taught about bodies in and out of line.** Each step below was read on the
+client form's explain against the commit before it.
+
+- A body moves out of line when it is several times the cost of the call it leaves at each site:
+  the intents a step carries (some 100 B, inlined at nine sites, called after the step returns,
+  so the step's stack is unchanged) and the drop of a link's parts, which a read's let-go copied
+  beside `drop_link`'s own, came out smaller (-1,149 B the two).
+- A small body called from many sites stays inline. `hold_link` (the place's match and the row's
+  generation check, some 43 B a site at sixteen sites) out of line grew the client by 35 B and the
+  api by 167 B: the body is 30 B, so each site saved little, and each caller that made no call
+  before now saves registers and spills what lives across the call, and loses the fold of the
+  match into its own `if let`. It also adds a call to every send; reverted.
+- A body with one caller gains nothing out of line; its growth is read in what it does, not in
+  where it lies.
+- A value moved through an `Option` costs a copy at each `?` and each return: a look written
+  into the turn its caller holds (`CoopEngine::look`), rather than returned, and a link's parts
+  made in the face's place (`FaceSite::hold_made`) and dropped there (`FaceSite::drop_parts`),
+  rather than moved in and out, removed those copies (-392 B the look).
+
 
 ### 5.7 S1 as built, and its remaining commits
 
@@ -805,6 +833,17 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   contended only by the step's keep-alive and flush. C3 is not made. C1's funnel
   (`TxConduits::with_conduit`, `try_with_conduit`) stays: the one place the conduit's lock is
   named.
+- **TL4, the kernel's locks against their holds.** Read on the same terms as the link's half: the
+  handshake's (`facts`, `held_answer`, the four extension chains, `auth`, `shm_auth`) are written
+  and read by the step that runs the handshake, and taken once a session, off every send's and
+  every receive's path; `declaration_cache` and `declaration_sync` are taken by a declaration and
+  by a replay's turn, not by a message; `node_ids` once at the open; `egress_reply_gate` is read
+  only where its flag (`egress_reply_gate_set`, a load) says a gate stands. The one taken at every
+  step was the out-of-band requests' (`OutOfBand::staged`, from `out_of_band_owed` and the coop
+  pump's `owes_out_of_band`): the requests are written by two holds (the program's close and a
+  sender's congestion, the loop's take), so they stay behind `R::Local`, and whether one is staged
+  is now a flag the raise and the take write as they let go, which the step loads. No other kernel
+  lock is on a message's path; they stay.
 
 The commits still to write, in this order:
 

@@ -410,6 +410,10 @@ pub struct OutOfBand<R: SessionRuntime> {
     /// `tl.pipeline.mark_disabled();`); this is what the send gate reads for it. Outside
     /// `state`, because every data send reads it and none needs the requests with it.
     congestion_close_ordered: crate::send_gate::Latch<R::Flag>,
+    /// Whether a request is staged (`OutOfBandState::any`), written under `state`'s hold by every
+    /// raise and take as it lets go, and read with no hold: what a drive loop asks at every step
+    /// (`Self::staged`), which then takes no lock while nothing is staged.
+    any: R::Flag,
 }
 
 /// The requests an [`OutOfBand`] can hold, and the waker of the loop parked on
@@ -499,6 +503,7 @@ impl<R: SessionRuntime> OutOfBand<R> {
         Self {
             state: R::new_local(OutOfBandState::default()),
             congestion_close_ordered: crate::send_gate::Latch::new(),
+            any: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
         }
     }
 
@@ -508,6 +513,7 @@ impl<R: SessionRuntime> OutOfBand<R> {
     fn raise(&self, set: impl FnOnce(&mut OutOfBandState)) {
         let staged = R::with_local(&self.state, |s| {
             set(s);
+            self.left(s);
             core::mem::take(&mut s.parked)
         });
         if let Ok(parked) = staged {
@@ -527,12 +533,24 @@ impl<R: SessionRuntime> OutOfBand<R> {
 
     /// Take a request (`take` reads and clears it); a refused access takes nothing.
     fn take<U: Default>(&self, take: impl FnOnce(&mut OutOfBandState) -> U) -> U {
-        R::with_local(&self.state, take).unwrap_or_default()
+        R::with_local(&self.state, |s| {
+            let taken = take(s);
+            self.left(s);
+            taken
+        })
+        .unwrap_or_default()
     }
 
-    /// Whether any request is staged, read and left for the drive loop to take.
+    /// Write whether `state`, held, stages a request, as the hold lets it go.
+    #[inline]
+    fn left(&self, state: &OutOfBandState) {
+        crate::runtime_cell::FlagCell::store(&self.any, state.any(), Ordering::Release);
+    }
+
+    /// Whether any request is staged, read and left for the drive loop to take: one load, with
+    /// no hold of the state, as its last raise or take left it.
     fn staged(&self) -> bool {
-        R::with_local(&self.state, |s| s.any()).unwrap_or(false)
+        crate::runtime_cell::FlagCell::load(&self.any, Ordering::Acquire)
     }
 
     /// Resolves once any request is staged — the branch a parked drive loop
@@ -2187,10 +2205,14 @@ impl<R: SessionRuntime> LinkState<R> {
     /// none is: one load of its word.
     #[inline]
     pub fn close_reason(&self) -> Option<CloseReason> {
-        CloseReason::of_word(crate::runtime_cell::WordCell::load(
-            &self.close_reason,
-            Ordering::Acquire,
-        ))
+        CloseReason::of_word(self.close_reason_word())
+    }
+
+    /// The reason staged for this link's Close as its word (`CloseReason::word_of`), zero while
+    /// none is: what a holder that carries the reason on without reading it keeps.
+    #[inline]
+    pub fn close_reason_word(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.close_reason, Ordering::Acquire)
     }
 
     /// Stage `reason` for this link's Close frame, `None` to stage none: one store of its word.
@@ -3510,25 +3532,28 @@ struct LinkSeed {
 
 impl LinkSeed {
     /// R2825 (`transport-stats`) — open this link in the session's stats
-    /// partition, labelled with the locator pair written from the ends its
-    /// placement copied (`facts`). A link with no ends gets no slot: its
-    /// link-scoped families are not recorded, rather than recorded under
-    /// invented labels.
-    fn open(facts: &crate::link_facts::LinkFacts) -> Self {
+    /// partition, labelled with the locator pair written from the ends the
+    /// link in `place` names, asked of it here as every reader of its ends
+    /// asks (`crate::link_facts`). A link with no ends, or a place that
+    /// resolves to none, gets no slot: its link-scoped families are not
+    /// recorded, rather than recorded under invented labels.
+    fn open<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
         #[cfg(feature = "transport-stats")]
         {
             let mut metrics = crate::stats_registry::TransportMetrics::default();
-            let slot = facts
-                .ends()
-                .and_then(|ends| ends.endpoints().ok())
-                .map(|ends| {
-                    metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
-                });
+            let slot = R::hold_link(place).and_then(|link| {
+                crate::link::BoxedLinkDriver::link_ends(&*link)
+                    .and_then(|ends| ends.endpoints().ok())
+                    .map(|ends| {
+                        metrics
+                            .open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
+                    })
+            });
             Self { metrics, slot }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = facts;
+            let _ = place;
             Self {}
         }
     }
@@ -3540,9 +3565,8 @@ impl LinkSeed {
 /// the session's kernel, the larger half, is never a value of the frame that makes the link.
 #[cfg(not(feature = "session-slot"))]
 pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
-    /// The link, placed, and the facts its placement copied.
+    /// The link, placed.
     place: R::LinkPlace,
-    facts: crate::link_facts::LinkFacts,
     params: SessionInitParams,
     clock: T,
     seed: LinkSeed,
@@ -3569,7 +3593,6 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     pub unsafe fn write(self, link: *mut LinkState<R>, core: *mut SessionCore<R, T>) {
         let Self {
             place,
-            facts,
             params,
             clock,
             seed,
@@ -3578,7 +3601,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
-            SessionLinkActions::<R, T>::init_link(link, place, facts, &seed, due);
+            SessionLinkActions::<R, T>::init_link(link, place, &seed, due);
             SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
         }
     }
@@ -3692,11 +3715,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
-        let seed = LinkSeed::open(&facts);
+        let seed = LinkSeed::open::<R>(&place);
         let (link, core) = hold(HalvesMaking {
             place,
-            facts,
             params,
             clock,
             seed,
@@ -3743,17 +3764,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) {
         let place = R::place_link(driver);
-        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
-        let seed = LinkSeed::open(&facts);
+        let seed = LinkSeed::open::<R>(&place);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
-            Self::init_link(
-                core::ptr::addr_of_mut!((*at).link),
-                place,
-                facts,
-                &seed,
-                None,
-            );
+            Self::init_link(core::ptr::addr_of_mut!((*at).link), place, &seed, None);
             Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
@@ -3787,7 +3801,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     unsafe fn init_link(
         at: *mut LinkState<R>,
         place: R::LinkPlace,
-        facts: crate::link_facts::LinkFacts,
         seed: &LinkSeed,
         due: Option<DueLend<R::Word>>,
     ) {
@@ -3798,9 +3811,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             at,
             LinkState {
                 #[cfg(feature = "transport-stats")]
-                tx: crate::transport_tx::LinkTx::over_place(place, facts, seed.slot),
+                tx: crate::transport_tx::LinkTx::over_place(place, seed.slot),
                 #[cfg(not(feature = "transport-stats"))]
-                tx: crate::transport_tx::LinkTx::over_place(place, facts),
+                tx: crate::transport_tx::LinkTx::over_place(place),
                 stamps: StampWords::new(),
                 due_ms: due,
                 #[cfg(any(
@@ -4193,17 +4206,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R311y453 — the §5.16 link-derived SUBJECT of this binding's link: the
     /// protocol it speaks and the NICs it sits on, resolved by the driver at open
-    /// and copied where the link was placed, lent to `read` under the link's lock.
+    /// and asked of the link in the session's place, lent to `read` under its hold.
     ///
-    /// Lent rather than returned: a reconnect places the next link's subject over
-    /// it, so no borrow of it outlives the read, and the read costs no
-    /// allocation. Heap profile only, as [`crate::link::LinkSubject`] is.
+    /// Lent rather than returned: a reconnect replaces the link in the place, so
+    /// no borrow of it outlives the read, and the read costs no allocation. Heap
+    /// profile only, as [`crate::link::LinkSubject`] is.
     #[cfg(feature = "alloc")]
     pub fn with_link_subject<X>(
         &self,
         read: impl FnOnce(Option<&crate::link::LinkSubject>) -> X,
     ) -> X {
-        self.link.tx.placed_facts().with_subject(read)
+        self.link.tx.with_subject(read)
     }
 
     /// The kind this binding's link's subject named where the link was placed, `None` for a link
@@ -4234,15 +4247,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.move_lent_batches_off(&self.link.tx);
     }
 
-    /// The link a reconnect placed under this session, once placed: `facts` ([`LinkFacts::of`]
-    /// of its driver) are written over those of the link before it (the MTUs, the framing, the key,
-    /// the ends and the subject the session reads from here on), and the link is asked what the
-    /// session asked of the links before it ([`Self::link_writer_only`]). The first link's facts
-    /// were copied where the bundle was made.
-    ///
-    /// [`LinkFacts::of`]: crate::link_facts::LinkFacts::of
-    pub fn link_placed(&self, facts: crate::link_facts::LinkFacts) {
-        self.link.tx.place_facts(facts);
+    /// The link a reconnect placed under this session, once placed in the session's place: its
+    /// facts are written from it over those of the link before it (the MTUs, the framing, the
+    /// key and the kind the session reads from here on; its ends and its subject are asked of the
+    /// link in the place), and the link is asked what the session asked of the links before it
+    /// ([`Self::link_writer_only`]). The first link's facts were written where the bundle was
+    /// made.
+    pub fn link_placed(&self) {
+        self.link.tx.place_facts();
         self.link.tx.ask_placed();
     }
 
@@ -4250,6 +4262,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// its close ([`crate::link_intent::LinkIntent`]), in the order a link lives them: what the
     /// holder that drives the machine does after each step ([`crate::drive::step_session`]). The step's
     /// action bodies only record them, so the step itself does none of the link's I/O.
+    // Out of line: every step of every holder carries the intents after it, and each step's site
+    // inlined this body whole. A call after the step returns adds nothing to the step's stack.
+    #[inline(never)]
     pub fn carry_link_intents(&self) {
         for intent in self.link.intents.take().in_order() {
             // A link retired under the session is neither opened nor closed through it.
@@ -4303,8 +4318,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn link_endpoints_all(&self) -> Vec<crate::link::LinkEndpoints> {
         let render = |tx: &crate::transport_tx::LinkTx<R>| {
-            tx.placed_facts()
-                .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()))
+            tx.with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()))
                 .unwrap_or_default()
         };
         #[cfg(feature = "transport-multilink")]
@@ -4320,7 +4334,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         alloc::vec![render(&self.link.tx)]
     }
 
-    /// The ends of each link of the session, handed to `visit` as their placements copied them, in
+    /// The ends of each link of the session, handed to `visit` as each link names them now, in
     /// the order [`Self::link_endpoints_all`] lists them and `None` for a link whose driver names
     /// none, until `visit` answers `false`. Nothing is written or copied, so a reader that writes
     /// the ends into a row of its own allocates nothing, and one that counts the links writes
@@ -4337,14 +4351,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
                 for link in links.iter() {
-                    if !link.tx.placed_facts().with_ends(&mut visit) {
+                    if !link.tx.with_ends(&mut visit) {
                         break;
                     }
                 }
                 return;
             }
         }
-        let _ = self.link.tx.placed_facts().with_ends(&mut visit);
+        let _ = self.link.tx.with_ends(&mut visit);
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -4455,7 +4469,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// undecoded body, [`crate::stats::NetworkStatsClass::undecoded`]) no
     /// label, so neither is observed. The per-key family counts it under the
     /// `stats/filters` keys its class matched ([`Self::stats_keys_of`]).
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            all(feature = "alloc", feature = "codec-frame"),
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     pub(crate) fn observe_payload(
         &self,
         direction: crate::stats_registry::StatsDirection,
@@ -4499,7 +4528,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `class` matched against this session's `stats/filters`: `keyexpr` is the key expression
     /// the message addresses, asked only for a payload class of a session that holds a filter,
     /// and never while the metrics are held, since resolving an alias takes the mapping table.
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            all(feature = "alloc", feature = "codec-frame"),
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     pub(crate) fn stats_keys_of<K: AsRef<str>>(
         &self,
         class: crate::stats::NetworkStatsClass,
@@ -4519,7 +4563,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2825 — count one network message on the link that carries it
     /// (`commons/zenoh-stats/src/link.rs` @ `pub fn inc_network_message(&self, direction: StatsDirection, msg: impl NetworkMessageExt) {`).
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            all(feature = "alloc", feature = "codec-frame"),
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     pub(crate) fn count_network_message(
         &self,
         direction: crate::stats_registry::StatsDirection,
@@ -6840,7 +6899,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one credential is the key of the link's peer certificate, as the link
     /// reports it on every profile
     /// ([`crate::link::BoxedLinkDriver::peer_credential_zid`]), copied where the link was
-    /// placed ([`crate::link_facts::LinkFacts`]): the TLS or QUIC
+    /// placed ([`crate::link_facts::FactWords`]): the TLS or QUIC
     /// handshake (or the fixed-memory profile's channel) made the peer sign its
     /// transcript with it, and the same
     /// handshake derived the keys that protect every later frame, so the peer
@@ -7083,14 +7142,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let ends = link
                 .tx
-                .placed_facts()
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
             let slot = ends.map(|ends| {
                 self.tx.metrics(|metrics| {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                 })
             });
-            R::with_mutex_mut(&link.tx.stats_slot, |own| *own = slot);
+            link.tx.set_stats_slot(slot);
         }
         let mut links = self
             .links
@@ -7125,7 +7183,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // partition it recorded into: its counts fold into the transport, as
         // upstream's `remove_link` folds them.
         #[cfg(feature = "transport-stats")]
-        if let Some(slot) = R::with_mutex_mut(&link.tx.stats_slot, |own| own.take()) {
+        if let Some(slot) = link.tx.take_stats_slot() {
             self.tx.metrics(|metrics| metrics.close_link(slot));
         }
         // ARCHITECTURE section 9.1 -- the batch frames open in this link's
@@ -7647,7 +7705,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// This binding's own link's two ends, as its placement copied them from its driver, or
+    /// This binding's own link's two ends, as its driver names them now (`LinkTx::with_ends`), or
     /// `None` where the driver could not name them (a test double, a FIFO pair, an MCU stack
     /// with no address), lent to `read` under the link's lock. Allocation-free: a reader that
     /// reports them writes their locators into a row of its own. The admin space's lent
@@ -7657,7 +7715,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X,
     ) -> X {
-        self.link.tx.placed_facts().with_ends(read)
+        self.link.tx.with_ends(read)
     }
 
     /// The peer's zid as the handshake carried it, lent to `f`, or `None` before
@@ -8893,6 +8951,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// an accept that timed out silently, or nothing yet).
     pub fn close_reason(&self) -> Option<CloseReason> {
         self.link.close_reason()
+    }
+
+    /// [`Self::close_reason`] as its word (`CloseReason::word_of`), zero for none: what a holder
+    /// that carries the reason on without reading it keeps.
+    pub fn close_reason_word(&self) -> u64 {
+        self.link.close_reason_word()
     }
 
     /// Initiator-side inbound dispatch — parse the wire bytes, and if

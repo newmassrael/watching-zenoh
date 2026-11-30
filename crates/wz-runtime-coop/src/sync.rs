@@ -813,6 +813,20 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
         K::with(&self.place, f)
     }
 
+    /// `f` on the place itself as a lend of it, waiting for whatever holds it now: a try made from
+    /// inside `f` (by a value the place holds, as it drops there) finds the place held, on every
+    /// kind, as a try made inside a lend does ([`Self::try_lend`]), and never reaches it twice.
+    pub fn with_place_lent<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> U {
+        debug_assert!(
+            !(K::WAITS && NoFaceWait::any_here()),
+            "a face's place is waited on under a lock that bars it"
+        );
+        K::with(&self.place, |place| {
+            let _lent = LentMark::enter::<K>(&self.lent);
+            f(place)
+        })
+    }
+
     /// Lend the transport to `f` when no other thread holds the face now, and wait for nothing:
     /// a droppable send that finds the face held is dropped on this face alone, as zenoh-pico
     /// drops one that finds its transmit lock held

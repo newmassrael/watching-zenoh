@@ -302,15 +302,14 @@ fn sink_of(link: &Arc<CountingLink>) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
 }
 
 /// Place `next` under `actions` as a reconnect does: the current link vacated, retired and
-/// replaced, and the placement reported with the next link's facts.
+/// replaced, and the placement reported, which writes the next link's facts from the place.
 fn place_next(actions: &SessionLinkActions<PlainRuntime, StillClock>, next: &Arc<CountingLink>) {
-    let facts = crate::link_facts::LinkFacts::of(&**next);
     actions.vacate_link();
     assert!(
         actions.link.tx.place().try_replace(sink_of(next)).is_ok(),
         "no send holds the link"
     );
-    actions.link_placed(facts);
+    actions.link_placed();
 }
 
 fn params() -> SessionInitParams {
@@ -349,6 +348,26 @@ fn bundle() -> (
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// A request staged on the session from outside its loop is owed until the loop takes it, and no
+/// longer: the word the loop reads at every step follows the requests as each raise and take left
+/// them. CONTROL: a new session owes nothing. Turned red by a raise or a take that leaves the word
+/// as it stood (`OutOfBand::left` not called), whose loop then never sees the request, or sees
+/// one it already took at every step after.
+#[test]
+fn a_staged_request_is_owed_until_the_loop_takes_it() {
+    let (actions, _link) = bundle();
+    assert!(!actions.out_of_band_owed(), "CONTROL: nothing staged");
+    actions.request_congestion_close();
+    assert!(actions.out_of_band_owed(), "the request is owed");
+    assert!(actions.out_of_band_owed(), "and stays owed while untaken");
+    assert!(actions.take_congestion_close(), "the loop takes it");
+    assert!(
+        !actions.out_of_band_owed(),
+        "a taken request is owed no more"
+    );
+    assert!(!actions.take_congestion_close(), "and is taken once");
 }
 
 /// A bundle the heap has no room for is refused, whichever of its three pointers (the link's
@@ -529,23 +548,48 @@ fn the_writer_only_ask_is_made_again_of_each_link_placed() {
     );
 }
 
-/// The facts of a placed link are read through its place's hold: the link's own while it is live,
-/// the facts of no link once it was retired. Turned red by `LinkFacts::placed_in` reading
-/// anything but the place's resolve.
+/// The facts of a placed link are written through its place's hold: the link's own while it is
+/// live, the facts of no link once it was retired, whether the facts are made there or written
+/// over those of a link before. Turned red by `PlacedFacts::placed_in` or `place_in` reading
+/// anything but the place's resolve, or by `place_in` leaving the retired link's facts.
 #[test]
 fn a_places_facts_are_its_links_and_none_once_retired() {
     use crate::link::LinkKind;
-    use crate::link_facts::LinkFacts;
-    let link = BoundLink::new(512, ("here", "there"), LinkKind::Tcp);
-    let expected = LinkFacts::of(&link);
-    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(link);
+    use crate::link_facts::PlacedFacts;
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(BoundLink::new(512, ("here", "there"), LinkKind::Tcp));
     let place = PlainRuntime::place_link(sink);
-    assert_eq!(LinkFacts::placed_in::<PlainRuntime>(&place), expected);
-    assert!(place.retire());
+    let placed = PlacedFacts::<PlainRuntime>::placed_in(&place);
+    assert_eq!(placed.words().rx_capacity(), 512, "the link's bound");
     assert_eq!(
-        LinkFacts::placed_in::<PlainRuntime>(&place),
-        LinkFacts::none()
+        placed.words().kind(),
+        Some(LinkKind::Tcp),
+        "the link's kind"
     );
+    assert!(place.retire());
+    placed.place_in(&place);
+    assert_eq!(placed.words().rx_capacity(), 0, "no link receives nothing");
+    assert_eq!(placed.words().kind(), None, "no link names no kind");
+    let made = PlacedFacts::<PlainRuntime>::placed_in(&place);
+    assert_eq!(made.words().rx_capacity(), 0, "made over no link");
+    assert_eq!(made.words().kind(), None);
+}
+
+/// A session's link subject is asked of the link in its place: the link's own while it is live,
+/// none once the link was retired, since no placement keeps a copy of it. Turned red by a subject
+/// copied at the placement and read after the link it came from left the place.
+#[test]
+fn a_sessions_link_subject_is_the_placed_links_and_none_once_retired() {
+    use crate::link::LinkKind;
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(BoundLink::new(512, ("here", "there"), LinkKind::Tcp));
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    let kind = || actions.with_link_subject(|subject| subject.and_then(|subject| subject.kind));
+    assert_eq!(kind(), Some(LinkKind::Tcp), "the live link's");
+    assert!(actions.link.tx.place().retire());
+    assert_eq!(kind(), None, "no link, no subject");
 }
 
 /// A link whose receive bound the test moves after the link is placed, named by its two ends and
@@ -607,12 +651,13 @@ fn held_src(
     })
 }
 
-/// The facts a session reads of its link are copied where the link is placed, and only a
+/// The facts a session reads of its link are written where the link is placed, and only a
 /// placement writes them: a driver whose answer moves later is not asked again, and the facts of
-/// the next link a reconnect places, its ends and its subject among them, are read from there on.
+/// the next link a reconnect places are read from there on. Its ends and its subject are asked of
+/// the link in the place, so they are the next link's once the reconnect replaced the link there.
 /// Turned red by a fact read through the driver (`own_batch_advertisement` asking
-/// `link_rx_capacity` again), or by `link_placed` leaving any of the first link's facts in
-/// place.
+/// `link_rx_capacity` again), by `link_placed` leaving any of the first link's facts in
+/// place, or by an end or the subject read from anything but the link in the place.
 #[test]
 fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     use crate::link::LinkKind;
@@ -645,9 +690,17 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         "the facts copied at the placement, not the driver's answer now"
     );
 
-    let next = BoundLink::new(256, ("next-local", "next-peer"), LinkKind::Udp);
-    actions.link_placed(crate::link_facts::LinkFacts::of(&next));
-    drop(next);
+    let next: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+        256,
+        ("next-local", "next-peer"),
+        LinkKind::Udp,
+    ));
+    actions.vacate_link();
+    assert!(
+        actions.link.tx.place().try_replace(next).is_ok(),
+        "no send holds the link"
+    );
+    actions.link_placed();
     assert_eq!(
         actions.own_batch_advertisement(),
         256,
@@ -656,7 +709,7 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     assert_eq!(
         held_src(&actions).as_deref(),
         Some("next-local"),
-        "its ends, held past its driver"
+        "its ends, the link's in the place"
     );
     assert_eq!(actions.link_kind(), Some(LinkKind::Udp), "its kind");
     assert_eq!(
@@ -668,6 +721,32 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         actions.link_endpoints_all().len(),
         1,
         "one link, the one placed last"
+    );
+}
+
+/// A session opens its link's stats slot under the locators of the ends the link names, and a
+/// link that names none gets no slot. Turned red by `LinkSeed::open` reading the ends from
+/// anything but the link in the session's place.
+#[cfg(feature = "transport-stats")]
+#[test]
+fn a_link_that_names_its_ends_opens_a_stats_slot() {
+    let named: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+        512,
+        ("stats-local", "stats-peer"),
+        crate::link::LinkKind::Tcp,
+    ));
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(named, params(), StillClock)
+            .expect("the heap has room");
+    assert!(
+        actions.link.tx.stats_slot().is_some(),
+        "a slot under the link's ends"
+    );
+
+    let (unnamed, _link) = bundle();
+    assert!(
+        unnamed.link.tx.stats_slot().is_none(),
+        "no slot for a link that names no ends"
     );
 }
 

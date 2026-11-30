@@ -464,18 +464,17 @@ pub fn offer_idle_flush<T: TimeSource>(
 /// vacated (`SessionLinkActions::vacate_link`: the send gate closed, a frame open in a slot it
 /// lent moved off it), `next` is offered the idle flush ([`offer_idle_flush`]), the link is
 /// retired and, once no send holds it, dropped and `next` placed in its row, and the placement is
-/// reported with `next`'s facts (`SessionLinkActions::link_placed`). `Err` with `next` handed
+/// reported, which writes the facts of `next` from the row (`SessionLinkActions::link_placed`). `Err` with `next` handed
 /// back while a send still holds the retired link: the caller asks again, and no send reaches
 /// either link meanwhile.
 pub fn place_next_link<T: TimeSource>(
     actions: &Arc<SessionLinkActions<TokioRuntime, T>>,
     next: Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> Result<(), Arc<dyn BoxedLinkDriver + Send + Sync>> {
-    let facts = wz_session_core::link_facts::LinkFacts::of(&*next);
     actions.vacate_link();
     offer_idle_flush(actions, &*next);
     actions.link.tx.place().try_replace(next)?;
-    actions.link_placed(facts);
+    actions.link_placed();
     Ok(())
 }
 
