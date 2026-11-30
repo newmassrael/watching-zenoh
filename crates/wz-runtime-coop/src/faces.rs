@@ -40,8 +40,8 @@ use crate::dial::Begun;
 use crate::dial::HostWalk;
 use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    Counted, DynLink, HandleKind, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink,
-    PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    CountedHandles, DynLink, HandleKind, LinkOpenError, LinkReadiness, LinkWait, LinkWaits,
+    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator};
@@ -272,7 +272,7 @@ impl LinkEnd for TaskEnd {
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
 /// copying receive among them) are not kept alive by the face. `H` is how the session's handles on
 /// the link are made ([`HandleKind`]).
-pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask, H: HandleKind = Counted> {
+pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask, H: HandleKind = CountedHandles> {
     session: S,
     end: E,
     link: H::Facts<N>,

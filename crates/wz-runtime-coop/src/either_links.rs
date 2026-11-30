@@ -17,8 +17,9 @@ use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRc, CountKind};
 use crate::session_drive::{
-    Counted, Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake, WaitOn,
+    CountedHandles, Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits,
+    Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake,
+    WaitOn,
 };
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's.
@@ -69,8 +70,8 @@ pub enum EitherListener<A, B> {
 
 /// `opened`, a link of the first stack, sent through behind the table as either stack's is.
 fn left_link<
-    P: SharedPump<N, Handles = Counted>,
-    Q: SharedPump<N, Handles = Counted>,
+    P: SharedPump<N, Handles = CountedHandles>,
+    Q: SharedPump<N, Handles = CountedHandles>,
     N: CountKind,
 >(
     opened: OpenedLink<P, N>,
@@ -83,8 +84,8 @@ fn left_link<
 
 /// `opened`, a link of the second stack, sent through behind the table as either stack's is.
 fn right_link<
-    P: SharedPump<N, Handles = Counted>,
-    Q: SharedPump<N, Handles = Counted>,
+    P: SharedPump<N, Handles = CountedHandles>,
+    Q: SharedPump<N, Handles = CountedHandles>,
     N: CountKind,
 >(
     opened: OpenedLink<Q, N>,
@@ -179,12 +180,15 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
 /// A link of either stack is shared as its own stack shares it, and read and sent through behind
 /// the tables of its traits: the two stacks' links are of two types.
-impl<P: SharedPump<N, Handles = Counted>, Q: SharedPump<N, Handles = Counted>, N: CountKind>
-    SharedPump<N> for EitherPump<P, Q>
+impl<
+        P: SharedPump<N, Handles = CountedHandles>,
+        Q: SharedPump<N, Handles = CountedHandles>,
+        N: CountKind,
+    > SharedPump<N> for EitherPump<P, Q>
 {
     type Link = dyn SessionDatagramLink;
     type Sink = dyn BoxedLinkDriver;
-    type Handles = Counted;
+    type Handles = CountedHandles;
 
     fn share(self) -> Option<CellRc<dyn SessionDatagramLink, N>> {
         match self {
@@ -197,8 +201,8 @@ impl<P: SharedPump<N, Handles = Counted>, Q: SharedPump<N, Handles = Counted>, N
 impl<P, Q, N, D, E> PendingDial<EitherPump<P, Q>, N>
     for EitherDial<D, E, Dialled<EitherPump<P, Q>, N>>
 where
-    P: SharedPump<N, Handles = Counted>,
-    Q: SharedPump<N, Handles = Counted>,
+    P: SharedPump<N, Handles = CountedHandles>,
+    Q: SharedPump<N, Handles = CountedHandles>,
     N: CountKind,
     D: PendingDial<P, N>,
     E: PendingDial<Q, N>,
@@ -213,7 +217,7 @@ where
 }
 
 /// A link made at once is a dial answered already.
-impl<D, E, P: SharedPump<N, Handles = Counted>, N: CountKind> From<OpenedLink<P, N>>
+impl<D, E, P: SharedPump<N, Handles = CountedHandles>, N: CountKind> From<OpenedLink<P, N>>
     for EitherDial<D, E, Dialled<P, N>>
 {
     fn from(opened: OpenedLink<P, N>) -> Self {
@@ -241,8 +245,8 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
 
 impl<P, Q, N, A, B> LinkListener<EitherPump<P, Q>, N> for EitherListener<A, B>
 where
-    P: SharedPump<N, Handles = Counted>,
-    Q: SharedPump<N, Handles = Counted>,
+    P: SharedPump<N, Handles = CountedHandles>,
+    Q: SharedPump<N, Handles = CountedHandles>,
     N: CountKind,
     A: LinkListener<P, N>,
     B: LinkListener<Q, N>,
@@ -271,8 +275,8 @@ where
 impl<N, A, B> SessionLinks<N> for EitherLinks<A, B>
 where
     N: CountKind,
-    A: SessionLinks<N, Pump: SharedPump<N, Handles = Counted>>,
-    B: SessionLinks<N, Pump: SharedPump<N, Handles = Counted>>,
+    A: SessionLinks<N, Pump: SharedPump<N, Handles = CountedHandles>>,
+    B: SessionLinks<N, Pump: SharedPump<N, Handles = CountedHandles>>,
 {
     type Pump = EitherPump<A::Pump, B::Pump>;
 
@@ -423,7 +427,7 @@ mod tests {
     impl<N: CountKind> crate::session_drive::SharedPump<N> for Tagged {
         type Link = Self;
         type Sink = dyn BoxedLinkDriver;
-        type Handles = crate::session_drive::Counted;
+        type Handles = crate::session_drive::CountedHandles;
         fn share(self) -> Option<CellRc<Self, N>> {
             CellRc::try_on_heap(self)
         }

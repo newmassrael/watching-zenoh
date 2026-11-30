@@ -33,8 +33,8 @@ use crate::ip_stack::heap_link;
 use crate::link_cells::{CellRc, CountKind, HeapCells};
 use crate::link_storage::{LinkStores, RxOf, TxOf, TxStore};
 use crate::session_drive::{
-    Counted, HoldsLink, InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks,
-    SharedPump, WaitOn,
+    CountedHandles, HoldsLink, InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink,
+    SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::{StreamLink, StreamSocket};
 #[cfg(feature = "udp-listen")]
@@ -1058,7 +1058,10 @@ pub trait LinkSet<N: CountKind>: 'static {
     type Added: SessionDatagramLink + BoxedLinkDriver + 'static;
 
     /// The handle a link `E` of the stack is pumped through, which names the type its sink is.
-    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static>: SharedPump<N, Handles = Counted>;
+    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static>: SharedPump<
+        N,
+        Handles = CountedHandles,
+    >;
 
     /// The two handles the session holds `whole`, a link of the stack in its cell, by, as the set
     /// hands it on; `variant` hands the same link on behind its variant's tables.
@@ -1152,7 +1155,7 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> SharedPum
 {
     type Link = E;
     type Sink = E;
-    type Handles = Counted;
+    type Handles = CountedHandles;
 
     fn share(self) -> Option<CellRc<E, N>> {
         Some(self.0)

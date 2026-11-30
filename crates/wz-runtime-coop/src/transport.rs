@@ -25,7 +25,7 @@ use crate::group_transport::SplitGroup;
 use crate::link_cells::CountKind;
 use crate::locator_text::DialRefused;
 use crate::session_drive::{
-    Counted, DynLink, HandleKind, LinkOpenError, LinkWait, SessionDatagramLink,
+    CountedHandles, DynLink, HandleKind, LinkOpenError, LinkWait, SessionDatagramLink,
 };
 use crate::session_runtime::SessionHandle;
 use crate::sync::LockKind;
@@ -294,7 +294,7 @@ pub trait LinkCalls<
     K: LockKind = crate::sync::Shared,
     L: ?Sized + DynLink = dyn SessionDatagramLink,
     D: ?Sized + BoxedLinkDriver + 'static = dyn BoxedLinkDriver,
-    H: HandleKind = Counted,
+    H: HandleKind = CountedHandles,
 >
 {
     /// The gates the session puts a link's pump behind, as the link's session and its pump hold
