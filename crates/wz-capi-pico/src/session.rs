@@ -649,8 +649,10 @@ fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueC
 /// Resolve one certificate value from its PATH key or its `*_BASE64` inline key.
 ///
 /// pico offers both forms for every TLS certificate value and they mean the same
-/// thing, so this collapses them at the boundary: the path is read off disk, the
-/// inline blob is base64-decoded, and both yield PEM bytes.
+/// thing, so this collapses them at the boundary: the path is read off disk by the
+/// host layer (`crate::os::read_file`, the C library's own reading, so a library
+/// without `std` reads it too), the inline blob is base64-decoded, and both yield PEM
+/// bytes through `wz-tls-pem`'s one resolution.
 ///
 /// PATH WINS when both are set, matching the examples' own precedence — each of
 /// them inserts the inline blob only in the `else` arm of "did the user pass a
@@ -672,12 +674,13 @@ fn resolve_pem(
     base64_key: u8,
 ) -> Result<Option<Vec<u8>>, ZResult> {
     if let Some(path) = cfg.get(path_key) {
-        return wz_tls_pem::read_pem_file(path)
+        let bytes = crate::os::read_file(path).ok_or(crate::result::Z_ERR_INVALID)?;
+        return wz_tls_pem::pem_of_file(bytes)
             .map(Some)
             .map_err(|_| crate::result::Z_ERR_INVALID);
     }
     if let Some(b64) = cfg.get(base64_key) {
-        return wz_tls_pem::decode_base64_pem(b64)
+        return wz_tls_pem::pem_of_base64(b64)
             .map(Some)
             .map_err(|_| crate::result::Z_ERR_INVALID);
     }

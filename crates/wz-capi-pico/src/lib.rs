@@ -60,15 +60,14 @@
 //! no `std` form (`docs/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
 //! system beyond `alloc` (a mutex, a condition variable, the calling thread's identity) is the
 //! engine port's `os`, made of the host's own calls; what the platform exports hand to the system
-//! is the host layer of this build (`os`). A build links `std` only where a capability states
-//! that it does (the `std` feature): the tokio engine (`engine-tokio`), and the host's `tls/`
-//! link (`tls-mbedtls`), whose PEM files are read through it.
+//! is the host layer of this build (`os`), which reads the PEM files of a `tls/` link too. Only
+//! the tokio engine (`engine-tokio`) links `std`.
 //!
 //! This crate is an rlib, so a Rust program or test links it beside `std`. What a program without
 //! `std` needs in its place (the host's heap as the global allocator, a panic that aborts) is
 //! defined by the C library's artifact, `wz-capi-pico-lib`, through [`c_library_runtime!`].
 
-#![cfg_attr(not(any(test, feature = "std")), no_std)]
+#![cfg_attr(not(any(test, feature = "engine-tokio")), no_std)]
 // pico's C type names are snake_case (`z_owned_session_t`,
 // `z_closure_sample_callback_t`); reproducing the ABI names verbatim is the
 // point, so the camel-case convention does not apply to this crate's surface.
@@ -136,11 +135,10 @@ pub mod c_runtime {
 /// the C runtime the library links in Visual Studio's place (`wz-msvc-runtime`), which a build with
 /// `std` takes from `std` instead.
 ///
-/// Empty in a build that links `std` (the `std` feature, which the tokio engine and the host's
-/// `tls/` link select): `std` defines every one of these, and a second panic handler or C runtime
-/// beside its own is refused at the link. Empty in a Zephyr image, whose C seams and board define
-/// them.
-#[cfg(all(feature = "os-host", not(feature = "std")))]
+/// Empty in a build without `os-host`: the tokio engine's library links `std`, which defines every
+/// one of these (a second panic handler or C runtime beside its own is refused at the link), and a
+/// Zephyr image's C seams and board define them.
+#[cfg(feature = "os-host")]
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
@@ -178,9 +176,9 @@ macro_rules! c_library_runtime {
         ::core::arch::global_asm!(".set _Unwind_Resume, {}", sym unwind_resume_unreached);
     };
 }
-/// The items a program without `std` needs from its last Rust crate: none in a build that links
-/// `std` or has no `os-host` (see the macro of the build that has them).
-#[cfg(not(all(feature = "os-host", not(feature = "std"))))]
+/// The items a program without `std` needs from its last Rust crate: none in a build without
+/// `os-host` (see the macro of that build).
+#[cfg(not(feature = "os-host"))]
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {};

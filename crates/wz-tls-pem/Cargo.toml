@@ -10,7 +10,11 @@
 # (pico's `Z_CONFIG_TLS_*`, a locator tail's `*_file` and `*_base64`) resolves "path or base64"
 # ONCE; if each engine carried its own reader, the refusal of an empty file and the handling of a
 # trailing newline in a base64 token would be written twice and could part. So it lives here, with
-# nothing of any engine in it: `std` and the `base64` decoder.
+# nothing of any engine in it: the `base64` decoder, and `std` where the reader of the file is.
+#
+# Reading the file is a host's: without `std` the crate is `no_std` with `alloc`, and the pico C
+# library, whose cooperative engine links no `std`, reads the file through its own host layer and
+# hands the bytes here (`pem_of_file`).
 #
 # `rlib` only: a Rust-internal seam, not an artifact anyone links from C.
 
@@ -29,10 +33,16 @@ name = "wz_tls_pem"
 path = "src/lib.rs"
 crate-type = ["rlib"]
 
+[features]
+default = ["std"]
+# The file read through `std::fs` and both resolutions spoken as `io::Result` (`read_pem_file`,
+# `decode_base64_pem`): the tokio runtime's config surface.
+std = ["base64/std"]
+
 [dependencies]
 # The same crate and version as the tokio runtime's, so the graph gains nothing. Standard
 # (RFC 4648) alphabet, as zenoh-rust's `base64_decode` reads it.
-base64 = "0.22"
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

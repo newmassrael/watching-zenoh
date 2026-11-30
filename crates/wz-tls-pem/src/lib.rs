@@ -4,36 +4,51 @@
 //! The PEM bytes a TLS config key names, resolved from a file path or a base64 token.
 //!
 //! The edge that holds the key spellings resolves "path or base64" once and hands PEM BYTES
-//! inward, so no layer below it carries key-encoding knowledge. These two functions are that
-//! resolution, and they are the only one: the tokio engine's rustls configs and the cooperative
-//! engine's Mbed TLS channel both take what they return.
+//! inward, so no layer below it carries key-encoding knowledge. [`pem_of_file`] and
+//! [`pem_of_base64`] are that resolution, and they are the only one: the tokio engine's rustls
+//! configs and the cooperative engine's Mbed TLS channel both take what they return.
+//!
+//! Reading the file is the host's. The crate is `no_std` with `alloc` without its `std`
+//! feature, because the pico C library's cooperative engine links no `std`
+//! (`docs/win-budget/std-heap.md`, S1) and reads the file through its own host layer; with
+//! `std`, [`read_pem_file`] and [`decode_base64_pem`] are the same resolution read through
+//! `std::fs` and spoken as `io::Result`, as the tokio runtime's config surface speaks.
 
-use std::io;
-use std::path::Path;
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 
-/// Map a decoder's error into the `io::Result` the TLS config surface speaks. `InvalidData` is
-/// the kind for malformed cert or key material.
-fn invalid_data<E>(err: E) -> io::Error
-where
-    E: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    io::Error::new(io::ErrorKind::InvalidData, err)
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+/// Why the material a TLS config key names is not PEM bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PemError {
+    /// The file the path names holds nothing: a misconfiguration that fails fast rather than
+    /// building a certless config.
+    Empty,
+    /// The token is not standard (RFC 4648) base64 once its surrounding whitespace is trimmed.
+    Base64(base64::DecodeError),
 }
 
-/// Read TLS PEM material (a cert chain, a private key, or a CA bundle) from a file into the
-/// bytes the decoders consume. This is the wz analogue of zenoh-rust reading the `*_FILE` config
-/// keys (`tokio::fs::read` in `zenoh-link-tls/src/utils.rs`) and of pico's file-path
-/// `TLS_CONFIG_*` keys.
-///
-/// Synchronous `std::fs::read` by design: a TLS config is built ONCE at startup, not on a hot
-/// path, so reading it synchronously keeps the otherwise-sync config builders free of async
-/// colouring (the rustls-idiomatic shape — rustls' own examples load cert files synchronously).
-/// Errors if the file is missing OR empty: an empty cert/key file is a misconfiguration that
-/// should fail fast rather than silently build a certless config.
-pub fn read_pem_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    let bytes = std::fs::read(path)?;
+impl core::fmt::Display for PemError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            PemError::Empty => f.write_str("TLS PEM file is empty"),
+            PemError::Base64(err) => write!(f, "TLS PEM token is not base64: {err}"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for PemError {}
+
+/// The PEM bytes a file held, `bytes` being the whole file as the host read it: refused when
+/// empty. This is the wz analogue of zenoh-rust reading the `*_FILE` config keys
+/// (`tokio::fs::read` in `zenoh-link-tls/src/utils.rs`) and of pico's file-path `TLS_CONFIG_*`
+/// keys.
+pub fn pem_of_file(bytes: Vec<u8>) -> Result<Vec<u8>, PemError> {
     if bytes.is_empty() {
-        return Err(invalid_data("TLS PEM file is empty"));
+        return Err(PemError::Empty);
     }
     Ok(bytes)
 }
@@ -47,17 +62,41 @@ pub fn read_pem_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 /// Surrounding whitespace is trimmed first (a base64 blob from a file or env var commonly
 /// carries a trailing newline, which the strict STANDARD engine would otherwise reject);
 /// internal non-alphabet bytes still error.
-pub fn decode_base64_pem(b64: &str) -> io::Result<Vec<u8>> {
+pub fn pem_of_base64(b64: &str) -> Result<Vec<u8>, PemError> {
     use base64::{engine::general_purpose, Engine};
     general_purpose::STANDARD
         .decode(b64.trim())
-        .map_err(invalid_data)
+        .map_err(PemError::Base64)
 }
 
-#[cfg(test)]
+/// [`pem_of_file`] over the file at `path`, read through `std::fs`. A missing file is the
+/// operating system's refusal; malformed material is `InvalidData`.
+///
+/// Synchronous `std::fs::read` by design: a TLS config is built ONCE at startup, not on a hot
+/// path, so reading it synchronously keeps the otherwise-sync config builders free of async
+/// colouring (the rustls-idiomatic shape — rustls' own examples load cert files synchronously).
+#[cfg(feature = "std")]
+pub fn read_pem_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u8>> {
+    pem_of_file(std::fs::read(path)?).map_err(invalid_data)
+}
+
+/// [`pem_of_base64`], spoken as the `io::Result` the TLS config surface speaks.
+#[cfg(feature = "std")]
+pub fn decode_base64_pem(b64: &str) -> std::io::Result<Vec<u8>> {
+    pem_of_base64(b64).map_err(invalid_data)
+}
+
+/// `InvalidData` is the kind for malformed cert or key material.
+#[cfg(feature = "std")]
+fn invalid_data(err: PemError) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, err)
+}
+
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use base64::{engine::general_purpose, Engine};
+    use std::io;
 
     const PEM: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 
@@ -113,6 +152,15 @@ mod tests {
     fn a_trailing_newline_on_the_token_is_trimmed() {
         let token = format!("\n  {}\n", general_purpose::STANDARD.encode(PEM));
         assert_eq!(decode_base64_pem(&token).expect("decode it"), PEM);
+    }
+
+    #[test]
+    fn the_resolution_without_std_refuses_what_the_readers_refuse() {
+        assert_eq!(pem_of_file(PEM.to_vec()), Ok(PEM.to_vec()));
+        assert_eq!(pem_of_file(Vec::new()), Err(PemError::Empty));
+        let token = format!(" {}\n", general_purpose::STANDARD.encode(PEM));
+        assert_eq!(pem_of_base64(&token), Ok(PEM.to_vec()));
+        assert!(matches!(pem_of_base64("!!!"), Err(PemError::Base64(_))));
     }
 
     #[test]
