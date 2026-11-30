@@ -3192,9 +3192,11 @@ impl PutOn<'_> {
 
 /// What the first leg of a put that held the session answered of it ([`Asked`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
-    /// Sent: the legs after it send it too, and ask nothing again.
-    Through,
+enum Answer<'p> {
+    /// Sent, on this key, as that take read it (its caller's, or its write filter's row's): the
+    /// legs after it send it too, and ask nothing again, and the session's own subscribers are
+    /// handed it on that key.
+    Through(&'p str),
     /// Held back by its write filter (`FilteredPut::Suppressed`): nothing is sent.
     HeldBack,
     /// Not plain on this node (`FilteredPut::NotPlain`): nothing is sent, and the caller takes
@@ -3210,12 +3212,12 @@ enum Answer {
 /// of the faces decides a put whole and hands its answer back (`CoopEngine::put_on_faces`), so no
 /// leg asks.
 #[cfg(not(wz_face_places))]
-struct Asked {
-    answer: core::cell::Cell<Option<Answer>>,
+struct Asked<'p> {
+    answer: core::cell::Cell<Option<Answer<'p>>>,
 }
 
 #[cfg(not(wz_face_places))]
-impl Asked {
+impl<'p> Asked<'p> {
     /// A put no leg answered yet.
     fn new() -> Self {
         Self {
@@ -3236,14 +3238,14 @@ impl Asked {
 
     /// Answer the put, when no leg did before: a later leg that finds otherwise (its filter's row
     /// gone meanwhile) changes nothing of what the faces before it were sent.
-    fn answer_first(&self, answer: Answer) {
+    fn answer_first(&self, answer: Answer<'p>) {
         if self.first() {
             self.answer.set(Some(answer));
         }
     }
 
     /// The put's answer: an earlier leg's, or else `decide`'s, which answers it from here on.
-    fn answer_or(&self, decide: impl FnOnce() -> Answer) -> Answer {
+    fn answer_or(&self, decide: impl FnOnce() -> Answer<'p>) -> Answer<'p> {
         if let Some(answer) = self.answer.get() {
             return answer;
         }
@@ -3264,13 +3266,14 @@ enum PutGoes<'r> {
     Options(Option<lent_push::PutHead>, PutKey<'r>),
     /// Not sent, and answered so; a plain put whose destination admits no peer is answered as
     /// sent, to none.
-    Unsent(Answer),
+    Unsent(Answer<'r>),
 }
 
 /// How a plain Put of the leg that holds the session is sent (`PutGoes::Plain`).
 enum PlainBy<'r> {
-    /// Written from its publisher's plan at the session's send epoch, nothing asked again.
-    Planned(wz_session_core::session_tables::PlannedPut<'r>),
+    /// Written from its publisher's plan at the session's send epoch, nothing asked again, on the
+    /// key the plan's row keeps.
+    Planned(wz_session_core::session_tables::PlannedPut<'r>, &'r str),
     /// With its key named in the session's tables, and written from the head its filter's plain
     /// way wrote, if any; for the first leg of a bare put of that way not planned, `plan_at` is the
     /// send epoch its plan was looked for at, which the put plans the way at once it is sent
@@ -11680,22 +11683,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Where each face's leg is sent apart, the one take that decides the put answers it and
         // writes it on each group's row (`Self::put_on_faces`); a put that take did not decide
         // (no face or group it may reach, or dropped before it) is answered by a take of its own.
-        //
-        // The take that decides a put by options names its key there, from its filter's row for a
-        // write of a filter's entity: kept here for the delivery to the session's own subscribers
-        // after the legs, so one put reads its filter's row once.
-        let named = core::cell::Cell::new(None);
+        // A put let through is answered with the key that take named it on, which the session's
+        // own subscribers are handed it on after the legs, so one put reads its filter's row once.
         #[cfg(wz_face_places)]
         let (answer, sent) = {
             let (decided, sent) = if remote {
-                self.put_on_faces(put, &named, droppable)
+                self.put_on_faces(put, droppable)
             } else {
                 (None, Ok(0))
             };
-            (
-                decided.unwrap_or_else(|| self.decide_alone(put, &named)),
-                sent,
-            )
+            (decided.unwrap_or_else(|| self.decide_alone(put)), sent)
         };
         // Where the faces share one send place, the first leg that holds the session answers the
         // put for the legs after it (`Asked`), and the one leg reaches the groups' rows too
@@ -11704,16 +11701,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (answer, sent) = {
             let asked = Asked::new();
             let sent = if remote {
-                self.on_faces(droppable, |tx| self.put_leg(put, &asked, &named, tx))
+                self.on_faces(droppable, |tx| self.put_leg(put, &asked, tx))
             } else {
                 Ok(0)
             };
-            (asked.answer_or(|| self.decide_alone(put, &named)), sent)
+            (asked.answer_or(|| self.decide_alone(put)), sent)
         };
+        // The key a put let through was named on is read where the session's own subscribers are
+        // handed it.
+        #[cfg(feature = "local-subscriber")]
+        let keyexpr = match answer {
+            Answer::HeldBack => return FilteredPut::Suppressed,
+            Answer::NotPlain => return FilteredPut::NotPlain,
+            Answer::Through(keyexpr) => keyexpr,
+        };
+        #[cfg(not(feature = "local-subscriber"))]
         match answer {
             Answer::HeldBack => return FilteredPut::Suppressed,
             Answer::NotPlain => return FilteredPut::NotPlain,
-            Answer::Through => {}
+            Answer::Through(_) => {}
         }
         let sent = match sent {
             Ok(sent) => sent,
@@ -11722,20 +11728,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish.
         #[cfg(feature = "local-subscriber")]
-        {
-            // On the key its caller gave, or the one the take that let it through read from its
-            // filter's row.
-            let keyexpr = match put.named {
-                PutNamed::Given { keyexpr, .. } => Some(keyexpr),
-                PutNamed::Row(_) => named.get(),
-            };
-            if let (PutBy::Options(opts), Some(keyexpr)) = (put.by, keyexpr) {
-                return FilteredPut::Sent(
-                    self.publish_to_subscribers(keyexpr, put.payload, opts)
-                        .map(|more| sent.saturating_add(more)),
-                );
-            }
-        }
+        let sent = match put.by {
+            PutBy::Options(opts) => match self.publish_to_subscribers(keyexpr, put.payload, opts) {
+                Ok(more) => sent.saturating_add(more),
+                Err(error) => return FilteredPut::Sent(Err(error)),
+            },
+            PutBy::Plain(_) => sent,
+        };
         FilteredPut::Sent(Ok(sent))
     }
 
@@ -11743,28 +11742,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
     /// (`Self::decide_put`). A closed session holds nothing back, as
-    /// `SessionEngine::write_filter_holds_back` answers.
+    /// `SessionEngine::write_filter_holds_back` answers, for a publish its caller names; a write
+    /// of a filter's entity on one has no row to name its key, and sends nothing.
     // Out of line: a put whose take decided it takes none of this.
     #[inline(never)]
-    fn decide_alone<'p>(
-        &self,
-        put: &PutOn<'p>,
-        named: &core::cell::Cell<Option<&'p str>>,
-    ) -> Answer {
+    fn decide_alone<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+        let given = match put.named {
+            PutNamed::Given { keyexpr, .. } => Some(keyexpr),
+            PutNamed::Row(_) => None,
+        };
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
-        if put.filter().is_none() && matches!(put.by, PutBy::Options(_)) {
-            return Answer::Through;
+        if let (Some(keyexpr), PutBy::Options(_)) = (given, put.by) {
+            return Answer::Through(keyexpr);
         }
-        self.live().map_or(Answer::Through, |core| {
-            match Self::decide_put(&core.0, put, true) {
-                PutGoes::Unsent(answer) => answer,
-                PutGoes::Plain(..) => Answer::Through,
-                PutGoes::Options(_, key) => {
-                    named.set(Some(key.keyexpr));
-                    Answer::Through
-                }
+        let Some(core) = self.live() else {
+            return given.map_or(Answer::HeldBack, Answer::Through);
+        };
+        match Self::decide_put(&core.0, put, true) {
+            PutGoes::Unsent(answer) => answer,
+            PutGoes::Plain(_, PlainBy::Planned(_, keyexpr)) => Answer::Through(keyexpr),
+            PutGoes::Plain(_, PlainBy::Named { key, .. }) | PutGoes::Options(_, key) => {
+                Answer::Through(key.keyexpr)
             }
-        })
+        }
     }
 
     /// How the leg of `put` that holds `core` sends it, `first` when no leg of the put answered it
@@ -11805,7 +11805,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if groups_left {
                     let epoch = core.send_epoch();
                     if let Some(planned) = row.planned_put(epoch, key.keyexpr) {
-                        return PutGoes::Plain(planned.params(), PlainBy::Planned(planned));
+                        return PutGoes::Plain(
+                            planned.params(),
+                            PlainBy::Planned(planned, key.keyexpr),
+                        );
                     }
                     first.then_some(epoch)
                 } else {
@@ -11847,7 +11850,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return PutGoes::Unsent(Answer::NotPlain);
         }
         if !params.destination.allows_remote() {
-            return PutGoes::Unsent(Answer::Through);
+            return PutGoes::Unsent(Answer::Through(key.keyexpr));
         }
         // A group is sent a put by the general publish, which pushes it onto the group's stage,
         // where no leg of the put is the groups' own.
@@ -11946,8 +11949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn put_leg<'p>(
         &self,
         put: &PutOn<'p>,
-        asked: &Asked,
-        named: &core::cell::Cell<Option<&'p str>>,
+        asked: &Asked<'p>,
         tx: LinkTxOf<'_, C, L>,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
@@ -11975,7 +11977,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             if let Some((opts, _)) = &options {
                 if tx.alone_wire().is_some()
-                    && asked.answer_or(|| self.decide_alone(put, named)) != Answer::Through
+                    && !matches!(
+                        asked.answer_or(|| self.decide_alone(put)),
+                        Answer::Through(_)
+                    )
                 {
                     return Ok(0);
                 }
@@ -12003,7 +12008,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // holds back is not handed.
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                 if let Some((opts, _)) = &options {
-                    if asked.answer_or(|| self.decide_alone(put, named)) == Answer::Through {
+                    if matches!(
+                        asked.answer_or(|| self.decide_alone(put)),
+                        Answer::Through(_)
+                    ) {
                         self.hand_off(Self::handed_key(put), put.payload, opts, faces);
                     }
                 }
@@ -12034,8 +12042,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     priority: params.priority,
                 };
                 match by {
-                    PlainBy::Planned(planned) => {
-                        asked.answer_first(Answer::Through);
+                    PlainBy::Planned(planned, keyexpr) => {
+                        asked.answer_first(Answer::Through(keyexpr));
                         #[cfg(test)]
                         self.takes.plans.fetch_add(1, Ordering::Relaxed);
                         // A blocking put whose leg holds its face alone is sent with that face's
@@ -12097,7 +12105,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some((opts, meta)) = &options else {
                     return Ok(0);
                 };
-                named.set(Some(key.keyexpr));
                 let send = wz_session_core::session_actions::SendAs {
                     reliable: opts.reliable_bool(),
                     express: meta.is_express(),
@@ -12106,7 +12113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 (opts.kind, meta, send, head, None, key)
             }
         };
-        asked.answer_first(Answer::Through);
+        asked.answer_first(Answer::Through(key.keyexpr));
         let publication = Publication {
             keyexpr: key.keyexpr,
             wire: key.wire.get(),
@@ -12231,9 +12238,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn put_on_faces<'p>(
         &self,
         put: &PutOn<'p>,
-        named: &core::cell::Cell<Option<&'p str>>,
         droppable: bool,
-    ) -> (Option<Answer>, Result<usize, FanoutError>) {
+    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // A session's groups are rows the take reaches whatever its faces' state.
         let faces_awake = self.direct.any_awake();
         #[cfg(feature = "group")]
@@ -12266,7 +12272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         let plain_meta;
-        let (kind, meta, send, head, plan_at, planned, key) =
+        let (kind, meta, send, head, plan_at, planned, key, keyexpr) =
             match Self::decide_put(&core.0, put, true) {
                 PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
                 PutGoes::Plain(params, by) => {
@@ -12282,7 +12288,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         priority: params.priority,
                     };
                     match by {
-                        PlainBy::Planned(plan) => {
+                        PlainBy::Planned(plan, keyexpr) => {
                             #[cfg(test)]
                             self.takes.plans.fetch_add(1, Ordering::Relaxed);
                             let head = Some(plan.head());
@@ -12294,6 +12300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 None,
                                 Some(plan.key()),
                                 None,
+                                keyexpr,
                             )
                         }
                         PlainBy::Named { head, plan_at, key } => {
@@ -12302,6 +12309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             if faces_awake {
                                 self.takes.namings.fetch_add(1, Ordering::Relaxed);
                             }
+                            let keyexpr = key.keyexpr;
                             (
                                 SampleKind::Put,
                                 &plain_meta,
@@ -12310,6 +12318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 plan_at,
                                 None,
                                 Some(key),
+                                keyexpr,
                             )
                         }
                     }
@@ -12318,13 +12327,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     let Some((opts, meta)) = &options else {
                         return (None, Ok(0));
                     };
-                    named.set(Some(key.keyexpr));
                     let send = wz_session_core::session_actions::SendAs {
                         reliable: opts.reliable_bool(),
                         express: meta.is_express(),
                         priority: opts.priority_band(),
                     };
-                    (opts.kind, meta, send, head, None, None, Some(key))
+                    let keyexpr = key.keyexpr;
+                    (opts.kind, meta, send, head, None, None, Some(key), keyexpr)
                 }
             };
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
@@ -12344,19 +12353,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
         #[cfg(feature = "group")]
         if !faces_awake {
-            if key.as_ref().is_some_and(|key| key.keyexpr.is_empty()) {
+            if keyexpr.is_empty() {
                 return if matches!(put.by, PutBy::Plain(_)) {
                     (Some(Answer::NotPlain), Ok(0))
                 } else {
-                    (Some(Answer::Through), Err(FanoutError::ExceedsCapacity))
+                    (
+                        Some(Answer::Through(keyexpr)),
+                        Err(FanoutError::ExceedsCapacity),
+                    )
                 };
             }
             let Some(group_put) = group_put else {
-                return (Some(Answer::Through), Ok(0));
+                return (Some(Answer::Through(keyexpr)), Ok(0));
             };
             drop(core);
             return (
-                Some(Answer::Through),
+                Some(Answer::Through(keyexpr)),
                 self.put_on_group_rows(group_put, droppable),
             );
         }
@@ -12373,7 +12385,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 planned: true,
             },
             // Every put the take sends is planned or named by a key.
-            (None, None) => return (Some(Answer::Through), Ok(0)),
+            (None, None) => return (Some(Answer::Through(keyexpr)), Ok(0)),
             (None, Some(key)) => {
                 let publication = Publication {
                     keyexpr: key.keyexpr,
@@ -12385,7 +12397,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     head,
                 };
                 let Some(leg) = Self::leg_of(&core.0, &publication) else {
-                    return (Some(Answer::Through), Err(FanoutError::ExceedsCapacity));
+                    return (
+                        Some(Answer::Through(keyexpr)),
+                        Err(FanoutError::ExceedsCapacity),
+                    );
                 };
                 leg
             }
@@ -12433,7 +12448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         let sent = groups.and(self.on_face_legs(droppable, take, &mut leg_on));
-        (Some(Answer::Through), sent)
+        (Some(Answer::Through(keyexpr)), sent)
     }
 
     /// Plan the plain way of `put`'s write filter at the sender's `epoch`, its first put at that
@@ -17132,9 +17147,9 @@ mod asked_tests {
     fn the_first_leg_answers_the_put() {
         let asked = Asked::new();
         assert!(asked.first(), "no leg answered yet");
-        asked.answer_first(Answer::Through);
+        asked.answer_first(Answer::Through("k"));
         asked.answer_first(Answer::NotPlain);
-        assert_eq!(asked.answer.get(), Some(Answer::Through));
+        assert_eq!(asked.answer.get(), Some(Answer::Through("k")));
         assert!(!asked.first());
     }
 
@@ -17145,13 +17160,13 @@ mod asked_tests {
     fn a_put_answered_unsent_stops_the_legs_after_it() {
         let asked = Asked::new();
         assert!(!asked.stops(), "CONTROL: no leg answered yet");
-        asked.answer_first(Answer::Through);
+        asked.answer_first(Answer::Through("k"));
         assert!(!asked.stops(), "the legs after a sent put send it");
         for answer in [Answer::HeldBack, Answer::NotPlain] {
             let asked = Asked::new();
             asked.answer_first(answer);
             assert!(asked.stops(), "{answer:?} stops the legs after it");
-            asked.answer_first(Answer::Through);
+            asked.answer_first(Answer::Through("k"));
             assert_eq!(asked.answer.get(), Some(answer));
         }
     }
