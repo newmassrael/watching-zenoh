@@ -135,13 +135,20 @@ default = [
     "scout-group-socket",
     "scout-rx-verdicts",
 ]
+# The build links `std` outside its tests: a fact a capability states by selecting it, never a
+# choice of its own. A library whose build links `std` takes `std`'s global allocator, panic
+# handler and C runtime, so `c_library_runtime!` defines none of its own there (`src/lib.rs`), and
+# a library that defined them beside `std`'s would have two of each. Two capabilities select it:
+# `engine-tokio`, and `tls-mbedtls`, whose PEM material is read from the files the config names
+# through `std` (`wz-tls-pem`).
+std = []
 # The ENGINE that runs a session (`docs/capi-pico-on-coop-engine.md`, decisions D1 and D4).
 #
 # `engine-tokio`: `wz-capi-core`, a session on its own OS thread and tokio runtime. It carries
-# every capability below, so each capability that only it has selects it. It is the one build of
-# this crate that links `std` outside its tests (the tokio form, given no budget, leaves the C
-# library in phase P5 of `docs/c-abi-engine-and-memory.md`), so it names the host halves of the
-# port, the locks and the clocks that `std` answers.
+# every capability below, so each capability that only it has selects it. It links `std` outside
+# its tests (the tokio form, given no budget, leaves the C library in phase P5 of
+# `docs/c-abi-engine-and-memory.md`), so it names the host halves of the port, the locks and the
+# clocks that `std` answers.
 #
 # The cooperative engine (`wz-capi-coop`, one session the program steps with `zp_read` and
 # `zp_spin_once` and a read task that is a thread stepping it) is named by the system it runs on:
@@ -155,6 +162,7 @@ default = [
 # open from the session's arena (`wz-session-core/limits-lent-at-open`) and keeps a session's
 # declared key expressions on the session for every link (`session-keeps-keyexprs`).
 engine-tokio = [
+    "std",
     "dep:wz-capi-core",
     "dep:tokio",
     "dep:wz-host-sync",
@@ -939,7 +947,8 @@ transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-
 # the tokio one (rustls): a build names the secure channel it wants, and with it the one engine
 # the library has. The default features name the cooperative engine, so a default build takes it
 # with `--features tls-mbedtls`; beside the tokio engine it is refused.
-tls-mbedtls =["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls"]
+# The PEM files the keys name are read through `std` (`wz-tls-pem`), so the library links it.
+tls-mbedtls = ["os-host", "std", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds. It selects no engine: the tokio
