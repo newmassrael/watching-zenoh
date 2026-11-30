@@ -3154,6 +3154,10 @@ pub(super) mod test_faces {
             // SAFETY: as the round's, the plane's field being after the delivery's too.
             #[cfg(feature = "queryable")]
             plane: unsafe { plane.share() },
+            #[cfg(all(feature = "advanced", wz_round))]
+            now_ms: 0,
+            #[cfg(all(feature = "advanced", wz_round))]
+            columns: 0,
             counts: DispatchCounts::default(),
         };
         #[cfg(feature = "connectivity")]

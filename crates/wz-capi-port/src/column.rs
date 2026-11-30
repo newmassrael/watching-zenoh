@@ -72,7 +72,8 @@ pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut};
 /// answers whether the engine took it now: `false` leaves it to the machine, which keeps it in the
 /// order staged and stages it again when the engine walks it with [`Entry::Owed`] (its bound is the
 /// machine's: what its span and its sources can owe). Only a walk of [`Entry::Sample`] hands its
-/// entry, which is lent for that walk alone: a recovered sample is held, then handed as held.
+/// entry, which is lent for that walk alone: a recovered sample is held, then handed as held. An
+/// engine that refuses the entry has the machine copy it into its span and hand it as held.
 pub trait Staged {
     /// Hand the program the sample of the entry walked, as it lies.
     fn hand_entry(&mut self) -> bool;
@@ -103,7 +104,7 @@ pub enum Handed<'a> {
 #[derive(Clone, Copy)]
 pub struct Column {
     at: NonNull<c_void>,
-    walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged),
+    walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, now_ms: u64, staged: &mut dyn Staged),
     hand: unsafe fn(at: *mut c_void, handed: Handed<'_>),
 }
 
@@ -122,7 +123,7 @@ impl Column {
     /// beside a walk, and reads only what the machine keeps for it until it is handed.
     pub const unsafe fn new(
         at: NonNull<c_void>,
-        walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged),
+        walk: unsafe fn(at: *mut c_void, entry: Entry<'_>, now_ms: u64, staged: &mut dyn Staged),
         hand: unsafe fn(at: *mut c_void, handed: Handed<'_>),
     ) -> Self {
         Self { at, walk, hand }
@@ -133,13 +134,14 @@ impl Column {
         self.at.as_ptr().cast_const()
     }
 
-    /// Walk the machine with `entry`, what it hands on staged into `staged`.
+    /// Walk the machine with `entry` at the engine's time `now_ms`, read under the lock the walk
+    /// is made under, what it hands on staged into `staged`.
     ///
     /// # Safety
     /// Under the lock the engine serializes this column's walks by, with the column attached.
-    pub unsafe fn walk(&self, entry: Entry<'_>, staged: &mut dyn Staged) {
+    pub unsafe fn walk(&self, entry: Entry<'_>, now_ms: u64, staged: &mut dyn Staged) {
         // SAFETY: the caller's, and `Self::new`'s.
-        unsafe { (self.walk)(self.at.as_ptr(), entry, staged) }
+        unsafe { (self.walk)(self.at.as_ptr(), entry, now_ms, staged) }
     }
 
     /// Hand on what a walk handed or staged, once, in the order staged.
@@ -183,7 +185,12 @@ mod tests {
 
     /// A machine that counts its walks and stages by its entry: a job's run asks, a get's end
     /// hands a held record and then its own entry.
-    unsafe fn walk_counting(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged) {
+    unsafe fn walk_counting(
+        at: *mut c_void,
+        entry: Entry<'_>,
+        _now_ms: u64,
+        staged: &mut dyn Staged,
+    ) {
         // SAFETY: the column's place is the test's counter.
         unsafe { *at.cast::<u32>() += 1 };
         match entry {
@@ -227,8 +234,8 @@ mod tests {
         let mut staged = Recorded::default();
         // SAFETY: one walk at a time, on this thread.
         unsafe {
-            column.walk(Entry::Tick(Job::Periodic), &mut staged);
-            column.walk(Entry::GetEnd { tag: 7 }, &mut staged);
+            column.walk(Entry::Tick(Job::Periodic), 0, &mut staged);
+            column.walk(Entry::GetEnd { tag: 7 }, 0, &mut staged);
         }
         assert_eq!(staged.0, ["ask", "held", "entry"]);
         assert_eq!(column.at(), core::ptr::from_ref(&walks).cast::<c_void>());

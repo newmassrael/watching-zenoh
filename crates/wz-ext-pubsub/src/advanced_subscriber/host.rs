@@ -160,9 +160,6 @@ struct Shared<E: EngineHolder> {
     /// How many of the records staged to be handed on were handed since the last walk, which lets
     /// them go ([`State::walk`]).
     handed: AtomicUsize,
-    /// The engine's clock as the host last read it with no lock of the engine held: what a walk
-    /// made under that lock reads.
-    now_ms: AtomicU64,
     /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
     row: AtomicU64,
     /// Set before the gets are cancelled, and never cleared: from then on nothing reaches the
@@ -214,7 +211,6 @@ impl<E: EngineHolder> Shared<E> {
                 cell.write(misses)
             });
             addr_of_mut!((*at).handed).write(AtomicUsize::new(0));
-            addr_of_mut!((*at).now_ms).write(AtomicU64::new(0));
             addr_of_mut!((*at).row).write(AtomicU64::new(0));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             addr_of_mut!((*at).base_keyexpr).write(base_keyexpr);
@@ -233,14 +229,6 @@ impl<E: EngineHolder> Shared<E> {
 
     fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
-    }
-
-    /// The engine's clock, read now with no lock of the engine held, and kept for the walks made
-    /// under it; zero when the engine is gone (and then nothing is asked of it).
-    fn now_ms(&self) -> u64 {
-        let now = E::upgrade(&self.engine).map_or(0, |engine| engine.now_ms());
-        self.now_ms.store(now, Ordering::Release);
-        now
     }
 
     /// The subscription's row, once it is declared.
@@ -346,7 +334,6 @@ impl Finish {
 unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &dyn ReplyView) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
-    shared.now_ms();
     shared.walk(Entry::Reply { tag: 0, reply });
 }
 
@@ -403,7 +390,6 @@ unsafe fn let_go<E: EngineHolder>(context: *mut c_void) {
 unsafe fn on_live<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(context) };
-    shared.now_ms();
     shared.walk(Entry::Sample(view));
 }
 
@@ -414,7 +400,6 @@ unsafe fn on_live<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
 unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(context) };
-    shared.now_ms();
     shared.walk(Entry::Side(Side::Heartbeat, view));
 }
 
@@ -426,7 +411,6 @@ unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'
 unsafe fn on_late_publisher<E: EngineHolder>(context: *mut c_void, sample: LivelinessSample<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(context) };
-    shared.now_ms();
     shared.walk(Entry::Token(&sample));
 }
 
@@ -1371,8 +1355,8 @@ fn walk_heartbeat(state: &mut State, view: &SampleRef<'_>, now: u64) {
     }
 }
 
-/// The column's walk: `entry` through the machine, under the engine's lock, what it hands on staged
-/// into `staged`. A subscriber that is closing walks nothing.
+/// The column's walk: `entry` through the machine at the engine's time `now`, under the engine's
+/// lock, what it hands on staged into `staged`. A subscriber that is closing walks nothing.
 ///
 /// # Safety
 /// `at` is the subscriber's part ([`Strong::as_raw`]), which stands while its row does; the walks
@@ -1382,6 +1366,7 @@ fn walk_heartbeat(state: &mut State, view: &SampleRef<'_>, now: u64) {
 unsafe fn walk_machine<E: EngineHolder>(
     at: *mut c_void,
     entry: Entry<'_>,
+    now: u64,
     staged: &mut dyn Staged,
 ) {
     // SAFETY: the caller's.
@@ -1389,7 +1374,6 @@ unsafe fn walk_machine<E: EngineHolder>(
     if shared.is_closing() {
         return;
     }
-    let now = shared.now_ms.load(Ordering::Acquire);
     let handed = shared.handed.swap(0, Ordering::AcqRel);
     let entry_at = match &entry {
         Entry::Sample(sample) => core::ptr::from_ref::<SampleRef<'_>>(*sample).cast::<()>(),
@@ -1586,7 +1570,6 @@ unsafe fn sweep_job<E: EngineHolder>(context: *mut c_void) -> bool {
     let Some(shared) = (unsafe { job_subscriber::<E>(context) }) else {
         return false;
     };
-    shared.now_ms();
     shared.walk(Entry::Tick(Job::Retention));
     true
 }
@@ -1600,7 +1583,6 @@ unsafe fn periodic_job<E: EngineHolder>(context: *mut c_void) -> bool {
     let Some(shared) = (unsafe { job_subscriber::<E>(context) }) else {
         return false;
     };
-    shared.now_ms();
     shared.walk(Entry::Tick(Job::Periodic));
     true
 }

@@ -1483,6 +1483,10 @@ fn lend_session(
         // `SessionLent` and in the session's state, which hold the plane in a field after it.
         #[cfg(feature = "queryable")]
         plane: unsafe { plane.share() },
+        #[cfg(all(feature = "advanced", wz_round))]
+        now_ms: 0,
+        #[cfg(all(feature = "advanced", wz_round))]
+        columns: 0,
         #[cfg(test)]
         counts: registry::DispatchCounts::default(),
     };
@@ -5033,6 +5037,14 @@ impl SubscriberCall {
 pub(crate) struct RoundDelivery {
     #[cfg(wz_round)]
     round: PlacedRef<Round>,
+    /// The session's clock as the step that dispatches now read it under the session's lock, or a
+    /// local put where a subscriber's machine is attached ([`Self::columns`]): the time a column
+    /// walked at dispatch is walked at.
+    #[cfg(all(feature = "advanced", wz_round))]
+    now_ms: u64,
+    /// How many columns the session's subscribers were given since its open.
+    #[cfg(all(feature = "advanced", wz_round))]
+    columns: usize,
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
     /// What the tests count of the dispatches that borrow the delivery.
@@ -5096,7 +5108,13 @@ impl SampleDelivery<SubscriberRow, SubscriberHandle> for RoundDelivery {
             let mut staged = column::RoundStaged::new(&self.round, row.row(), Some(sample));
             // SAFETY: the session's tables are dispatched under the session's lock, which
             // serializes the walks of every column; the column stays attached while its row does.
-            unsafe { machine.walk(wz_capi_port::column::Entry::Sample(sample), &mut staged) };
+            unsafe {
+                machine.walk(
+                    wz_capi_port::column::Entry::Sample(sample),
+                    self.now_ms,
+                    &mut staged,
+                );
+            };
             if staged.owed {
                 self.round.owe(wz_session_core::round::Owing::Columns, true);
             }
@@ -8607,6 +8625,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// what the links bring after it.
     #[cfg(all(feature = "advanced", wz_round))]
     fn move_columns_owed(&mut self) {
+        // The time of the dispatch the walks were owed by.
+        let now_ms = self.session.delivery.now_ms;
         let round = self.session.delivery.round.clone();
         let mut owed = false;
         for (_, entity) in tables(&self.session.app).subscribers().iter() {
@@ -8622,7 +8642,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let mut staged = column::RoundStaged::new(&round, row, None);
             // SAFETY: `Core` is reached under the session's lock alone, which serializes the
             // walks of every column; the column stays attached while its row stands.
-            unsafe { machine.walk(wz_capi_port::column::Entry::Owed, &mut staged) };
+            unsafe { machine.walk(wz_capi_port::column::Entry::Owed, now_ms, &mut staged) };
             owed |= staged.owed;
         }
         round.owe(wz_session_core::round::Owing::Columns, owed);
@@ -12986,6 +13006,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Ok(0);
         };
         let sample = opts.loopback_sample(keyexpr, payload);
+        // A subscriber's machine walked by the put's dispatch is walked at the put's time.
+        #[cfg(feature = "advanced")]
+        if core.0.session.delivery.columns != 0 {
+            core.0.session.delivery.now_ms = core.0.clock.now_us() / 1000;
+        }
         // SAFETY: the session's lock is held (`core`).
         unsafe { self.samples.capture() };
         core.0.hand().local_publish(&sample);
@@ -13614,12 +13639,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "threads")]
         let _handing = row.shown.handing();
         {
-            let Some(_held) = self.live() else {
+            let Some(held) = self.live() else {
                 return;
             };
+            let now_ms = held.0.clock.now_us() / 1000;
             // SAFETY: under the session's lock, which serializes the walks of every column; the
             // column stays attached while its row stands.
-            unsafe { machine.walk(entry, &mut column::KeepStaged) };
+            unsafe { machine.walk(entry, now_ms, &mut column::KeepStaged) };
         }
         // SAFETY: no lock of the session is held, and what is handed was kept by the walk just
         // made of this column.
@@ -14499,14 +14525,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let group_going_on = false;
         let going_on = was_idle && (group_going_on || core.transport.links.holds_input());
         // The one reading of a step whose tasks run first, which every bound after them shares.
-        let read_us = if going_on {
-            core.run_tasks_at(None);
-            None
-        } else {
-            let now_us = core.now_us();
-            core.run_tasks_at(Some(now_us));
-            Some(now_us)
-        };
+        let read_us = (!going_on).then(|| core.now_us());
+        // A subscriber's machine walked as the tasks dispatch is walked at the step's reading; one
+        // that goes on keeps the step before's, as its timers do.
+        #[cfg(feature = "advanced")]
+        if let Some(now_us) = read_us {
+            core.session.delivery.now_ms = now_us / 1000;
+        }
+        core.run_tasks_at(read_us);
         // A step reads what the round has room for and no more: one record in a build of one
         // thread, the records of one datagram in a build of threads, whose next datagram waits
         // while a record lies in the one lent (`Round::has_room`, `RoundGate`). What the link
@@ -15913,6 +15939,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
         // this one was staged.
         unsafe { subscriber.attach(machine) };
+        // From here a local put reads the clock its columns are walked at.
+        #[cfg(wz_round)]
+        {
+            let mut guard = guard;
+            let delivery = &mut guard.0.session.delivery;
+            delivery.columns = delivery.columns.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -15941,10 +15974,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 return;
             };
             let round = &session.delivery.round;
+            let now_ms = core.0.clock.now_us() / 1000;
             let mut staged = column::RoundStaged::new(round, subscriber, None);
             // SAFETY: under the session's lock, which serializes the walks of every column; the
             // column stays attached while its row stands.
-            unsafe { machine.walk(entry, &mut staged) };
+            unsafe { machine.walk(entry, now_ms, &mut staged) };
             if staged.owed {
                 round.owe(wz_session_core::round::Owing::Columns, true);
             }

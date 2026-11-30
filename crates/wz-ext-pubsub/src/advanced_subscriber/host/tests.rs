@@ -567,6 +567,9 @@ impl SessionEngine for Script {
             Entry::Sample(sample) => Some(*sample),
             _ => None,
         };
+        // Read before the lock, as a reply that paused on the clock (`pause_now`) has looked at the
+        // closing and not yet taken the machine.
+        let now = self.now_ms();
         let nested = held.held_here();
         let _guard = (!nested).then(|| {
             let guard = held.lock.lock().unwrap();
@@ -576,7 +579,7 @@ impl SessionEngine for Script {
         // SAFETY: the walks of the column are made one at a time under its lock, or inside this
         // thread's hold of it.
         unsafe {
-            held.column.walk(entry, &mut KeepAll);
+            held.column.walk(entry, now, &mut KeepAll);
             held.column.hand_out(Handed::Kept(lent));
         }
         if !nested {
@@ -1063,7 +1066,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
 
 /// A reply that passed its first look at the closing before a teardown made inside another
 /// delivery, and waits for the machine behind it, delivers nothing once it has it. Turned red by a
-/// delivery that reads the closing only before it takes the lock (`Shared::deliver`): the waiting
+/// delivery that reads the closing only before it takes the lock (`walk_machine`): the waiting
 /// reply would hand the program sn 2 and the held sn 3 after its undeclare.
 #[test]
 fn a_reply_waiting_behind_a_teardown_made_inside_a_delivery_delivers_nothing() {

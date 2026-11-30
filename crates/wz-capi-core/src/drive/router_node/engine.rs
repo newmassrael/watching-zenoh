@@ -735,7 +735,9 @@ impl SessionEngine for RouterState {
 
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry);
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SessionEngine::now_ms(self)
+        });
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.

@@ -1027,6 +1027,11 @@ struct Outlet<'a> {
 impl Outlet<'_> {
     /// Hand `sample` to the sample callback, or stage it: the walk's own sample as it lies when
     /// nothing staged before it waits, any other kept in the ring and handed as held.
+    ///
+    /// An engine that hands a walk's outs only after the walk, from what the machine kept (one
+    /// with no round of deliveries: the runtime's, the cooperative engine's build without a
+    /// round), refuses the walk's own sample, which is then copied into the ring and handed as
+    /// held: the one copy of a delivery the machine makes. A round's engine takes it as it lies.
     fn deliver(&mut self, sample: Delivery<'_>) {
         #[cfg(feature = "engine-host")]
         if let Some(stage) = self.stage.as_mut() {

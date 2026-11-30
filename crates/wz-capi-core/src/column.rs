@@ -76,9 +76,10 @@ impl Staged for Kept {
 }
 
 impl Held {
-    /// Walk the machine with `entry` and hand on what it kept, under the column's lock, or
-    /// inside the hold this thread has of it already.
-    fn walk(&self, entry: Entry<'_>) {
+    /// Walk the machine with `entry` at the engine's time, read by `now_ms` once the walk holds
+    /// the column, and hand on what it kept, under the column's lock, or inside the hold this
+    /// thread has of it already.
+    fn walk(&self, entry: Entry<'_>, now_ms: impl FnOnce() -> u64) {
         let lent = match &entry {
             Entry::Sample(sample) => Some(*sample),
             _ => None,
@@ -93,9 +94,11 @@ impl Held {
                 _guard: guard,
             }
         });
+        // Read under the lock, so the column's walks see the engine's time in their order.
+        let now_ms = now_ms();
         // SAFETY: the column's walks are made one at a time, under its lock or inside this
         // thread's hold of it, and the column stands while the table or a walk holds it.
-        unsafe { self.column.walk(entry, &mut Kept) };
+        unsafe { self.column.walk(entry, now_ms, &mut Kept) };
         // SAFETY: no lock of the session is held, and what is handed was kept by the walk just
         // made.
         unsafe { self.column.hand_out(Handed::Kept(lent)) };
@@ -150,15 +153,16 @@ pub fn detach(engine: *const (), row: EntityRow) {
     drop(gone);
 }
 
-/// Walk the column of `row` of the engine at `engine` with `entry`; nothing for a row with none.
-pub fn walk(engine: *const (), row: EntityRow, entry: Entry<'_>) {
+/// Walk the column of `row` of the engine at `engine` with `entry` at the engine's time, which
+/// `now_ms` reads under the column's lock; nothing for a row with none.
+pub fn walk(engine: *const (), row: EntityRow, entry: Entry<'_>, now_ms: impl FnOnce() -> u64) {
     let key = (engine as usize, row.bits());
     let found = columns()
         .iter()
         .find(|(at, bits, _)| (*at, *bits) == key)
         .map(|(_, _, column)| Arc::clone(column));
     if let Some(column) = found {
-        column.walk(entry);
+        column.walk(entry, now_ms);
     }
 }
 
@@ -167,22 +171,30 @@ mod tests {
     use super::*;
     use core::ffi::c_void;
     use core::ptr::NonNull;
+    use std::sync::atomic::AtomicU64;
     use wz_session_core::sample::Sample;
     use wz_session_core::sink::SampleRef;
 
     /// A machine that keeps what each walk stages and hands it on in order: a job's run is kept as
     /// `tick`, a sample as its entry, and the first tick walks a get's end from inside its own
-    /// hand-out, which is kept as `end`.
+    /// hand-out, which is kept as `end`. `walked_ms` is the time the last walk was made at.
     struct Machine {
         kept: Mutex<Vec<&'static str>>,
+        walked_ms: AtomicU64,
         handed: Mutex<Vec<String>>,
         engine: usize,
         row: EntityRow,
     }
 
-    unsafe fn walk_machine(at: *mut c_void, entry: Entry<'_>, staged: &mut dyn Staged) {
+    unsafe fn walk_machine(
+        at: *mut c_void,
+        entry: Entry<'_>,
+        now_ms: u64,
+        staged: &mut dyn Staged,
+    ) {
         // SAFETY: the column's place is a machine the test leaked.
         let machine = unsafe { &*at.cast::<Machine>() };
+        machine.walked_ms.store(now_ms, Ordering::Relaxed);
         let kept = match entry {
             Entry::Tick(_) => "tick",
             Entry::Sample(_) => {
@@ -223,6 +235,7 @@ mod tests {
                     machine.engine as *const (),
                     machine.row,
                     Entry::GetEnd { tag: 1 },
+                    || 15,
                 );
             }
         }
@@ -239,6 +252,7 @@ mod tests {
         let row = EntityRow::by_id(5);
         let machine: &'static Machine = Box::leak(Box::new(Machine {
             kept: Mutex::default(),
+            walked_ms: AtomicU64::new(0),
             handed: Mutex::default(),
             engine,
             row,
@@ -260,14 +274,26 @@ mod tests {
             engine as *const (),
             row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
+            || 10,
+        );
+        assert_eq!(
+            machine.walked_ms.load(Ordering::Relaxed),
+            15,
+            "the nested walk is made at the time it was given"
         );
         let sample = Sample::new_put("demo/c", b"1".to_vec());
         let lent = SampleRef::of(&sample);
-        walk(engine as *const (), row, Entry::Sample(&lent));
+        walk(engine as *const (), row, Entry::Sample(&lent), || 20);
+        assert_eq!(
+            machine.walked_ms.load(Ordering::Relaxed),
+            20,
+            "a walk is made at the engine's time it is given"
+        );
         walk(
             0x20 as *const (),
             row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
+            || 30,
         );
         assert_eq!(
             *machine.handed.lock().unwrap(),
@@ -279,6 +305,7 @@ mod tests {
             engine as *const (),
             row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
+            || 40,
         );
         assert_eq!(
             machine.handed.lock().unwrap().len(),
