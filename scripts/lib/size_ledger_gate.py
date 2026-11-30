@@ -171,6 +171,34 @@ rule places is UNCLASSIFIED, and either library's unclassified bytes over
 brings is given an area in that commit. A rule that placed nothing in a run is printed, so a
 renamed module is seen.
 
+## The heap boundary
+
+zenoh-pico's dynamic memory goes through the C library (`malloc`, `realloc` and `free` are
+imports of its library), while wz's goes through cells of its own inside its library: an arena's
+counted spans, a session's link cells, the byte tables links borrow, the process pools and the slot
+an object is placed in. The two are compared in one area, `heap` (owner's ruling, 2026-11-30,
+docs/design/size-boundary-and-job-ratchets.md): the wz owner rules of the cells name it, and on the
+zenoh-pico side it holds the allocator zenoh-pico's image links, which the reference library does
+not carry. That allocator is the ledger's `allocator`: picolibc's malloc family, vendored verbatim
+under its `tree` and pinned by each file's sha256 (a file that differs fails before anything is
+built), compiled by the reference's compiler with the flags of an object of the reference's shared
+target (read from the `compile_commands.json` of its CMake tree, less zenoh-pico's defines, include
+paths and outputs, `reference_compile_flags`) and two headers of macros and declarations that give
+its files what picolibc's own headers would (`ALLOCATOR_CDEFS`, `ALLOCATOR_LOCK`). Each function of
+its `api` the reference's library imports (`nm -D --undefined-only`) is forced into a shared link
+of its archive with no C library (`-Wl,-u,NAME`), so the linker pulls what an image linking that C
+library carries; a function imported that its files do not define fails. What the allocator calls
+in turn (`memset`, `sbrk`, the lock hooks) stays the C library's and the platform's, as zenoh-pico's
+own calls to them are. The image is read as the reference is, its addresses moved past every
+address of the reference (`ALLOCATOR_ADDRESS_BASE`), and a file of its tree is owned
+`allocator/<its path in the tree>`. The cost gate's reference and the text it reads are unchanged.
+
+For one transition the ledger's `transition` says what the boundary before read: the area it adds,
+the area each wz owner rule of it held before, and the zenoh-pico owner rules counted nowhere before
+(null). Each case prints its areas and its total under that boundary beside the new ones
+(`boundary_before`); the rows grade the new boundary only, under which no area but `heap` gains a
+byte on either side.
+
 ## The ratchet
 
 Each area of each case has a row, with the rule of a row of the pico ceiling (pico_host_ceiling.py,
@@ -245,7 +273,8 @@ is the design.
 
 ## Where it runs
 
-Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds nothing of its own.
+Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds nothing of its own but
+zenoh-pico's allocator, a few files compiled and linked beside each reference.
 Each case `--check`, `--measure` or `--explain` reads leaves its FRAMES RECORD
 (`frames-<case>.json.gz` beside the explain reports, `frames_path`): the frames of its wz build
 as this gate read them for its areas, with the sha256 of that build's bytes. inline_copies_gate.py,
@@ -288,6 +317,8 @@ import os
 import pathlib
 import posixpath
 import re
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -311,9 +342,9 @@ from pico_host_ceiling import (  # noqa: E402  (the one rule of a ratio row)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "deploy" / "size_ledger.json"
-LEDGER_SCHEMA = 3
+LEDGER_SCHEMA = 4
 TABLE_KEYS = frozenset(("about", "schema", "cases", "base_case", "unclassified_bytes_at_most",
-                        "unattributed_bytes_at_most", "areas", "rules"))
+                        "unattributed_bytes_at_most", "areas", "rules", "allocator", "transition"))
 SIDES = ("wz", "pico")
 RULE_KINDS = ("names", "owners")
 # The segment separator of an owner path on each side: a Rust path and a source path.
@@ -369,6 +400,18 @@ NO_OWNER = "(no owner)"
 OUT_TREE = "out"
 # The owner of a zenoh-pico reference's source outside the export: the C toolchain's headers.
 TOOLCHAIN_OWNER = "toolchain"
+# The owner of a source file of zenoh-pico's allocator, the directory of the reference it is built
+# in, and the address its image is read at: past every address of a reference library, so no body
+# of the one is read as a body of the other (module doc, "The heap boundary").
+ALLOCATOR_OWNER = "allocator"
+ALLOCATOR_BUILD = "allocator"
+ALLOCATOR_ADDRESS_BASE = 1 << 48
+ALLOCATOR_KEYS = frozenset(("about", "tree", "upstream", "tag", "commit", "api", "sources",
+                            "files"))
+TRANSITION_KEYS = frozenset(("about", "area", "wz", "pico"))
+C_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # How a source file's owner was read (module doc, "Who wrote a byte").
 BY_PATH = "path"
 BY_INCLUDE = "include site"
@@ -2293,15 +2336,25 @@ def wz_source_origins(paths: Iterable[str], reader: RustSources) -> dict[str, st
     return {path: source_origin(reader.checkout_file(path)) for path in paths}
 
 
-def pico_source_owners(spans: list[Span],
-                       exports: Iterable[str]) -> dict[str, tuple[str | None, str | None]]:
+def pico_source_owners(spans: list[Span], exports: Iterable[str],
+                       allocator: Iterable[str] = ()) -> dict[str, tuple[str | None, str | None]]:
     """Each source file of the zenoh-pico reference -> its path in the export (`exports`, the
-    export's directory as the binary and as this host write it), or the C toolchain's."""
+    export's directory as the binary and as this host write it), `allocator/` and its path in the
+    tree of zenoh-pico's allocator (`allocator`, that tree written both ways), or the C
+    toolchain's."""
     roots = [e.rstrip("/") + "/" for e in exports]
+    held = [a.rstrip("/") + "/" for a in allocator]
     out: dict[str, tuple[str | None, str | None]] = {}
     for path in sorted({span.source for span in spans if span.source is not None}):
         rel = next((path[len(root):] for root in roots if path.startswith(root)), None)
-        out[path] = (rel if rel is not None else f"{TOOLCHAIN_OWNER}/{path.lstrip('/')}", BY_PATH)
+        kept = next((path[len(root):] for root in held if path.startswith(root)), None)
+        if rel is not None:
+            owner = rel
+        elif kept is not None:
+            owner = f"{ALLOCATOR_OWNER}/{kept}"
+        else:
+            owner = f"{TOOLCHAIN_OWNER}/{path.lstrip('/')}"
+        out[path] = (owner, BY_PATH)
     return out
 
 
@@ -2685,6 +2738,104 @@ def rule_findings(table: object, case_ids: Iterable[str]) -> list[str]:
             if area not in named:
                 out.append(f"{where}: no {side} rule names the area {area!r}, so its {side} side "
                            f"would read no byte")
+    return out + allocator_findings(table.get("allocator")) + transition_findings(table, ids)
+
+
+def relative_path(text: object) -> bool:
+    """Whether `text` is a path relative to a directory it cannot leave."""
+    if not isinstance(text, str) or not text or text.startswith("/"):
+        return False
+    parts = text.split("/")
+    return ".." not in parts and "" not in parts
+
+
+def allocator_findings(spec: object, root: pathlib.Path = ROOT) -> list[str]:
+    """What keeps the ledger's `allocator` from naming one pinned allocator whose files in the
+    checkout under `root` are the ones it pins (module doc, "The heap boundary")."""
+    where = f"{LEDGER.relative_to(ROOT)}: allocator"
+    if not isinstance(spec, dict):
+        return [f"{where} is no object: the allocator zenoh-pico's image links is counted from it"]
+    out = [f"{where} has the unknown key {key!r}" for key in sorted(set(spec) - ALLOCATOR_KEYS)]
+    missing = sorted(ALLOCATOR_KEYS - {"about"} - set(spec))
+    if missing:
+        return out + [f"{where} states no {', '.join(missing)}"]
+    if not relative_path(spec["tree"]):
+        out.append(f"{where}: tree {spec['tree']!r} is no relative path of the checkout")
+    for key in ("upstream", "tag"):
+        if not isinstance(spec[key], str) or not spec[key]:
+            out.append(f"{where}: {key} is empty")
+    if not isinstance(spec["commit"], str) or not COMMIT_ID.fullmatch(spec["commit"]):
+        out.append(f"{where}: commit is no full commit id of its upstream")
+    api = spec["api"]
+    if (not isinstance(api, list) or not api
+            or not all(isinstance(name, str) and C_NAME.fullmatch(name) for name in api)
+            or len(set(api)) != len(api)):
+        out.append(f"{where}: api is no list of distinct C function names")
+    files = spec["files"]
+    if (not isinstance(files, dict) or not files
+            or not all(relative_path(rel) and isinstance(digest, str)
+                       and SHA256_HEX.fullmatch(digest) for rel, digest in files.items())):
+        return out + [f"{where}: files is no object of each file's path in the tree and its sha256"]
+    sources = spec["sources"]
+    if (not isinstance(sources, list) or not sources
+            or not all(isinstance(rel, str) and rel in files and rel.endswith(".c")
+                       for rel in sources)):
+        out.append(f"{where}: sources is no list of the .c files of files that are compiled")
+    if out:
+        return out
+    tree = root / spec["tree"]
+    for rel, digest in sorted(files.items()):
+        path = tree / rel
+        if not path.is_file():
+            out.append(f"{where}: {spec['tree']}/{rel} is missing")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            out.append(f"{where}: {spec['tree']}/{rel} is not the file the ledger pins (sha256 "
+                       f"{digest}): the allocator is {spec['tag']} as its upstream has it, and "
+                       f"another is a new pin")
+    return out
+
+
+def transition_findings(table: dict, ids: list[str]) -> list[str]:
+    """What keeps the ledger's `transition`, when it has one, from saying where each byte of the
+    area it adds was before (module doc, "The heap boundary"): the area, and per side each owner
+    rule of that area with the area it held, or null where it was counted nowhere. A name rule of
+    that area is refused, as a name places no file whose earlier area a rule could say."""
+    transition = table.get("transition")
+    if transition is None:
+        return []
+    where = f"{LEDGER.relative_to(ROOT)}: transition"
+    if not isinstance(transition, dict):
+        return [f"{where} is no object"]
+    out = [f"{where} has the unknown key {key!r}"
+           for key in sorted(set(transition) - TRANSITION_KEYS)]
+    area = transition.get("area")
+    if not isinstance(area, str) or area not in ids:
+        return out + [f"{where}: area {area!r} is no declared area"]
+    rules = table.get("rules")
+    for side in SIDES:
+        before = transition.get(side)
+        if not isinstance(before, dict):
+            out.append(f"{where}: {side} is no object of the {side} owner rules of {area!r}, each "
+                       f"with the area it held before (null: counted nowhere)")
+            continue
+        spec = rules.get(side) if isinstance(rules, dict) else None
+        if (not isinstance(spec, dict) or not isinstance(spec.get("owners"), dict)
+                or not isinstance(spec.get("names"), dict)):
+            continue
+        owners = spec["owners"]
+        for key, was in before.items():
+            if owners.get(key) != area:
+                out.append(f"{where}: {side} names {key!r}, which is no {side} owner rule of "
+                           f"{area!r}")
+            if was is not None and (not isinstance(was, str) or was not in ids or was == area):
+                out.append(f"{where}: {side} says {key!r} held {was!r} before, which is no "
+                           f"declared area other than {area!r}")
+        out += [f"{where}: the {side} owner rule {key!r} places bytes in {area!r}, and {side} does "
+                f"not say where they were before" for key, placed in owners.items()
+                if placed == area and key not in before]
+        out += [f"{where}: the {side} name rule {key!r} places bytes in {area!r}, which the "
+                f"boundary before cannot give an area; place them by an owner rule"
+                for key, placed in spec["names"].items() if placed == area]
     return out
 
 
@@ -2813,6 +2964,49 @@ def table_lines(table: dict, rows: Mapping[str, object], wz: Tally, pico: Tally)
                  f"{wz.unattributed_bytes} "
                  f"bytes of wz, {pico.unattributed_bytes} of zenoh-pico, "
                  f"{'no limit yet' if limit is None else f'at most {limit} each'}")
+    return lines
+
+
+def boundary_before(transition: Mapping[str, object], side: str, pieces: Iterable[Piece],
+                    rules: Rules, areas: list[str]) -> tuple[dict[str, int], int]:
+    """One side's bytes of each area and its total as the boundary before `transition` read them
+    (module doc, "The heap boundary"): a byte of the added area goes back to the area its owner rule
+    held, or is left out where that rule was counted nowhere; every other byte reads as it does."""
+    moved = transition["area"]
+    held = transition[side]
+    assert isinstance(held, dict)
+    by_area = {area: 0 for area in areas if area != moved}
+    total = 0
+    for piece in pieces:
+        area = piece.area
+        if area == moved:
+            prefix = owner_rule(rules, piece.owner) if piece.owner is not None else None
+            if prefix in held and held[prefix] is None:
+                continue
+            area = held.get(prefix) if prefix is not None else None
+        total += piece.size
+        if area in by_area:
+            by_area[area] += piece.size
+    return by_area, total
+
+
+def before_lines(table: dict, pieces: Mapping[str, list[Piece]]) -> list[str]:
+    """Each area and the total under the boundary before the ledger's `transition`, for the one
+    transition it is kept for; none when the ledger has none."""
+    transition = table.get("transition")
+    if not isinstance(transition, dict):
+        return []
+    areas = area_ids(table)
+    read = {side: boundary_before(transition, side, pieces[side], side_rules(table, side), areas)
+            for side in SIDES}
+    (wz, wz_total), (pico, pico_total) = read["wz"], read["pico"]
+    lines = [f"  size-ledger:   before the {transition['area']} area (printed for one transition; "
+             f"the rows grade the table above):"]
+    for aid in wz:
+        ratio = f"{wz[aid] / pico[aid]:.4f}" if pico[aid] else "-"
+        lines.append(f"  size-ledger:   {aid:<10} {wz[aid]:>9} {pico[aid]:>11} {ratio:>8}")
+    total = f"{wz_total / pico_total:.4f}" if pico_total else "-"
+    lines.append(f"  size-ledger:   {'total':<10} {wz_total:>9} {pico_total:>11} {total:>8}")
     return lines
 
 
@@ -3157,6 +3351,191 @@ def write_explain(report: dict, path: pathlib.Path) -> object:
     return previous
 
 
+# ── zenoh-pico's allocator: the heap boundary ──────────────────────────────────────────────────
+
+# What picolibc's <sys/cdefs.h> gives the allocator's files when GCC builds picolibc, for a host
+# whose C library is another (module doc, "The heap boundary"). The compiler reads it before the
+# first line of each file, so it includes no header: one would fix the C library's feature macros
+# before the files state theirs. Macros only, so it brings no code.
+ALLOCATOR_CDEFS_NAME = "wz-picolibc-cdefs.h"
+ALLOCATOR_CDEFS = """\
+#ifndef WZ_PICOLIBC_CDEFS_H
+#define WZ_PICOLIBC_CDEFS_H
+#define __disable_sanitizer
+#define __align_up(x, y) \\
+    ((__typeof__(x))(((__UINTPTR_TYPE__)(x) + ((y) - 1)) & (~((y) - 1))))
+#define __strong_reference(sym, aliassym) \\
+    extern __typeof(sym) aliassym __attribute__((__alias__(#sym)))
+#define __GNUCLIKE_PRAGMA_DIAGNOSTIC 1
+#define __HAVE_BUILTIN_MUL_OVERFLOW 1
+#endif
+"""
+# What picolibc's <sys/lock.h> gives them in its default build, which is not single-threaded: the
+# allocator's lock is a call into the retargetable lock hooks, which the platform defines, as it
+# defines the mutex zenoh-pico's own code takes. Declarations and macros only.
+ALLOCATOR_LOCK = """\
+#ifndef __SYS_LOCK_H__
+#define __SYS_LOCK_H__
+struct __lock;
+typedef struct __lock *_LOCK_T;
+void __retarget_lock_acquire_recursive(_LOCK_T lock);
+void __retarget_lock_release_recursive(_LOCK_T lock);
+extern struct __lock __lock___libc_recursive_mutex;
+#define __LIBC_LOCK() __retarget_lock_acquire_recursive(&__lock___libc_recursive_mutex)
+#define __LIBC_UNLOCK() __retarget_lock_release_recursive(&__lock___libc_recursive_mutex)
+#endif
+"""
+# The arguments of a compile that name zenoh-pico's own build rather than how it compiles: alone,
+# with the argument after them, or joined to their value.
+_COMPILE_ALONE = frozenset(("-c", "-MD", "-MMD", "-MP"))
+_COMPILE_WITH_VALUE = frozenset(("-o", "-MF", "-MT", "-MQ", "-D", "-U", "-I", "-isystem", "-iquote",
+                                 "-idirafter", "-include", "-imacros"))
+_COMPILE_JOINED = ("-D", "-U", "-I", "-MF", "-MT", "-MQ")
+# The one define of a compile that is the build type's and not zenoh-pico's.
+_BUILD_TYPE_DEFINE = "NDEBUG"
+
+
+def reference_compile_flags(arguments: list[str], source: str) -> list[str]:
+    """How one compile of the reference compiles (`arguments`, its compiler first): its arguments
+    less zenoh-pico's defines (the build type's `NDEBUG` is kept), its include paths, its
+    dependency outputs, its output and its source `source`."""
+    out: list[str] = []
+    at = 1
+    while at < len(arguments):
+        arg = arguments[at]
+        if arg in _COMPILE_WITH_VALUE:
+            if arg == "-D" and at + 1 < len(arguments) and arguments[at + 1] == _BUILD_TYPE_DEFINE:
+                out += [arg, arguments[at + 1]]
+            at += 2
+            continue
+        at += 1
+        if arg == f"-D{_BUILD_TYPE_DEFINE}":
+            out.append(arg)
+        elif arg not in _COMPILE_ALONE and arg != source and not arg.startswith(_COMPILE_JOINED):
+            out.append(arg)
+    return out
+
+
+def reference_compile(build: pathlib.Path) -> tuple[str, list[str]]:
+    """The compiler and the flags (`reference_compile_flags`) of an object of zenoh-pico's shared
+    target, read from the `compile_commands.json` its CMake writes in its tree `build`; a
+    RuntimeError when that file names none."""
+    path = build / "compile_commands.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise RuntimeError(f"{path} does not read: {e}") from e
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+            continue
+        arguments = entry.get("arguments")
+        if not isinstance(arguments, list):
+            arguments = shlex.split(entry.get("command", "") or "")
+        output = entry.get("output")
+        if not isinstance(output, str) and "-o" in arguments[:-1]:
+            output = arguments[arguments.index("-o") + 1]
+        if arguments and isinstance(output, str) and PICO_TARGET_OBJECTS.name in output.split("/"):
+            return arguments[0], reference_compile_flags(arguments, entry["file"])
+    raise RuntimeError(f"{path} names no compile of an object of {PICO_TARGET_OBJECTS.name}, whose "
+                       f"flags the allocator is compiled with")
+
+
+def imported_names(listing: str) -> set[str]:
+    """The names an `nm -D --undefined-only` listing names, without their symbol version."""
+    out: set[str] = set()
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ("U", "w", "v"):
+            out.add(parts[1].split("@", 1)[0])
+    return out
+
+
+def defined_names(listing: str) -> set[str]:
+    """The names an `nm --defined-only` listing of an archive defines (its member lines skipped)."""
+    return {parts[2] for parts in (line.split() for line in listing.splitlines())
+            if len(parts) == 3 and parts[1] not in ("U", "w", "v")}
+
+
+def allocator_definitions(tree: pathlib.Path, files: Iterable[str]) -> dict[str, set[str]]:
+    """Each function the allocator's files under `tree` define -> its owners, `allocator/` and the
+    path of each file that defines it."""
+    owners: dict[str, set[str]] = {}
+    for rel in sorted(files):
+        for name in c_definitions((tree / rel).read_text(encoding="utf-8", errors="replace")):
+            owners.setdefault(name, set()).add(f"{ALLOCATOR_OWNER}/{rel}")
+    return owners
+
+
+def moved_symbols(symbols: Iterable[Symbol], by: int) -> list[Symbol]:
+    return [replace(symbol, address=symbol.address + by) for symbol in symbols]
+
+
+def moved_spans(spans: Iterable[Span], by: int) -> list[Span]:
+    return [replace(span, start=span.start + by, end=span.end + by) for span in spans]
+
+
+@dataclass(frozen=True)
+class AllocatorRead:
+    """zenoh-pico's allocator as one reference links it: its text symbols and line spans at
+    `ALLOCATOR_ADDRESS_BASE` on, the functions of it the reference imports, and its tree as the
+    build's line tables and as this host write it."""
+    symbols: list[Symbol]
+    spans: list[Span]
+    imports: tuple[str, ...]
+    tree: tuple[str, ...]
+
+
+def read_allocator(spec: Mapping[str, object], work: pathlib.Path, env: Mapping[str, str],
+                   prefixes: build_normalization.Prefixes) -> AllocatorRead:
+    """Build the allocator the reference in `work` links (the ledger's `allocator`, `spec`) as
+    that reference was built, and read it (module doc, "The heap boundary"). Built in the
+    reference's directory with it held, as two cases can share the reference."""
+    tree = ROOT / str(spec["tree"])
+    written = (mapped_path(str(tree), prefixes), str(tree))
+    listing = subprocess.run(["nm", "-D", "--undefined-only", str(work / PICO_LIBRARY)],
+                             capture_output=True, text=True, check=True).stdout
+    imported = imported_names(listing)
+    api = spec["api"]
+    sources = spec["sources"]
+    files = spec["files"]
+    assert isinstance(api, list) and isinstance(sources, list) and isinstance(files, dict)
+    wanted = [name for name in api if name in imported]
+    if not wanted:
+        return AllocatorRead([], [], (), written)
+    compiler, flags = reference_compile(work / "build")
+    out = work / ALLOCATOR_BUILD
+    host = out / "host"
+    with cost.reference_held(work):
+        shutil.rmtree(out, ignore_errors=True)
+        (host / "sys").mkdir(parents=True)
+        (host / ALLOCATOR_CDEFS_NAME).write_text(ALLOCATOR_CDEFS, encoding="utf-8")
+        (host / "sys" / "lock.h").write_text(ALLOCATOR_LOCK, encoding="utf-8")
+        objects: list[str] = []
+        for rel in sources:
+            obj = out / f"{pathlib.PurePosixPath(rel).name}.o"
+            cost.run_quiet([compiler, *flags, "-I", str(host), "-include",
+                            str(host / ALLOCATOR_CDEFS_NAME), "-c", str(tree / rel),
+                            "-o", str(obj)], env)
+            objects.append(str(obj))
+        archive = out / "liballocator.a"
+        cost.run_quiet(["ar", "rcs", str(archive), *objects], env)
+        defined = defined_names(subprocess.run(
+            ["nm", "--defined-only", str(archive)], capture_output=True, text=True,
+            check=True).stdout)
+        missing = [name for name in wanted if name not in defined]
+        if missing:
+            raise RuntimeError(f"the reference imports {', '.join(missing)}, which no file of "
+                               f"{spec['tree']} defines, so the allocator it links would be read "
+                               f"short")
+        image = out / "liballocator.so"
+        cost.run_quiet([compiler, "-shared", "-nostdlib", "-o", str(image),
+                        *(f"-Wl,-u,{name}" for name in wanted), str(archive)], env)
+        spans, _ = read_library(image)
+        symbols = pico_symbols(nm_text(image), allocator_definitions(tree, files), {})
+    return AllocatorRead(moved_symbols(symbols, ALLOCATOR_ADDRESS_BASE),
+                         moved_spans(spans, ALLOCATOR_ADDRESS_BASE), tuple(wanted), written)
+
+
 # ── reading the case ───────────────────────────────────────────────────────────────────────────
 
 
@@ -3177,6 +3556,11 @@ class CaseRead:
     # (`library_digest`), which the frames record carries.
     frames: list[Frame]
     wz_digest: str
+    # zenoh-pico's allocator (`read_allocator`), whose symbols and spans are the reference's too:
+    # its tree as the build's line tables and as this host write it, and what of it the reference
+    # imports; empty when the ledger names none.
+    allocator_tree: tuple[str, ...] = ()
+    allocator_imports: tuple[str, ...] = ()
 
 
 def nm_text(lib: pathlib.Path) -> str:
@@ -3195,12 +3579,14 @@ def object_symbols(objects_dir: pathlib.Path) -> dict[str, set[str]]:
 
 def read_case(case: cost.Case, env: Mapping[str, str],
               prefixes: build_normalization.Prefixes,
-              target_dir: pathlib.Path | None = None) -> tuple[CaseRead | None, list[str]]:
+              target_dir: pathlib.Path | None = None,
+              allocator: Mapping[str, object] | None = None) -> tuple[CaseRead | None, list[str]]:
     """Build the case and its zenoh-pico reference as Layer C1cs does (both are the cost gate's
     builds, so a run after it builds nothing again) and read the symbols and the line spans of
     each build, whose file without debug information is the one the cost gate measured; or say
     why a figure read from them would be none. The case is built in `target_dir`, its own
-    directory (`capability_cost_gate.case_target`) when not given."""
+    directory (`capability_cost_gate.case_target`) when not given. `allocator` is the ledger's
+    allocator, read beside the reference as the code its image links (`read_allocator`)."""
     got = cost.build(case, env, prefixes, target_dir=target_dir)
     asked = wz_config.pico_reference(wz_config.load_decl(), cost.case_features(case))
     link, cflags = cost.reference_build(got.link_args)
@@ -3221,16 +3607,28 @@ def read_case(case: cost.Case, env: Mapping[str, str],
             spans[side], frames[side] = read_library(lib)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
+    held: AllocatorRead | None = None
+    if allocator is not None and not findings:
+        try:
+            held = read_allocator(allocator, work, env, prefixes)
+        except (DwarfError, elf_facts.ElfError, RuntimeError, OSError,
+                subprocess.CalledProcessError) as e:
+            findings.append(f"{reference}: the allocator it links ({allocator.get('tree')}) could "
+                            f"not be built or read: {e}")
     if findings:
         return None, findings
     compiled = {rel for files in built.values() for rel in files if rel.endswith(".c")}
     definitions = pico_definitions(work / "src", compiled)
     wz, unread = wz_symbols(nm_text(wz_lib))
     pico = pico_symbols(nm_text(work / PICO_LIBRARY), definitions, built)
+    if held is not None:
+        pico += held.symbols
+        spans["pico"] = spans["pico"] + held.spans
     export = str(work / "src")
     return CaseRead(wz, pico, unread, ref.pin, ref.toolchain, spans,
                     (mapped_path(export, prefixes), export), frames["wz"],
-                    library_digest(wz_lib)), []
+                    library_digest(wz_lib), held.tree if held is not None else (),
+                    held.imports if held is not None else ()), []
 
 
 def rust_roots(prefixes: build_normalization.Prefixes) -> list[tuple[str, pathlib.Path]]:
@@ -3277,7 +3675,8 @@ def count_case(read: CaseRead, table: dict, prefixes: build_normalization.Prefix
     by_symbol = {side: tally_bodies(*placed[side], areas) for side in SIDES}
     reader = RustSources(rust_roots(prefixes), ROOT)
     sources = {"wz": wz_source_owners(read.spans["wz"], placed["wz"][0], reader),
-               "pico": pico_source_owners(read.spans["pico"], read.pico_export)}
+               "pico": pico_source_owners(read.spans["pico"], read.pico_export,
+                                          read.allocator_tree)}
     pieces = {side: attribute(placed[side][0], read.spans[side], sources[side], rules[side], areas)
               for side in SIDES}
     return Counted(tally_pieces(*pieces["wz"], areas), tally_pieces(*pieces["pico"], areas),
@@ -3345,7 +3744,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
     each area against its row of `rows`, and in explain mode say what holds each area's bytes."""
     measure_only = mode != "check"
     try:
-        read, refused = read_case(case, env, prefixes)
+        read, refused = read_case(case, env, prefixes, allocator=table.get("allocator"))
     except READ_ERRORS as e:
         print(f"  size-ledger FAIL: {case.id}: the case or its reference could not be read: {e}",
               file=sys.stderr)
@@ -3361,9 +3760,14 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
           f"table names (inlined language runtime code by its caller's, code of no line by its "
           f"frame's, else by its body's symbols), against zenoh-pico "
           f"{read.pin} as the same build ({read.toolchain}; both linked by {linker})")
-    for line in table_lines(table, rows, wz, pico):
+    for line in table_lines(table, rows, wz, pico) + before_lines(table, counted.pieces):
         print(line)
     notes: list[str] = []
+    spec = table.get("allocator")
+    if read.allocator_imports and isinstance(spec, dict):
+        notes.append(f"zenoh-pico's allocator is {spec['tag']} of {spec['upstream']} "
+                     f"({spec['tree']}), the closure of {', '.join(read.allocator_imports)} the "
+                     f"reference imports, compiled as the reference was")
     if read.unread:
         notes.append(f"{len(read.unread)} wz symbol(s) begin _R and do not read as v0, so no "
                      f"owner places them in the symbol reading: "
@@ -4375,7 +4779,8 @@ def cmd_per_feature(only: Iterable[str]) -> int:
                 kept_list.write_text("".join(f"{f}\n" for f in features), encoding="utf-8")
                 # The steps build one after another, all in the base case's directory: one of
                 # each step's own would build every dependency again for each step.
-                read, refused = read_case(step, env, prefixes, cost.case_target(base))
+                read, refused = read_case(step, env, prefixes, cost.case_target(base),
+                                          allocator=table.get("allocator"))
             except READ_ERRORS as e:
                 print(f"  size-ledger FAIL: {step.id}: the build or its reference could not be "
                       f"read: {e}", file=sys.stderr)
@@ -5977,6 +6382,144 @@ def cmd_selftest() -> int:
            and unread(gzip.compress(json.dumps(
                {**record, "frames": [[1, 2, 0, -1, -1, -1, -1, "7", -1, -1]]}).encode(),
                mtime=0)))
+
+    # The heap boundary (module doc, "The heap boundary").
+    expect("a compile of the reference reads as its flags, less zenoh-pico's defines, include "
+           "paths, dependency outputs, output and source, with the build type's NDEBUG kept",
+           reference_compile_flags(
+               ["/usr/bin/cc", "-DZENOH_LINUX", "-Dzenohpico_shared_EXPORTS", "-I/r/build/include",
+                "-I", "/r/src/include", "-ffile-prefix-map=/c=/wz", "-g1", "-O3", "-DNDEBUG",
+                "-std=gnu11", "-fPIC", "-MD", "-MT", "x.o", "-MF", "x.o.d", "-o",
+                "CMakeFiles/zenohpico_shared.dir/src/api/api.c.o", "-c", "/r/src/src/api/api.c"],
+               "/r/src/src/api/api.c")
+           == ["-ffile-prefix-map=/c=/wz", "-g1", "-O3", "-DNDEBUG", "-std=gnu11", "-fPIC"])
+    expect("a separated NDEBUG define is kept and any other separated define is not",
+           reference_compile_flags(["cc", "-D", "NDEBUG", "-D", "Z_X=1", "-O2"], "a.c")
+           == ["-D", "NDEBUG", "-O2"])
+    with tempfile.TemporaryDirectory() as tmp:
+        build = pathlib.Path(tmp)
+        commands = build / "compile_commands.json"
+        commands.write_text(json.dumps([
+            {"directory": tmp, "file": "/r/a.c",
+             "command": "/usr/bin/cc -DX -O3 -o CMakeFiles/zenohpico_static.dir/a.c.o -c /r/a.c"},
+            {"directory": tmp, "file": "/r/a.c",
+             "command": "/usr/bin/cc -DX -O2 -fPIC -o CMakeFiles/zenohpico_shared.dir/a.c.o "
+                        "-c /r/a.c"},
+        ]), encoding="utf-8")
+        compiled = reference_compile(build)
+        commands.write_text("[]", encoding="utf-8")
+        try:
+            reference_compile(build)
+            named_none = False
+        except RuntimeError:
+            named_none = True
+    expect("the reference's compile is its shared target's, read from compile_commands.json, and a "
+           "tree whose file names none fails",
+           compiled == ("/usr/bin/cc", ["-O2", "-fPIC"]) and named_none)
+    expect("an import listing names its functions without their versions, and an archive listing "
+           "what its members define",
+           imported_names("                 U free@GLIBC_2.2.5\n"
+                          "                 U malloc@GLIBC_2.2.5\n"
+                          "                 w __gmon_start__\n")
+           == {"free", "malloc", "__gmon_start__"}
+           and defined_names("\nmalloc.c.o:\n0000000000000000 T malloc\n                 U sbrk\n"
+                             "free.c.o:\n0000000000000000 T __malloc_free\n"
+                             "0000000000000000 T free\n")
+           == {"malloc", "__malloc_free", "free"})
+    expect("the allocator's headers define what its files ask of picolibc's, and open no body",
+           all(f"#define {name}" in ALLOCATOR_CDEFS
+               for name in ("__disable_sanitizer", "__align_up", "__strong_reference",
+                            "__GNUCLIKE_PRAGMA_DIAGNOSTIC", "__HAVE_BUILTIN_MUL_OVERFLOW"))
+           and "#define __LIBC_LOCK()" in ALLOCATOR_LOCK
+           and "#define __LIBC_UNLOCK()" in ALLOCATOR_LOCK
+           and "{" not in ALLOCATOR_CDEFS + ALLOCATOR_LOCK)
+    expect("a file of the allocator's tree is owned allocator/ and its path, beside the export and "
+           "the toolchain",
+           pico_source_owners([Span(0, 1, "/wz/p/src/src/api/api.c"),
+                               Span(1, 2, "/wz/v/m/libc/stdlib/malloc.c"),
+                               Span(2, 3, "/usr/include/string.h")],
+                              ("/wz/p/src",), ("/wz/v/m", "/home/x/v/m"))
+           == {"/wz/p/src/src/api/api.c": ("src/api/api.c", BY_PATH),
+               "/wz/v/m/libc/stdlib/malloc.c": ("allocator/libc/stdlib/malloc.c", BY_PATH),
+               "/usr/include/string.h": ("toolchain/usr/include/string.h", BY_PATH)})
+    base = ALLOCATOR_ADDRESS_BASE
+    expect("the allocator's symbols and spans are read past every address of the reference",
+           moved_symbols([Symbol(0x10, 4, "malloc", ("allocator/m.c",))], base)
+           == [Symbol(base + 0x10, 4, "malloc", ("allocator/m.c",))]
+           and moved_spans([Span(0x10, 0x14, "/m.c", None, True)], 8)
+           == [Span(0x18, 0x1C, "/m.c", None, True)])
+    heap_areas = ["doors", "driver", "heap"]
+    heap_table = {"rules": {"pico": {"names": {}, "owners": {"src": "doors", "allocator": "heap"}},
+                            "wz": {"names": {}, "owners": {"a": "driver", "a::cells": "heap"}}}}
+    heap_rules = {side: side_rules(heap_table, side) for side in SIDES}
+    pico_heap = [Symbol(0x100, 8, "z_put", ("src/api.c",)),
+                 Symbol(base + 0x10, 8, "malloc", ("allocator/libc/stdlib/malloc.c",))]
+    pico_heap_spans = [Span(0x100, 0x108, "/e/src/api.c"),
+                       Span(base + 0x10, base + 0x18, "/v/libc/stdlib/malloc.c")]
+    pico_bodies, _ = place_bodies(pico_heap, heap_rules["pico"], heap_areas)
+    pico_pieces, _ = attribute(pico_bodies, pico_heap_spans,
+                               pico_source_owners(pico_heap_spans, ("/e",), ("/v",)),
+                               heap_rules["pico"], heap_areas)
+    wz_heap = [Symbol(0x100, 10, "_Rcells", ("a::cells",))]
+    wz_heap_spans = [Span(0x100, 0x104, "/w/cells.rs"), Span(0x104, 0x10A, "/w/a.rs")]
+    wz_bodies, _ = place_bodies(wz_heap, heap_rules["wz"], heap_areas)
+    wz_pieces, _ = attribute(wz_bodies, wz_heap_spans,
+                             {"/w/cells.rs": ("a::cells", BY_PATH), "/w/a.rs": ("a", BY_PATH)},
+                             heap_rules["wz"], heap_areas)
+    heap_transition = {"area": "heap", "wz": {"a::cells": "driver"}, "pico": {"allocator": None}}
+    expect("the allocator's bytes are zenoh-pico's heap and a cell's are wz's",
+           tally_pieces(pico_pieces, set(), heap_areas).by_area
+           == {"doors": 8, "driver": 0, "heap": 8}
+           and tally_pieces(wz_pieces, set(), heap_areas).by_area
+           == {"doors": 0, "driver": 6, "heap": 4})
+    expect("the boundary before gives a cell's bytes back to the area its rule held and leaves the "
+           "allocator's out, the total with them",
+           boundary_before(heap_transition, "wz", wz_pieces, heap_rules["wz"], heap_areas)
+           == ({"doors": 0, "driver": 10}, 10)
+           and boundary_before(heap_transition, "pico", pico_pieces, heap_rules["pico"], heap_areas)
+           == ({"doors": 8, "driver": 0}, 8))
+    vendored = []
+    if isinstance(committed, dict) and isinstance(committed.get("allocator"), dict):
+        spec = committed["allocator"]
+        vendored = [(ROOT / spec["tree"] / rel).read_text(encoding="utf-8")
+                    for rel in spec["files"] if (ROOT / spec["tree"] / rel).is_file()]
+    expect("the macros the allocator's headers give are the ones its vendored files use",
+           bool(vendored) and all(any(name in text for text in vendored)
+                                  for name in ("__disable_sanitizer", "__align_up",
+                                               "__strong_reference", "__LIBC_LOCK",
+                                               "__HAVE_BUILTIN_MUL_OVERFLOW")))
+    if isinstance(committed, dict) and isinstance(committed.get("allocator"), dict):
+        def refused(change: Callable[[dict], object], said: str) -> bool:
+            table = json.loads(json.dumps(committed))
+            change(table)
+            return any(said in finding for finding in ledger_findings(table, cases))
+
+        expect("an allocator file that is not the one pinned, and a ledger with no allocator, are "
+               "refused",
+               refused(lambda t: t["allocator"]["files"].update(
+                   {"libc/stdlib/malloc.c": "0" * 64}), "is not the file the ledger pins")
+               and refused(lambda t: t.pop("allocator"), "allocator is no object"))
+        expect("an allocator api with a name twice, and a source it does not pin, are refused",
+               refused(lambda t: t["allocator"].update({"api": ["malloc", "malloc"]}),
+                       "api is no list")
+               and refused(lambda t: t["allocator"]["sources"].append("libc/stdlib/x.c"),
+                           "sources is no list"))
+        expect("a heap owner rule the transition does not give an earlier area is refused",
+               refused(lambda t: t["rules"]["wz"]["owners"].update({"zz": "heap"}),
+                       "does not say where they were before"))
+        expect("a name rule placing bytes in the added area is refused",
+               refused(lambda t: t["rules"]["wz"]["names"].update({"^zz$": "heap"}),
+                       "the boundary before cannot give an area"))
+        expect("a transition naming an earlier area not declared, or a rule not of its area, is "
+               "refused",
+               refused(lambda t: t["transition"]["wz"].update({"wz_runtime_coop::kept": "ghost"}),
+                       "no declared area other than")
+               and refused(lambda t: t["transition"]["wz"].update({"wz_capi_pico": "doors"}),
+                           "which is no wz owner rule of 'heap'"))
+        expect("the committed ledger moves the cells to heap and counts the allocator there",
+               committed["rules"]["pico"]["owners"].get(ALLOCATOR_OWNER) == "heap"
+               and all(committed["rules"]["wz"]["owners"].get(owner) == "heap"
+                       for owner in committed["transition"]["wz"]))
 
     dll_selftest(expect)
 
