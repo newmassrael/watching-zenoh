@@ -16,7 +16,7 @@
 //! messages, which tells a deployment its declared limit is too small. No frame leaves ahead of
 //! the group's first JOIN: the first sent takes the JOIN out at once ahead of it.
 
-use core::cell::Cell;
+use core::sync::atomic::Ordering;
 
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
@@ -25,6 +25,7 @@ use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 use wz_session_core::qos::Priority;
+use wz_session_core::runtime_cell::{FlagCell, WordCell};
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
@@ -127,12 +128,88 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     /// The most replies the group holds (`MAX_MULTICAST_REPLIES`), as the creator of its session
     /// resolved it.
     quota: MaxMulticastRepliesHeld,
+    /// What the state counts and tells of itself, read by holders that do not send through it.
+    counts: GroupTxCounts<R>,
+}
+
+/// What a group's transmit state counts and tells of itself in words of its runtime's kind
+/// (`SessionRuntime::Word`, `SessionRuntime::Flag`): the one sender of the moment writes them,
+/// and a holder that sends nothing reads them with no hold of the send path, which threads that
+/// share the session can do only where the words are atomics.
+pub struct GroupTxCounts<R: SessionRuntime> {
     /// How many messages of the session each conduit dropped for want of room.
-    drops: [Cell<u32>; Priority::NUM],
+    drops: [R::Word; Priority::NUM],
     /// How many replies were dropped for want of a slot or of room.
-    dropped: Cell<u32>,
+    dropped: R::Word,
     /// Whether a JOIN of the group left through this state, ahead of which no frame of it leaves.
-    announced: Cell<bool>,
+    announced: R::Flag,
+}
+
+impl<R: SessionRuntime> Default for GroupTxCounts<R> {
+    fn default() -> Self {
+        Self {
+            drops: core::array::from_fn(|_| R::Word::new(0)),
+            dropped: R::Word::new(0),
+            announced: R::Flag::new(false),
+        }
+    }
+}
+
+impl<R: SessionRuntime> GroupTxCounts<R> {
+    /// `word` read as a count, which stops at `u32::MAX` as the counts are told.
+    fn count(word: &R::Word) -> u32 {
+        u32::try_from(word.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
+    }
+
+    /// How many messages of `priority` the session put on the group were dropped for want of
+    /// room within their wait.
+    pub fn drops(&self, priority: Priority) -> u32 {
+        self.drops
+            .get(usize::from(priority.wire_byte()))
+            .map_or(0, Self::count)
+    }
+
+    /// How many replies were dropped for want of a slot or of room.
+    pub fn dropped(&self) -> u32 {
+        Self::count(&self.dropped)
+    }
+
+    /// Every message the group dropped before it took a frame number: the session's own of every
+    /// conduit and the replies.
+    pub fn drops_total(&self) -> u32 {
+        self.drops
+            .iter()
+            .map(Self::count)
+            .fold(self.dropped(), u32::saturating_add)
+    }
+
+    /// Whether a JOIN of the group left ([`GroupTxCore::announced`]).
+    pub fn announced(&self) -> bool {
+        self.announced.load(Ordering::Acquire)
+    }
+
+    /// One message of the session dropped on `conduit`.
+    pub fn count_drop(&self, conduit: Priority) {
+        if let Some(drops) = self.drops.get(usize::from(conduit.wire_byte())) {
+            drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// One reply dropped.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
+    fn count_reply_drop(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A JOIN of the group left.
+    fn tell_announced(&self) {
+        self.announced.store(true, Ordering::Release);
+    }
 }
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
@@ -196,10 +273,13 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
             driver,
             params: params.clone(),
             quota: limits.max_multicast_replies_held(),
-            drops: core::array::from_fn(|_| Cell::new(0)),
-            dropped: Cell::new(0),
-            announced: Cell::new(false),
+            counts: GroupTxCounts::default(),
         }
+    }
+
+    /// What the state counts and tells of itself, which a holder that sends nothing reads.
+    pub fn counts(&self) -> &GroupTxCounts<R> {
+        &self.counts
     }
 
     /// The typed handle on the driver the state sends through.
@@ -218,19 +298,14 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// How many messages of `priority` the session put on the group were dropped for want of
     /// room within their wait.
     pub fn drops(&self, priority: Priority) -> u32 {
-        self.drops
-            .get(usize::from(priority.wire_byte()))
-            .map_or(0, Cell::get)
+        self.counts.drops(priority)
     }
 
     /// Every message the group dropped before it took a frame number: the session's own of every
     /// conduit and the replies. A frame the driver dropped once it had its number is the
     /// transport's drop, counted once, where the walk's emit is told so (`transport-stats`).
     pub fn drops_total(&self) -> u32 {
-        self.drops
-            .iter()
-            .map(Cell::get)
-            .fold(self.dropped.get(), u32::saturating_add)
+        self.counts.drops_total()
     }
 
     /// Open the batch window (zenoh-pico `zp_batch_start` on a multicast transport).
@@ -253,7 +328,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
     /// `z_result_t _z_multicast_open_peer(`), before anything else it sends there.
     pub fn announced(&self) -> bool {
-        self.announced.get()
+        self.counts.announced()
     }
 
     /// Whether a frame of the state may leave now: a JOIN of the group left already, or the
@@ -265,7 +340,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         feature = "liveliness-token"
     ))]
     pub(super) fn lead(&self) -> bool {
-        self.announced.get() || self.join_at_once()
+        self.counts.announced() || self.join_at_once()
     }
 
     /// The group's JOIN offered to the socket now, with no wait and held nowhere: whether it left.
@@ -313,9 +388,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         feature = "codec-push"
     ))]
     pub(super) fn count_drop(&self, conduit: Priority) {
-        if let Some(drops) = self.drops.get(usize::from(conduit.wire_byte())) {
-            drops.set(drops.get().saturating_add(1));
-        }
+        self.counts.count_drop(conduit);
     }
 
     /// Whether a reply is admitted now: the replies the group holds, the frame the driver holds
@@ -342,14 +415,14 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         count: TxCount,
     ) {
         if !self.reply_slot() || !self.lead() {
-            self.dropped.set(self.dropped.get().saturating_add(1));
+            self.counts.count_reply_drop();
             return;
         }
         let conduit = self.tx.conduit_of(message.conduit.priority);
         match self.tx.send_at_once(message, body) {
             Ok(PushOutcome::Pushed) => self.count_sent(conduit, &count),
             Ok(PushOutcome::Congested | PushOutcome::Held) => {
-                self.dropped.set(self.dropped.get().saturating_add(1));
+                self.counts.count_reply_drop();
             }
             Ok(PushOutcome::Refused(_)) | Err(_) => {}
         }
@@ -370,7 +443,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
     }
 
     fn dropped(&self) -> u32 {
-        self.dropped.get()
+        self.counts.dropped()
     }
 
     fn advertised(&self, on: &mut MulticastTxConduits) {
@@ -404,7 +477,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
         };
         let left = send(join);
         if left {
-            self.announced.set(true);
+            self.counts.tell_announced();
         }
         left
     }

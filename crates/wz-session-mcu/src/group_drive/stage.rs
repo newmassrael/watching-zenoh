@@ -36,7 +36,8 @@ use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::{
-    GroupDriver, GroupPort, GroupTxAnswers, GroupTxCore, GroupTxPace, HeldFrame, JoinCells,
+    GroupDriver, GroupPort, GroupTxAnswers, GroupTxCore, GroupTxCounts, GroupTxPace, HeldFrame,
+    JoinCells,
 };
 
 /// A group's transmission stage: a handle on the transmit state (`GroupTxCore`) over the runtime
@@ -136,6 +137,23 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
         GroupTxAnswers::holds(self.core())
     }
 
+    /// Offer the frame the driver holds to the socket again, without waiting: whether it is still
+    /// refused ([`GroupTxAnswers::offer_held`]).
+    pub fn offer_held(&self) -> bool {
+        GroupTxAnswers::offer_held(self.core())
+    }
+
+    /// Hand `send` the group's JOIN as the state states it now: whether it left
+    /// ([`GroupTxAnswers::write_join`]).
+    pub fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        GroupTxAnswers::write_join(self.core(), send)
+    }
+
+    /// What the state counts and tells of itself, which a holder that sends nothing reads.
+    pub fn counts(&self) -> &'t GroupTxCounts<R> {
+        self.core().counts()
+    }
+
     /// How many messages of `priority` the session put on the group were dropped for want of
     /// room within their wait.
     pub fn drops(&self, priority: Priority) -> u32 {
@@ -153,10 +171,23 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
         self.core().drops_total()
     }
 
-    /// The counters the group's sends and receives are counted into.
+    /// The counters the group's sends and receives are counted into, where the transmit state
+    /// lies, which a holder that sends nothing reads.
     #[cfg(feature = "transport-stats")]
-    pub fn stats(&self) -> &TransportStats {
+    pub fn stats(&self) -> &'t TransportStats {
         GroupTxAnswers::stats(self.core())
+    }
+
+    /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
+    /// counted ([`GroupTxAnswers::admit_reply`]).
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
+    pub fn admit_reply(&self, message: &OutboundMessage<'_>) {
+        GroupTxAnswers::admit_reply(self.core(), message);
     }
 
     /// Open the batch window (zenoh-pico `zp_batch_start` on a multicast transport).

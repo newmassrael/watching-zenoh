@@ -561,6 +561,66 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
+/// A batch step reaches each group through the group row's send place, as a put's leg does:
+/// held once for the one group before the session is taken, and the group's window counted.
+/// Turned red by a step written through the join's stage with the row's place not held
+/// (`CoopEngine::batch_group_rows`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    for step in [BatchStep::Start, BatchStep::Flush, BatchStep::Stop] {
+        let held = member.takes.group_places_held.load(Ordering::Relaxed);
+        assert_eq!(
+            member.batch_all(step),
+            1,
+            "the group's window took {step:?}"
+        );
+        assert_eq!(
+            member.takes.group_places_held.load(Ordering::Relaxed),
+            held + 1,
+            "{step:?} held the group's row's send place once"
+        );
+    }
+    SessionDrive::close(&*member);
+}
+
+/// The beacon a group's session owes at its due leaves through the group row's send place: the
+/// read waits for that place before it takes the session, so a beacon that falls due while
+/// another thread holds the place leaves only once that thread lets go of it. Turned red by a
+/// step whose own sends reach the group's stage with the row's place not held
+/// (`CoopEngine::step_group`, `group::SendsHost`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+    let network = Arc::new(Network::default());
+    // The member's beacon is due every 100 ms (`member_config`).
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
+    let held_at = member
+        .holding_the_group_place(|| {
+            let beacons = network.beacons_of(1);
+            let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
+            // The witness that a beacon fell due: the read's step at the due waits for the place.
+            eventually("the read to wait for the group's place at its due", || {
+                member.takes.group_step_waits.load(Ordering::Relaxed) > waits
+            });
+            assert_eq!(
+                network.beacons_of(1),
+                beacons,
+                "no beacon leaves while the group's place is held"
+            );
+            beacons
+        })
+        .expect("the group's row holds its send part");
+    eventually("the beacon once the place is let go of", || {
+        network.beacons_of(1) > held_at
+    });
+    SessionDrive::close(&*member);
+}
+
 /// An operation reaches each group through the group row's send place its hold keeps: a member
 /// that declares a subscriber tells its group through that place. Turned red by an operation's
 /// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's

@@ -94,7 +94,6 @@ use {
     wz_session_core::owned_send::{with_send, OwnedSend},
     wz_session_core::reassembly_dispatch::{ChainPeers, PeerKey, ReassemblyDispatcher},
     wz_session_core::tx_buf::{kept_body, write_body_into},
-    wz_session_mcu::group_drive::GroupTxAnswers,
 };
 #[cfg(wz_on_use)]
 use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
@@ -107,8 +106,8 @@ use wz_session_mcu::group_drive::{
     GroupDriver, GroupLink, GroupLinkCell, GroupSender, GroupShared, GroupTxCore, GroupTxPace,
     GroupTxStage, JoinCells,
 };
-// The task form's stage answers its members' asks itself (`AskAnswers`).
-#[cfg(wz_round)]
+// The task form's stage answers its members' asks itself (`AskAnswers`); the read's step sends
+// its own through the stage of the row's send place (`StepSends`).
 use wz_session_mcu::group_drive::HeldFrame;
 #[cfg(feature = "connectivity")]
 use {
@@ -1442,7 +1441,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             transport: parts.link,
             params: parts.params,
             shared: face.shared.unnamed(),
-            stage: face.tx.answers(),
+            #[cfg(feature = "transport-stats")]
+            stats: face.tx.stats(),
             #[cfg(feature = "connectivity")]
             watch: Some(face.cells().events.watch()),
             due: None,
@@ -1611,6 +1611,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport):
     /// whether it was opened, which it is not on a group whose session ended.
+    #[cfg(wz_round)]
     pub(super) fn batch_start(&self) -> bool {
         if self.has_ended() {
             return false;
@@ -1621,6 +1622,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Write what the group's batch window holds and keep it open (zenoh-pico `zp_batch_flush`):
     /// whether the group was flushed, which one whose session ended is not.
+    #[cfg(wz_round)]
     pub(super) fn batch_flush(&self) -> bool {
         if self.has_ended() {
             return false;
@@ -1631,6 +1633,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Close the group's batch window and write what it held (zenoh-pico `zp_batch_stop`):
     /// whether the group was stopped, which one whose session ended is not.
+    #[cfg(wz_round)]
     pub(super) fn batch_stop(&self) -> bool {
         if self.has_ended() {
             return false;
@@ -2345,6 +2348,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 }
 
+#[cfg(not(wz_round))]
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
+    /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport).
+    pub(super) fn batch_start(&self) {
+        self.stage.batch_start();
+    }
+
+    /// Write what the group's batch window holds and keep it open (zenoh-pico `zp_batch_flush`).
+    pub(super) fn batch_flush(&self) {
+        self.stage.batch_flush();
+    }
+
+    /// Close the group's batch window and write what it held (zenoh-pico `zp_batch_stop`).
+    pub(super) fn batch_stop(&self) {
+        self.stage.batch_stop();
+    }
+}
+
 /// What a send to a group writes its messages through: the group's send part (`GroupTx`), as a
 /// hold of the group's row's send place reaches it where the read steps each face itself
 /// (`direct::FaceTx::tell_group`), or as the group's join holds it where each face's session is a
@@ -2388,7 +2409,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     #[cfg(not(wz_round))]
     fn admit(&self, message: &OutboundMessage<'_>) {
-        self.stage.answers().admit_reply(message);
+        self.stage.admit_reply(message);
     }
 
     #[cfg(not(wz_round))]
@@ -2422,15 +2443,17 @@ struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
 
 /// What one join of a group gives its session: the parts the session is built of in the group's
 /// place ([`GroupPlace::build`]), among them the cells of the join as the session holds them,
-/// their face's own unnamed ([`GroupShared::unnamed`]), and the group's stage as the session reads
-/// it (the frame its driver holds, the numbers its JOIN advertises, the counters).
+/// their face's own unnamed ([`GroupShared::unnamed`]), and the counters of the group's transmit
+/// state, which the session counts what it receives into (`transport-stats`). The stage itself is
+/// not the session's: its own sends reach it through the group's row's send place (`StepSends`).
 #[cfg(not(wz_round))]
 struct GroupSessionSeed<T> {
     config: MulticastConfig,
     transport: T,
     params: MulticastParams,
     shared: GroupShared<'static>,
-    stage: &'static dyn GroupTxAnswers,
+    #[cfg(feature = "transport-stats")]
+    stats: &'static wz_session_core::stats::TransportStats,
     /// What the member table holds its members' changes untold through for the session's watchers
     /// of its faces (`MemberEvents::watch`); `None` holds none.
     #[cfg(feature = "connectivity")]
@@ -2484,14 +2507,15 @@ struct GroupPlace<T> {
 
 /// One session of a group, beside its dispatcher in the group's place: its parameters, its
 /// transport, the cells of its join as the session holds them (the JOIN its face asks, the meter it
-/// spaces what it receives on), the group's stage as it reads it, and what the session core's one
-/// step body keeps between its steps.
+/// spaces what it receives on), the counters of the group's transmit state (`transport-stats`),
+/// and what the session core's one step body keeps between its steps.
 #[cfg(not(wz_round))]
 struct GroupRun<T> {
     params: MulticastParams,
     transport: T,
     shared: GroupShared<'static>,
-    stage: &'static dyn GroupTxAnswers,
+    #[cfg(feature = "transport-stats")]
+    stats: &'static wz_session_core::stats::TransportStats,
     /// What the session keeps between its steps, which the session core's one step body steps
     /// ([`wz_session_core::group_step::GroupStep`]): when its last JOIN left, its one due, held in
     /// the word of the group's row the read slot lends it, which the group's wait reads, where the
@@ -2545,20 +2569,50 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
     }
 }
 
-/// The group's stage as the host of the one step body: everything the group sends leaves through
-/// the stage on the thread that sends it, so the step sends nothing of the host's but the frame the
-/// socket refused and the JOIN the stage states, and reads no pull seam.
+/// What a step of a group's session sends of its own (what the socket refused, the beacon, a batch
+/// window's open frames ahead of the Close) goes through: the group's stage, as the holder of the
+/// step reaches it. Everything else the group sends leaves through the stage on the thread that
+/// sends it, so the step sends nothing of its own but these, and reads no pull seam.
 #[cfg(not(wz_round))]
-struct StageHost(&'static dyn GroupTxAnswers);
+trait StepSends {
+    /// The runtime the stage's transmit state is made in.
+    type Runtime: SessionRuntime;
+    /// The typed handle the stage reads its driver by.
+    type Driver: HeldFrame;
+
+    /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
+    fn lend(
+        &mut self,
+        f: &mut dyn FnMut(&GroupTxStage<'static, Self::Runtime, Self::Driver>),
+    ) -> bool;
+
+    /// The step's beacon found no stage to leave through: owe it again at the next step.
+    fn owe_join(&mut self);
+
+    /// The step's own sends are made: let go of what was held for them.
+    fn let_go(&mut self);
+}
+
+/// The host of the one step body over the step's own sends, `S`.
+#[cfg(not(wz_round))]
+struct SendsHost<S>(S);
 
 #[cfg(not(wz_round))]
-impl<L: wz_session_core::group_step::GroupLink + ?Sized> GroupHost<L> for StageHost {
+impl<L, S> GroupHost<L> for SendsHost<S>
+where
+    L: wz_session_core::group_step::GroupLink + ?Sized,
+    S: StepSends,
+{
+    // A stage the step cannot reach now is another sender's, whose sends offer what the socket
+    // refused ahead of their own: the beacon waits for a step that reaches it.
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         _link: &mut L,
         _stats: &R,
     ) -> bool {
-        self.0.offer_held()
+        let mut full = true;
+        self.0.lend(&mut |stage| full = stage.offer_held());
+        full
     }
 
     // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a batch
@@ -2569,11 +2623,16 @@ impl<L: wz_session_core::group_step::GroupLink + ?Sized> GroupHost<L> for StageH
         _params: &MulticastParams,
         stats: &R,
     ) {
-        self.0.write_join(&mut |join| {
-            link.send_to_group(join);
-            stats.datagram_sent(join.len(), 1);
-            true
+        let lent = self.0.lend(&mut |stage| {
+            stage.write_join(&mut |join| {
+                link.send_to_group(join);
+                stats.datagram_sent(join.len(), 1);
+                true
+            });
         });
+        if !lent {
+            self.0.owe_join();
+        }
     }
 
     // What the stage holds, a batch window's open frames among them, leaves ahead of the Close.
@@ -2582,8 +2641,76 @@ impl<L: wz_session_core::group_step::GroupLink + ?Sized> GroupHost<L> for StageH
         _link: &mut L,
         _stats: &R,
     ) {
-        self.0.batch_flush();
-        let _ = self.0.offer_held();
+        self.0.lend(&mut |stage| {
+            stage.batch_flush();
+            let _ = stage.offer_held();
+        });
+    }
+
+    fn sent(&mut self) {
+        self.0.let_go();
+    }
+}
+
+/// A hold of a group's row's send place, as the read takes it for a step's own sends
+/// (`direct::GroupRowHold`): the group's send part, held until the hold drops.
+#[cfg(not(wz_round))]
+pub(super) trait HeldRow<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
+    /// The group's send part the held place holds.
+    fn tx(&mut self) -> Option<&GroupTx<K, C, G>>;
+}
+
+/// No hold of a group's row's send place: what a step the read can take no hold for is made with.
+#[cfg(not(wz_round))]
+enum Unheld {}
+
+#[cfg(not(wz_round))]
+impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> HeldRow<K, C, G> for Unheld {
+    fn tx(&mut self) -> Option<&GroupTx<K, C, G>> {
+        match *self {}
+    }
+}
+
+/// A step's own sends as the read reaches the group's stage: through the hold of the group's row's
+/// send place it took for the step before the session's lock, let go of once those sends are made,
+/// or, where it took none, by a try of that place, which waits for nothing under the lock.
+#[cfg(not(wz_round))]
+struct RowSends<'r, K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, H> {
+    held: Option<H>,
+    row: Option<&'r dyn GroupRowPlace<K, C, G>>,
+    /// The cells of the join, which a beacon that found the place held is asked of again.
+    shared: &'r JoinShared,
+}
+
+#[cfg(not(wz_round))]
+impl<K, C, G, H> StepSends for RowSends<'_, K, C, G, H>
+where
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: SplitGroup + 'static,
+    H: HeldRow<K, C, G>,
+{
+    type Runtime = super::LinkRuntime<C, K>;
+    type Driver = GroupDriverHold<K, G>;
+
+    fn lend(&mut self, f: &mut dyn FnMut(&GroupStage<K, C, G>)) -> bool {
+        if let Some(held) = self.held.as_mut() {
+            let Some(tx) = held.tx() else {
+                return false;
+            };
+            f(&tx.stage);
+            return true;
+        }
+        self.row
+            .is_some_and(|row| row.try_tx(&mut |tx| f(&tx.stage)))
+    }
+
+    fn owe_join(&mut self) {
+        self.shared.ask_join();
+    }
+
+    fn let_go(&mut self) {
+        self.held = None;
     }
 }
 
@@ -2696,7 +2823,8 @@ impl<T: GroupTransport> GroupPlace<T> {
             mut transport,
             params,
             shared,
-            stage,
+            #[cfg(feature = "transport-stats")]
+            stats,
             #[cfg(feature = "connectivity")]
             watch,
             due,
@@ -2719,7 +2847,8 @@ impl<T: GroupTransport> GroupPlace<T> {
             params,
             transport,
             shared,
-            stage,
+            #[cfg(feature = "transport-stats")]
+            stats,
             step,
             fresh: true,
         });
@@ -2734,16 +2863,20 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// row in the dispatcher, which the next session gives again: a session's first step ends
     /// every chain a session before it left, and a session's end ends its own, which gives their
     /// buffers back to the session's chains at once. Each step bounds a message by the group's
-    /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, P>(
+    /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment. What
+    /// the step sends of its own leaves through `host` (`SendsHost`), which is told once those
+    /// sends are made, before anything the step reads is handed out.
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, P, H>(
         &mut self,
         turn: GroupTurn<'_, C>,
+        host: &mut H,
         reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
         events: &mut dyn EventSink,
     ) -> Option<MulticastOutcome>
     where
         S: ChainStaging<SLOTS, CAP>,
         P: ChainPeers<Peer = PeerKey>,
+        H: for<'l> GroupHost<StepLink<'l, T>>,
     {
         let Self { table, run } = self;
         let Some(run) = run.as_mut() else {
@@ -2767,7 +2900,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         // The stage's counters are the group's: its sends are counted there by its walk, and what
         // the session receives and beacons is counted there too.
         #[cfg(feature = "transport-stats")]
-        let stats = run.stage.stats();
+        let stats = run.stats;
         #[cfg(not(feature = "transport-stats"))]
         let stats = &();
         // The low 32 bits of the microsecond clock: the meter reads spans modulo 2^32.
@@ -2789,7 +2922,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             StepParts {
                 table: &mut dispatcher,
                 link: &mut StepLink(&mut run.transport),
-                host: &mut StageHost(run.stage),
+                host,
                 chains: &mut *reasm,
             },
             events,
@@ -2875,13 +3008,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
     /// group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
     /// the socket then maybe holding more, and cleared where they ended on a receive that found
     /// none. Whether the session ended at this step, its end left for the session to read. The
-    /// members' chains are staged in `reasm`, the Router of the group's face.
-    pub(super) fn run(
+    /// members' chains are staged in `reasm`, the Router of the group's face. The step's own sends
+    /// leave through `held`, the hold of the group's row's send place the read took for them,
+    /// let go of once they are made; with none, through a try of that place.
+    pub(super) fn run<H: HeldRow<K, C, G>>(
         self,
         events: &mut dyn EventSink,
         reasm: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,
+        held: Option<H>,
     ) -> bool {
         let Self {
             runtime,
@@ -2889,8 +3025,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
             place,
             reads,
         } = self;
+        let mut host = SendsHost(RowSends {
+            held,
+            row: reads.replies.slot.row_place(),
+            shared: &reads.shared,
+        });
         let outcome = place.step(
             GroupTurn::of(runtime, clock, reads, most, now_us),
+            &mut host,
             reasm,
             events,
         );
@@ -3038,6 +3180,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.place().holds()
     }
 
+    /// Whether a step at the reading `now_us` of the session's clock is at the session's due, as
+    /// its last step held it (its beacon, its members' leases, its chains), or owes its first
+    /// reading of it: the step whose own sends the read holds the group's row's send place for
+    /// (`CoopEngine::step_group`). Read off the session the slot alone reaches.
+    pub(super) fn owes_sends(&self, now_us: u64) -> bool {
+        let now_ms = self.clock.ms_at(now_us);
+        self.place()
+            .run
+            .as_ref()
+            .is_some_and(|run| run.step.held_due_ms().is_none_or(|due_ms| now_ms >= due_ms))
+    }
+
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds
     /// what it held of the stack's free, and the place stays for that join. The receive half goes
     /// with it: it holds the transport's socket and receive buffer (or, for a transport whose
@@ -3108,10 +3262,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             core::num::NonZeroUsize::MIN,
             now_us,
         );
+        // A leave is made under the session's lock, which no wait for the row's send place is made
+        // under: the stop's own sends try that place.
+        let mut host = SendsHost(RowSends::<_, _, _, Unheld> {
+            held: None,
+            row: self.reads.replies.slot.row_place(),
+            shared: &self.reads.shared,
+        });
         // A stopped step reads nothing: its sink adds no record walk to the sink table's.
         // SAFETY: as `Self::place_mut`; the turn borrows the slot's other fields alone.
         let place = unsafe { self.place.as_mut() };
-        if let Some(outcome) = place.step(turn, reasm, &mut wz_session_core::driver_loop::Unread) {
+        if let Some(outcome) = place.step(
+            turn,
+            &mut host,
+            reasm,
+            &mut wz_session_core::driver_loop::Unread,
+        ) {
             self.reads.end_with(outcome);
         }
         self.take_due_back();
@@ -3928,10 +4094,11 @@ mod place_tests {
     use wz_session_core::extfragment::FragmentMarkers;
     use wz_session_core::link::LostCause;
     use wz_session_core::multicast_dispatch::multicast_chain_key;
+    use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::GroupJoinRule;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
-    use wz_session_core::sn::mask_from_res;
+    use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
     use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
     /// A clock that never moves: the beacon's cadence and the steps are what move the tests.
@@ -4016,53 +4183,61 @@ mod place_tests {
         }
     }
 
-    /// What a stage's driver waits with in these tests, which send nothing through it.
-    struct Idle;
+    /// The host of a step in these tests: its beacon written from the session's own parameters, as
+    /// a stage that sent nothing yet states it, and nothing else of its own.
+    struct Beacon;
 
-    impl GroupTxPace for Idle {
-        fn pass(&self) {}
-
-        fn now_us(&self) -> u64 {
-            0
-        }
-
-        fn wait_writable(&self, _wait_us: u64) -> bool {
-            true
-        }
-
-        fn ended(&self) -> bool {
+    impl<L: wz_session_core::group_step::GroupLink + ?Sized> GroupHost<L> for Beacon {
+        fn offer_held<R: MulticastStatsRecorder + ?Sized>(&mut self, _: &mut L, _: &R) -> bool {
             false
+        }
+
+        fn write_join<R: MulticastStatsRecorder + ?Sized>(
+            &mut self,
+            link: &mut L,
+            params: &MulticastParams,
+            stats: &R,
+        ) {
+            let conduits = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+            let mut beacon = [0u8; JOIN_MAX_BYTES];
+            if let Some(join) = encode_join_into_slice(params, &conduits, &mut beacon)
+                .ok()
+                .and_then(|len| beacon.get(..len))
+            {
+                link.send_to_group(join);
+                stats.datagram_sent(join.len(), 1);
+            }
         }
     }
 
-    /// The stage of a group the tests send nothing through, over a socket of its own, as the
-    /// session reads it: no frame held, every number at its start. It states the JOIN of the
-    /// session of `params`, as a join's stage is made of its session's parameters. Its transport
-    /// and transmit state are left to the heap for as long as the tests run, as a session's row
-    /// holds them.
-    fn idle_stage(params: &MulticastParams) -> &'static dyn GroupTxAnswers {
+    /// The counters of a group's transmit state, left to the heap for as long as the tests run, as
+    /// a session's row holds them.
+    #[cfg(feature = "transport-stats")]
+    fn idle_stats() -> &'static wz_session_core::stats::TransportStats {
+        alloc::boxed::Box::leak(alloc::boxed::Box::default())
+    }
+
+    /// What a group's transmit state counts is in words of the session's lock kind: where threads
+    /// share the session, one thread counts a drop and another reads it with no hold of the
+    /// group's send path. Turned red by counts kept in cells (`GroupTxCounts`), which no other
+    /// thread may read.
+    #[cfg(all(feature = "std", feature = "threads"))]
+    #[test]
+    fn a_groups_counts_are_counted_on_one_thread_and_read_on_another() {
+        use wz_session_mcu::group_drive::GroupTxCounts;
         type Runtime =
             super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>;
-        let socket = Socket(Rc::new(RefCell::new(Wire::default())));
-        let cell = alloc::boxed::Box::leak(alloc::boxed::Box::new(GroupLinkCell::new(socket)));
-        let core = GroupTxCore::<Runtime, _>::joined(
-            GroupLink::of(cell),
-            params,
-            &SessionLimits::BUILD,
-            |_link| Idle,
-            |driver| {
-                wz_runtime_coop::owned_session::place_held::<
-                    _,
-                    dyn wz_session_core::link::BoxedLinkDriver,
-                    super::super::SessionLock,
-                >(<dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
-                    _,
-                    _,
-                >>::hold(driver)?)
-            },
-        )
-        .expect("the heap takes the driver");
-        GroupTxStage::of(alloc::boxed::Box::leak(alloc::boxed::Box::new(core))).answers()
+
+        let counts = GroupTxCounts::<Runtime>::default();
+        counts.count_drop(Priority::DEFAULT);
+        counts.count_drop(Priority::DEFAULT);
+        let read = std::thread::scope(|scope| {
+            scope
+                .spawn(|| (counts.drops(Priority::DEFAULT), counts.drops_total()))
+                .join()
+        });
+        assert_eq!(read.ok(), Some((2, 2)), "the other thread reads both drops");
+        assert!(!counts.announced(), "no JOIN left");
     }
 
     /// The cells of a join, left to the heap for as long as the tests run, as a session's row
@@ -4083,7 +4258,8 @@ mod place_tests {
             transport: Socket(Rc::clone(wire)),
             params: params(),
             shared: shared.unnamed(),
-            stage: idle_stage(&params()),
+            #[cfg(feature = "transport-stats")]
+            stats: idle_stats(),
             #[cfg(feature = "connectivity")]
             watch: None,
             due: None,
@@ -4135,10 +4311,9 @@ mod place_tests {
             zid: wz_session_core::session_zid::SessionZid::from_array(zid),
             ..params()
         };
-        // The JOIN leaves through the stage, which states the member's own zid: a stage of the
-        // receiving session's would be read as the session's own JOIN and admit no member.
+        // The JOIN states the session's own parameters, the member's zid: one of the receiving
+        // session's would be read as the session's own JOIN and admit no member.
         member.build(GroupSessionSeed {
-            stage: idle_stage(&member_params),
             params: member_params,
             ..seed(&member_wire, &member_shared)
         });
@@ -4227,7 +4402,8 @@ mod place_tests {
             transport: GroupSide::new(link, Waits),
             params: plain.params,
             shared: plain.shared,
-            stage: plain.stage,
+            #[cfg(feature = "transport-stats")]
+            stats: plain.stats,
             #[cfg(feature = "connectivity")]
             watch: None,
             due: None,
@@ -4494,6 +4670,7 @@ mod place_tests {
                     most: core::num::NonZeroUsize::MIN,
                     now_us: self.now_us.get(),
                 },
+                &mut Beacon,
                 &mut *self.router.borrow_mut(),
                 events,
             )

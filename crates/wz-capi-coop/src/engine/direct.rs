@@ -1006,6 +1006,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
 #[cfg(feature = "group")]
 struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
+    /// The group's row, whose send place a step's own sends are made through.
+    face: &'a DirectFace<L, C>,
     pump: &'a mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>,
     /// The Router of the group's face, its members' chains staged there.
     router: &'a mut SessionReassembly,
@@ -1027,7 +1029,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::Awa
 
     #[inline]
     fn step(&mut self, most: core::num::NonZeroUsize, now_us: u64) -> bool {
-        self.engine.step_group(self.pump, self.router, most, now_us)
+        self.engine
+            .step_group(self.face, self.pump, self.router, most, now_us)
     }
 
     #[inline]
@@ -2107,6 +2110,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> GroupRowHold<'_, L, C> {
     /// The group's send part the held place holds.
     pub(super) fn tx(&mut self) -> Option<&GroupTxOf<L, C>> {
         self.send.tx().and_then(|tx| tx.group())
+    }
+}
+
+/// A step's own sends are made through the hold the read took of the group's row's send place.
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static>
+    super::group::HeldRow<SinkOf<L>, C, GroupOf<L>> for GroupRowHold<'_, L, C>
+{
+    fn tx(&mut self) -> Option<&GroupTxOf<L, C>> {
+        GroupRowHold::tx(self)
     }
 }
 
@@ -4786,6 +4799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 super::group::read_awaited(
                     &mut AwaitedGroup {
                         engine: self,
+                        face,
                         pump: &mut *pump,
                         router: &mut *router,
                     },
@@ -4796,7 +4810,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             _ => {
                 let now_us = now_us.unwrap_or_else(|| pump.now_us());
-                self.step_group(pump, router, most, now_us)
+                self.step_group(face, pump, router, most, now_us)
             }
         };
         // What the session queued after the end of the step's last frame is sent before the slot
@@ -4856,13 +4870,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
     }
 
-    /// One step of a group's session, `pump` in the row whose slot the read holds, reading up
-    /// to `most` datagrams at `now_us`, its members' chains staged in `router`, the Router of
+    /// `step` on the batch window of each group the session joined, where the read steps each
+    /// group itself: through each group's row's send place, held first and then the session, as
+    /// every send on the row takes them, for a group whose session has not ended. How many groups'
+    /// windows took it.
+    #[cfg(feature = "group")]
+    fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+        if !self.joins_groups {
+            return 0;
+        }
+        let mut stepped = 0usize;
+        for (at, row) in self.direct.group_rows() {
+            // A row whose place holds no send part is a group no join was seated in yet.
+            let Some(mut place) = row.group_place() else {
+                continue;
+            };
+            #[cfg(test)]
+            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+            let Some(guard) = self.live() else {
+                break;
+            };
+            let open = wz_runtime_coop::transport::GroupRows::placed(&guard.0.transport.groups)
+                .any(|(placed, group)| placed == at && !group.has_ended());
+            let Some(tx) = place.tx().filter(|_| open) else {
+                continue;
+            };
+            match step {
+                wz_capi_port::BatchStep::Start => tx.batch_start(),
+                wz_capi_port::BatchStep::Flush => tx.batch_flush(),
+                wz_capi_port::BatchStep::Stop => tx.batch_stop(),
+            }
+            drop(guard);
+            stepped = stepped.saturating_add(1);
+        }
+        stepped
+    }
+
+    /// One step of a group's session, `pump` in `face`'s row, whose slot the read holds, reading
+    /// up to `most` datagrams at `now_us`, its members' chains staged in `router`, the Router of
     /// the group's face: what it reads handed out as it is read, and the drains its Pushes put
     /// off made after it. Whether the session ended at it.
+    ///
+    /// The step's own sends (its beacon, the group's keep-alive, what the socket refused) leave
+    /// through the group's row's send place: at the session's due the place is held, waited for
+    /// before the session's lock as every send on the row takes them, and let go of once those
+    /// sends are made, before any record is handed out (`GroupHost::sent`). A step before the due
+    /// waits for nothing: its sends try the place, and one another holder has leaves its frames
+    /// to that holder's sends and its beacon to a step at the due.
     #[cfg(feature = "group")]
     fn step_group(
         &self,
+        face: &DirectFace<L, C>,
         pump: &mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>,
         router: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
@@ -4877,13 +4935,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // go of. With no other thread nothing else reaches them meanwhile, and nothing is held.
         // The sink holds the lock where it is held from its making, and lets it go once the step
         // is made, before the drains its Pushes put off, which take it themselves.
+        let held = if pump.owes_sends(now_us) {
+            #[cfg(test)]
+            self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
+            face.group_place()
+        } else {
+            None
+        };
         let super::group::GroupLent {
             step,
             notes,
             records,
         } = pump.lend();
         let mut hand = DirectSink::group(self, records, notes);
-        let ended = step.run(&mut HandSink::new(&mut hand), router, most, now_us);
+        let ended = step.run(&mut HandSink::new(&mut hand), router, most, now_us, held);
         #[cfg(feature = "threads")]
         hand.let_go();
         hand.end_records();
@@ -6834,8 +6899,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "threads",
         feature = "group",
         feature = "app-transport",
-        feature = "query",
-        feature = "queryable",
         not(feature = "host-sys")
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {

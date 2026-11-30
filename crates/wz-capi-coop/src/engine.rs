@@ -1972,6 +1972,10 @@ pub(crate) struct Takes {
     /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
+    /// The steps of a group's session at its due, each of which waited for the group's row's send
+    /// place for its own sends before it took the session (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
@@ -8247,8 +8251,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// `step` on the batch window of each group the session joined, under the session's lock,
-    /// which a group's stage is written under: how many groups' windows took it.
-    #[cfg(feature = "group")]
+    /// which a group's stage is written under where each group's session is a task: how many
+    /// groups' windows took it.
+    #[cfg(all(feature = "group", wz_round))]
     fn batch_groups(&self, step: BatchStep) -> usize {
         self.transport
             .groups()
@@ -15835,10 +15840,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 return 0;
             };
             let take = self.mark_faces_up(&core.0);
-            #[cfg(feature = "group")]
-            let groups = core.0.batch_groups(step);
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
             drop(core);
             let mut links = 0usize;
             let _ = self.on_face_legs(
@@ -15854,27 +15855,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     Ok(0)
                 },
             );
+            #[cfg(all(feature = "group", not(wz_round)))]
+            let groups = self.batch_group_rows(step);
+            #[cfg(not(all(feature = "group", not(wz_round))))]
+            let groups = 0;
             links.saturating_add(groups)
         }
-        // The one link's place is taken before the session, as every send on it takes them.
+        // The one link's place is taken before the session, as every send on it takes them; the
+        // groups' rows after both are let go of, each row's place before the session again.
         #[cfg(not(wz_face_places))]
         {
-            self.live_on_link(|core, tx| {
-                let links = core
-                    .up_wires_at()
-                    .filter(|(_, wire)| {
-                        send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                            batch_link(actions, step)
-                        }) == Some(true)
-                    })
-                    .count();
-                #[cfg(feature = "group")]
-                let groups = core.batch_groups(step);
-                #[cfg(not(feature = "group"))]
-                let groups = 0;
-                links.saturating_add(groups)
-            })
-            .unwrap_or(0)
+            let links = self
+                .live_on_link(|core, tx| {
+                    let links = core
+                        .up_wires_at()
+                        .filter(|(_, wire)| {
+                            send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                                batch_link(actions, step)
+                            }) == Some(true)
+                        })
+                        .count();
+                    #[cfg(all(feature = "group", wz_round))]
+                    let groups = core.batch_groups(step);
+                    #[cfg(not(all(feature = "group", wz_round)))]
+                    let groups = 0;
+                    links.saturating_add(groups)
+                })
+                .unwrap_or(0);
+            #[cfg(all(feature = "group", not(wz_round)))]
+            let groups = self.batch_group_rows(step);
+            #[cfg(not(all(feature = "group", not(wz_round))))]
+            let groups = 0;
+            links.saturating_add(groups)
         }
     }
 
