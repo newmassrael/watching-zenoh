@@ -280,7 +280,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
 /// A listener's read task reads its one quiet client face alone to the look's deadline: a run of
 /// puts, each its own batch, each read in a take of its own, costs the face a few turns, not one
 /// a batch. The CONTROL is the takes, one a put at least. Turned red by a read that never steps a
-/// quiet face with no look (`CoopEngine::quiet_step`), or a look that never marks its face quiet.
+/// quiet face with no look (`CoopEngine::row_step`), or a look that never marks its face quiet.
 #[test]
 fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;
@@ -911,6 +911,37 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
         "the hold that owed the bookkeeping left its due to be looked at at once"
     );
     drop(peer);
+}
+
+/// A link whose peer closes it while its face is quiet is looked at in the turn whose step read
+/// the close, not left to the next read. CONTROL: the face was quiet before the close. Turned red
+/// by a step that ends the link and leaves its look to the next read (`CoopEngine::row_step`
+/// answering the face as stepped with no look, or `CoopEngine::face_turn` without the look its
+/// step owes), which no look after a step counts (`walk_looks`).
+#[test]
+fn a_link_a_step_ends_is_looked_at_in_that_turn() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let peer = client(&endpoint, 0xc5);
+    until("the client's face", || listener.faces_up() == 1);
+    until_reporting(
+        "the listener's face found quiet",
+        &[("listener", &*listener)],
+        || listener.quiet_faces() == 1,
+    );
+    let looks = listener.takes.walk_looks.load(Ordering::SeqCst);
+    drop(peer);
+    until_reporting(
+        "the listener's face down",
+        &[("listener", &*listener)],
+        || listener.faces_up() == 0,
+    );
+    assert!(
+        listener.takes.walk_looks.load(Ordering::SeqCst) > looks,
+        "the step that read the close was followed by no look in its turn"
+    );
 }
 
 /// A program's read made while the read task waits leading the session's reads, holding the

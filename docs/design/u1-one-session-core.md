@@ -713,6 +713,12 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   after a step once, after the step that established the link, and waits for nothing after it.
   Removed: `open_turn`, `open_wait`, `Takes::open_looks` (now `walk_looks`). `life_turn`
   stays as the look itself until the pump's one wait over the rows replaces `read_pass`.
+- **S1g-2, one turn of a face for every pass.** `row_step` is the read's turn of a face: with
+  nothing of the session held it reads off the row and the facts whether the look is due
+  (`look_due`); where not, it steps the pump with no look and makes the look in the same turn only
+  where the step moved the link (its pump ended, a chain staged); where it is, the face is turned
+  whole (`face_turn`). Removed: `quiet_step` and its clearing of the quiet mark for the next read.
+  The pin is `tests/listen_host.rs` `a_link_a_step_ends_is_looked_at_in_that_turn`.
 
 The commits still to write, in this order:
 
