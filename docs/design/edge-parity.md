@@ -494,6 +494,7 @@ the reading.
 | T3 | `ConfigEntries::insert`'s write over a value's own place, the last place grown into the free text, and the `room` and `place_end` of a row; the private `row` lookup, `get` out of line beside it | an insert appends the value after the last one and leaves the one it replaces dead, no held value moved; `stored` the one lookup, out of line, read by `get` and `c_str` |
 | Y1 | the in-line forms of `CHeap`'s and `ProcessHeap`'s `alloc`, `alloc_zeroed`, `dealloc` and `realloc` (the layout's test and the C library's or the heap's call copied into every allocation site) | the same four methods, each one body out of line with the layout's test inside it; the aligned paths (`aligned_alloc`, `take_aligned`, `moved`) stay as they were |
 | Y3 | in a build with `single-thread` (the client): each take's and release's exchange in line at every site of the host's lock and the release's test for a waiter, the contended take's spin and sleep on the word and the release's wake, the condition variable's mark, its wake and its wait on the word, and a spawn's start of a thread | a load and a store at a take, a store at a release, a contended take that waits on its holder, a notification that does nothing, a timed wait that sleeps out its deadline, a spawn refused; `RwLock` is left in its form of many threads |
+| T4 | `split_locator_and_config`; `split_locator_parts`' own two searches and its three matches of where they fall; the cooperative runtime's reading of a scheme by prefix (`strip_prefix` per link) and its two scans of the text for `?` and `#` (`read_dial_host`, `socket_addr`); the scout's `udp/` prefix | `read_endpoint`, one reader answering `EndpointParts` (locator, scheme, address, metadata, config, and whether a tail follows) over one cut of the tail, `split_tail`, which `split_locator_parts` calls too; `PicoEndpoint::read`, the runtime's `scheme_of`, `socket_addr` and `read_dial_host`, and `parse_multicast_locator` read through it |
 
 T1's corpus (`address_text::corpus`) found one address the two forms write apart, outside the corpus
 the step names: an IPv4-compatible address (`::c000:280`), which the GNU C library writes
@@ -514,6 +515,11 @@ not taken back while the config lives, so a key replaced again and again fills t
 next insert is refused with `_Z_ERR_CONFIG_FAILED_INSERT`, where zenoh-pico's heap would take it.
 Before T3 a value no longer than the one it replaced was written over the old place; a program that
 keeps one config and replaces a key in a loop is the case this gives up.
+
+T4 leaves the pico doors' `scheme_of` reading the scheme before the text's first `/` wherever it
+falls, where `read_endpoint` reads it from the locator alone: the two differ only for a text whose
+locator names no scheme and whose tail holds a `/`, which the door refuses as an unknown scheme
+today and would hand to the engine as no scheme. Kept, so no refusal moves.
 
 Y3 makes the form of one thread an explicit selector and not the absence of `multi-thread`: a
 build that names neither is the single-threaded arm over the host's locks as they were, which every
