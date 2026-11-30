@@ -203,11 +203,14 @@ impl RegistryRegion {
         unsafe {
             let places =
                 NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows.sets)).cast::<u8>();
-            FaceTable::over(wz_session_core::face_table::Strided::over(
-                places,
-                size_of::<FacePlace>(),
-                FACE_SETS,
-            ))
+            FaceTable::made_by(
+                wz_session_core::face_table::Strided::over(
+                    places,
+                    size_of::<FacePlace>(),
+                    FACE_SETS,
+                ),
+                super::Sets::none(),
+            )
         }
     }
 

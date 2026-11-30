@@ -332,7 +332,13 @@ mod tests {
         });
         #[cfg(not(feature = "query"))]
         let gets = crate::engine::NoGets;
-        let mut state = super::super::test_faces::state_of(app, departed, sets, keys, gets);
+        let mut state = super::super::test_faces::state_of(
+            app,
+            departed,
+            super::super::test_faces::faces_of(sets),
+            keys,
+            gets,
+        );
         super::super::test_faces::put_in(&mut state, 0, DIAL_FACE);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);

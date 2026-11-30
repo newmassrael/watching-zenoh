@@ -251,12 +251,9 @@ pub(super) fn counted_legs(rows: wz_session_core::slot_observer::RequesterRows) 
 /// What builds each face's set where its record lies as the face is made, and how many places the
 /// session's faces take: from the span the open reserved for the face's place, its peer's rows in
 /// the session's pools, where the open lends the tables, or counted where they take their memory on
-/// use; a build whose region lays its one face's set out builds none. The session's state holds it
-/// as its sets' part (`SessionParts::Sets`), beside the faces' records.
-///
-/// The seam to the core's face table: [`Self::make_set`] and [`Self::face_places`] are what that
-/// table answers once each face's row holds the heads of its tables there, so their callers stay
-/// as they are when the part goes into it.
+/// use; a build whose region lays its one face's set out builds none. The session's table of faces
+/// holds it as its maker ([`FaceTable`]'s `maker`), which each taker of a place is handed to make
+/// the face's row there.
 pub(super) struct Sets {
     #[cfg(any(wz_lent, wz_on_use))]
     source: sets::SetSource,
@@ -286,7 +283,9 @@ impl Sets {
         self.source.build(at, place);
     }
 
-    /// How many places the session's faces take: the places of every table of the session's faces.
+    /// How many places the session's faces take: the places of every table of the session's faces,
+    /// as the table made by these sets has them (`FaceTable::places`).
+    #[cfg(test)]
     pub(super) fn face_places(&self) -> usize {
         #[cfg(any(wz_lent, wz_on_use))]
         {
@@ -758,7 +757,7 @@ pub(super) const FACE_PLACES: usize = FACE_SETS;
 /// place and id ([`HeldFace`]) by every dispatch, which reaches it through the face table's trait
 /// ([`FaceSets`]), and by the link machine, which reads each face's life by its place.
 pub(super) type FaceTable =
-    wz_session_core::face_table::FaceTable<FacePlace, FacePlaceStore, FACE_PLACES>;
+    wz_session_core::face_table::FaceTable<FacePlace, FacePlaceStore, FACE_PLACES, Sets>;
 
 /// Write in `place` the place of face `id` of the face table: its row's set columns by `make_row`,
 /// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
@@ -1431,14 +1430,14 @@ pub(super) struct RegistryRows {
 
 /// Where the parts of the session's state its one walk lends are written (`Self::init`): the
 /// application's half, the legs of the gets where the session asks them, what the faces that went
-/// owe, and what builds each face's set.
+/// owe, and the session's table of faces with what builds each face's row.
 #[cfg(wz_lent)]
 pub(super) struct PartsAt {
     pub(super) app: NonNull<AppHold>,
     #[cfg(feature = "query")]
     pub(super) gets: NonNull<Legs>,
     pub(super) departed: NonNull<Departed>,
-    pub(super) sets: NonNull<Sets>,
+    pub(super) faces: NonNull<FaceTable>,
 }
 
 #[cfg(wz_lent)]
@@ -1486,12 +1485,15 @@ impl PartsAt {
         // unresident. Every span an arena lends starts on one alignment, so the order the open
         // lends them in moves none of the bytes the plan counts.
         let sets = sets::SetSource::reserved(arena, keys, &rows.peers, *limits)?;
+        // The places of the session's table of faces: a span of one place's row and told column for
+        // each, written by nothing until a face takes the place.
+        let places = wz_session_core::face_table::Strided::lent(arena, rows.peers.sets(), 0)?;
         let PartsAt {
             app: app_at,
             #[cfg(feature = "query")]
                 gets: gets_at,
             departed: departed_at,
-            sets: sets_at,
+            faces: faces_at,
         } = self;
         // SAFETY: the caller's: each place of `self` is aligned and valid for writes, which nothing
         // else reaches, so the place of each field is too; each is written once below, whole,
@@ -1502,7 +1504,9 @@ impl PartsAt {
             #[cfg(feature = "query")]
             gets_at.as_ptr().write(Legs::default());
             departed_at.as_ptr().write(Departed::rowless());
-            sets_at.as_ptr().write(Sets::of(sets));
+            faces_at
+                .as_ptr()
+                .write(FaceTable::made_by(places, Sets::of(sets)));
         }
         // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
         let (app, departed) = unsafe { (&mut *app_at.as_ptr(), &mut *departed_at.as_ptr()) };
@@ -1530,7 +1534,7 @@ impl PartsAt {
                 #[cfg(feature = "query")]
                 ptr::drop_in_place(gets_at.as_ptr());
                 ptr::drop_in_place(departed_at.as_ptr());
-                ptr::drop_in_place(sets_at.as_ptr());
+                ptr::drop_in_place(faces_at.as_ptr());
             }
         }
         lent
@@ -3111,8 +3115,8 @@ pub(super) mod test_faces {
         crate::engine::NoDeclWatches
     }
 
-    /// A session's state of `app`, what the faces that went owe `departed`, what builds each
-    /// face's set `sets`, the key store `keys` and the legs of its gets `gets`, as the engine's
+    /// A session's state of `app`, what the faces that went owe `departed`, the table of its faces
+    /// `faces`, the key store `keys` and the legs of its gets `gets`, as the engine's
     /// state is made: its round and its queryables' plane, and a delivery of the two before them,
     /// the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
@@ -3127,32 +3131,10 @@ pub(super) mod test_faces {
     pub(in crate::engine) fn state_of(
         app: super::super::AppStore,
         departed: Departed,
-        sets: Sets,
+        faces: FaceTable,
         keys: super::super::KeyStore,
         gets: super::super::GetsStore,
     ) -> super::super::SessionState {
-        // The table of the faces of `sets`'s places, over memory the test leaks or taken on use.
-        #[cfg(wz_lent)]
-        let faces = {
-            let places = sets.face_places();
-            let leaked: &'static mut [MaybeUninit<FacePlace>] =
-                Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
-            // SAFETY: the places are a leaked array of places, aligned for one each and a place's
-            // size apart, reached by the table alone and never given back.
-            let store = unsafe {
-                wz_session_core::face_table::Strided::over(
-                    core::ptr::NonNull::from(leaked).cast::<u8>(),
-                    core::mem::size_of::<FacePlace>(),
-                    places,
-                )
-            };
-            FaceTable::over(store)
-        };
-        #[cfg(wz_on_use)]
-        let faces = FaceTable::over(
-            wz_session_core::face_table::Allocated::counted(sets.face_places())
-                .expect("the host has the memory"),
-        );
         // SAFETY: the leaked owner is never dropped, so the state's is the round's one owner.
         #[cfg(wz_round)]
         let lane = unsafe { core::ptr::read(crate::round::leaked_placed(4)) };
@@ -3222,6 +3204,30 @@ pub(super) mod test_faces {
         }
     }
 
+    /// The table of the faces of `sets`'s places, made by `sets`, over memory the test leaks or
+    /// taken on use.
+    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable {
+        let places = sets.face_places();
+        #[cfg(wz_lent)]
+        let store = {
+            let leaked: &'static mut [MaybeUninit<FacePlace>] =
+                Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
+            // SAFETY: the places are a leaked array of places, aligned for one each and a place's
+            // size apart, reached by the table alone and never given back.
+            unsafe {
+                wz_session_core::face_table::Strided::over(
+                    core::ptr::NonNull::from(leaked).cast::<u8>(),
+                    core::mem::size_of::<FacePlace>(),
+                    places,
+                )
+            }
+        };
+        #[cfg(wz_on_use)]
+        let store = wz_session_core::face_table::Allocated::counted(places)
+            .expect("the host has the memory");
+        FaceTable::made_by(store, sets)
+    }
+
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
     /// as the engine makes a face's: the key it is found by.
     pub(in crate::engine) fn put_in(
@@ -3234,10 +3240,9 @@ pub(super) mod test_faces {
         } else {
             (FaceKind::Taken, LinkRole::Taken)
         };
-        let SessionState { faces, sets, .. } = state;
         // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
         let made = unsafe {
-            faces.take(at, kind, |place| {
+            state.faces.take(at, kind, |place, sets| {
                 make_place(place, id, (TIMES, role, 0), |row| sets.make_set(at, row));
             })
         };
@@ -3830,7 +3835,7 @@ mod tests {
         #[cfg(feature = "query")]
         let mut gets = MaybeUninit::<Legs>::uninit();
         let mut departed = MaybeUninit::<Departed>::uninit();
-        let mut sets = MaybeUninit::<Sets>::uninit();
+        let mut table = MaybeUninit::<FaceTable>::uninit();
         // SAFETY: the places are this frame's, aligned and valid for writes, and nothing else
         // reaches them; on `Ok` a whole value lies in each, read out of it once.
         let state = unsafe {
@@ -3839,7 +3844,7 @@ mod tests {
                 #[cfg(feature = "query")]
                 gets: NonNull::from(&mut gets).cast::<Legs>(),
                 departed: NonNull::from(&mut departed).cast::<Departed>(),
-                sets: NonNull::from(&mut sets).cast::<Sets>(),
+                faces: NonNull::from(&mut table).cast::<FaceTable>(),
             }
             .init(
                 &SessionLimits::defaults(),
@@ -3858,7 +3863,7 @@ mod tests {
             super::test_faces::state_of(
                 app.assume_init(),
                 departed.assume_init(),
-                sets.assume_init(),
+                table.assume_init(),
                 keys,
                 gets,
             )
@@ -4026,10 +4031,10 @@ mod tests {
             interests: 16,
         };
         let mut held = held_with(1, pools);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         let counts = test_peers(1, pools, true).rows.counts();
         if let Some(row) = first_row(faces.of(DIAL_FACE), &counts) {
-            assert_eq!(Some(row), held.state.sets.source.span_start(0));
+            assert_eq!(Some(row), held.state.faces.maker().source.span_start(0));
         }
         holds_one_final(faces.of(DIAL_FACE));
         drop(faces);
@@ -4229,23 +4234,24 @@ mod tests {
         for dial in [true, false] {
             let mut held = held_as(3, pools, dial);
             let peers = test_peers(3, pools, dial);
-            let places = held.state.sets.face_places();
+            let places = held.state.faces.maker().face_places();
             assert_eq!(places, peers.sets(), "the plan's places, dial {dial}");
             assert_eq!(
-                held.state.sets.source.span_start(0).is_some(),
+                held.state.faces.maker().source.span_start(0).is_some(),
                 dial,
                 "the dial role's place has a span where the session dials"
             );
             let first = usize::from(!dial);
             let start = held
                 .state
-                .sets
+                .faces
+                .maker()
                 .source
                 .span_start(first)
                 .expect("a place whose face has a peer");
             let last = places - 1;
-            let mut faces = TestFaces::with_dial(&mut held.state.sets);
-            let face = faces.put(&mut held.state.sets, last, 5);
+            let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+            let face = faces.put(held.state.faces.maker_mut(), last, 5);
             assert_eq!(face.at(), last, "CONTROL: the last place");
             if let Some(row) = first_row(faces.of(5), &peers.rows.counts()) {
                 assert_eq!(
@@ -4297,7 +4303,7 @@ mod tests {
     #[test]
     fn a_faces_record_gives_back_the_keys_its_set_held() {
         let mut held = held(1);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         declare_on(
             &mut held.state.app,
             faces.of(DIAL_FACE),
@@ -4382,10 +4388,10 @@ mod tests {
         };
         let mut held = held_with(3, pools);
         let counts = test_peers(3, pools, true).rows.counts();
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         let lent = held.arena.arena_mut().high_water();
-        let late = faces.put(&mut held.state.sets, 2, 6);
-        let early = faces.put(&mut held.state.sets, 1, 5);
+        let late = faces.put(held.state.faces.maker_mut(), 2, 6);
+        let early = faces.put(held.state.faces.maker_mut(), 1, 5);
         assert_eq!(
             held.arena.arena_mut().high_water(),
             lent,
@@ -4395,7 +4401,7 @@ mod tests {
             if let Some(row) = first_row(faces.of(id), &counts) {
                 assert_eq!(
                     Some(row),
-                    held.state.sets.source.span_start(at),
+                    held.state.faces.maker().source.span_start(at),
                     "face {id} at its place's span"
                 );
             }
@@ -4403,19 +4409,19 @@ mod tests {
         }
         faces.remove(&mut held.state.departed, early);
         let next = faces
-            .add(&mut held.state.sets, 7)
+            .add(held.state.faces.maker_mut(), 7)
             .expect("the place the face left");
         assert_eq!(next.at(), 1, "the first free place");
         if let Some(row) = first_row(faces.of(7), &counts) {
             assert_eq!(
                 Some(row),
-                held.state.sets.source.span_start(1),
+                held.state.faces.maker().source.span_start(1),
                 "the same span again"
             );
         }
         holds_one_final(faces.of(7));
         assert!(
-            faces.add(&mut held.state.sets, 8).is_none(),
+            faces.add(held.state.faces.maker_mut(), 8).is_none(),
             "every place held"
         );
         faces.remove(&mut held.state.departed, late);
@@ -4433,9 +4439,13 @@ mod tests {
         use wz_session_core::key_arena::block_bytes;
 
         let mut held = held(3);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let five = faces.add(&mut held.state.sets, 5).expect("a free place");
-        faces.add(&mut held.state.sets, 6).expect("a free place");
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let five = faces
+            .add(held.state.faces.maker_mut(), 5)
+            .expect("a free place");
+        faces
+            .add(held.state.faces.maker_mut(), 6)
+            .expect("a free place");
         let key = "demo/declared/k";
         let block = block_bytes(key.len()).expect("a short key");
         for (held_before, id) in [DIAL_FACE, 5, 6].into_iter().enumerate() {
@@ -4460,19 +4470,19 @@ mod tests {
                 .used
         };
         assert_eq!(
-            used(&held.state.sets),
+            used(held.state.faces.maker()),
             3,
             "CONTROL: a row for each face's subscriber"
         );
         faces.remove(&mut held.state.departed, five);
         assert_eq!(
-            used(&held.state.sets),
+            used(held.state.faces.maker()),
             2,
             "the face that went gave back its row alone"
         );
         assert_eq!(held.state.keys.counts().used, 2 * block);
         drop(faces);
-        assert_eq!(used(&held.state.sets), 0);
+        assert_eq!(used(held.state.faces.maker()), 0);
     }
 
     /// The tokens of the faces that went are owed apart, their rows kept in the session's token
@@ -4561,7 +4571,7 @@ mod tests {
             "each face's tokens owed apart"
         );
         assert_eq!(
-            tokens_used(&held.state.sets),
+            tokens_used(held.state.faces.maker()),
             4,
             "their rows kept in the session's pool"
         );
@@ -4632,7 +4642,11 @@ mod tests {
             held.state.departed.owed.is_empty(),
             "nothing is owed any more"
         );
-        assert_eq!(tokens_used(&held.state.sets), 0, "and their rows went back");
+        assert_eq!(
+            tokens_used(held.state.faces.maker()),
+            0,
+            "and their rows went back"
+        );
     }
 
     /// The faces other than the one a call acts on, which its matching verdicts count, are the
@@ -4867,24 +4881,24 @@ mod tests {
         };
         let mut held = held_as(1, pools, false);
         assert_eq!(
-            held.state.sets.face_places(),
+            held.state.faces.maker().face_places(),
             2,
             "the dial role's place and the face's"
         );
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
         assert!(
             !faces.of(DIAL_FACE).peer.finals.has_room(),
             "the dial role's set has no rows"
         );
         let face = faces
-            .add(&mut held.state.sets, 5)
+            .add(held.state.faces.maker_mut(), 5)
             .expect("the place kept for it");
         assert_eq!(face.at(), 1);
         let counts = test_peers(1, pools, false).rows.counts();
         if let Some(row) = first_row(faces.of(5), &counts) {
             assert_eq!(
                 Some(row),
-                held.state.sets.source.span_start(1),
+                held.state.faces.maker().source.span_start(1),
                 "the first span"
             );
         }
@@ -4907,8 +4921,10 @@ mod tests {
         let fewer = MaxPeerKeyexprAliasesHeld::select(Quota::at_most(2))
             .expect("two is inside the domain where a group's quota is");
         let mut held = held(2);
-        let mut faces = TestFaces::with_dial(&mut held.state.sets);
-        let face = faces.add(&mut held.state.sets, 5).expect("a free place");
+        let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
+        let face = faces
+            .add(held.state.faces.maker_mut(), 5)
+            .expect("a free place");
         let quota = |set: &FaceRow| set.peer.subscribers.alias_quota().get();
         let one_peer = quota(&*faces.of(5));
         faces.of(5).peer.subscribers.limit_aliases_to(fewer);
@@ -4923,7 +4939,7 @@ mod tests {
         );
         faces.remove(&mut held.state.departed, face);
         faces
-            .add(&mut held.state.sets, 6)
+            .add(held.state.faces.maker_mut(), 6)
             .expect("the place the group left");
         assert_eq!(
             quota(&*faces.of(6)),

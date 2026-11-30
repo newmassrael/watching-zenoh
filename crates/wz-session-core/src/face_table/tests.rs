@@ -47,7 +47,7 @@ fn put<S: PlaceStore<Place>, const N: usize>(
     let mut ran = false;
     // SAFETY: the maker writes the place whole.
     let taken = unsafe {
-        table.take(at, kind, |place| {
+        table.take(at, kind, |place, _| {
             ran = true;
             place.write(FacePlace {
                 row: Row {
@@ -218,4 +218,36 @@ fn a_split_hands_out_one_place_and_reads_the_others_held() {
     );
     assert_eq!(table.get(1).map(|place| place.row.tag), Some(21));
     assert!(table.split_mut(2).is_none(), "a free place splits nothing");
+}
+
+/// A table made by a maker hands it to each taker of a place, which makes the place's value with
+/// it: what makes each face's row is the table's own. Turned red by a take that hands no maker, or
+/// another than the table's.
+#[test]
+fn a_take_is_handed_the_tables_maker() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 2, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 2, u32>::made_by(store, 40);
+    for at in [0, 1] {
+        // SAFETY: the maker writes the place whole.
+        let made = unsafe {
+            table.take(at, FaceKind::Taken, |place, made: &mut u32| {
+                *made += 1;
+                place.write(FacePlace {
+                    row: Row {
+                        tag: *made,
+                        dropped: Rc::clone(&dropped),
+                    },
+                    told: 0,
+                });
+            })
+        };
+        assert!(made.is_some());
+    }
+    assert_eq!(*table.maker(), 42, "the table's maker made both");
+    assert_eq!(table.get(0).map(|place| place.row.tag), Some(41));
+    assert_eq!(table.get(1).map(|place| place.row.tag), Some(42));
+    *table.maker_mut() = 0;
+    assert_eq!(*table.maker(), 0);
 }

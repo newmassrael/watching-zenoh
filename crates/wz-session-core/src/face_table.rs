@@ -215,22 +215,44 @@ unsafe impl<Pl> PlaceStore<Pl> for Allocated<Pl> {
 }
 
 /// The table of the session's faces: at most `N` places of the store `S`, each holding a face's
-/// value `Pl` while its kind is set. See the module.
-pub struct FaceTable<Pl, S: PlaceStore<Pl>, const N: usize> {
+/// value `Pl` while its kind is set, and `M`, what makes the value of a place as a face takes it
+/// (the session's maker of each face's row). See the module.
+pub struct FaceTable<Pl, S: PlaceStore<Pl>, const N: usize, M = ()> {
     kinds: [Option<FaceKind>; N],
     store: S,
+    maker: M,
     /// The table owns the value of each held place.
     _values: PhantomData<Pl>,
 }
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
-    /// A table of the places `store` has, none held. Places past `N` are never held.
+    /// A table of the places `store` has, none held, its values made by their takers alone.
+    /// Places past `N` are never held.
     pub fn over(store: S) -> Self {
+        Self::made_by(store, ())
+    }
+}
+
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M> FaceTable<Pl, S, N, M> {
+    /// A table of the places `store` has, none held, whose values `maker` makes as each place is
+    /// taken ([`Self::take`]). Places past `N` are never held.
+    pub fn made_by(store: S, maker: M) -> Self {
         Self {
             kinds: [None; N],
             store,
+            maker,
             _values: PhantomData,
         }
+    }
+
+    /// What makes the value of a place as a face takes it.
+    pub fn maker(&self) -> &M {
+        &self.maker
+    }
+
+    /// What makes the value of a place as a face takes it, to change.
+    pub fn maker_mut(&mut self) -> &mut M {
+        &mut self.maker
     }
 
     /// How many places the table has.
@@ -243,9 +265,9 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
         self.kinds.get(at).copied().flatten()
     }
 
-    /// Take the free place `at` for a face of `kind`, its value written there by `make`, and lend
-    /// the value: `None`, with `make` not run, for a place held or past the places, or one the
-    /// store has no room to make.
+    /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
+    /// the table's maker, and lend the value: `None`, with `make` not run, for a place held or
+    /// past the places, or one the store has no room to make.
     ///
     /// # Safety
     /// `make` writes the place it is handed whole.
@@ -253,7 +275,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
         &mut self,
         at: usize,
         kind: FaceKind,
-        make: impl FnOnce(&mut MaybeUninit<Pl>),
+        make: impl FnOnce(&mut MaybeUninit<Pl>, &mut M),
     ) -> Option<&mut Pl> {
         let slot = self.kinds.get_mut(at)?;
         if slot.is_some() {
@@ -262,7 +284,10 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
         let place = self.store.place(at)?;
         // SAFETY: the store's contract: the place is valid for writes of a `Pl`, aligned, and no
         // value lies there (its kind is not set), so it is handed out as uninitialised.
-        make(unsafe { &mut *place.as_ptr().cast::<MaybeUninit<Pl>>() });
+        make(
+            unsafe { &mut *place.as_ptr().cast::<MaybeUninit<Pl>>() },
+            &mut self.maker,
+        );
         *slot = Some(kind);
         // SAFETY: the caller's contract: `make` wrote the value whole; it is borrowed as the table.
         Some(unsafe { &mut *place.as_ptr() })
@@ -371,7 +396,7 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Beside<'a, Pl, 
     }
 }
 
-impl<Pl, S: PlaceStore<Pl>, const N: usize> Drop for FaceTable<Pl, S, N> {
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M> Drop for FaceTable<Pl, S, N, M> {
     fn drop(&mut self) {
         for at in 0..N {
             self.let_go(at);

@@ -151,10 +151,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         };
         // The face's row first, its life and its tables where they lie in the session's table of
         // faces, then its record, which lends the place it was given, so the table holds it.
-        let SessionState { faces, sets, .. } = &mut *session;
         // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
         let row = unsafe {
-            faces.take(at, FaceKind::Taken, |row| {
+            session.faces.take(at, FaceKind::Taken, |row, sets| {
                 registry::make_place(row, held.id(), (times, LinkRole::Taken, endpoints), |set| {
                     sets.make_set(at, set)
                 });

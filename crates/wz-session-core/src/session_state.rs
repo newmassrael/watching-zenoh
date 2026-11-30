@@ -44,9 +44,6 @@ pub trait SessionParts {
     /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
     /// faces went.
     type Departed;
-    /// What builds each face's set where its record lies as the face is made, and how many places
-    /// the faces take: the face table's own part, kept beside the faces' records.
-    type Sets;
     /// The callbacks the rows of the session's tables hold.
     type Callbacks: RowCallbacks;
     /// Where the session's tables keep their rows.
@@ -126,8 +123,6 @@ pub struct SessionState<P: SessionParts> {
     pub app: P::App,
     /// What the faces that went still owe the program ([`SessionParts::Departed`]).
     pub departed: P::Departed,
-    /// What builds each face's set ([`SessionParts::Sets`]).
-    pub sets: P::Sets,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
     /// The program's watches of what the peers declare.
@@ -293,7 +288,6 @@ mod tests {
                 type DeclWatches = ();
                 type Departed = ();
                 type Faces = ();
-                type Sets = ();
                 type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
@@ -389,7 +383,6 @@ mod tests {
             App = Tables,
             Departed = (),
             Faces = (),
-            Sets = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -412,7 +405,6 @@ mod tests {
             App = Tables,
             Departed = (),
             Faces = (),
-            Sets = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -428,7 +420,6 @@ mod tests {
             app: Tables::default(),
             departed: (),
             faces: (),
-            sets: (),
             watchers: Default::default(),
             decl_watches: (),
             delivery: (),
