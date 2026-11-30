@@ -529,4 +529,34 @@ mod tests {
         drop(held);
         assert_eq!(drops.get(), 1, "the hold let the link go, once");
     }
+
+    /// A link of an open set is owned behind its tables (`ip_link::owned_behind_tables`) only as
+    /// the one handle on its cell: the pump reads it behind the table of the session's link, the
+    /// sink sends through it behind the driver's and lets it go, once. Turned red by an owner made
+    /// of a shared cell, or by a sink behind the table that lets the link go twice or not at all.
+    #[test]
+    fn an_open_link_is_owned_behind_tables_and_let_go_by_its_sink_once() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let second = whole.clone();
+        let Err(whole) = crate::ip_link::owned_behind_tables(whole) else {
+            panic!("a cell two handles share is no one's to own");
+        };
+        drop(second);
+        let Ok(OpenedLink { sink, pump }) = crate::ip_link::owned_behind_tables(whole) else {
+            panic!("the one handle on its cell is its owner's");
+        };
+        assert!(
+            pump.try_recv().is_none(),
+            "the pump reads the link behind its table"
+        );
+        assert!(matches!(
+            sink.send_blocking(&[], Reliability::Reliable),
+            LinkSendOutcome::Sent
+        ));
+        assert_eq!(drops.get(), 0, "the link stands while its sink does");
+        drop(sink);
+        assert_eq!(drops.get(), 1, "the sink lets the link go, once");
+    }
 }

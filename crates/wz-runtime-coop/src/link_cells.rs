@@ -1250,6 +1250,25 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
         owner
     }
 
+    /// This owner as one of `U`, the value seen through `as_u`: a trait object of it. The
+    /// generation in the cell's word is the same owner's, so a reference made before reads on.
+    ///
+    /// # Safety
+    /// `as_u` answers a pointer to the same value it is handed (an unsizing coercion), so the owner
+    /// drops the value that was placed, through the cell's `whole`.
+    pub unsafe fn unsize<U: ?Sized>(
+        self,
+        as_u: impl FnOnce(NonNull<T>) -> NonNull<U>,
+    ) -> CellOwner<U, N> {
+        let this = core::mem::ManuallyDrop::new(self);
+        CellOwner {
+            head: this.head,
+            value: as_u(this.value),
+            _owns: PhantomData,
+            _count: PhantomData,
+        }
+    }
+
     /// A reference on the value that counts nothing, read only while this owner lives.
     pub fn reference(&self) -> CellRef<T, N> {
         CellRef {
