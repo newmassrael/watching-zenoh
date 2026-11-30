@@ -159,6 +159,9 @@ use wz_runtime_coop::faces::{
     DialEndpoint, EndpointTexts, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
     LinkSupervisor, WaitRoom, DIAL_LOOK_MS,
 };
+// A link's gates and its actions lie in cells of the session's tables where the round holds the
+// links back; the direct read places neither.
+#[cfg(wz_round)]
 use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 #[cfg(wz_round)]
@@ -5908,34 +5911,28 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
     }
 }
 
-/// The gates a link's pump runs behind on this engine, for a session on the clock `C`, which the
-/// session places in the link's cell of its table (`TransportState::gate_cells`): the round's, and with
-/// `listen` the admission's under it, which carries the clock; where the read hands each record
-/// out as it is read, the link alone, which takes no cell (`HeldGate`). Read by the round's cell
-/// of gates and by the cells a session lays out; a session on use that steps its links itself has
-/// neither.
-#[cfg(any(wz_round, not(wz_on_use)))]
+/// The gates a link's pump runs behind where the round holds the links back, for a session on the
+/// clock `C`, which the session places in the link's cell of its table
+/// (`TransportState::gate_cells`): the round's, and with `listen` the admission's under it, which
+/// carries the clock. Where the read hands each record out as it is read, the link is its own gate
+/// and no gate is placed (`LinkCalls::gate`).
+#[cfg(wz_round)]
 trait LinkGates<D: ?Sized> {
     /// The gates.
     type Gate;
 }
 
-#[cfg(any(wz_round, not(wz_on_use)))]
+#[cfg(wz_round)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> LinkGates<D> for C {
-    #[cfg(all(feature = "listen", wz_round))]
+    #[cfg(feature = "listen")]
     type Gate = RoundGate<AdmissionGate<RoundLink, C, SessionLock, D>>;
-    #[cfg(all(not(feature = "listen"), wz_round))]
+    #[cfg(not(feature = "listen"))]
     type Gate = RoundGate<RoundLink>;
-    // The read steps the one link itself and hands each record out as it is read, so nothing
-    // holds the link back from its session, and it keeps no round to tell where the datagram it
-    // lends lies (`direct`): the link is the pump.
-    #[cfg(not(wz_round))]
-    type Gate = CellRc<dyn SessionDatagramLink, LinkCount>;
 }
 
 /// The gates of a link of a session on the clock `C` whose actions send through it as `D`
 /// ([`LinkGates`]).
-#[cfg(any(wz_round, not(wz_on_use)))]
+#[cfg(wz_round)]
 type LinkGate<C, D> = <C as LinkGates<D>>::Gate;
 
 /// The link the round's gates read, behind the table of the session's link, by the form's handle
@@ -5958,8 +5955,8 @@ type GateKeeper<C, D> = <LinkHandles as HandleKind>::Keeper<LinkGate<C, D>, Link
 type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
 
 /// The bytes of each link's cells a session over `links` on the clock `C` lays out: a cell for
-/// each link's driver as large as the largest the links open, one for its gates, and, where its
-/// links run as tasks, one for its actions with the two halves they hold beside them
+/// each link's driver as large as the largest the links open, and, where its links run as tasks,
+/// one for its gates and one for its actions with the two halves they hold beside them
 /// and the gate they send through (`TaskActionsCell`). None where the tables take
 /// their memory on use, whose links' parts are made on the heap ([`LinkCount`]).
 #[cfg(not(wz_on_use))]
@@ -5976,7 +5973,13 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
 ) -> LinkCells<usize> {
     LinkCells {
         driver,
-        gate: CellRc::<LinkGate<C, D>>::cell_bytes(),
+        // A link's gates lie in a cell of their own, counted as the links are, where the round holds
+        // the links back. Where the read steps each face's link itself the link is its own gate
+        // (`LinkCalls::gate`), placed in no cell: no table of them.
+        #[cfg(wz_round)]
+        gate: CellRc::<LinkGate<C, D>, LinkCount>::cell_bytes_of(),
+        #[cfg(not(wz_round))]
+        gate: 0,
         // A link's actions and their halves lie with the gate they send through in a cell of their
         // own where the links run as tasks of one set (`wz_round`). Where the read steps each
         // face's link itself they lie in the face's row (`direct::ActionsRoom`), whatever the clock
@@ -5988,7 +5991,8 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 CoopTime<C>,
                 <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
             >,
-        >::cell_bytes(),
+            LinkCount,
+        >::cell_bytes_of(),
         #[cfg(not(wz_round))]
         actions: 0,
     }
@@ -6197,6 +6201,50 @@ mod link_task_bytes_tests {
             LinkHandles,
         >>::gated_link;
         assert_eq!(bytes_of_task_over(gated), link_task_bytes::<Clock>());
+    }
+}
+
+#[cfg(all(test, not(wz_on_use)))]
+mod link_cells_tests {
+    use super::*;
+
+    /// The bytes a link's gate path places for the link, read off what owns its gates
+    /// (`LinkCalls::GateOwner`): the cell an owner keeps, or none where nothing is owned.
+    trait PlacedBytes {
+        const BYTES: usize;
+    }
+
+    impl PlacedBytes for () {
+        const BYTES: usize = 0;
+    }
+
+    impl<T, N: wz_runtime_coop::link_cells::CountKind> PlacedBytes
+        for wz_runtime_coop::link_cells::CellOwner<T, N>
+    {
+        const BYTES: usize = wz_runtime_coop::link_cells::CellRc::<T, N>::cell_bytes_of();
+    }
+
+    /// The table of gates a session lays out holds, for each link, a cell of the size its gate
+    /// path places, and is no table where that path places nothing: read off the type that owns
+    /// the gates (`LinkCalls::GateOwner`), the cell the round's gates are placed in, or nothing
+    /// where the link is its own gate. Turned red by a table sized from a type the gate path does
+    /// not place (a handle on the link where the link is its own gate), or a cell sized with
+    /// other flags than those the gate is placed with.
+    #[test]
+    fn the_table_of_gates_holds_what_the_gate_path_places() {
+        type Clock = wz_runtime_posix::PosixClock;
+        type Sink = dyn wz_session_core::link::BoxedLinkDriver;
+        type Owner = <LinkMaking<'static> as LinkCalls<
+            Clock,
+            SessionLock,
+            dyn SessionDatagramLink,
+            Sink,
+            LinkHandles,
+        >>::GateOwner;
+        assert_eq!(
+            cells_of::<Clock, Sink>(64).gate,
+            <Owner as PlacedBytes>::BYTES
+        );
     }
 }
 
