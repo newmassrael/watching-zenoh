@@ -8062,18 +8062,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             ),
             None => bound,
         };
-        // A count a step with no look moved (`direct`'s quiet step: a peer's declaration it read)
-        // is the next look's to settle, which the read after it makes with no wait.
-        #[cfg(all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
-        let most = if self.ledger.counts_moved(self.seen()) {
-            0
-        } else {
-            most
-        };
         // A group's burst waits for nothing: the move that ends it has each link read again
         // (`LinkSupervisor::links_moved`).
         #[cfg(feature = "group")]

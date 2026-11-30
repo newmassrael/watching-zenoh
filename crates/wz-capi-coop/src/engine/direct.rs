@@ -3377,6 +3377,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut gathered) = self.link_wait(
                 due_us,
                 most_ms,
+                true,
                 awaits,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 &mut wait,
@@ -4162,6 +4163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut read = self.link_wait(
             due_us,
             most_ms,
+            false,
             None,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             &mut None,
@@ -4245,10 +4247,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// to the session under the take that gathers anew (`LinkSupervisor::give_back`), and stays
     /// where it is when the wait is answered with no take. A read that finds another read holding
     /// the buffer is behind it (`IdleWait::Behind`), counted in under the same take (`HandBack`).
+    ///
+    /// `looks`: whether the read looks at the session after the wait, the look that settles a
+    /// count a step with no look moved (`Ledger::counts_moved`); such a read's wait is bounded at
+    /// nothing while one has moved. The open's wait is followed by its own turn, which settles
+    /// none (`Self::open_turn`), and a read task's wait behind a read that holds a face leaves
+    /// the look to that read: bounded at nothing, either would come back at once, the world
+    /// unturned, for as long as the counts stand unsettled.
     fn link_wait(
         &self,
         due_us: u64,
         most_ms: u32,
+        looks: bool,
         awaits: Option<&mut Option<u64>>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         back: &mut Option<IdleWait>,
@@ -4292,6 +4302,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Marked as a holder that holds no send, so a droppable publish that finds the session
         // held for the wait tries it again at once (`LinkRooms::for_held`).
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let most_ms = if looks && held.0.ledger.counts_moved(held.0.seen()) {
+            0
+        } else {
+            most_ms
+        };
+        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+        let _ = looks;
         let wait = held.0.idle_wait(most_ms);
         #[cfg(feature = "threads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());
@@ -5536,7 +5554,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn faces_due_waited_and_held(&self) -> (u64, u64) {
         let held = <CoopForm as LockForm>::try_lock(&self.direct.dial().slot)
             .expect("no read holds the one face's slot between reads");
-        let wait = self.link_wait(self.wait_due(&held.0), NO_STEP_BOUND_MS, None);
+        let wait = self.link_wait(self.wait_due(&held.0), NO_STEP_BOUND_MS, true, None);
         let mut core = self.live().expect("the session is open");
         // The wait is handed back unwaited, as a read hands back the one it made.
         if let Some(read) = wait {
