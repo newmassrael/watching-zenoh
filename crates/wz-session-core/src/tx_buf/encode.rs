@@ -81,6 +81,31 @@ pub fn try_encoded_len(encode: &dyn WireWrite) -> Result<usize, CodecError> {
     Ok(count.len())
 }
 
+/// Write the message `body` writes into `into`, from its front: how many bytes it took, or
+/// `None` where they do not fit or its encoder refuses the message. What a message that waits to
+/// be framed later is kept as, written again from where it waits by [`kept_body`].
+pub fn write_body_into(body: &dyn WireWrite, into: &mut [u8]) -> Option<usize> {
+    #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+    {
+        let mut buf = super::SliceTxBuf::new(into);
+        body.write_body(&mut TxSink::new(&mut buf)).ok()?;
+        Some(buf.len())
+    }
+    // A build whose encoders write a vector writes one, and keeps its bytes.
+    #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+    {
+        let mut bytes = alloc::vec::Vec::new();
+        body.write_body(&mut TxSink::new(&mut bytes)).ok()?;
+        into.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+        Some(bytes.len())
+    }
+}
+
+/// The writer of a message kept as its bytes ([`write_body_into`]): it writes them as they are.
+pub fn kept_body(bytes: &[u8]) -> impl Fn(&mut TxSink<'_>) -> Result<(), CodecError> + '_ {
+    move |sink| sce_forge_runtime::codec::SceSink::write_bytes(sink, bytes)
+}
+
 #[cfg(all(test, any(feature = "transport-tx-lend", not(feature = "alloc"))))]
 mod tests {
     use super::{encoded_len, try_encoded_len, wire_body, WireWrite};
@@ -155,5 +180,39 @@ mod tests {
             wire_body(&refuse)(&mut TxSink::new(&mut buf)),
             Err(CodecError::LengthOutOfRange)
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::{kept_body, write_body_into};
+    use crate::tx_buf::TxSink;
+    use sce_forge_runtime::codec::{CodecError, SceSink};
+
+    /// A message kept as its bytes is written again as the same bytes, and one that does not fit
+    /// the room it is kept in, or that its encoder refuses, is not kept. Turned red by a keep that
+    /// writes past its room or cuts the message, or a kept writer that writes other bytes than it
+    /// was given.
+    #[test]
+    fn a_kept_message_writes_again_as_the_bytes_it_was_kept_as() {
+        let write = |sink: &mut TxSink<'_>| {
+            sink.write_u8(0x5d)?;
+            sink.write_bytes(&[1, 2, 3])
+        };
+        let mut room = [0u8; 8];
+        let len = write_body_into(&write, &mut room).expect("it fits");
+        assert_eq!(&room[..len], &[0x5d, 1, 2, 3]);
+        let mut again = [0u8; 8];
+        let kept = kept_body(&room[..len]);
+        assert_eq!(write_body_into(&kept, &mut again), Some(4));
+        assert_eq!(&again[..4], &[0x5d, 1, 2, 3]);
+        let mut short = [0u8; 3];
+        assert_eq!(
+            write_body_into(&write, &mut short),
+            None,
+            "a message past its room is not kept"
+        );
+        let refuse = |_: &mut TxSink<'_>| Err::<(), CodecError>(CodecError::LengthOutOfRange);
+        assert_eq!(write_body_into(&refuse, &mut room), None);
     }
 }
