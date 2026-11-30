@@ -1894,15 +1894,15 @@ impl Dispatch<'_> {
         event: IterationEvent<'_, '_>,
         planes: Planes,
     ) {
-        // A record is handed by its kind.
-        if let IterationEvent::InPlace(record) = event {
-            self.dispatch_record(face, &record);
-            return;
-        }
+        // A record is no event: every sink hands it by its kind (`Self::dispatch_record`).
+        debug_assert!(
+            !matches!(event, IterationEvent::InPlace(_)),
+            "a lent record handed to the planes as an event"
+        );
         #[cfg(feature = "declarations-synced-event")]
         let was_final = Registry::declarations_final(self.faces, face);
         // A build that lends every record raises no other event a plane reads: its frames carry
-        // no message (`OWNED_RECORDS`), and its records are handed as records (above).
+        // no message (`OWNED_RECORDS`), and its records are handed by their kind.
         if wz_session_core::driver_loop::OWNED_RECORDS {
             self.fan_event(face, event, planes);
         }
@@ -2108,13 +2108,13 @@ impl Dispatch<'_> {
     /// nothing. A session whose read steps its one link itself hands a lent Push out one subscriber
     /// at a time instead (`Self::lend_push`).
     #[cfg(wz_round)]
-    pub(super) fn dispatch_push(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
+    pub(super) fn dispatch_push(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         #[cfg(all(test, feature = "std"))]
         let looked = self.registry.face_lookups;
         self.with_face(face, false, &mut |app, delivery, set, _, _| {
             set.peer
                 .subscribers
-                .dispatch_iteration_event(&mut app.tables, delivery, event);
+                .dispatch_record(&mut app.tables, delivery, record);
         });
         #[cfg(all(test, feature = "std"))]
         self.registry.counted_push(looked);
@@ -2710,25 +2710,12 @@ impl Dispatch<'_> {
         self.drain_after(face, actions);
     }
 
-    /// [`Self::dispatch_to`] for one record of face `face` lent where its frame lies
-    /// ([`Self::dispatch_record`]): the direct read's, which a form that keeps the round has not.
-    #[cfg(all(not(feature = "queryable"), not(wz_round)))]
-    pub(super) fn dispatch_record_to<S>(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        actions: &S,
-    ) where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
-    {
-        self.dispatch_record(face, record);
-        self.drain_after(face, actions);
-    }
-
     /// What the dispatch of face `face`'s last record or event staged, the `Final`s with the rest,
-    /// drained through `actions`.
+    /// drained through `actions`: what a session with no queryable to wait for does after each
+    /// record it hands by its kind (`Self::dispatch_record`), as `Self::dispatch_to` does after
+    /// an event.
     #[cfg(not(feature = "queryable"))]
-    fn drain_after<S>(&mut self, face: HeldFace, actions: &S)
+    pub(super) fn drain_after<S>(&mut self, face: HeldFace, actions: &S)
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {

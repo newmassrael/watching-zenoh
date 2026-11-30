@@ -3909,9 +3909,9 @@ impl QueryPeer {
     /// `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
     /// surface and forwards to [`Self::dispatch_messages`]. Mirror
     /// of [`crate::pubsub::SubscriberRegistry::dispatch_iteration_event`]
-    /// for the queryable side. A Request the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]) is dispatched as a view over its frame.
-    /// Other `IterationEvent` variants (`Lease`, non-FramePayload Poll
+    /// for the queryable side. A Request the in-place receive path lends is
+    /// taken by its kind ([`Self::dispatch_record`]), not here. Other
+    /// `IterationEvent` variants (`Lease`, non-FramePayload Poll
     /// outcomes) are no-ops.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
@@ -3934,31 +3934,31 @@ impl QueryPeer {
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_with(
-                        queryables,
-                        cx,
-                        messages,
-                        peer_keyexpr_table,
-                        pending_replies,
-                        pending_final_rids,
-                    );
-                }
+        // A Request lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_with(
+                    queryables,
+                    cx,
+                    messages,
+                    spaces,
+                    pending_replies,
+                    pending_final_rids,
+                );
             }
-            IterationEvent::InPlace(record) => self.dispatch_record(
-                queryables,
-                cx,
-                &record,
-                peer_keyexpr_table,
-                pending_replies,
-                pending_final_rids,
-            ),
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (
+            queryables,
+            cx,
+            event,
+            peer_keyexpr_table,
+            pending_replies,
+            pending_final_rids,
+        );
     }
 
     /// One record of the peer lent where its frame lies: a Request dispatched as a view over the

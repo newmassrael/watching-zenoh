@@ -350,19 +350,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         claimed: &dyn Fn(u64) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_unclaimed(messages, peer_keyexpr_table, claimed);
-                }
+        // A Declare lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record_unclaimed`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_unclaimed(messages, spaces, claimed);
             }
-            IterationEvent::InPlace(record) => {
-                self.dispatch_record_unclaimed(&record, peer_keyexpr_table, claimed)
-            }
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (event, peer_keyexpr_table, claimed);
     }
 
     /// One record lent where its frame lies: a Declare told to the listeners on a peer's tokens
