@@ -985,11 +985,15 @@ pub(crate) type HostLinks = TtyLinks;
 /// The links a cooperative session opens over: the host's, or with `app-transport` whichever of
 /// the host's and the program's transport the config chose. One type either way, so the engine
 /// over them is built once and reached as its own type, with no table of its functions.
+/// The program's transport as a cooperative session's links: counted as the engine's sessions
+/// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
+/// a link, and as the host's links beside them are (`wz_capi_coop::LinkHandles`).
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
-pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<
-    HostLinks,
-    wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>,
->;
+pub(crate) type AppLinks =
+    wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, wz_capi_coop::OwnedOpenSet>;
+
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "app-transport")))]
 pub(crate) type PicoLinks = HostLinks;
 
@@ -2576,9 +2580,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
     not(feature = "engine-tokio")
 ))]
 fn app_links_on(
-    links: wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>,
+    links: AppLinks,
     clock: &crate::time_base::SessionClock,
-) -> Result<wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>, ZResult> {
+) -> Result<AppLinks, ZResult> {
     match crate::time_base::open_bound(clock) {
         Ok(Some(bound)) => Ok(links.with_open_bound(bound)),
         Ok(None) => Ok(links),
@@ -2592,10 +2596,7 @@ fn app_links_on(
     not(feature = "time-base"),
     not(feature = "engine-tokio")
 ))]
-fn app_links_on<C>(
-    links: wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>,
-    _clock: &C,
-) -> Result<wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>, ZResult> {
+fn app_links_on<C>(links: AppLinks, _clock: &C) -> Result<AppLinks, ZResult> {
     Ok(links)
 }
 
@@ -2935,8 +2936,7 @@ const PRESET: PresetRegions = preset_over::<HostLinks>();
 /// The build's regions over the program's transport, whose links' cells are its own and not the
 /// host's (`app-transport`).
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
-const PRESET_APP: PresetRegions =
-    preset_over::<wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>>();
+const PRESET_APP: PresetRegions = preset_over::<AppLinks>();
 
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
 // when it is compiled, not at every open of that shape.
@@ -3462,6 +3462,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 wz_session_core::app_transport::SessionTransport::new(transport, &limits),
             )
             .counted_by::<wz_capi_coop::LinkCount>()
+            .owned()
             .with_rx_capacity(limits.pico_unicast_batch_bytes())
             .waited_by_owner(),
             &clock,
@@ -5537,12 +5538,8 @@ mod static_dispatch_tests {
     fn both_transports_open_one_engine() {
         assert_eq!(
             TypeId::of::<PicoLinks>(),
-            TypeId::of::<
-                wz_capi_coop::either_links::EitherLinks<
-                    super::HostLinks,
-                    wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>,
-                >,
-            >()
+            TypeId::of::<wz_capi_coop::either_links::EitherLinks<super::HostLinks, super::AppLinks>>(
+            )
         );
     }
 }
