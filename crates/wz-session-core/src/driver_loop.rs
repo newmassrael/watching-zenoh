@@ -1146,6 +1146,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             all(
                 feature = "alloc",
                 feature = "codec-declare",
+                feature = "session-unicast",
                 feature = "codec-frame",
                 feature = "codec-join",
                 feature = "codec-close"
