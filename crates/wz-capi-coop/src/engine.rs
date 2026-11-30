@@ -159,6 +159,9 @@ use wz_runtime_coop::faces::{
     DialEndpoint, EndpointTexts, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
     LinkSupervisor, WaitRoom, DIAL_LOOK_MS,
 };
+// Read by the link's gates and their cells, which a session on use that steps its links itself
+// has none of (`LinkGates`).
+#[cfg(any(wz_round, not(wz_on_use)))]
 use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 #[cfg(wz_round)]
