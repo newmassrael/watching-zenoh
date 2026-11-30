@@ -1976,6 +1976,10 @@ pub(crate) struct Takes {
     /// place for its own sends before it took the session (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
+    /// The leaves of a group's session, each of which waited for the group's row's send place for
+    /// its stop's own sends before it took the session (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
@@ -16066,8 +16070,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         // closed.
         #[cfg(feature = "threads")]
         let _ = self.stop_reader();
-        let mut guard = self.core.lock();
         self.closed.store(true, Ordering::Release);
+        // Each group's session leaves from its row before the groups' faces go with the links,
+        // its row's send place held before the session's lock, as every send on the row takes
+        // them.
+        #[cfg(all(not(wz_round), feature = "group"))]
+        self.leave_group_rows();
+        let mut guard = self.core.lock();
         // A session a step ended is closed already, and still holds its row and its links: the
         // close lets them go all the same, whoever said the session closed first.
         if core::mem::replace(&mut guard.0.released, true) {
@@ -16081,10 +16090,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.session.app).close_keyexpr_counts();
-        // Each group's session leaves from its row, with the session's lock held, before the
-        // groups' faces go with the links.
-        #[cfg(all(not(wz_round), feature = "group"))]
-        self.direct.leave_groups();
         core.end_links();
         // The rows of the session's own declarations, and the callbacks they hold, go after the
         // lock is let go of, one row at a time (`Self::let_go_of_rows`).

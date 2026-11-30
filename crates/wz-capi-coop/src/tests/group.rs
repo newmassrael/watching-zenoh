@@ -621,6 +621,54 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     SessionDrive::close(&*member);
 }
 
+/// A close leaves its group through the group row's send place: the session's stop, whose own
+/// sends end with its Close, waits for whatever holds that place, before the session's lock is
+/// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
+/// sends reach the group with the row's place not held (`CoopEngine::leave_group_rows`,
+/// `CoopEngine::leave_group_row`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_close_leaves_the_group_through_its_rows_send_place() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let engine: &Engine = &member;
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
+    std::thread::scope(|scope| {
+        let closer = engine
+            .holding_the_group_place(|| {
+                let closer = scope.spawn(move || SessionDrive::close(engine));
+                // The witness that the close reached the group: its leave waits for the place.
+                eventually("the close to wait for the group's place", || {
+                    engine.takes.group_leave_waits.load(Ordering::Relaxed) > 0
+                });
+                assert_eq!(
+                    closes(),
+                    0,
+                    "no Close leaves while the group's place is held"
+                );
+                closer
+            })
+            .expect("the group's row holds its send part");
+        assert!(closer.join().is_ok(), "the close returns");
+    });
+    assert_eq!(closes(), 1, "the Close left once the place was let go of");
+}
+
 /// An operation reaches each group through the group row's send place its hold keeps: a member
 /// that declares a subscriber tells its group through that place. Turned red by an operation's
 /// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's

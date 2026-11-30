@@ -2652,11 +2652,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     }
 
     /// End the group's session the row holds, which tells the group it leaves, and let its place
-    /// go: the session's close. Under the session's lock, or with the engine owned whole.
+    /// go: the session's close. Under the session's lock, or with the engine owned whole, its
+    /// stop's own sends through `held`, the hold of the row's send place taken before that lock
+    /// (`CoopEngine::leave_group_row`).
     #[cfg(feature = "group")]
-    fn leave_group(&mut self) {
+    fn leave_group(&mut self, held: Option<GroupRowHold<'_, L, C>>) {
         if let Some(pump) = self.group.take() {
-            pump.leave(self.router_mut());
+            pump.leave(self.router_mut(), held);
         }
     }
 
@@ -3168,7 +3170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         let slot = &mut held.0;
         slot.let_go_receive(face);
         #[cfg(feature = "group")]
-        slot.leave_group();
+        slot.leave_group(face.group_place());
     }
 }
 
@@ -3577,18 +3579,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
     #[cfg(any(feature = "listen", wz_face_places))]
     pub(super) fn face_at(&self, at: usize) -> Option<&DirectFace<L, C>> {
         self.rows.get(at)
-    }
-
-    /// Leave each group whose session a row holds, under the session's lock at its close: each
-    /// row's slot tried, as that lock is held. A row a read holds is left by that read, which finds
-    /// the session closed after its step (`CoopEngine::group_turn`).
-    #[cfg(feature = "group")]
-    pub(super) fn leave_groups(&self) {
-        for face in self.iter() {
-            if let Some(mut held) = <CoopForm as LockForm>::try_lock(&face.slot) {
-                held.0.leave_group();
-            }
-        }
     }
 
     /// Let go of every face's link with the faces owned whole: the engine's drop.
@@ -4731,7 +4721,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (most, joined) = {
             let mut held = self.core.lock();
             if self.closed.load(Ordering::Acquire) {
-                slot.leave_group();
+                drop(held);
+                self.leave_group_row(face, slot);
                 return false;
             }
             let state = &mut held.0;
@@ -4825,7 +4816,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             pump.let_go();
         }
         if self.closed.load(Ordering::Acquire) {
-            slot.leave_group();
+            drop(held);
+            self.leave_group_row(face, slot);
             return false;
         }
         // What the step left is read in the same turn: the end of the session, which takes what
@@ -4868,6 +4860,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 notes.drain_into(tx);
             }
         });
+    }
+
+    /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller
+    /// holds: the row's send place held, then the session, in the order a send on the row takes
+    /// them, so the stop's own sends (a batch window's open frames, then the Close) leave through
+    /// that place, behind whatever another holder sends there.
+    #[cfg(feature = "group")]
+    fn leave_group_row(&self, face: &DirectFace<L, C>, slot: &mut DirectSlot<L, C>) {
+        #[cfg(test)]
+        self.takes.group_leave_waits.fetch_add(1, Ordering::Relaxed);
+        let held = face.group_place();
+        let _core = self.core.lock();
+        slot.leave_group(held);
+    }
+
+    /// Leave each group whose session a row holds at the session's close, before the close takes
+    /// the session's lock: each row's slot tried, and the row left as its read would leave it
+    /// (`Self::leave_group_row`). A row a read holds is left by that read, which finds the session
+    /// closed after its step (`CoopEngine::group_turn`). A session a step closed and let go of
+    /// already (`Core::released`) has no group to leave.
+    #[cfg(feature = "group")]
+    pub(super) fn leave_group_rows(&self) {
+        for (_, face) in self.direct.group_rows() {
+            let Some(mut slot) = <CoopForm as LockForm>::try_lock(&face.slot) else {
+                continue;
+            };
+            if self.core.lock().0.released {
+                return;
+            }
+            self.leave_group_row(face, &mut slot.0);
+        }
     }
 
     /// `step` on the batch window of each group the session joined, where the read steps each

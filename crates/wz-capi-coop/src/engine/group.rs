@@ -2660,17 +2660,6 @@ pub(super) trait HeldRow<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     fn tx(&mut self) -> Option<&GroupTx<K, C, G>>;
 }
 
-/// No hold of a group's row's send place: what a step the read can take no hold for is made with.
-#[cfg(not(wz_round))]
-enum Unheld {}
-
-#[cfg(not(wz_round))]
-impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> HeldRow<K, C, G> for Unheld {
-    fn tx(&mut self) -> Option<&GroupTx<K, C, G>> {
-        match *self {}
-    }
-}
-
 /// A step's own sends as the read reaches the group's stage: through the hold of the group's row's
 /// send place it took for the step before the session's lock, let go of once those sends are made,
 /// or, where it took none, by a try of that place, which waits for nothing under the lock.
@@ -3248,8 +3237,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// End the group's session: its stop asked, and its last step taken, which tells the group it
     /// leaves and ends its members' chains in `reasm`, the Router of the group's face. A stopped
     /// session's step sends its Close and reads nothing, so it is handed no sink of records. A
-    /// slot whose session ended already has nothing to tell.
-    pub(super) fn leave(mut self, reasm: &mut SessionReassembly) {
+    /// slot whose session ended already has nothing to tell. The stop's own sends (a batch
+    /// window's open frames, then the Close) leave through `held`, the hold of the group's row's
+    /// send place its caller took before the session's lock; with none, the place holds no
+    /// group's send part, and a try of it finds none either.
+    pub(super) fn leave<H: HeldRow<K, C, G>>(
+        mut self,
+        reasm: &mut SessionReassembly,
+        held: Option<H>,
+    ) {
         if !self.holds_session() {
             return;
         }
@@ -3262,10 +3258,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             core::num::NonZeroUsize::MIN,
             now_us,
         );
-        // A leave is made under the session's lock, which no wait for the row's send place is made
-        // under: the stop's own sends try that place.
-        let mut host = SendsHost(RowSends::<_, _, _, Unheld> {
-            held: None,
+        let mut host = SendsHost(RowSends {
+            held,
             row: self.reads.replies.slot.row_place(),
             shared: &self.reads.shared,
         });
