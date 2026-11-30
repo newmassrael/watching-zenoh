@@ -159,7 +159,7 @@ build, with the library's total about unchanged; every other step removes copies
 | H9 | the last counted cells on the counted core | 100 to 250 | 100 to 200 | U3 C2; H4 |
 | H10 | the session held by its owner alone | 300 to 450 | 80 to 150 | U1 S3; H4 |
 | H11 | per-face buffers laid by the region plan | 250 to 450 | 250 to 400 | U1 R1, S1; U3 TL3 |
-| H12 | the process pools reserved once | 650 to 800 | 500 to 620 | owner ruling O1 |
+| H12 | the process pools reserved once | 650 to 800 | 500 to 620 | ruling O1 (taken) |
 | H13 | one region core under every view | 300 to 550 | 250 to 400 | H1, H8, H11, H12 |
 | H14 | tasks named by slot and generation | 250 to 400 | 150 to 300 | U1 S1; H3, H4 |
 
@@ -265,11 +265,13 @@ plan's tests (`tests/arena.rs`) and the heap-count tests of each preset.
 ### H12. The process pools reserved once (owner ruling O1)
 
 Today the pools are reserved in stages, each from the heap at the first object that needs it, and
-the first open may state more of each held value than the build's counts. The ruling asked
-(O1): may the pools be one region sized by the build's counts, the open refused when its config
-states more than they hold? Then `lay_stage`, `Reserved::stage`, `lay_missing`, `at_open`,
+the first open may state more of each held value than the build's counts. The main session's
+ruling O1 (2026-11-30): the process pools are one region, reserved once and sized by the build's
+counts, and an open whose config states more than they hold is refused with the existing limit
+refusal, named and counted, never a silent failure; this follows P3 and the no-heap-after-open
+ship form, as zenoh-pico fails an open whose allocation fails. So `lay_stage`, `Reserved::stage`, `lay_missing`, `at_open`,
 `open_reservation` and the stage table go (1,018 B twin, 861 client), leaving the open's `holds`
-check. Without the ruling the stages stay and this step is void. Pinned by `process_pool`'s
+check. Pinned by `process_pool`'s
 reservation tests rewritten to the region and the open's refusal of counts past the build's.
 
 ### H13. One region core under every view (after H1, H8, H11, H12)
@@ -290,4 +292,4 @@ and their ends. Pinned by the executor's tests of a waker kept past its task and
 ## 6. Order
 
 H1 to H6 need nothing and land first, one commit each. H7, H10, H11 and H14 follow U1; H8 and H9
-follow U3; H12 waits for O1; H13 lands last, when only the region's views are left to join.
+follow U3; H12 follows H6 under ruling O1; H13 lands last, when only the region's views are left to join.
