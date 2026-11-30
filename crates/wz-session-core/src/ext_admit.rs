@@ -887,6 +887,19 @@ pub(crate) struct ChainAdmission<'a> {
         )
     ))]
     response: Option<crate::network_message::ResponseExts<'a>>,
+    /// The entries a Request's dispatch reads, kept as the read decodes them; `None` for a read
+    /// that keeps none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "storage-profile",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    request: Option<crate::network_message::RequestExts<'a>>,
     /// Whether the entries the read shows now are the message's own chain's. A Declare carries a
     /// second chain, its declaration's, read after its own closes at the entry whose `Z` bit is
     /// clear; that one is judged against the declaration's space once the read tells its kind.
@@ -1202,6 +1215,17 @@ impl<'a> ChainAdmission<'a> {
             response: None,
             #[cfg(all(
                 feature = "codec-frame",
+                feature = "codec-request",
+                feature = "storage-profile",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ))]
+            request: None,
+            #[cfg(all(
+                feature = "codec-frame",
                 feature = "codec-declare",
                 feature = "rx-control",
                 any(
@@ -1371,6 +1395,41 @@ impl<'a> ChainAdmission<'a> {
     ))]
     pub(crate) fn take_response_exts(&mut self) -> crate::network_message::ResponseExts<'a> {
         self.response.take().unwrap_or_default()
+    }
+
+    /// The chains of a Request, its own and its Query's, keeping the entries its dispatch reads
+    /// ([`Self::take_request_exts`]).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "storage-profile",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    pub(crate) fn request() -> Self {
+        Self {
+            request: Some(crate::network_message::RequestExts::default()),
+            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Request))
+        }
+    }
+
+    /// The entries a Request's dispatch reads, as the read kept them; none for a read that keeps
+    /// none.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "storage-profile",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    pub(crate) fn take_request_exts(&mut self) -> crate::network_message::RequestExts<'a> {
+        self.request.take().unwrap_or_default()
     }
 
     /// The rule's verdict on the chains the read showed: the first that is not admissible, each
@@ -1712,13 +1771,28 @@ impl<'a> ChainAdmission<'a> {
                 _ => {}
             }
         }
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "storage-profile",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ))]
+        if let Some(kept) = self.request.as_mut() {
+            if self.current == Some(ExtCarrier::Network(NetworkEnvelope::Request)) {
+                kept.keep_own_entry(entry);
+            }
+        }
         // A count of the entries one frame holds, each at least a byte of it: it cannot reach the
         // bound, which it would stay at rather than wrap.
         self.shown = self.shown.saturating_add(1);
     }
 
-    /// One entry of a Query's chain the read showed, decoded: judged and nothing kept. Out of line,
-    /// as [`Self::show`] is.
+    /// One entry of a Query's chain the read showed, decoded: judged, and kept where the read keeps
+    /// what a Request's dispatch reads (`Self::request`). Out of line, as [`Self::show`] is.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -1736,6 +1810,21 @@ impl<'a> ChainAdmission<'a> {
     ) {
         self.enter(carrier);
         self.judge_shown(crate::ext_view::ExtEntryView::header(entry), None, entry);
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "storage-profile",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                all(feature = "session-multicast", not(feature = "alloc"))
+            )
+        ))]
+        if let Some(kept) = self.request.as_mut() {
+            if carrier == Some(ExtCarrier::Zenoh(ZenohBody::Query)) {
+                kept.keep_query_entry(entry);
+            }
+        }
         self.shown = self.shown.saturating_add(1);
     }
 

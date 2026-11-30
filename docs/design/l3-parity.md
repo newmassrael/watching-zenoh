@@ -506,3 +506,13 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   and take, which read no chain. Tests: `network_message/response_read.rs` @
   `the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find`; `reply/in_place.rs`'s
   tests now hand the delivery the walked entries (`ResponseExts::walked`).
+- **H2b (the Request).** Removed: `QueryExts` and its walk of the Query's chain
+  (`QueryExts::of`), and `read_envelope_extensions`' walk of the Request's own chain
+  (`read_two_z64_of` over `walked`), and the timestamp stack's walk in `pin_request_in_place` and
+  `dispatch_lent`. Written: `RequestRead` and `RequestExts` (`network_message.rs`), kept by the
+  reader's one decode (`ChainAdmission::request`, `RequestExts::keep_own_entry` from `show`,
+  `keep_query_entry` from `show_query`); the record lends them (`InPlaceRecord::request_read`).
+  The token's claim and take read the declaration's key and interest id, fields of the view, and
+  walk no chain, so they keep nothing. Tests: `network_message/request_read.rs` @
+  `the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find`; `query/in_place.rs`'s
+  tests hand the dispatch the walked entries (`RequestExts::walked`).

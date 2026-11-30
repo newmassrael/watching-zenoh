@@ -1123,8 +1123,9 @@ pub(crate) enum RecordView<'a, 'f> {
     /// extensions its delivery reads, picked out as they were decoded.
     Push(&'a crate::network_message::PushRead<'f>),
     #[cfg(feature = "codec-request")]
-    /// A Request: its view, its extension chains as the bytes they occupy.
-    Request(&'a wz_codecs::request::RequestView<'f>),
+    /// A Request: its view, its extension chains as the bytes they occupy, and the extensions its
+    /// dispatch reads, picked out as they were decoded.
+    Request(&'a crate::network_message::RequestRead<'f>),
     #[cfg(all(feature = "codec-response", feature = "rx-response"))]
     /// A Response: its view, and the extensions its delivery reads, picked out as they were
     /// decoded.
@@ -1461,6 +1462,14 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// however many extensions it may carry). `None` when the record is of another kind.
     #[cfg(feature = "codec-request")]
     pub fn request(&self) -> Option<&'a wz_codecs::request::RequestView<'f>> {
+        self.request_read().map(|request| &request.view)
+    }
+
+    /// The Request as the reader read it: its view, and the extensions its dispatch reads, picked
+    /// out of its chains as the reader decoded them, so the dispatch walks no chain again. `None`
+    /// when the record is of another kind.
+    #[cfg(feature = "codec-request")]
+    pub fn request_read(&self) -> Option<&'a crate::network_message::RequestRead<'f>> {
         match self.record {
             RecordView::Request(request) => Some(request),
             #[allow(unreachable_patterns)]
@@ -3360,7 +3369,7 @@ mod record_view_tests {
     #[cfg(feature = "codec-request")]
     #[test]
     fn a_requests_kind_is_request() {
-        let request = wz_codecs::request::RequestView::default();
+        let request = crate::network_message::RequestRead::default();
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Request(&request),
             false,

@@ -1703,6 +1703,80 @@ impl<'f> ResponseExts<'f> {
     }
 }
 
+/// A Request as its reader read it: the codec's view, and, where the session tier is compiled,
+/// the extensions its dispatch reads, kept from the read's one decode of each chain
+/// ([`RequestExts`]), so the dispatch walks no chain again.
+#[cfg(feature = "codec-request")]
+#[derive(Debug, Default)]
+pub struct RequestRead<'f> {
+    /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
+    pub(crate) view: wz_codecs::request::RequestView<'f>,
+    /// What the dispatch reads of its chains.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) exts: RequestExts<'f>,
+}
+
+/// The extensions of a Request its dispatch reads, each the LAST entry of its identity in its
+/// chain, as [`crate::ext_view::last_of_each_in`] picks it out of a walk of the chain: the
+/// target, the QoS and the timestamp stack, of the Request's own chain; the attachment, the source
+/// info and the value, of its Query's. Each is kept by a build whose dispatch reads it
+/// (`query`'s `in_place`).
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) struct RequestExts<'f> {
+    /// The target entry of the Request's own chain.
+    pub(crate) target: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// The QoS entry of the Request's own chain.
+    pub(crate) qos: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// The timestamp stack's entry of the Request's own chain.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) ts_stack: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    /// The attachment entry of the Query's chain.
+    #[cfg(feature = "query-attachment")]
+    pub(crate) attachment: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+    /// The source-info entry of the Query's chain.
+    #[cfg(feature = "query-source-info")]
+    pub(crate) source_info: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+    /// The value's entry of the Query's chain, read for its shape (a value of slices takes the
+    /// owned path) whatever the build delivers of it.
+    pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+}
+
+#[cfg(all(
+    test,
+    feature = "codec-request",
+    feature = "storage-profile",
+    feature = "alloc",
+    any(feature = "codec-frame", feature = "query-queryable")
+))]
+impl<'f> RequestExts<'f> {
+    /// The extensions walks of `view`'s chains find after its reading, each the last entry of its
+    /// identity: what the reader keeps, for a test that holds the reader to it or that decodes a
+    /// Request with the codec alone.
+    pub(crate) fn walked(view: &wz_codecs::request::RequestView<'f>) -> Self {
+        use crate::ext_header::{body_eid, ext_eid};
+        use crate::ext_view::{last_by_eid_in, walked};
+        let own = || walked(view.extensions.as_ref());
+        let query = match &view.body {
+            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => Some(query),
+            _ => None,
+        };
+        let body = || walked(query.and_then(|query| query.extensions.as_deref()));
+        Self {
+            target: last_by_eid_in(own(), ext_eid(crate::query_mode::TARGET_EXT_HEADER)),
+            qos: last_by_eid_in(own(), ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER)),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: last_by_eid_in(own(), ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER)),
+            #[cfg(feature = "query-attachment")]
+            attachment: last_by_eid_in(body(), body_eid::QUERY_ATTACHMENT),
+            #[cfg(feature = "query-source-info")]
+            source_info: last_by_eid_in(body(), body_eid::SOURCE_INFO),
+            value: last_by_eid_in(body(), body_eid::QUERY_VALUE),
+        }
+    }
+}
+
 /// The last attachment entry (of the body's own identity) and the last source-info entry of the
 /// chain of the Put or the Del a Response's Reply carries, found by walks of the chain; none for
 /// any other body. The entries other than a Put's shared-memory marker are walked, as the reader
@@ -2321,10 +2395,11 @@ fn read_push<'f>(
 #[inline(never)]
 fn read_request<'f>(
     cursor: &mut SceCursor<'f>,
-    request: &mut wz_codecs::request::RequestView<'f>,
+    request: &mut RequestRead<'f>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     // Read as its view, where the eager record is over a kilobyte (its extension vectors are
-    // inline, sized for their declared maximum), each chain judged as the read shows it.
+    // inline, sized for their declared maximum), each chain judged as the read shows it and the
+    // entries its dispatch reads kept from that one decode.
     let admission = request_read::read_request_view(cursor, request)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
@@ -4047,7 +4122,7 @@ impl<'k> RecordClass<'k> {
             }
             #[cfg(feature = "codec-request")]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
-                Some(lent_request_class(request))
+                Some(lent_request_class(&request.view))
             }
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
@@ -5196,7 +5271,7 @@ mod record_walk_tests {
         let mut seen: Vec<char> = Vec::new();
         let result = for_each_record(&payload, |one| match one {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
-                assert_eq!(request.rid, 3);
+                assert_eq!(request.view.rid, 3);
                 seen.push('q');
             }
             WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {

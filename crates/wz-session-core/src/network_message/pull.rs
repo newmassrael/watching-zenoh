@@ -157,10 +157,10 @@ enum RequestBody {}
 
 #[cfg(feature = "codec-request")]
 impl<'f> RecordBody<'f> for RequestBody {
-    type View = wz_codecs::request::RequestView<'f>;
+    type View = super::RequestRead<'f>;
     #[cfg(feature = "routing-namespace")]
     fn admit(view: &mut Self::View, ingress: &mut dyn crate::namespace::LentIngress) -> bool {
-        ingress.keyed(&mut view.keyexpr)
+        ingress.keyed(&mut view.view.keyexpr)
     }
     fn read(
         cursor: &mut SceCursor<'f>,
