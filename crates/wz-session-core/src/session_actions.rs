@@ -4214,17 +4214,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R311y453 — the §5.16 link-derived SUBJECT of this binding's link: the
     /// protocol it speaks and the NICs it sits on, resolved by the driver at open
-    /// and copied where the link was placed, lent to `read` under the link's lock.
+    /// and asked of the link in the session's place, lent to `read` under its hold.
     ///
-    /// Lent rather than returned: a reconnect places the next link's subject over
-    /// it, so no borrow of it outlives the read, and the read costs no
-    /// allocation. Heap profile only, as [`crate::link::LinkSubject`] is.
+    /// Lent rather than returned: a reconnect replaces the link in the place, so
+    /// no borrow of it outlives the read, and the read costs no allocation. Heap
+    /// profile only, as [`crate::link::LinkSubject`] is.
     #[cfg(feature = "alloc")]
     pub fn with_link_subject<X>(
         &self,
         read: impl FnOnce(Option<&crate::link::LinkSubject>) -> X,
     ) -> X {
-        self.link.tx.placed_facts().with_subject(read)
+        self.link.tx.with_subject(read)
     }
 
     /// The kind this binding's link's subject named where the link was placed, `None` for a link
@@ -4256,8 +4256,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The link a reconnect placed under this session, once placed: `facts` ([`LinkFacts::of`]
-    /// of its driver) are written over those of the link before it (the MTUs, the framing, the key,
-    /// the ends and the subject the session reads from here on), and the link is asked what the
+    /// of its driver) are written over those of the link before it (the MTUs, the framing, the key
+    /// and the kind the session reads from here on; its ends and its subject are asked of the link
+    /// in the place), and the link is asked what the
     /// session asked of the links before it ([`Self::link_writer_only`]). The first link's facts
     /// were copied where the bundle was made.
     ///

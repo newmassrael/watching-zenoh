@@ -863,12 +863,6 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
-    /// Every fact of the link its placement copied, its subject among them.
-    #[inline]
-    pub fn placed_facts(&self) -> &crate::link_facts::PlacedFacts<R> {
-        &self.facts
-    }
-
     /// The two ends of the link this half sends by, asked of the link itself under its place's
     /// hold and lent to `read`: `None` for a link that names none
     /// ([`crate::link::BoxedLinkDriver::link_ends`]) and for a place that resolves to no link, one
@@ -877,6 +871,16 @@ impl<R: SessionRuntime> LinkTx<R> {
     pub fn with_ends<X>(&self, read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X) -> X {
         match self.hold() {
             Some(link) => read(crate::link::BoxedLinkDriver::link_ends(&*link)),
+            None => read(None),
+        }
+    }
+
+    /// The subject of the link this half sends by, asked of the link itself under its place's hold
+    /// and lent to `read`, as its ends are ([`Self::with_ends`]).
+    #[cfg(feature = "alloc")]
+    pub fn with_subject<X>(&self, read: impl FnOnce(Option<&crate::link::LinkSubject>) -> X) -> X {
+        match self.hold() {
+            Some(link) => read(crate::link::BoxedLinkDriver::link_subject(&*link)),
             None => read(None),
         }
     }

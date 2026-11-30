@@ -568,6 +568,23 @@ fn a_places_facts_are_its_links_and_none_once_retired() {
     );
 }
 
+/// A session's link subject is asked of the link in its place: the link's own while it is live,
+/// none once the link was retired, since no placement keeps a copy of it. Turned red by a subject
+/// copied at the placement and read after the link it came from left the place.
+#[test]
+fn a_sessions_link_subject_is_the_placed_links_and_none_once_retired() {
+    use crate::link::LinkKind;
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> =
+        Arc::new(BoundLink::new(512, ("here", "there"), LinkKind::Tcp));
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    let kind = || actions.with_link_subject(|subject| subject.and_then(|subject| subject.kind));
+    assert_eq!(kind(), Some(LinkKind::Tcp), "the live link's");
+    assert!(actions.link.tx.place().retire());
+    assert_eq!(kind(), None, "no link, no subject");
+}
+
 /// A link whose receive bound the test moves after the link is placed, named by its two ends and
 /// its subject's kind.
 struct BoundLink {

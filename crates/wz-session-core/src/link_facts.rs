@@ -5,24 +5,21 @@
 //! link's driver once, where the link is placed, and read after that with no driver asked.
 //!
 //! A link's frame bounds, its batch framing, whether it reports its wire writes, the key its peer
-//! proved and its subject do not change for the life of the link: each is settled before the link
-//! is handed to a session (a stream is placed once it is made and its channel's handshake is over).
+//! proved and its kind do not change for the life of the link: each is settled before the link is
+//! handed to a session (a stream is placed once it is made and its channel's handshake is over).
 //! So the session holds them as its own ([`PlacedFacts`]), written by the placement and again by
 //! the placement of the link a reconnect dials, and none is borrowed from the driver: the facts are
-//! there whether or not the link they came from can still be reached. The scalars are words a send
-//! reads with a load ([`FactWords`]); the subject, which owns text, is read under the row's lock,
-//! lent to the reader for the read.
+//! there whether or not the link they came from can still be reached. Each is a word a send reads
+//! with a load ([`FactWords`]).
 //!
-//! The link's two ends are not copied: no send and no negotiation reads them, and their readers
-//! (the faces' rows, the admin space, the stats labels) ask the link itself when they read
-//! (`crate::transport_tx::LinkTx::with_ends`), so a build that compiles none of those readers
-//! makes no copy of them at any placement.
+//! The link's two ends and its subject are not copied: no send and no negotiation reads them, and
+//! their readers (the faces' rows, the admin space, the stats labels, an interceptor's rule) ask
+//! the link itself when they read (`crate::transport_tx::LinkTx::with_ends`, `with_subject`),
+//! so a build that compiles none of those readers copies neither at any placement.
 
 use core::sync::atomic::Ordering;
 
 use crate::credential_identity::CREDENTIAL_ZID_BYTES;
-#[cfg(feature = "alloc")]
-use crate::link::LinkSubject;
 use crate::link::{BoxedLinkDriver, LinkKind, SessionRuntime};
 use crate::reliability::Reliability;
 use crate::runtime_cell::WordCell;
@@ -44,17 +41,13 @@ pub struct LinkFacts {
     best_effort_apart: bool,
     peer_credential_zid: Option<[u8; CREDENTIAL_ZID_BYTES]>,
     kind: Option<LinkKind>,
-    #[cfg(feature = "alloc")]
-    subject: Option<LinkSubject>,
 }
 
 impl LinkFacts {
     /// The facts `driver` answers now: what the session reads of its link from here on.
     pub fn of<D: BoxedLinkDriver + ?Sized>(driver: &D) -> Self {
         #[cfg(feature = "alloc")]
-        let subject = driver.link_subject().cloned();
-        #[cfg(feature = "alloc")]
-        let kind = subject.as_ref().and_then(|subject| subject.kind);
+        let kind = driver.link_subject().and_then(|subject| subject.kind);
         #[cfg(not(feature = "alloc"))]
         let kind = None;
         Self {
@@ -71,8 +64,6 @@ impl LinkFacts {
             best_effort_apart: driver.carries_apart(Reliability::BestEffort),
             peer_credential_zid: driver.peer_credential_zid(),
             kind,
-            #[cfg(feature = "alloc")]
-            subject,
         }
     }
 
@@ -103,8 +94,6 @@ impl LinkFacts {
             best_effort_apart: false,
             peer_credential_zid: None,
             kind: None,
-            #[cfg(feature = "alloc")]
-            subject: None,
         }
     }
 
@@ -159,21 +148,12 @@ impl LinkFacts {
     pub fn kind(&self) -> Option<LinkKind> {
         self.kind
     }
-
-    /// Its subject ([`BoxedLinkDriver::link_subject`]), `None` for a link that names none.
-    #[cfg(feature = "alloc")]
-    pub fn subject(&self) -> Option<&LinkSubject> {
-        self.subject.as_ref()
-    }
 }
 
-/// The facts a session holds of the link placed under it: the scalars as words ([`FactWords`])
-/// and the subject, which owns text, under a lock of the runtime's, lent to its reader for the
-/// read. Written whole by a placement ([`Self::place`]).
+/// The facts a session holds of the link placed under it, as words ([`FactWords`]). Written whole
+/// by a placement ([`Self::place`]).
 pub struct PlacedFacts<R: SessionRuntime> {
     words: FactWords<R::Word>,
-    #[cfg(feature = "alloc")]
-    subject: R::Mutex<Option<LinkSubject>>,
 }
 
 impl<R: SessionRuntime> PlacedFacts<R> {
@@ -181,28 +161,18 @@ impl<R: SessionRuntime> PlacedFacts<R> {
     pub fn of(facts: LinkFacts) -> Self {
         Self {
             words: FactWords::of(&facts),
-            #[cfg(feature = "alloc")]
-            subject: R::new_mutex(facts.subject),
         }
     }
 
     /// Write `facts` over those held: the placement of the next link, a reconnect's.
     pub fn place(&self, facts: LinkFacts) {
         self.words.place(&facts);
-        #[cfg(feature = "alloc")]
-        R::with_mutex_mut(&self.subject, |held| *held = facts.subject);
     }
 
     /// The scalar facts, each read with a load.
     #[inline]
     pub fn words(&self) -> &FactWords<R::Word> {
         &self.words
-    }
-
-    /// The link's subject, lent to `read` under the row's lock.
-    #[cfg(feature = "alloc")]
-    pub fn with_subject<X>(&self, read: impl FnOnce(Option<&LinkSubject>) -> X) -> X {
-        R::with_mutex_mut(&self.subject, |held| read(held.as_ref()))
     }
 }
 
@@ -391,6 +361,8 @@ impl<W: WordCell> FactWords<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "alloc")]
+    use crate::link::LinkSubject;
     use crate::link::{LinkEnds, LinkSendOutcome};
     use core::cell::Cell;
 
@@ -590,6 +562,43 @@ mod tests {
         assert_eq!(link.0.get(), 1);
     }
 
+    /// A placement reads the link's subject for its kind and keeps nothing else of it: the kind is
+    /// the subject's, and no fact of the placement names the subject, which its readers ask the link
+    /// for. Turned red by a placement that asks the subject more than once (a copy beside the kind).
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_placement_reads_the_subject_once_for_its_kind() {
+        /// A link that counts how often it is asked its subject.
+        struct Counting(Cell<usize>, LinkSubject);
+
+        impl BoxedLinkDriver for Counting {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close_blocking(&self) {}
+            fn link_subject(&self) -> Option<&LinkSubject> {
+                self.0.set(self.0.get().saturating_add(1));
+                Some(&self.1)
+            }
+        }
+
+        let link = Counting(
+            Cell::new(0),
+            LinkSubject {
+                kind: Some(LinkKind::Quic),
+                ..LinkSubject::UNKNOWN
+            },
+        );
+        let facts = LinkFacts::of(&link);
+        assert_eq!(
+            facts.kind(),
+            Some(LinkKind::Quic),
+            "the kind is the subject's"
+        );
+        assert_eq!(link.0.get(), 1, "the subject is read once, for its kind");
+    }
+
     /// A placement writes the next link's facts over every word, so nothing of the link before
     /// stays: the reconnect's placement. Turned red by a word `place` leaves as it was.
     #[test]
@@ -610,7 +619,7 @@ mod tests {
     }
 
     /// The facts of no link carry nothing: no frame of either class, no receive, no framing, no
-    /// key, kind or subject. Turned red by `LinkFacts::none` answering a fact a link that
+    /// key or kind. Turned red by `LinkFacts::none` answering a fact a link that
     /// carries nothing would not, such as the default MTU a driver answers.
     #[test]
     fn the_facts_of_no_link_carry_nothing() {
@@ -622,8 +631,6 @@ mod tests {
         assert_eq!(none.rx_capacity(), 0);
         assert_eq!(none.peer_credential_zid(), None);
         assert_eq!(none.kind(), None);
-        #[cfg(feature = "alloc")]
-        assert_eq!(none.subject(), None);
         assert_words_hold(&FactWords::<Cell<u64>>::of(&none), &none);
     }
 }
