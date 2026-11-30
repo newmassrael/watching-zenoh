@@ -1170,7 +1170,11 @@ fn a_dropped_payload_counts_in_the_series_of_its_labels() {
 /// A slot kept in a word reads back as itself and none as none, each in a word of its own. Turned
 /// red by a word of a slot that reads back as another, or by none and the first slot sharing a
 /// word.
-#[cfg(feature = "transport-stats")]
+#[cfg(all(
+    feature = "transport-stats",
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 #[test]
 fn a_slot_kept_in_a_word_reads_back_as_itself() {
     assert_eq!(LinkSlot::of_word(LinkSlot::word_of(None)), None);

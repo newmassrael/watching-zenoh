@@ -749,7 +749,12 @@ impl LinkSlot {
     /// `slot` as one word that names none as well: `0` for none, the slot's index and one for a
     /// slot. What a link keeps its slot in, so every send that counts on it reads it with a load
     /// (`crate::transport_tx::LinkTx::stats_slot`).
-    #[cfg(feature = "transport-stats")]
+    // Its readers are the transmit half's (`crate::transport_tx`), and gated as that module is.
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
     pub(crate) fn word_of(slot: Option<LinkSlot>) -> u64 {
         slot.map_or(0, |slot| {
             u64::try_from(slot.0).map_or(u64::MAX, |index| index.saturating_add(1))
@@ -757,7 +762,11 @@ impl LinkSlot {
     }
 
     /// The slot `word` names ([`Self::word_of`]): none for `0`.
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
     pub(crate) fn of_word(word: u64) -> Option<LinkSlot> {
         usize::try_from(word.checked_sub(1)?).ok().map(LinkSlot)
     }
