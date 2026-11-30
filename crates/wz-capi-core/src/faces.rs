@@ -108,14 +108,16 @@ use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
     InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListenerAnnouncement,
     MatchingListenerRow, MatchingStatus, PublishAliasError, PublishError, PublishOptions,
-    QueryAliasError, QueryOptions, QueryableAnnouncement, QueryableOptions, QueryableRow,
-    RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement, SubscriberRow,
-    TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
+    QueryAliasError, QueryOptions, RetractionKey, RetractionName, SubscribeOptions,
+    SubscriberAnnouncement, SubscriberRow, TokioQueryHolder, TokioSession, WireProbe,
+    WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
     LivelinessOptions, LivelinessSubscriberAnnouncement, LivelinessSubscriberOptions,
     LivelinessSubscriberRow, LivelinessTokenAnnouncement, LivelinessTokenRow,
 };
+#[cfg(feature = "queryable")]
+use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, QueryableRow};
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 // Read by gossip alone: the owned topology lists of a frame's batch.
@@ -1309,6 +1311,7 @@ fn on_link<'w>(
 
 /// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
 /// form, as [`announce_subscriber_on`] tells it of a subscription.
+#[cfg(feature = "queryable")]
 fn announce_queryable_on(
     session: &TokioSession,
     row: &QueryableRow<TokioRuntime>,
@@ -1326,6 +1329,7 @@ fn announce_queryable_on(
 }
 
 /// What one link was told of a C queryable, as [`FaceSub`] is of a subscription.
+#[cfg(feature = "queryable")]
 struct FaceQbl {
     _announced: QueryableAnnouncement,
 }
@@ -1396,6 +1400,7 @@ pub const DIAL_FACE_ID: u64 = 1 << 62;
 struct FaceEntry {
     session: TokioSession,
     subs: BTreeMap<SubId, FaceSub>,
+    #[cfg(feature = "queryable")]
     qbls: BTreeMap<QblId, FaceQbl>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
@@ -1728,6 +1733,74 @@ fn admission_of<'a>(
     Admission::Admit
 }
 
+/// The session's own entries of every kind, taken off the registry at the close to be let go of
+/// outside its lock, in the order they were taken: each entry's held declarations go back with it.
+struct TakenEntries {
+    subs: Vec<SubEntry>,
+    #[cfg(feature = "queryable")]
+    qbls: Vec<QblEntry>,
+    live_subs: Vec<LiveSubEntry>,
+    matches: Vec<MatchEntry>,
+}
+
+impl TakenEntries {
+    /// Take every entry off `inner`.
+    fn of(inner: &mut Inner) -> Self {
+        Self {
+            subs: std::mem::take(&mut inner.subs),
+            #[cfg(feature = "queryable")]
+            qbls: std::mem::take(&mut inner.qbls),
+            live_subs: std::mem::take(&mut inner.live_subs),
+            matches: std::mem::take(&mut inner.matches),
+        }
+    }
+
+    /// Give back what each entry held on `session`, kind by kind, then let the entries go.
+    fn release(self, session: &SharedSession) {
+        let Self {
+            subs,
+            #[cfg(feature = "queryable")]
+            qbls,
+            live_subs,
+            matches,
+        } = self;
+        for entry in subs {
+            session.release_named(entry.held);
+        }
+        #[cfg(feature = "queryable")]
+        for entry in qbls {
+            session.release_named(entry.held);
+        }
+        for entry in live_subs {
+            session.release_named(entry.held);
+        }
+        drop(matches);
+    }
+}
+
+/// What one face holds of the session's entries, taken off it at the close and dropped outside the
+/// registry's lock, each kind in the order it is declared here.
+struct TakenCopies {
+    _subs: BTreeMap<SubId, FaceSub>,
+    #[cfg(feature = "queryable")]
+    _qbls: BTreeMap<QblId, FaceQbl>,
+    _live_subs: BTreeMap<SubId, FaceLiveSub>,
+    _matches: BTreeMap<MatchId, MatchingListenerAnnouncement<TokioRuntime>>,
+}
+
+impl TakenCopies {
+    /// Take `face`'s copies of every entry.
+    fn of(face: &mut FaceEntry) -> Self {
+        Self {
+            _subs: std::mem::take(&mut face.subs),
+            #[cfg(feature = "queryable")]
+            _qbls: std::mem::take(&mut face.qbls),
+            _live_subs: std::mem::take(&mut face.live_subs),
+            _matches: std::mem::take(&mut face.matches),
+        }
+    }
+}
+
 impl FaceEntry {
     /// R2932 — retire this face's group copies: their members leave the union the way a
     /// dead link's do, since nothing will carry a Leave over it. Outside the registry lock,
@@ -1791,12 +1864,41 @@ struct SubEntry {
     row: Option<SubscriberRow<TokioRuntime>>,
 }
 
+// The witness that a build without `queryable` keeps no table of the session's queryables: there
+// `QblEntry` names the stand-in below alone. Were the registry's entry built beside it, the two glob
+// imports would both name it and the build would stop here as ambiguous.
+#[cfg(not(feature = "queryable"))]
+mod no_queryable_table {
+    mod stand_in {
+        pub(super) struct QblEntry;
+    }
+    use super::*;
+    use stand_in::*;
+
+    const _: fn(&SharedSession) -> QblEntry = |_| QblEntry;
+
+    /// A write filter or a matching listener that counts the session's own entities counts no
+    /// queryable of its own in a build that has none. Turned red by an arm that answers otherwise.
+    #[test]
+    fn a_build_without_queryables_counts_none_of_its_own() {
+        let inner = Inner::default();
+        for complete_required in [false, true] {
+            assert!(!inner.local_entity_matches(
+                FilterPlane::Queryables { complete_required },
+                "demo/q",
+                true
+            ));
+        }
+    }
+}
+
 /// A C-declared queryable — the responder-side SSOT, replayed onto every face
 /// exactly as [`SubEntry`] is. pico does the same for the responder plane:
 /// a new peer is sent the session's current queryable declarations
 /// (`_z_interest_send_decl_queryable`,
 /// `~/zenoh-pico/src/session/interest.c`), so a queryable declared before any
 /// peer connected still answers that peer's queries.
+#[cfg(feature = "queryable")]
 struct QblEntry {
     id: QblId,
     keyexpr: String,
@@ -2383,6 +2485,7 @@ struct Inner {
     /// The ids are `u32`, upstream's `EntityId`, and the space refuses once spent rather than
     /// wrap as both upstream counters do ([`Inner::take_entity_id`]).
     node_ids: Arc<NodeIds>,
+    #[cfg(feature = "queryable")]
     qbls: Vec<QblEntry>,
     tokens: Vec<TokenEntry>,
     live_subs: Vec<LiveSubEntry>,
@@ -2488,12 +2591,14 @@ impl Inner {
     /// upstream's matching status counts them: `Session::matching_status_local` walks the
     /// session's subscribers and queryables whatever origin each was declared for.
     fn local_entity_matches(&self, plane: FilterPlane, keyexpr: &str, any_origin: bool) -> bool {
+        #[cfg(feature = "queryable")]
         use wz_runtime_tokio::keyexpr_match::keyexpr_includes;
         match plane {
             FilterPlane::Subscribers => self.subs.iter().any(|sub| {
                 (any_origin || sub.allowed_origin.allows_local())
                     && keyexpr_intersects_text(keyexpr, &sub.keyexpr)
             }),
+            #[cfg(feature = "queryable")]
             FilterPlane::Queryables { complete_required } => self.qbls.iter().any(|qbl| {
                 (any_origin || qbl.allowed_origin.allows_local())
                     && if complete_required {
@@ -2502,6 +2607,9 @@ impl Inner {
                         keyexpr_intersects_text(keyexpr, &qbl.keyexpr)
                     }
             }),
+            // A build without queryables holds none of its own to count.
+            #[cfg(not(feature = "queryable"))]
+            FilterPlane::Queryables { .. } => false,
         }
     }
 
@@ -3188,6 +3296,7 @@ impl SharedSession {
             local_face: Some(FaceEntry {
                 session: local.clone(),
                 subs: BTreeMap::new(),
+                #[cfg(feature = "queryable")]
                 qbls: BTreeMap::new(),
                 tokens: BTreeMap::new(),
                 live_subs: BTreeMap::new(),
@@ -3883,6 +3992,7 @@ impl SharedSession {
             FaceEntry {
                 session,
                 subs: BTreeMap::new(),
+                #[cfg(feature = "queryable")]
                 qbls: BTreeMap::new(),
                 tokens: BTreeMap::new(),
                 live_subs: BTreeMap::new(),
@@ -3968,7 +4078,9 @@ impl SharedSession {
             guard.subs.len(),
             held.subs.len(),
         ));
+        #[cfg(feature = "queryable")]
         let mut qbls = BTreeMap::new();
+        #[cfg(feature = "queryable")]
         for entry in &guard.qbls {
             if held.qbls.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
@@ -4089,6 +4201,7 @@ impl SharedSession {
         let snapshot = snapshot_of(&session);
         if let Some(face) = guard.faces.get_mut(&id) {
             face.subs.extend(subs);
+            #[cfg(feature = "queryable")]
             face.qbls.extend(qbls);
             face.tokens.extend(tokens);
             face.live_subs.extend(live_subs);
@@ -4362,39 +4475,14 @@ impl SharedSession {
             }
             drop(entries);
         }
-        let dropped = {
+        let (entries, copies) = {
             let mut guard = self.lock();
-            let entries = (
-                std::mem::take(&mut guard.subs),
-                std::mem::take(&mut guard.qbls),
-                std::mem::take(&mut guard.live_subs),
-                std::mem::take(&mut guard.matches),
-            );
-            let copies: Vec<_> = guard
-                .declaration_targets()
-                .map(|face| {
-                    (
-                        std::mem::take(&mut face.subs),
-                        std::mem::take(&mut face.qbls),
-                        std::mem::take(&mut face.live_subs),
-                        std::mem::take(&mut face.matches),
-                    )
-                })
-                .collect();
+            let entries = TakenEntries::of(&mut guard);
+            let copies: Vec<_> = guard.declaration_targets().map(TakenCopies::of).collect();
             (entries, copies)
         };
         // What each entry held goes back with the entry, outside the lock.
-        let ((subs, qbls, live_subs, matches), copies) = dropped;
-        for entry in subs {
-            self.release_named(entry.held);
-        }
-        for entry in qbls {
-            self.release_named(entry.held);
-        }
-        for entry in live_subs {
-            self.release_named(entry.held);
-        }
-        drop(matches);
+        entries.release(self);
         drop(copies);
     }
 
@@ -6039,7 +6127,7 @@ impl SharedSession {
 
     /// R2579 — every session a DECLARATION made through this registry reaches:
     /// the faces AND the face-independent local plane. The read-side twin of
-    /// what `Self::declare_subscriber_on_links` and [`Self::declare_queryable_on_links`] write,
+    /// what `Self::declare_subscriber_on_links` and `Self::declare_queryable_on_links` write,
     /// which both end with `self.local.declare_*`.
     ///
     /// ⚠ The plane is named in prose rather than linked: the field is PRIVATE,
@@ -7508,26 +7596,32 @@ impl SharedSession {
     fn retract_entity(&self, id: EntityId) -> Option<SinkRelease> {
         enum Kind {
             Subscriber,
+            #[cfg(feature = "queryable")]
             Queryable,
             Token,
         }
+        // One id names one entity, so at most one of the lists holds it.
         let kind = {
             let guard = self.lock();
+            let mut kind = None;
             if guard.subs.iter().any(|entry| entry.id == id)
                 || guard.live_subs.iter().any(|entry| entry.id == id)
             {
-                Some(Kind::Subscriber)
-            } else if guard.qbls.iter().any(|entry| entry.id == id) {
-                Some(Kind::Queryable)
-            } else if guard.tokens.iter().any(|entry| entry.id == id) {
-                Some(Kind::Token)
-            } else {
-                None
+                kind = Some(Kind::Subscriber);
             }
+            #[cfg(feature = "queryable")]
+            if guard.qbls.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Queryable);
+            }
+            if guard.tokens.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Token);
+            }
+            kind
         };
         // Its own retraction takes the lock again: none is held across it.
         match kind? {
             Kind::Subscriber => self.retract_subscriber(id),
+            #[cfg(feature = "queryable")]
             Kind::Queryable => {
                 self.undeclare_queryable(id);
                 None
@@ -7640,11 +7734,9 @@ impl SharedSession {
     /// allocates its own request ids (`alloc_next_request_id` is per
     /// `SessionLinkActions`), so two peers querying concurrently cannot
     /// correlate onto one another's reply chain.
-    ///
-    /// Public while the queryable table is built without the feature, where crate-private it
-    /// would be dead: gating the table by `queryable` is what lets it go.
+    #[cfg(feature = "queryable")]
     #[allow(clippy::too_many_arguments)]
-    pub fn declare_queryable_on_links(
+    pub(crate) fn declare_queryable_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -7728,6 +7820,7 @@ impl SharedSession {
     /// it, and drop every face's wz queryable for it (each emitting its wire
     /// `Declare(UndeclQueryable)`). Mirror of `Self::retract_subscriber`,
     /// including the drop-outside-the-lock discipline.
+    #[cfg(feature = "queryable")]
     fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
@@ -7801,6 +7894,7 @@ impl SharedSession {
 /// ABIs want DIFFERENT defaults, which is exactly why the value is now a
 /// parameter: `wz-capi-c` passes what the C caller wrote, `wz-capi-pico` passes
 /// `Locality::Remote` and documents it against the CMake default.
+#[cfg(feature = "queryable")]
 fn queryable_options(complete: bool, allowed_origin: Locality) -> QueryableOptions {
     QueryableOptions::new()
         .with_complete(complete)
@@ -8541,6 +8635,7 @@ mod matching_aggregate_tests {
             shared.port_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
             None
         );
+        #[cfg(feature = "queryable")]
         assert!(
             wz_capi_port::SessionEngine::declare_entity_on_wire(
                 &shared,
@@ -8582,7 +8677,9 @@ mod matching_aggregate_tests {
 
         let guard = shared.lock();
         assert_eq!(guard.subs.len(), 1, "only the last id's subscriber is held");
-        assert!(guard.qbls.is_empty() && guard.tokens.is_empty());
+        #[cfg(feature = "queryable")]
+        assert!(guard.qbls.is_empty());
+        assert!(guard.tokens.is_empty());
         assert!(guard.live_subs.is_empty() && guard.filters.is_empty());
         assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
     }
