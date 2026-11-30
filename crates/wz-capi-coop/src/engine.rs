@@ -706,6 +706,22 @@ impl CoopConfig {
     }
 }
 
+/// What a session opened with [`OpenUntil::DialBegun`] keeps of its writes made while no link is
+/// up: that such a write is refused, and how many were since the program last asked.
+struct UnlinkedWrites {
+    refused: AtomicBool,
+    not_sent: core::sync::atomic::AtomicU32,
+}
+
+impl UnlinkedWrites {
+    const fn new() -> Self {
+        Self {
+            refused: AtomicBool::new(false),
+            not_sent: core::sync::atomic::AtomicU32::new(0),
+        }
+    }
+}
+
 /// How far an open takes the first dial of its session before it returns
 /// ([`CoopEngine::open_assembled_until`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1873,6 +1889,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// the lock; a stale `true` costs one step that finds nothing, after which the read waits.
     #[cfg(wz_round)]
     input_held: AtomicBool,
+    /// Whether a write is refused while no link is up, and how many were since the last take: the
+    /// state of a session opened with [`OpenUntil::DialBegun`] ([`CoopEngine::write_unlinked`]).
+    unlinked_writes: UnlinkedWrites,
     /// Where a read waits behind the read that holds the session's buffer of waits. Only a build
     /// with a read task beside the program's calls has two reads at once.
     #[cfg(feature = "threads")]
@@ -9662,6 +9681,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         engine: EngineHold<Self>,
         until: OpenUntil,
     ) -> Result<EngineHold<Self>, OpenError> {
+        // Nothing holds the link up while the program's steps bring it up, so a write made
+        // meanwhile goes nowhere: it is refused and counted rather than dropped unseen.
+        if until == OpenUntil::DialBegun {
+            engine
+                .unlinked_writes
+                .refused
+                .store(true, Ordering::Relaxed);
+        }
         engine.open_links(until)?;
         Ok(engine)
     }
@@ -10530,6 +10557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
+            addr_of_mut!((*at).unlinked_writes).write(UnlinkedWrites::new());
             #[cfg(feature = "threads")]
             HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10603,6 +10631,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     owed: _,
                 #[cfg(wz_round)]
                     input_held: _,
+                unlinked_writes: _,
                 #[cfg(feature = "threads")]
                     hand_back: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10968,6 +10997,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .map(|at| at.to_string())
                 .collect()
         })
+    }
+
+    /// Whether a write (a put, a delete, a get) made now is refused because no link of the session
+    /// is up, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
+    /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
+    /// with no transport. A declaration is not a write: the session's tables keep it, and the link
+    /// that comes up is told it as a link that comes up again is. `false` in any other session.
+    pub fn write_unlinked(&self) -> bool {
+        if !self.unlinked_writes.refused.load(Ordering::Relaxed) || self.faces_up() > 0 {
+            return false;
+        }
+        self.unlinked_writes
+            .not_sent
+            .fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// How many writes [`Self::write_unlinked`] refused since the last take, counted anew from
+    /// here.
+    pub fn take_writes_not_sent(&self) -> u32 {
+        self.unlinked_writes.not_sent.swap(0, Ordering::Relaxed)
     }
 
     /// How many faces have a link that is up, whose handshake has completed.

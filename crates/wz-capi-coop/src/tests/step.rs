@@ -229,6 +229,51 @@ fn an_open_that_only_begins_its_dial_leaves_the_handshake_to_the_steps() {
     });
 }
 
+/// What a program does between an open that only began its dial and the link coming up: a
+/// subscriber it declares is kept and declared to the peer once the link is up, once; a write it
+/// makes is refused at once and counted, nothing of it sent then or later; once the link is up a
+/// write is not refused. The CONTROL is the same session once its link is up, whose write is not.
+/// Turned red by a declaration lost or told twice (once kept, once again at the link's replay), by
+/// a write held and sent once the link is up, and by a refusal not counted.
+#[test]
+fn what_is_done_while_opening_is_declared_once_or_refused_and_counted() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open_begun(sim.config());
+    let received = counted(&engine);
+    assert_eq!(engine.faces_up(), 0, "declared while opening");
+    assert!(
+        engine.write_unlinked(),
+        "a write with no link up is refused"
+    );
+    assert_eq!(engine.take_writes_not_sent(), 1, "and counted");
+    assert_eq!(engine.take_writes_not_sent(), 0, "the count is taken");
+    sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+        router.seen(|s| !s.subscribers.is_empty())
+    });
+    sim.rest(&engine);
+    assert_eq!(
+        router.seen(|s| s.subscribers.len()),
+        1,
+        "the subscriber declared while opening is declared once"
+    );
+    assert_eq!(
+        router.seen(|s| s.pushes),
+        0,
+        "the refused write was never sent"
+    );
+    assert!(
+        !engine.write_unlinked(),
+        "CONTROL: a write with the link up is not refused"
+    );
+    assert_eq!(engine.take_writes_not_sent(), 0);
+    router.push("demo/a", b"hello");
+    sim.turn();
+    sim.steps_until(&engine, 0, "the push to reach the subscriber", || {
+        received.load(Ordering::SeqCst) == 1
+    });
+}
+
 /// A step is refused while the read task runs, and steps again once it is stopped; a step of a
 /// closed session is refused as closed. The CONTROL is the step before the task starts.
 #[cfg(feature = "threads")]
