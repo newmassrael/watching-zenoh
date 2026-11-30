@@ -740,14 +740,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Drop write filter `id`.
     fn undeclare_write_filter(&self, id: FilterId);
 
-    /// Send a plain Put through write filter `filter` on the key the declaration `declared` names
-    /// (or the literal `keyexpr` when its id is `0`), sent from `params`. The declaration is read
-    /// at the row it names while that row holds its id.
+    /// Send a plain Put through write filter `filter` on its entity's key, as the filter's record
+    /// keeps it and names it on the wire, sent from `params`.
     fn put_plain_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        declared: KeyexprRef,
         payload: &[u8],
         params: &PlainPutParams,
     ) -> FilteredPut;
@@ -764,16 +761,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     );
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
-    /// entity's put and delete go through. Nothing is sent when the filter holds the write back
-    /// (`Suppressed`, answered as a success as zenoh-pico answers it). A write with `opts` goes
-    /// the general way ([`Self::publish_on_wire_all`]). One with none brings nothing of its own:
-    /// it goes the plain way its filter's row keeps ([`Self::keep_write_filter_plain`]), or is
-    /// answered `NotPlain`, nothing sent, for the caller to send it the general way.
+    /// entity's put and delete go through. The filter's record keeps the entity's key and how the
+    /// wire names it, as the entity was declared with them ([`Self::declare_filtered`]), so the
+    /// caller keeps neither. Nothing is sent when the filter holds the write back
+    /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
+    /// engine holds no more (`Suppressed` too: its entity is gone). A write with `opts` goes the
+    /// general way. One with none brings nothing of its own: it goes the plain way its filter's
+    /// row keeps ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent,
+    /// for the caller to send it again with the options it is sent with the general way.
     fn publish_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut;

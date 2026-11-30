@@ -451,8 +451,6 @@ impl SessionEngine for Script {
     fn put_plain_filtered(
         &self,
         _filter: FilterId,
-        _keyexpr: &str,
-        _declared: wz_session_core::session_tables::KeyexprRef,
         _payload: &[u8],
         _params: &PlainPutParams,
     ) -> FilteredPut {
@@ -467,13 +465,12 @@ impl SessionEngine for Script {
     fn publish_filtered(
         &self,
         _filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: &[u8],
+        _payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut {
+        // The script keeps no write filter's key, and sends nothing, as its general publish does.
         match opts {
-            Some(opts) => FilteredPut::Sent(self.publish_on_wire_all(keyexpr, wire, payload, opts)),
+            Some(_) => FilteredPut::Sent(Ok(0)),
             None => FilteredPut::NotPlain,
         }
     }

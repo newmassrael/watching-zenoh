@@ -405,8 +405,12 @@ fn interest_on_link<'f>(
 struct FilterEntry {
     id: FilterId,
     plane: FilterPlane,
-    /// The LITERAL the peers' declarations are matched against.
-    keyexpr: String,
+    /// The LITERAL the peers' declarations are matched against, and the key a write of the
+    /// filter's entity is published on: shared with each write, which reads it past the lock.
+    keyexpr: Arc<str>,
+    /// The declaration a write of the filter's entity names the whole key by, `0` for the literal:
+    /// the entity's own, as the declaring ABI made it (`SessionEngine::declare_filtered`).
+    mapping_id: ExprId,
     /// How the peer is asked, or `None` to ask nothing: zenoh-pico sends no
     /// Interest at all from a peer with no router among its peers
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_add_interest`), and
@@ -6491,12 +6495,10 @@ impl SharedSession {
     pub fn put_plain_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        mapping_id: ExprId,
         payload: &[u8],
         params: &wz_runtime_tokio::session::PlainPutParams,
     ) -> FilteredPut {
-        self.put_filtered_plain(filter, keyexpr, payload, Some((*params, mapping_id)))
+        self.put_filtered_plain(filter, payload, Some(*params))
     }
 
     /// State how a write of the entity holding write filter `filter` that brings nothing of its
@@ -6514,30 +6516,47 @@ impl SharedSession {
     /// [`Self::put_plain_filtered`] for a write that brings nothing of its own, sent the plain way
     /// the filter's row keeps, read in the same step of the registry as the filter's kept answer;
     /// [`FilteredPut::NotPlain`], nothing sent, when the row keeps none.
-    pub fn put_kept_plain(&self, filter: FilterId, keyexpr: &str, payload: &[u8]) -> FilteredPut {
-        self.put_filtered_plain(filter, keyexpr, payload, None)
+    pub fn put_kept_plain(&self, filter: FilterId, payload: &[u8]) -> FilteredPut {
+        self.put_filtered_plain(filter, payload, None)
     }
 
-    /// The plain form the row of write filter `filter` keeps.
-    fn kept_plain(
+    /// What the row of write filter `filter` keeps for a write of its entity: its key, the
+    /// declaration its writes name the whole key by (`0` for the literal), and the plain form it
+    /// keeps; `None` for a filter the registry holds no more.
+    fn filter_put(
         &self,
         filter: FilterId,
-    ) -> Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)> {
-        self.lock()
-            .filters
-            .iter()
-            .find(|e| e.id == filter)
-            .and_then(|e| e.plain)
+    ) -> Option<(
+        Arc<str>,
+        ExprId,
+        Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
+    )> {
+        let guard = self.lock();
+        let entry = guard.filters.iter().find(|e| e.id == filter)?;
+        Some((Arc::clone(&entry.keyexpr), entry.mapping_id, entry.plain))
+    }
+
+    /// The key a write of the entity holding write filter `filter` is published on and how the
+    /// wire names it, as the filter's row keeps them; `None` for a filter the registry holds no
+    /// more.
+    pub fn filter_wire(&self, filter: FilterId) -> Option<(Arc<str>, WireKey)> {
+        let (keyexpr, mapping_id, _) = self.filter_put(filter)?;
+        let wire = if mapping_id == 0 {
+            WireKey::literal()
+        } else {
+            WireKey::aliased_tail(mapping_id, 0)
+        };
+        Some((keyexpr, wire))
     }
 
     /// The body of [`Self::put_plain_filtered`] and [`Self::put_kept_plain`]: the plain form
-    /// `given`, or the one the filter's row keeps.
+    /// given (named by the declaration the row keeps), or the one the row keeps, on the key the row
+    /// keeps.
     fn put_filtered_plain(
         &self,
         filter: FilterId,
-        keyexpr: &str,
         payload: &[u8],
-        given: Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
+        given: Option<wz_runtime_tokio::session::PlainPutParams>,
     ) -> FilteredPut {
         #[cfg(all(target_has_atomic = "64", not(debug_assertions)))]
         {
@@ -6557,18 +6576,21 @@ impl SharedSession {
                         // for them; it is asked the long way, which reads them.
                         .filter(|entry| !entry.count_local)
                         .and_then(|entry| {
-                            let plain = given.or(entry.plain);
+                            let plain = given
+                                .map(|params| (params, entry.mapping_id))
+                                .or(entry.plain);
                             let token = guard.filter_token(entry.plane)?;
                             let kept = entry.cache?;
                             ((kept.generation, kept.epoch_sum) == token).then_some((
                                 kept.inactive,
                                 targets,
                                 plain,
+                                Arc::clone(&entry.keyexpr),
                             ))
                         })
                 }
             };
-            if let Some((inactive, targets, plain)) = kept {
+            if let Some((inactive, targets, plain, keyexpr)) = kept {
                 if inactive {
                     return FilteredPut::Suppressed;
                 }
@@ -6576,9 +6598,13 @@ impl SharedSession {
                     return FilteredPut::NotPlain;
                 };
                 return self
-                    .put_plain_after_filter(&targets, keyexpr, mapping_id, payload, &params);
+                    .put_plain_after_filter(&targets, &keyexpr, mapping_id, payload, &params);
             }
         }
+        // A filter the registry holds no more has no entity to write for.
+        let Some((keyexpr, declared, kept)) = self.filter_put(filter) else {
+            return FilteredPut::Suppressed;
+        };
         let targets = self.fan_targets();
         if targets.has_groups() {
             if !targets.has_unasked_groups() && self.write_filter_active(filter) {
@@ -6589,10 +6615,10 @@ impl SharedSession {
         if self.write_filter_active(filter) {
             return FilteredPut::Suppressed;
         }
-        let Some((params, mapping_id)) = given.or_else(|| self.kept_plain(filter)) else {
+        let Some((params, mapping_id)) = given.map(|params| (params, declared)).or(kept) else {
             return FilteredPut::NotPlain;
         };
-        self.put_plain_after_filter(&targets, keyexpr, mapping_id, payload, &params)
+        self.put_plain_after_filter(&targets, &keyexpr, mapping_id, payload, &params)
     }
 
     /// The part of [`Self::put_plain_declared`] that follows the filter, on faces already read.
@@ -7329,7 +7355,7 @@ impl SharedSession {
             wire,
         );
         #[cfg(not(feature = "multicast-transport"))]
-        let _ = (interest_id, wire);
+        let _ = interest_id;
         let ask = ask.map(|form| self.filter_ask(plane, &keyexpr, form));
         if let Some(ask) = &ask {
             for face in guard.faces.values_mut() {
@@ -7339,11 +7365,13 @@ impl SharedSession {
         }
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
+        let keyexpr: Arc<str> = Arc::from(keyexpr);
         let key = lent_entry_key(&guard.tables, &keyexpr, [held, None]);
         guard.filters.push(FilterEntry {
             id,
             plane,
             keyexpr,
+            mapping_id: wire.mapping_id,
             ask,
             count_local,
             #[cfg(target_has_atomic = "64")]
@@ -7359,7 +7387,7 @@ impl SharedSession {
     pub fn write_filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, bool)> {
         let guard = self.lock();
         let entry = guard.filters.iter().find(|e| e.id == id)?;
-        Some((entry.plane, entry.keyexpr.clone(), entry.count_local))
+        Some((entry.plane, entry.keyexpr.to_string(), entry.count_local))
     }
 
     /// Retract a write filter: drop the SSOT entry so no future face asks, and

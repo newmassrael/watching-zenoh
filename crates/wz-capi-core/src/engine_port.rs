@@ -626,15 +626,13 @@ impl SessionEngine for SharedSession {
     fn put_plain_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        declared: KeyexprRef,
         payload: &[u8],
         params: &PlainPutParams,
     ) -> FilteredPut {
         // This engine names a plain put's key on each face from that face's own record of the
-        // session's declarations, which it keys by id: a row of the session's tables is no row of
-        // a face's, so the id is what it reads.
-        SharedSession::put_plain_filtered(self, filter, keyexpr, declared.id, payload, params)
+        // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
+        // writes name the whole key by.
+        SharedSession::put_plain_filtered(self, filter, payload, params)
     }
 
     fn keep_write_filter_plain(
@@ -652,8 +650,6 @@ impl SessionEngine for SharedSession {
     fn publish_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut {
@@ -667,13 +663,18 @@ impl SessionEngine for SharedSession {
                     FilteredPut::NotPlain
                 }
             }
-            None => SharedSession::put_kept_plain(self, filter, keyexpr, payload),
+            None => SharedSession::put_kept_plain(self, filter, payload),
             Some(opts) => {
                 if SharedSession::write_filter_holds_back(self, filter) {
                     return FilteredPut::Suppressed;
                 }
+                // On the key the filter's entry keeps, named as it names it; a filter gone has no
+                // entity to write for.
+                let Some((keyexpr, wire)) = SharedSession::filter_wire(self, filter) else {
+                    return FilteredPut::Suppressed;
+                };
                 FilteredPut::Sent(SharedSession::publish_on_wire_all(
-                    self, keyexpr, wire, payload, opts,
+                    self, &keyexpr, &wire, payload, opts,
                 ))
             }
         }

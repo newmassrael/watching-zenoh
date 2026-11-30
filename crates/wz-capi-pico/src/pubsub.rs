@@ -1691,8 +1691,7 @@ impl PlainPublisher {
         // A put or a delete on a publisher whose session was closed answers
         // `_Z_ERR_SESSION_CLOSED`, as pico's do under `Z_FEATURE_SESSION_CHECK` (on by
         // default), and before the write filter is consulted.
-        let FilteredKey { filter, wire, .. } = &self.entity;
-        let key = self.entity.keyexpr();
+        let filter = &self.entity.filter;
         if engine.is_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
@@ -1700,15 +1699,19 @@ impl PlainPublisher {
             self.declared.apply(opts);
         }
         let opts = opts.as_deref();
-        match filter.publish(engine, key, wire, payload, opts) {
+        match filter.publish(engine, payload, opts) {
             FilteredPut::Suppressed => Z_OK,
             FilteredPut::Sent(sent) => publish_code(sent),
             // The filter let a bare put through and it is not plain on this node (no plain form
-            // kept, a subscriber of the session, a group or a link that rewrites keys).
+            // kept, a subscriber of the session, a group or a link that rewrites keys): sent again
+            // the general way, with the options it was declared with.
             FilteredPut::NotPlain => {
                 let mut bare = put_options();
                 self.declared.apply(&mut bare);
-                publish_code(engine.publish_on_wire_all(key, wire, payload, &bare))
+                match filter.publish(engine, payload, Some(&bare)) {
+                    FilteredPut::Sent(sent) => publish_code(sent),
+                    FilteredPut::Suppressed | FilteredPut::NotPlain => Z_OK,
+                }
             }
         }
     }
