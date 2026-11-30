@@ -1479,6 +1479,68 @@ pub fn dispatch_datagram<
     now_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
+    dispatch_datagram_in(
+        LentDatagram::bytes(unit),
+        actions,
+        engine,
+        reader,
+        now_ms,
+        on_event,
+    )
+}
+
+/// The frame a datagram lies in, where its link hands it up as shareable storage
+/// (`rx-shared-bytes`): the walk carries it to every record it lends
+/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
+/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
+/// bytes and for a batch inflated into a buffer of its own.
+#[cfg(feature = "rx-shared-bytes")]
+pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
+/// The frame a datagram lies in: nothing, in a build that shares no frame.
+#[cfg(not(feature = "rx-shared-bytes"))]
+pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
+
+/// A datagram a link lends the receive: its bytes, and the frame they lie in ([`UnitFrame`]).
+#[derive(Clone, Copy)]
+pub struct LentDatagram<'u> {
+    bytes: &'u [u8],
+    frame: UnitFrame<'u>,
+}
+
+impl<'u> LentDatagram<'u> {
+    /// A datagram lent as bare bytes, in no frame the walk can share.
+    pub fn bytes(bytes: &'u [u8]) -> Self {
+        Self {
+            bytes,
+            frame: UnitFrame::default(),
+        }
+    }
+
+    /// A datagram that is the whole of `frame`, whose ranges the walk lends on.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn frame(frame: &'u crate::link::RxBytes) -> Self {
+        Self {
+            bytes: frame.as_slice(),
+            frame: Some(frame),
+        }
+    }
+}
+
+/// [`dispatch_datagram`] of `datagram`, its records carrying the frame it lies in.
+#[cfg(feature = "codec-frame")]
+pub fn dispatch_datagram_in<
+    R: SessionRuntime,
+    T: TimeSource,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    datagram: LentDatagram<'_>,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    reader: &mut DatagramReader,
+    now_ms: u64,
+    on_event: &mut F,
+) -> DatagramPath {
+    let LentDatagram { bytes: unit, frame } = datagram;
     // A link that keeps its datagram is read where it lies and stopped where the host has no
     // room, to go on from there when the link lends it again; with no allocator, none keeps it.
     #[cfg(feature = "alloc")]
@@ -1491,10 +1553,11 @@ pub fn dispatch_datagram<
         Ok(inflated) => inflated,
         Err(path) => return path,
     };
+    // An inflated batch lies in a buffer of its own, no range of the frame.
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept) = match &inflated {
-        Some(batch) => (batch.as_slice(), false),
-        None => (unit, kept),
+    let (unit, kept, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
+        None => (unit, kept, frame),
     };
     let DatagramReader { resume } = reader;
     let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
@@ -1503,7 +1566,7 @@ pub fn dispatch_datagram<
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_datagram_unit(unit, step, actions, engine, on_event)
+        dispatch_datagram_unit(unit, frame, step, actions, engine, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -1641,6 +1704,7 @@ fn dispatch_datagram_unit<
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     unit: &[u8],
+    frame: UnitFrame<'_>,
     step: UnitStep,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
@@ -1650,6 +1714,7 @@ fn dispatch_datagram_unit<
         Ok(InPlaceUnit::Frame(head, payload_at)) => {
             let (_, used, stopped) = frame_in_place(
                 unit,
+                frame,
                 head,
                 step.frame_at(payload_at),
                 actions,
@@ -1777,6 +1842,44 @@ where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers,
 {
+    dispatch_datagram_reassembling_in(
+        LentDatagram::bytes(unit),
+        actions,
+        engine,
+        reader,
+        reasm,
+        now_ms,
+        on_event,
+    )
+}
+
+/// [`dispatch_datagram_reassembling`] of `datagram`, its records carrying the frame it lies in.
+/// A message rejoined from fragments lies in its chain's buffer, no range of the frame.
+#[cfg(feature = "reassembly")]
+pub fn dispatch_datagram_reassembling_in<
+    R,
+    T,
+    const SLOTS: usize,
+    const CAP: usize,
+    S,
+    P,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    datagram: LentDatagram<'_>,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    reader: &mut DatagramReader,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
+    now_ms: u64,
+    on_event: &mut F,
+) -> DatagramPath
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers,
+{
+    let LentDatagram { bytes: unit, frame } = datagram;
     // A link that keeps its datagram, as [`dispatch_datagram`] reads it.
     #[cfg(feature = "alloc")]
     let kept = on_event.holds_datagram();
@@ -1791,9 +1894,9 @@ where
         Err(path) => return path,
     };
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept) = match &inflated {
-        Some(batch) => (batch.as_slice(), false),
-        None => (unit, kept),
+    let (unit, kept, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
+        None => (unit, kept, frame),
     };
     let mut rejoin = Rejoin {
         reasm,
@@ -1807,7 +1910,7 @@ where
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_datagram_reassembling_unit(unit, step, engine, &mut rejoin, on_event)
+        dispatch_datagram_reassembling_unit(unit, frame, step, engine, &mut rejoin, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -1830,6 +1933,7 @@ fn dispatch_datagram_reassembling_unit<
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     unit: &[u8],
+    frame: UnitFrame<'_>,
     step: UnitStep,
     engine: &mut SessionEngine<R, T>,
     rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
@@ -1852,6 +1956,7 @@ where
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
                 unit,
+                frame,
                 head,
                 step.frame_at(payload_at),
                 actions,
@@ -2115,6 +2220,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     let walked = walk_records_in_place(
         unit,
         carrier,
+        UnitFrame::default(),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         #[cfg(feature = "routing-namespace")]
@@ -2159,6 +2265,7 @@ fn frame_records_extent(payload: &[u8]) -> usize {
 #[cfg(feature = "codec-frame")]
 fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     unit: &[u8],
+    frame: UnitFrame<'_>,
     head: crate::inbound::FrameHead<crate::inbound::InPlaceExtChain>,
     read: FrameRead,
     actions: &SessionLinkActions<R, T>,
@@ -2220,6 +2327,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // within the unit.
         unit.get(records_at..).unwrap_or_default(),
         carrier,
+        frame,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         #[cfg(feature = "routing-namespace")]
@@ -2350,6 +2458,7 @@ impl RecordCarrier {
 pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
     carrier: RecordCarrier,
+    frame: UnitFrame<'_>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
         &crate::network_message::RecordClass<'_>,
     ),
@@ -2369,6 +2478,10 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     let walk = walk.with_ext(carrier.has_ext);
     #[cfg(feature = "routing-namespace")]
     let walk = walk.with_admission(ingress);
+    #[cfg(feature = "rx-shared-bytes")]
+    let walk = walk.with_frame(frame);
+    #[cfg(not(feature = "rx-shared-bytes"))]
+    let _ = frame;
     on_event.walk_lent(walk)
 }
 
@@ -3759,6 +3872,7 @@ mod walk_admission_tests {
         super::walk_records_in_place(
             &payload,
             carrier,
+            super::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(feature = "routing-namespace")]

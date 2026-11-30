@@ -54,11 +54,12 @@ pub trait RxReassembly {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, now_ms: u64, on_event: &mut F);
 
     /// Dispatch one datagram where the link holds it, its fragments staged here, with what the
-    /// receive keeps from one datagram to the next (`reader`).
+    /// receive keeps from one datagram to the next (`reader`); its records carry the frame it
+    /// lies in, where the link lent one.
     #[cfg(feature = "rx-in-place")]
     fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        unit: &[u8],
+        datagram: crate::drive::LentDatagram<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
         reader: &mut DatagramReader,
@@ -75,14 +76,14 @@ impl RxReassembly for () {
     #[cfg(feature = "rx-in-place")]
     fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        unit: &[u8],
+        datagram: crate::drive::LentDatagram<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
         reader: &mut DatagramReader,
         now_ms: u64,
         on_event: &mut F,
     ) -> DatagramPath {
-        crate::drive::dispatch_datagram(unit, actions, engine, reader, now_ms, on_event)
+        crate::drive::dispatch_datagram_in(datagram, actions, engine, reader, now_ms, on_event)
     }
 }
 
@@ -101,15 +102,15 @@ where
     #[cfg(feature = "rx-in-place")]
     fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        unit: &[u8],
+        datagram: crate::drive::LentDatagram<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
         reader: &mut DatagramReader,
         now_ms: u64,
         on_event: &mut F,
     ) -> DatagramPath {
-        crate::drive::dispatch_datagram_reassembling(
-            unit, actions, engine, reader, self, now_ms, on_event,
+        crate::drive::dispatch_datagram_reassembling_in(
+            datagram, actions, engine, reader, self, now_ms, on_event,
         )
     }
 }
@@ -205,7 +206,7 @@ where
     #[cfg(feature = "rx-in-place")]
     fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        unit: &[u8],
+        datagram: crate::drive::LentDatagram<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
         reader: &mut DatagramReader,
@@ -213,7 +214,7 @@ where
         on_event: &mut F,
     ) -> DatagramPath {
         self.with(|router| {
-            router.dispatch_in_place(unit, actions, engine, reader, now_ms, on_event)
+            router.dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
         })
         .unwrap_or(DatagramPath::RouterHeld)
     }
@@ -400,7 +401,11 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     ) {
         match event {
             LinkEvent::Rx(frame) => {
-                self.dispatch_datagram(&frame.bytes, actions, engine, now_ms, on_event);
+                #[cfg(feature = "rx-shared-bytes")]
+                let datagram = crate::drive::LentDatagram::frame(&frame.bytes);
+                #[cfg(not(feature = "rx-shared-bytes"))]
+                let datagram = crate::drive::LentDatagram::bytes(&frame.bytes);
+                self.dispatch_datagram(datagram, actions, engine, now_ms, on_event);
             }
             LinkEvent::Ready => {
                 let outcome = crate::drive::dispatch_link_ready(engine);
@@ -420,14 +425,14 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     #[inline(never)]
     pub fn dispatch_datagram<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        unit: &[u8],
+        datagram: crate::drive::LentDatagram<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
         now_ms: u64,
         on_event: &mut F,
     ) -> DatagramPath {
         let path = self.router.dispatch_in_place(
-            unit,
+            datagram,
             actions,
             engine,
             &mut self.reader,

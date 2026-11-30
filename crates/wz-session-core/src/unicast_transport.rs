@@ -207,9 +207,28 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         actions: &SessionLinkActions<R, T>,
         on_event: &mut F,
     ) -> DatagramPath {
+        self.datagram_in(
+            crate::drive::LentDatagram::bytes(unit),
+            engine,
+            actions,
+            on_event,
+        )
+    }
+
+    /// [`Self::datagram`] of a datagram whose records carry the frame it lies in
+    /// ([`crate::drive::LentDatagram::frame`]), so a value or an attachment is handed on as a
+    /// range of it.
+    #[cfg(feature = "rx-in-place")]
+    pub fn datagram_in<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        datagram: crate::drive::LentDatagram<'_>,
+        engine: &mut SessionEngine<R, T>,
+        actions: &SessionLinkActions<R, T>,
+        on_event: &mut F,
+    ) -> DatagramPath {
         self.transport
             .rx
-            .dispatch_datagram(unit, actions, engine, self.now_ms, on_event)
+            .dispatch_datagram(datagram, actions, engine, self.now_ms, on_event)
     }
 
     /// Whether the dispatch of the datagram this turn was lent stopped before its end

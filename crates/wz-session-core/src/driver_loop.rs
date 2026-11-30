@@ -774,6 +774,8 @@ mod lent_delivery {
                 reliable,
                 sn,
                 priority,
+                #[cfg(feature = "rx-shared-bytes")]
+                None,
                 #[cfg(all(
                     feature = "codec-frame",
                     feature = "session-multicast",
@@ -1058,6 +1060,10 @@ pub struct InPlaceRecord<'a, 'f> {
     // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
     #[cfg(feature = "alloc")]
     effective_qos: Option<crate::sample::QosLevel>,
+    // The frame the record lies in where the link lent one as shareable storage
+    // (`crate::drive::UnitFrame`): what a dispatch takes a value's or an attachment's range of.
+    #[cfg(feature = "rx-shared-bytes")]
+    frame: Option<&'f crate::link::RxBytes>,
     _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
 }
 
@@ -1280,8 +1286,28 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             past_sender_bound: false,
             #[cfg(feature = "alloc")]
             effective_qos: None,
+            #[cfg(feature = "rx-shared-bytes")]
+            frame: None,
             _frame: core::marker::PhantomData,
         }
+    }
+
+    /// The frame the record lies in, where the link lent it as shareable storage: a value or an
+    /// attachment the record carries is handed on as a range of it (`RxBytes::subslice`), not a
+    /// copy. `None` for a record of bytes the link lent bare, of a rejoined message, or of an
+    /// inflated batch.
+    #[cfg(feature = "rx-shared-bytes")]
+    #[inline(always)]
+    pub fn frame(&self) -> Option<&'f crate::link::RxBytes> {
+        self.frame
+    }
+
+    /// This record, lying in `frame` ([`Self::frame`]).
+    #[cfg(feature = "rx-shared-bytes")]
+    #[inline(always)]
+    pub fn lying_in(mut self, frame: Option<&'f crate::link::RxBytes>) -> Self {
+        self.frame = frame;
+        self
     }
 
     /// Whether the carrying frame rode the reliable channel.
@@ -2027,11 +2053,12 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         all(feature = "session-multicast", not(feature = "alloc"))
     )
 ))]
-pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
-    one: crate::network_message::WalkedRecord<'_, '_>,
+pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
+    one: crate::network_message::WalkedRecord<'_, 'f>,
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
+    #[cfg(feature = "rx-shared-bytes")] frame: Option<&'f crate::link::RxBytes>,
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",
@@ -2050,6 +2077,8 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
     sink: &mut S,
 ) {
     if let Some(record) = lent_in_place(one, reliable, sn, priority) {
+        #[cfg(feature = "rx-shared-bytes")]
+        let record = record.lying_in(frame);
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-multicast",
@@ -2232,6 +2261,8 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
     #[cfg(feature = "alloc")]
     let has_ext = walk.has_ext;
+    #[cfg(feature = "rx-shared-bytes")]
+    let frame = walk.frame;
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",
@@ -2261,6 +2292,8 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                 reliable,
                 sn,
                 priority,
+                #[cfg(feature = "rx-shared-bytes")]
+                frame,
                 #[cfg(all(
                     feature = "codec-frame",
                     feature = "session-multicast",
@@ -2372,6 +2405,10 @@ pub struct LentWalk<'a> {
     /// none for a walk of a session with no namespace, which keeps every record.
     #[cfg(feature = "routing-namespace")]
     pub(crate) admit: Option<&'a mut dyn crate::namespace::LentIngress>,
+    /// The frame the payload lies in, which each record lent is handed with
+    /// ([`crate::drive::UnitFrame`]).
+    #[cfg(feature = "rx-shared-bytes")]
+    pub(crate) frame: Option<&'a crate::link::RxBytes>,
 }
 
 #[cfg(any(
@@ -2440,6 +2477,8 @@ impl<'a> LentWalk<'a> {
             counted,
             #[cfg(feature = "routing-namespace")]
             admit: None,
+            #[cfg(feature = "rx-shared-bytes")]
+            frame: None,
         }
     }
 
@@ -2458,6 +2497,12 @@ impl<'a> LentWalk<'a> {
     #[cfg(feature = "alloc")]
     pub(crate) fn with_ext(self, has_ext: bool) -> Self {
         Self { has_ext, ..self }
+    }
+
+    /// The same walk, its payload lying in `frame`, which each record is handed with.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn with_frame(self, frame: Option<&'a crate::link::RxBytes>) -> Self {
+        Self { frame, ..self }
     }
 
     /// The same walk, each record handed under the column of the member that sent it, `member`.
@@ -2923,6 +2968,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         let walked = crate::drive::walk_records_in_place(
             chain.as_slice(),
             crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
+            crate::drive::UnitFrame::default(),
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
             #[cfg(feature = "routing-namespace")]
@@ -3430,6 +3476,8 @@ mod admission_tests {
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
+                #[cfg(feature = "rx-shared-bytes")]
+                None,
                 #[cfg(all(
                     feature = "codec-frame",
                     feature = "session-multicast",
@@ -3501,6 +3549,8 @@ mod admission_tests {
             true,
             0,
             crate::qos::Priority::DEFAULT,
+            #[cfg(feature = "rx-shared-bytes")]
+            None,
             #[cfg(all(
                 feature = "codec-frame",
                 feature = "session-multicast",

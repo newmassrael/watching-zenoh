@@ -141,6 +141,7 @@ impl<'f> QueryExts<'f> {
 fn lent_projection<'q, 'f: 'q>(
     query: &'q QueryView<'f>,
     exts: QueryExts<'f>,
+    #[cfg(feature = "rx-shared-bytes")] frame: Option<&crate::link::RxBytes>,
     #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<&'q crate::ts_stack::TsStack>,
 ) -> QueryProjection<'q> {
     let QueryExts {
@@ -156,35 +157,86 @@ fn lent_projection<'q, 'f: 'q>(
     let _ = source_info;
     #[cfg(not(all(feature = "alloc", feature = "query-value")))]
     let _ = value;
-    QueryProjection {
-        #[cfg(feature = "query-selector-parameters")]
-        parameters: query.parameters.map(|parameters| parameters.into_inner()),
-        #[cfg(not(feature = "query-selector-parameters"))]
-        parameters: None,
-        #[cfg(feature = "query-attachment")]
-        attachment: crate::attachment::decode_attachment_ext_in(
-            attachment,
-            crate::attachment::ATTACHMENT_EXT_ID_QUERY,
-        ),
-        #[cfg(not(feature = "query-attachment"))]
-        attachment: None,
-        #[cfg(feature = "query-source-info")]
-        source_info: crate::sample::extract_source_info_in(source_info),
-        #[cfg(not(feature = "query-source-info"))]
-        source_info: None,
-        // A build with no heap does not project a query's value (its encoding is an
-        // owned hint), nor a value or attachment held as shareable bytes.
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        plain_value: crate::query_value_ext::decode_query_value_ext_parts_in(value),
-        #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-        plain_value: None,
-        #[cfg(feature = "alloc")]
-        shared_value: None,
-        #[cfg(feature = "alloc")]
-        attachment_shared: None,
-        #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack,
+    // In a frame the link lent, the value and the attachment are handed on as the ranges of it
+    // they are, as the owned projection of the same Request hands them (`project_owned_query`).
+    in_frame(
+        QueryProjection {
+            #[cfg(feature = "query-selector-parameters")]
+            parameters: query.parameters.map(|parameters| parameters.into_inner()),
+            #[cfg(not(feature = "query-selector-parameters"))]
+            parameters: None,
+            #[cfg(feature = "query-attachment")]
+            attachment: crate::attachment::decode_attachment_ext_in(
+                attachment,
+                crate::attachment::ATTACHMENT_EXT_ID_QUERY,
+            ),
+            #[cfg(not(feature = "query-attachment"))]
+            attachment: None,
+            #[cfg(feature = "query-source-info")]
+            source_info: crate::sample::extract_source_info_in(source_info),
+            #[cfg(not(feature = "query-source-info"))]
+            source_info: None,
+            // A build with no heap does not project a query's value (its encoding is an
+            // owned hint), nor a value or attachment held as shareable bytes.
+            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            plain_value: crate::query_value_ext::decode_query_value_ext_parts_in(value),
+            #[cfg(all(feature = "alloc", not(feature = "query-value")))]
+            plain_value: None,
+            #[cfg(feature = "alloc")]
+            shared_value: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack,
+        },
+        #[cfg(feature = "rx-shared-bytes")]
+        frame,
+    )
+}
+
+/// `projection` as it is: a build that shares no frame hands nothing on as a range of one.
+#[cfg(not(feature = "rx-shared-bytes"))]
+#[inline(always)]
+fn in_frame(projection: QueryProjection<'_>) -> QueryProjection<'_> {
+    projection
+}
+
+/// `projection`'s value and attachment, read where `frame` holds them, held as the ranges of the
+/// frame they are, beside their borrowed readings; as it is where the Request lies in no frame.
+#[cfg(feature = "rx-shared-bytes")]
+fn in_frame<'q>(
+    mut projection: QueryProjection<'q>,
+    frame: Option<&crate::link::RxBytes>,
+) -> QueryProjection<'q> {
+    let Some(frame) = frame else {
+        return projection;
+    };
+    projection.attachment_shared = projection
+        .attachment
+        .and_then(|bytes| range_of_frame(frame, bytes));
+    #[cfg(feature = "query-value")]
+    {
+        projection.shared_value = projection.plain_value.as_ref().and_then(|parts| {
+            let payload = range_of_frame(frame, parts.payload)?;
+            let hint = crate::sample::EncodingHint {
+                packed_id: parts.packed_id,
+                schema: parts.schema.map(<[u8]>::to_vec),
+            };
+            Some((hint, payload))
+        });
     }
+    projection
+}
+
+/// `bytes` as the range of `frame` they are: a second reference to the frame's storage, not a
+/// copy. `None` where the frame is not shareable storage or `bytes` do not lie in it.
+#[cfg(feature = "rx-shared-bytes")]
+fn range_of_frame(frame: &crate::link::RxBytes, bytes: &[u8]) -> Option<crate::link::RxBytes> {
+    if !frame.is_shared() {
+        return None;
+    }
+    let range = sce_forge_runtime::codec::subrange_of(frame.as_slice(), bytes)?;
+    frame.subslice(range)
 }
 
 /// A Request the in-place receive lent, as its dispatch reads it: the record's view and, on a heap
@@ -194,6 +246,10 @@ pub(super) struct LentRequest<'r, 'f> {
     pub(super) view: &'r RequestView<'f>,
     #[cfg(feature = "alloc")]
     pub(super) effective_qos: Option<crate::sample::QosLevel>,
+    /// The frame the Request lies in, where the link lent one as shareable storage
+    /// ([`InPlaceRecord::frame`]): what its value and attachment are handed on as ranges of.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub(super) frame: Option<&'r crate::link::RxBytes>,
 }
 
 impl QueryPeer {
@@ -241,7 +297,7 @@ impl QueryPeer {
             target,
             qos,
         };
-        match self.dispatch_lent(queryables, cx, request, spaces, envelope, pending_replies) {
+        match self.dispatch_lent(queryables, cx, lent, spaces, envelope, pending_replies) {
             Ok(outcome) => {
                 if outcome.owes_final(self.answers_unresolved_queries()) {
                     // The terminator carries the query's QoS, read by the rule
@@ -325,9 +381,12 @@ impl QueryPeer {
         };
         #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
         let ts_stack = crate::ts_stack::read_ts_stack(walked(request.extensions.as_ref()));
+        // A pinned query is handed its value and attachment borrowed, never as ranges.
         let projection = lent_projection(
             query,
             exts,
+            #[cfg(feature = "rx-shared-bytes")]
+            None,
             #[cfg(feature = "pubsub-ts-stack")]
             None,
         );
@@ -397,7 +456,7 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        request: &RequestView<'_>,
+        lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         envelope: QueryEnvelope,
         replies: &mut ReplyStage<S>,
@@ -405,6 +464,7 @@ impl QueryPeer {
     where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
+        let request = lent.view;
         // Only the Query body arm reaches the table.
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(DispatchOutcome::NOT_DISPATCHED);
@@ -429,6 +489,8 @@ impl QueryPeer {
         let projection = lent_projection(
             query,
             exts,
+            #[cfg(feature = "rx-shared-bytes")]
+            lent.frame,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack.as_ref(),
         );
@@ -1290,5 +1352,47 @@ mod tests {
             &mut finals,
         );
         assert!(matches!(pinned, Ok(None)));
+    }
+}
+
+#[cfg(all(test, feature = "rx-shared-bytes"))]
+mod frame_ranges {
+    use super::range_of_frame;
+    use crate::link::RxBytes;
+
+    /// What a Request's value and attachment are handed on as where the link lent its frame:
+    /// bytes that lie in a lent frame are a range of it (its storage, the same address), and the
+    /// same bytes copied, or lying in an owned frame, are no range of one. Turned red by a
+    /// projection that copies (`range_of_frame` answering a fresh buffer) or that takes a range of
+    /// a frame the bytes do not lie in.
+    #[test]
+    fn bytes_in_a_lent_frame_are_handed_on_as_a_range_of_it() {
+        const WIRE: &[u8] = b"head:the-attachment:tail";
+        let frame = RxBytes::lend(WIRE.to_vec());
+        let inside = frame
+            .as_slice()
+            .get(5..19)
+            .expect("the run lies in the frame");
+        let range = range_of_frame(&frame, inside).expect("a run of a lent frame is a range of it");
+        assert_eq!(range.as_slice(), b"the-attachment");
+        assert_eq!(
+            range.as_slice().as_ptr(),
+            inside.as_ptr(),
+            "the frame's storage, not a copy"
+        );
+        let copy = inside.to_vec();
+        assert!(
+            range_of_frame(&frame, &copy).is_none(),
+            "a copy of the bytes is no range of the frame"
+        );
+        let owned = RxBytes::from(WIRE.to_vec());
+        let in_owned = owned
+            .as_slice()
+            .get(5..19)
+            .expect("the run lies in the frame");
+        assert!(
+            range_of_frame(&owned, in_owned).is_none(),
+            "an owned frame has no storage to share"
+        );
     }
 }
