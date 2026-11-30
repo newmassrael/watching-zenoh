@@ -302,6 +302,10 @@ use cache_ring::CacheRing;
 mod group;
 #[cfg(feature = "group")]
 use group::{GroupFace, GroupJoining, GroupPut};
+// The task form hands an operation the group's send part by its type (`through_group`), whose
+// answers are reached through the trait.
+#[cfg(all(feature = "group", feature = "queryable", wz_round))]
+use group::GroupPush;
 
 mod deliveries;
 use deliveries::Deliveries;
@@ -1052,6 +1056,11 @@ struct SessionLent {
     /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
     #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
     face_rows: usize,
+    /// How many replies each group's session queues while another holder has its row's send
+    /// place, and the bytes of each (`ArenaPlan::group_replies`), which the open's table of groups
+    /// is made with.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    group_replies: (usize, usize),
     keys: KeyStore,
     /// Before the other parts, as the session's state lets them go.
     app: AppStore,
@@ -1579,6 +1588,8 @@ fn lend_session(
         addr_of_mut!((*at).router).write(router);
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
         addr_of_mut!((*at).face_rows).write(plan.peers().sets());
+        #[cfg(all(feature = "group", not(wz_round)))]
+        addr_of_mut!((*at).group_replies).write(plan.group_replies());
         addr_of_mut!((*at).keys).write(keys);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).app).write(app);
@@ -1629,6 +1640,8 @@ fn lend_session(
                 router: _,
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
                 face_rows: _,
+            #[cfg(all(feature = "group", not(wz_round)))]
+                group_replies: _,
             keys: _,
             app: _,
             departed: _,
@@ -6299,6 +6312,11 @@ pub(crate) struct OpenHolds<'h> {
     /// allocator at its open.
     #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) group_row: usize,
+    /// The head of one reply a group's session queues while another holder has its row's send
+    /// place (`group`, where the read steps each group's session itself), a row of the table of
+    /// them where the arena holds it.
+    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    pub(crate) group_reply: usize,
     /// The place of one face where the links are tasks of the session and the face table keeps its
     /// places in rows of its own, a row of the table the arena holds: a session whose tables take
     /// their memory on use takes the table of the allocator.
@@ -6404,6 +6422,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_direct_faces(holds.direct_face);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
+    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    plan.lay_group_replies(holds.group_reply);
     #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
     plan.lay_face_places(holds.face_place);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
@@ -7822,6 +7842,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let replies = group.replies();
             Dispatch::over(&mut self.session, &mut self.transport.links)
                 .settle(HeldFace::new(group.at(), group.id()), replies);
+            // What the settle queued, finding the group's row's send place held by this operation,
+            // is sent through that hold.
+            #[cfg(not(wz_round))]
+            through_group::<L, C>(group, tx, |push| group.send_queued(push));
         }
     }
 
@@ -8390,11 +8414,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     // group asks again when it comes up. What the session announced is
                     // not told again: neither upstream tells a group that comes up of
                     // the entities a session already holds.
-                    #[cfg(feature = "liveliness")]
+                    // Where each face's session is a task they ask it now, through the join's
+                    // stage; where the read steps it, its turn asks once it holds the row's send
+                    // place (`Self::ask_group`).
+                    #[cfg(all(feature = "liveliness", wz_round))]
                     {
                         let tables = tables(&self.session.app);
-                        // Asked through the join's own send part until the read sends what
-                        // a join owes through the row's send place.
                         let push = joined.send_tx();
                         for (_, row) in tables.liveliness_subscribers().iter() {
                             joined.ask_liveliness(
@@ -8406,6 +8431,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                             );
                         }
                     }
+                    #[cfg(all(feature = "liveliness", not(wz_round)))]
+                    joined.owe_liveliness_ask();
                     if let Some(ended) = self.transport.group_at_mut(at) {
                         // A change of a member untold outlives the join that ended in the
                         // group's member table, which the joined face holds and its session
@@ -8437,17 +8464,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`GroupFace::owes_keyexpr_ask`), as zenoh-pico pulls its peers' resources once its
     /// multicast transport is open. Best effort: a member's own declarations reach the group later
     /// all the same, so a session with no entity id left does not ask. Where the read steps each
-    /// group's session itself, the row's own turn asks, after the step that sent the JOIN.
-    #[cfg(feature = "group")]
+    /// group's session itself, the row's own turn asks, after the step that sent the JOIN, through
+    /// the row's send place (`Self::ask_group`).
+    #[cfg(all(feature = "group", wz_round))]
     fn ask_group_for_keyexprs(&mut self, at: usize) {
         let Some(group) = self.transport.group_at(at) else {
             return;
         };
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = self.session.take_entity_id() {
-                // Asked through the join's own send part until the read sends what a join owes
-                // through the row's send place.
                 group.ask_keyexprs(&group.send_tx(), u64::from(interest_id));
+            }
+        }
+    }
+
+    /// What the group at place `at` owes its members, asked through `push`, the group's send part
+    /// as the read's hold of the group's row's send place reaches it, with the session taken after
+    /// that place (`CoopEngine::group_turn`): its members' keyexprs once the join's first JOIN has
+    /// left, as `Self::ask_group_for_keyexprs` asks them where each face's session is a task,
+    /// and, for a join again, the tokens of each of the session's liveliness subscribers.
+    #[cfg(all(feature = "group", not(wz_round)))]
+    fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush) {
+        let Some(group) = self.transport.group_at(at) else {
+            return;
+        };
+        if group.owes_keyexpr_ask() {
+            if let Some(interest_id) = self.session.take_entity_id() {
+                group.ask_keyexprs(push, u64::from(interest_id));
+            }
+        }
+        #[cfg(feature = "liveliness")]
+        if group.take_liveliness_ask() {
+            let tables = tables(&self.session.app);
+            for (_, row) in tables.liveliness_subscribers().iter() {
+                group.ask_liveliness(
+                    push,
+                    row.id(),
+                    row.key().as_str(),
+                    &group::wire_key_of(tables.wire_of(row.key())),
+                    row.history(),
+                );
             }
         }
     }
@@ -9128,6 +9184,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             direct_face: Self::DIRECT_FACE_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
+            #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+            group_reply: Self::GROUP_REPLY_BYTES,
             #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
             face_place: Self::FACE_PLACE_BYTES,
         }
@@ -9383,16 +9441,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )?;
         // The rows of the groups the config states, up to the build's task cells, each made where
         // it lies and kept there for the session's life: the arena's, or, where the tables take
-        // their memory on use, the allocator's, taken now.
+        // their memory on use, the allocator's, taken now; with them the replies each group's
+        // session queues while another holder has its row's send place, where the read steps it.
+        #[cfg(all(feature = "group", not(wz_round)))]
+        let reply_shape = lent.group_replies;
+        #[cfg(all(feature = "group", wz_round))]
+        let reply_shape = group::NO_REPLY_SLOTS;
         #[cfg(all(feature = "group", not(wz_on_use)))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::lent_in(
             lent.arena.arena_mut(),
             config.groups.len().min(caps::MAX_TASKS),
+            reply_shape,
         )
         .map_err(ArenaRefused::Lend)?;
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::counted(
             config.groups.len().min(caps::MAX_TASKS),
+            reply_shape,
         )?;
         let wait_room = read_wait_room(&config);
         // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
@@ -9955,6 +10020,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     router: _,
                 #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
                     face_rows: _,
+                #[cfg(all(feature = "group", not(wz_round)))]
+                    group_replies: _,
                 keys: _,
                 app: _,
                 departed: _,
@@ -14129,12 +14196,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // leaves in one send. A hold another turn raised is that turn's to let go of.
         self.live_on_link(|core, tx| -> Result<(), ReplyError> {
             fits(core)?;
+            // A query that came in on a group is answered through the group's row's send place,
+            // which the operation holds (`through_group`).
             #[cfg(feature = "group")]
-            if let Some(sink) = core.transport.group_answer_sink(generation) {
-                if !*raised {
-                    *raised = sink.hold_replies();
-                }
-                sink.send_reply_parts(parts);
+            if let Some(group) = core
+                .transport
+                .groups()
+                .find(|group| group.answers_as(generation))
+            {
+                let mut answer = Some(parts);
+                through_group::<L, C>(group, tx, |push| {
+                    push.answer(&mut |sink| {
+                        if !*raised {
+                            *raised = sink.hold_replies();
+                        }
+                        if let Some(parts) = answer.take() {
+                            sink.send_reply_parts(parts);
+                        }
+                    });
+                });
                 return Ok(());
             }
             if let Some(link) = core.answer_wire(generation) {
@@ -14194,12 +14274,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The query's link's place is taken before the session, as every send on it takes them.
         let _ = self.live_on_link(|core, tx| {
             let due = due();
+            // A query that came in on a group is ended through the group's row's send place,
+            // which the operation holds (`through_group`).
             #[cfg(feature = "group")]
-            if let Some(sink) = core.transport.group_answer_sink(generation) {
-                if let Some(qos) = due {
-                    sink.send_response_final(rid, qos);
-                }
-                sink.release_replies(replies);
+            if let Some(group) = core
+                .transport
+                .groups()
+                .find(|group| group.answers_as(generation))
+            {
+                through_group::<L, C>(group, tx, |push| {
+                    push.answer(&mut |sink| {
+                        if let Some(qos) = due {
+                            sink.send_response_final(rid, qos);
+                        }
+                        sink.release_replies(replies);
+                    });
+                });
                 return;
             }
             // The Final joins the frame the turn's replies were held in, and the hold the turn
