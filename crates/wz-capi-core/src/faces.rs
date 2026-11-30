@@ -5597,39 +5597,25 @@ impl SharedSession {
         Self::retract_keyexpr_on_groups(guard, mapping_id);
     }
 
-    /// Record a C liveliness TOKEN in the SSOT and declare it on every live
-    /// face, returning its id.
+    /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
+    /// `wire` and retracted the way `options` says (the declaring ABI's two choices), returning
+    /// its id. Every ABI's token is declared here, through the port
+    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// which holds the registry itself.
     ///
     /// Declare-before-peer, like every other declaration here: with no face
     /// yet nothing goes on the wire and the entry is still recorded, so each
     /// future face announces it in [`Self::face_up`]. That is the ordinary case
     /// for upstream's `z_liveliness.c`, which declares and then sleeps.
     ///
-    /// `None` when the session has handed out every `u32` entity id, which is
-    /// surfaced rather than wrapped, for the same reason
-    /// [`Self::declare_keyexpr`] refuses: a reused id would retract a live
-    /// token belonging to someone else.
-    pub fn declare_liveliness_token(&self, keyexpr: String) -> Option<TokenId> {
-        self.declare_liveliness_token_on_wire(keyexpr, WireKey::literal(), LivelinessOptions::new())
-    }
-
-    /// [`Self::declare_liveliness_token`], announced as `wire` and retracted
-    /// the way `options` says — the declaring ABI's two choices.
-    pub fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        options: LivelinessOptions,
-    ) -> Option<TokenId> {
-        self.declare_liveliness_token_on_links(keyexpr, wire, options, LinkRestriction::Any)
-            .ok()
-    }
-
-    /// [`Self::declare_liveliness_token_on_wire`] for a token limited to the links of `links`
-    /// (policy `entity-link-restriction`): it is announced to the nodes behind those links
-    /// only, a link that comes up later is told of it only if its slot is named, and a
-    /// multicast group, which no slot names, is not told. The session's own liveliness
-    /// subscribers are not behind a link and hear it whatever the restriction says.
+    /// Refused (`NoEntityId`) when the session has handed out every `u32` entity id, which is
+    /// surfaced rather than wrapped, for the same reason [`Self::declare_keyexpr`] refuses: a
+    /// reused id would retract a live token belonging to someone else.
+    ///
+    /// Limited to the links of `links` (policy `entity-link-restriction`): it is announced to
+    /// the nodes behind those links only, a link that comes up later is told of it only if its
+    /// slot is named, and a multicast group, which no slot names, is not told. The session's own
+    /// liveliness subscribers are not behind a link and hear it whatever the restriction says.
     pub fn declare_liveliness_token_on_links(
         &self,
         keyexpr: String,
@@ -8016,8 +8002,8 @@ impl FaceForwarder for CApiForwarder {
     }
 }
 
-/// The registry's tests declare their subscribers through the port, as every ABI does: the
-/// registry keeps no door of its own beside the port's.
+/// The registry's tests declare their subscribers and liveliness entities through the port, as
+/// every C ABI does.
 #[cfg(test)]
 impl SharedSession {
     /// A subscriber on `keyexpr` declared through the port, whose one callback is the one `sink`
@@ -8077,6 +8063,58 @@ impl SharedSession {
     /// Retract the entity `id` through the port, of whichever kind.
     pub(crate) fn port_retract(&self, id: EntityId) {
         wz_capi_port::SessionEngine::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
+    }
+
+    /// A liveliness token on `keyexpr` declared through the port, limited to the links of
+    /// `links`, refused by the port's cause.
+    pub(crate) fn port_token(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<TokenId, wz_capi_port::Refusal> {
+        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            self,
+            keyexpr,
+            WireKey::literal(),
+            links,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map(|declared| {
+            declared
+                .id
+                .as_id()
+                .expect("the registry names its entities by their ids")
+        })
+    }
+
+    /// A liveliness subscriber on `keyexpr` declared through the port, limited to the links of
+    /// `links`: `call` is told of each token that comes and goes, and first of those alive
+    /// when `history` asks for them. Refused by the port's cause.
+    pub(crate) fn port_liveliness_subscriber(
+        &self,
+        keyexpr: &str,
+        history: bool,
+        links: LinkRestriction,
+        call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static,
+    ) -> Result<SubId, wz_capi_port::Refusal> {
+        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+            self,
+            keyexpr,
+            WireKey::literal(),
+            links,
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history,
+                sink: wz_capi_port::LivelinessSink::shared(call),
+            },
+        )
+        .map(|declared| {
+            declared
+                .id
+                .as_id()
+                .expect("the registry names its entities by their ids")
+        })
     }
 }
 
@@ -8493,18 +8531,17 @@ mod matching_aggregate_tests {
             .is_err(),
             "a queryable past the last id is refused"
         );
-        assert_eq!(
-            shared.declare_liveliness_token("wz/ids/past".to_owned()),
-            None
+        assert!(
+            shared
+                .port_token("wz/ids/past", LinkRestriction::Any)
+                .is_err(),
+            "a token past the last id is refused"
         );
-        let told: LivelinessSink = Arc::new(|| Box::new(|_: LivelinessSample<'_>| {}) as Box<_>);
-        assert_eq!(
-            shared.declare_liveliness_subscriber(
-                "wz/ids/past".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                told,
-            ),
-            None
+        assert!(
+            shared
+                .port_liveliness_subscriber("wz/ids/past", false, LinkRestriction::Any, |_| {})
+                .is_err(),
+            "a liveliness subscriber past the last id is refused"
         );
         assert_eq!(
             shared.declare_write_filter(
@@ -9625,6 +9662,7 @@ mod matching_aggregate_tests {
     /// choice ([`SessionResources::liveliness_to_self`]): zenoh's does, with the put when a
     /// token is declared, the delete when it is retracted, and the replay a history asks for;
     /// zenoh-pico's tells of its peers' tokens alone. The get is answered the same way.
+    #[cfg(feature = "liveliness")]
     #[test]
     fn a_session_tells_its_own_liveliness_subscribers_of_its_own_tokens_when_its_abi_says_so() {
         let heard = |to_self: bool| {
@@ -9638,40 +9676,38 @@ mod matching_aggregate_tests {
             )
             .expect("test host entropy");
             let told = Arc::new(StdMutex::new(Vec::new()));
-            let sink = |told: &Arc<StdMutex<Vec<String>>>| -> LivelinessSink {
+            let sink = |told: &Arc<StdMutex<Vec<String>>>| {
                 let told = told.clone();
-                Arc::new(move || {
-                    let told = told.clone();
-                    Box::new(move |sample: LivelinessSample<'_>| {
-                        told.lock()
-                            .unwrap()
-                            .push(format!("{} {:?}", sample.keyexpr, sample.kind));
-                    })
-                })
+                move |sample: LivelinessSample<'_>| {
+                    told.lock()
+                        .unwrap()
+                        .push(format!("{} {:?}", sample.keyexpr, sample.kind));
+                }
             };
-            shared.declare_liveliness_subscriber(
-                "wz/live/**".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                sink(&told),
-            );
+            shared
+                .port_liveliness_subscriber("wz/live/**", false, LinkRestriction::Any, sink(&told))
+                .expect("declares");
             let token = shared
-                .declare_liveliness_token("wz/live/a".to_owned())
+                .port_token("wz/live/a", LinkRestriction::Any)
                 .expect("declares");
             let _apart = shared
-                .declare_liveliness_token("wz/other".to_owned())
+                .port_token("wz/other", LinkRestriction::Any)
                 .expect("declares");
             let replayed = Arc::new(StdMutex::new(Vec::new()));
-            shared.declare_liveliness_subscriber(
-                "wz/live/*".to_owned(),
-                LivelinessSubscriberOptions::default().with_history(true),
-                sink(&replayed),
-            );
+            shared
+                .port_liveliness_subscriber(
+                    "wz/live/*",
+                    true,
+                    LinkRestriction::Any,
+                    sink(&replayed),
+                )
+                .expect("declares");
             let mut found = Vec::new();
             let answered = shared.answer_liveliness_get_locally("wz/live/*", |view| {
                 found.push(view.keyexpr().to_owned());
             });
             assert_eq!(answered, found.len());
-            shared.undeclare_liveliness_token(token);
+            shared.port_retract(token);
             let told = told.lock().unwrap().clone();
             let replayed = replayed.lock().unwrap().clone();
             (told, replayed, found)
@@ -11166,6 +11202,7 @@ mod face_up_order_tests {
     /// to the other, a face that comes up later is told of it only if its slot is named, an
     /// unrestricted token is announced to both, and the session's own liveliness subscribers
     /// hear a limited token as they hear any other, since the session is behind no link.
+    #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_token_limited_to_one_link_is_announced_there_and_replayed_only_there() {
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
@@ -11183,20 +11220,19 @@ mod face_up_order_tests {
         )
         .expect("test host entropy");
         let heard = Arc::new(StdMutex::new(Vec::new()));
-        let own: LivelinessSink = {
+        {
             let heard = heard.clone();
-            Arc::new(move || {
-                let heard = heard.clone();
-                Box::new(move |sample: LivelinessSample<'_>| {
-                    heard.lock().unwrap().push(sample.keyexpr.to_owned());
-                })
-            })
-        };
-        shared.declare_liveliness_subscriber(
-            "wz/link/**".to_owned(),
-            LivelinessSubscriberOptions::default(),
-            own,
-        );
+            shared
+                .port_liveliness_subscriber(
+                    "wz/link/**",
+                    false,
+                    LinkRestriction::Any,
+                    move |sample: LivelinessSample<'_>| {
+                        heard.lock().unwrap().push(sample.keyexpr.to_owned());
+                    },
+                )
+                .expect("declares");
+        }
 
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
         assert!(
@@ -11206,10 +11242,8 @@ mod face_up_order_tests {
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         let limited = shared
-            .declare_liveliness_token_on_links(
-                "wz/link/token".to_owned(),
-                WireKey::literal(),
-                LivelinessOptions::new(),
+            .port_token(
+                "wz/link/token",
                 LinkRestriction::only([2]).expect("one slot"),
             )
             .expect("declares");
@@ -11244,7 +11278,7 @@ mod face_up_order_tests {
         // Retracted, it is withdrawn from the link that was told and from no other.
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
-        shared.undeclare_liveliness_token(limited);
+        shared.port_retract(limited);
         assert_eq!(
             (
                 declares_and_pushes_since(&near, near_before).0,
@@ -11258,7 +11292,7 @@ mod face_up_order_tests {
         let near_before = near.resp_driver.snapshot().sends.len();
         let far_before = far.resp_driver.snapshot().sends.len();
         shared
-            .declare_liveliness_token("wz/link/open".to_owned())
+            .port_token("wz/link/open", LinkRestriction::Any)
             .expect("declares");
         assert_eq!(
             (
@@ -11273,6 +11307,7 @@ mod face_up_order_tests {
     /// A liveliness subscription limited to one slot asks the node behind that link and not the
     /// other, a face that comes up later is asked only if its slot is named, and an
     /// unrestricted subscription asks both.
+    #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_liveliness_subscription_limited_to_one_link_asks_there_and_replays_only_there() {
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
@@ -11286,7 +11321,6 @@ mod face_up_order_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
         let sent = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
             pair.resp_driver.snapshot().sends.len()
         };
@@ -11298,12 +11332,11 @@ mod face_up_order_tests {
         );
         let (near_before, far_before) = (sent(&near), sent(&far));
         shared
-            .declare_liveliness_subscriber_on_links(
-                "wz/link/live".to_owned(),
-                WireKey::literal(),
-                LivelinessSubscriberOptions::default(),
+            .port_liveliness_subscriber(
+                "wz/link/live",
+                false,
                 LinkRestriction::only([2]).expect("one slot"),
-                sink.clone(),
+                |_| {},
             )
             .expect("declares");
         assert_eq!(
@@ -11326,11 +11359,9 @@ mod face_up_order_tests {
 
         // The same subscription without a restriction asks the first link too.
         let near_before = sent(&near);
-        shared.declare_liveliness_subscriber(
-            "wz/link/open".to_owned(),
-            LivelinessSubscriberOptions::default(),
-            sink,
-        );
+        shared
+            .port_liveliness_subscriber("wz/link/open", false, LinkRestriction::Any, |_| {})
+            .expect("declares");
         assert!(
             sent(&near) > near_before,
             "no restriction: the first link is asked as well"
@@ -11412,7 +11443,7 @@ mod face_up_order_tests {
             "slot 2"
         );
         shared
-            .declare_liveliness_token("wz/link/live".to_owned())
+            .port_token("wz/link/live", LinkRestriction::Any)
             .expect("a token");
 
         // `(legs issued on a face, replies of the session's own tokens)`.
@@ -12812,11 +12843,11 @@ mod token_id_tests {
             .port_subscriber("wz/token/first".to_owned(), Locality::Any, sink)
             .expect("the id space has room");
         let replayed = shared
-            .declare_liveliness_token("wz/token/replayed".to_owned())
+            .port_token("wz/token/replayed", LinkRestriction::Any)
             .expect("the id space has room");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
         let walked = shared
-            .declare_liveliness_token("wz/token/walked".to_owned())
+            .port_token("wz/token/walked", LinkRestriction::Any)
             .expect("the id space has room");
         assert!(
             replayed != 1 && walked != 1,
@@ -12914,21 +12945,12 @@ mod token_id_tests {
             SessionPolicy::defaults(),
         )
         .expect("test host entropy");
-        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
         let replayed = shared
-            .declare_liveliness_subscriber(
-                "wz/live/replayed/**".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                Arc::clone(&sink),
-            )
+            .port_liveliness_subscriber("wz/live/replayed/**", false, LinkRestriction::Any, |_| {})
             .expect("the id space has room");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
         let walked = shared
-            .declare_liveliness_subscriber(
-                "wz/live/walked/**".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                sink,
-            )
+            .port_liveliness_subscriber("wz/live/walked/**", false, LinkRestriction::Any, |_| {})
             .expect("the id space has room");
         let session = shared
             .face_sessions()
@@ -13110,10 +13132,10 @@ mod plane_half_tests {
         };
         let before = rows();
         let id = shared
-            .declare_liveliness_token("wz/plane/token".to_owned())
+            .port_token("wz/plane/token", LinkRestriction::Any)
             .expect("the id space has room");
         assert_eq!(rows(), before + 1, "one row for the one token");
-        shared.undeclare_liveliness_token(id);
+        shared.port_retract(id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -13137,13 +13159,8 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.liveliness_subscribers.slot_count())
         };
         let before = rows();
-        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
         let id = shared
-            .declare_liveliness_subscriber(
-                "wz/plane/live".to_owned(),
-                LivelinessSubscriberOptions::default(),
-                sink,
-            )
+            .port_liveliness_subscriber("wz/plane/live", false, LinkRestriction::Any, |_| {})
             .expect("the id space has room");
         assert_eq!(
             rows(),

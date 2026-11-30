@@ -5,11 +5,10 @@
 //!
 //! ## Nothing below the ABI is new
 //!
-//! `SharedSession` already carries the token and liveliness-subscription SSOTs
-//! and replays both onto every face as it comes up
-//! ([`declare_liveliness_token`](wz_capi_core::faces::SharedSession::declare_liveliness_token),
-//! [`declare_liveliness_subscriber`](wz_capi_core::faces::SharedSession::declare_liveliness_subscriber))
-//! — built for the zenoh-pico ABI and shared. This module is the zenoh-c
+//! A token and a liveliness subscription are declared through the port
+//! ([`SessionEngine::declare_entity_on_link_set`]), as every preset declares them: the
+//! session's engine, the registry of faces or a node, keeps the SSOT and replays both onto
+//! every face as it comes up. This module is the zenoh-c
 //! SPELLING of that plane: different type footprints, different options structs,
 //! one implementation.
 //!
@@ -35,9 +34,9 @@
 
 use std::sync::Arc;
 
-use wz_capi_core::faces::{SharedSession, SubId, TokenId, WireKey};
+use wz_capi_core::faces::WireKey;
+use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal, SessionEngine};
 use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
-use wz_runtime_tokio::session::{LivelinessOptions, LivelinessSubscriberOptions};
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
@@ -49,7 +48,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::SampleMarshal;
-use crate::sub::{subscriber_state_handle, CClosure};
+use crate::sub::{state_handle, CClosure, SubscriberHolder};
 
 /// zenoh-c `z_liveliness_token_options_t` (`zenoh_commons.h:859-861`) — a single
 /// `uint8_t _dummy`, i.e. no options yet. Reproduced rather than skipped because
@@ -75,33 +74,19 @@ const _: () = {
     assert!(std::mem::size_of::<z_liveliness_subscriber_options_t>() == 1);
 };
 
-/// Behind a `z_owned_liveliness_token_t` handle: the token's id in the session's
-/// SSOT.
+/// Behind a `z_owned_liveliness_token_t` handle: the token's row in the session's engine, the
+/// registry's or a node's. It holds the engine counted, so that the token can be retracted after
+/// the session handle has been let go of.
 ///
 /// `Drop` RETRACTS — see the module note.
-enum TokenState {
-    /// A token of the registry of faces.
-    Registry {
-        shared: Arc<SharedSession>,
-        id: TokenId,
-    },
-    /// A token of a node, which the node's own face counts and its data plane tells the others
-    /// of. It holds the node counted, so that it can be retracted after the session handle has
-    /// been let go of.
-    #[cfg(feature = "router-node")]
-    Node {
-        node: Arc<wz_capi_core::drive::RouterState>,
-        id: u64,
-    },
+struct TokenState {
+    engine: Arc<dyn SessionEngine>,
+    row: EntityRow,
 }
 
 impl Drop for TokenState {
     fn drop(&mut self) {
-        match self {
-            Self::Registry { shared, id } => shared.undeclare_liveliness_token(*id),
-            #[cfg(feature = "router-node")]
-            Self::Node { node, id } => node.undeclare_token(*id),
-        }
+        self.engine.undeclare_entity(self.row);
     }
 }
 
@@ -113,13 +98,14 @@ fn liveliness_kind_of(kind: LivelinessSampleKind) -> z_sample_kind_t {
     }
 }
 
-/// Build the wz-side liveliness callback for ONE face from a shared C closure.
+/// Build the wz-side liveliness callback from a shared C closure: called through a shared
+/// borrow, as the port's sink is ([`LivelinessSink::shared`]).
 ///
 /// A liveliness sample carries no payload, so the marshal is built with an empty
 /// one and no attachment; the KIND is the entire signal.
 pub(crate) fn make_liveliness_callback(
     closure: Arc<CClosure>,
-) -> impl for<'a> FnMut(LivelinessSample<'a>) + Send + 'static {
+) -> impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static {
     move |sample: LivelinessSample<'_>| {
         let Some(call) = closure.call else {
             return;
@@ -230,46 +216,26 @@ pub(crate) unsafe fn declare_token_on(
         if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            crate::session::SessionHandle::Registry(state) => state,
-            // A node counts the token on its own face and tells the faces that asked.
-            #[cfg(feature = "router-node")]
-            crate::session::SessionHandle::Node(node) => {
-                // The data plane of a node reads no restriction of links: it does not carry the
-                // call, and declares nothing.
-                if links.is_restricted() {
-                    return Z_EUNAVAILABLE;
-                }
-                let boxed = Box::new(TokenState::Node {
-                    id: node.declare_token(&ke),
-                    node: Arc::clone(node),
-                });
-                // SAFETY: the caller's contract; the slot was gravestoned above.
-                unsafe {
-                    *token = z_owned_liveliness_token_t::from_handle(Box::into_raw(boxed) as Handle)
-                };
-                return Z_OK;
-            }
-        };
-        // `declare_liveliness_token` is this call with no restriction, the literal wire key and
-        // the default options, so a token that states no links is declared as it always was.
-        let Ok(id) = state.shared.declare_liveliness_token_on_links(
-            ke,
+        // One declaration through the port, whichever engine holds the session: the registry
+        // announces the token on every face and to each that comes up, a node counts it on its
+        // own face and tells the faces that asked. Its retraction names it by id alone, as
+        // zenoh's does. A set of links an engine cannot honour, and a session that has handed out
+        // every entity id, are this ABI's code for a declaration it cannot make; a closed session
+        // is refused as zenoh-c refuses one (`Z_EGENERIC`).
+        let engine = held.engine();
+        let row = match engine.declare_entity_on_link_set(
+            &ke,
             WireKey::literal(),
-            LivelinessOptions::new(),
             links,
-        ) else {
-            return Z_EUNAVAILABLE;
+            None,
+            EntityOrder::Token,
+        ) {
+            Ok(declared) => declared.id,
+            Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
+            Err(_) => return Z_EUNAVAILABLE,
         };
-        let boxed = Box::new(TokenState::Registry {
-            shared: state.shared.clone(),
-            id,
-        });
+        let boxed = Box::new(TokenState { engine, row });
+        // SAFETY: the caller's contract; the slot was gravestoned above.
         unsafe { *token = z_owned_liveliness_token_t::from_handle(Box::into_raw(boxed) as Handle) };
         Z_OK
     })
@@ -454,67 +420,36 @@ pub(crate) unsafe fn declare_subscriber_on(
             // SAFETY: the caller's contract.
             unsafe { (*options).history }
         };
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            crate::session::SessionHandle::Registry(state) => state,
-            // A node's own face is told the tokens of the other faces; the subscription is
-            // hosted there and withdrawn there.
-            #[cfg(feature = "router-node")]
-            crate::session::SessionHandle::Node(node) => {
-                // The data plane of a node reads no restriction of links: it does not carry the
-                // call, and declares nothing.
-                if links.is_restricted() {
-                    return Z_EUNAVAILABLE;
-                }
-                let declared = ke.clone();
-                let id = node.liveliness().subscribe(
-                    &ke,
-                    history,
-                    Box::new(make_liveliness_callback(Arc::new(cclosure))),
-                );
-                // SAFETY: the caller's contract; the slot was gravestoned above.
-                unsafe {
-                    *subscriber = z_owned_subscriber_t::from_handle(
-                        crate::sub::node_liveliness_state_handle(node, id, declared),
-                    )
-                };
-                return Z_OK;
-            }
-        };
-        // `LivelinessSubscriberOptions` is `#[non_exhaustive]`, so it is built
-        // from its default and narrowed — the shape that survives a new field.
-        let mut opts = LivelinessSubscriberOptions::default();
-        opts.history = history;
-
-        let declared = ke.clone();
-        // `declare_liveliness_subscriber` is this call with no restriction and the literal wire
-        // key, so a subscriber that states no links is declared as it always was.
-        // A session that has handed out every entity id refuses the subscriber, as it refuses a
-        // token above.
-        let Ok(answered) = state.shared.declare_liveliness_subscriber_on_links(
-            ke,
+        // One declaration through the port, whichever engine holds the session: the registry
+        // asks every face for the tokens on the key and each face that comes up, a node hosts it
+        // on its own face, which is told the tokens of the others. Refused as a token is, the
+        // closure the engine dropped having run its drop. It is handed back as the same
+        // `z_owned_subscriber_t` a data subscription is, so one `z_undeclare_subscriber`
+        // retracts both, and waits for the callback to be let go of.
+        let sink = LivelinessSink::shared(make_liveliness_callback(Arc::new(cclosure)));
+        let engine = held.engine();
+        let row = match engine.declare_entity_on_link_set(
+            &ke,
             WireKey::literal(),
-            opts,
             links,
-            {
-                let closure = Arc::new(cclosure);
-                Arc::new(move || Box::new(make_liveliness_callback(closure.clone())) as Box<_>)
+            None,
+            EntityOrder::LivelinessSubscriber { history, sink },
+        ) {
+            Ok(declared) => declared.id,
+            Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
+            Err(_) => return Z_EUNAVAILABLE,
+        };
+        let handle = state_handle(
+            SubscriberHolder::Entity {
+                engine,
+                row,
+                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+                zid: held.zid(),
             },
-        ) else {
-            return Z_EUNAVAILABLE;
-        };
-        let id: SubId = answered.id;
-        unsafe {
-            *subscriber = z_owned_subscriber_t::from_handle(subscriber_state_handle(
-                &state.shared,
-                id,
-                declared,
-            ))
-        };
+            ke,
+        );
+        // SAFETY: the caller's contract; the slot was gravestoned above.
+        unsafe { *subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK
     })
 }
@@ -614,9 +549,10 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 /// same `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal
 /// `z_get` uses, rather than a parallel one.
 ///
-/// The walk is the registry's own ([`SharedSession::liveliness_get_on_links`]): one leg for
-/// the tokens of the session itself, which upstream's get finds beside those of its peers and
-/// which this session answers because its ABI says so (`liveliness_to_self`), and one leg per
+/// The walk is the registry's own
+/// ([`wz_capi_core::faces::SharedSession::liveliness_get_on_links`]): one leg for the tokens
+/// of the session itself, which upstream's get finds beside those of its peers and which this
+/// session answers because its ABI says so (`liveliness_to_self`), and one leg per
 /// connected face. The C thread holds its own clone of the closure across the walk, so a face
 /// that finalises early cannot complete the snapshot while later faces are still being issued.
 ///
@@ -804,4 +740,139 @@ fn liveliness_get_on_node(
         crate::get::fire_reply(&closure, &gate, &reply);
     }
     Z_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::abi::z_loaned_sample_t;
+    use wz_capi_core::faces::{SessionResources, SharedSession};
+
+    /// How many puts, deletes and drops the C closure below saw.
+    static PUTS: AtomicUsize = AtomicUsize::new(0);
+    static DELETES: AtomicUsize = AtomicUsize::new(0);
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A C liveliness callback that counts each kind it is handed.
+    unsafe extern "C" fn count_kind(sample: *const z_loaned_sample_t, _context: *mut c_void) {
+        // SAFETY: the sample is valid for this call.
+        match unsafe { crate::sample::z_sample_kind(sample) } {
+            Z_SAMPLE_KIND_PUT => PUTS.fetch_add(1, Ordering::SeqCst),
+            Z_SAMPLE_KIND_DELETE => DELETES.fetch_add(1, Ordering::SeqCst),
+            _ => 0,
+        };
+    }
+
+    /// A C closure's drop that counts its runs.
+    unsafe extern "C" fn count_drop(_context: *mut c_void) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A token and a liveliness subscriber the doors hold as rows of their session's engine are
+    /// retracted through the port: the subscriber, on a session that tells its own subscribers
+    /// of its own tokens as zenoh-c's does, hears the token's PUT when it is declared and its
+    /// DELETE when its handle is undeclared, and its C closure has been let go of by the time
+    /// its own undeclare returns. CONTROLS: no DELETE while the token stands, no drop while the
+    /// subscriber stands. Red on a token whose drop retracts by anything but the engine's row,
+    /// on a callback that maps the kinds otherwise, or on a subscriber's undeclare that returns
+    /// before its closure is let go of.
+    #[test]
+    fn a_token_and_a_liveliness_subscriber_are_retracted_through_the_port() {
+        let mut resources =
+            SessionResources::under(wz_session_core::policy::SessionPolicy::defaults());
+        resources.liveliness_to_self = true;
+        let shared = Arc::new(
+            SharedSession::new_with_resources(
+                wz_runtime_tokio::runtime_impl::TokioTime::new(),
+                [0x5b; 16].into(),
+                resources,
+            )
+            .expect("test host entropy"),
+        );
+        let engine = shared.as_engine();
+        PUTS.store(0, Ordering::SeqCst);
+        DELETES.store(0, Ordering::SeqCst);
+        DROPS.store(0, Ordering::SeqCst);
+
+        let closure = Arc::new(CClosure::new(
+            std::ptr::null_mut(),
+            Some(count_kind as unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void)),
+            Some(count_drop as unsafe extern "C" fn(*mut c_void)),
+        ));
+        let row = engine
+            .declare_entity_on_link_set(
+                "wz/live/**",
+                WireKey::literal(),
+                LinkRestriction::Any,
+                None,
+                EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: LivelinessSink::shared(make_liveliness_callback(closure)),
+                },
+            )
+            .expect("an open session with ids left declares")
+            .id;
+        let mut subscriber = z_owned_subscriber_t::from_handle(state_handle(
+            SubscriberHolder::Entity {
+                engine: Arc::clone(&engine),
+                row,
+                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+                zid: [0x5b; 16],
+            },
+            "wz/live/**".to_owned(),
+        ));
+
+        let row = engine
+            .declare_entity_on_link_set(
+                "wz/live/a",
+                WireKey::literal(),
+                LinkRestriction::Any,
+                None,
+                EntityOrder::Token,
+            )
+            .expect("an open session with ids left declares")
+            .id;
+        let mut token =
+            z_owned_liveliness_token_t::from_handle(Box::into_raw(Box::new(TokenState {
+                engine,
+                row,
+            })) as Handle);
+        assert_eq!(
+            (PUTS.load(Ordering::SeqCst), DELETES.load(Ordering::SeqCst)),
+            (1, 0),
+            "CONTROL: the token's PUT, and no DELETE while it stands"
+        );
+
+        // SAFETY: a live owned token on this frame, moved once.
+        let undeclared = unsafe {
+            z_liveliness_undeclare_token((&mut token as *mut z_owned_liveliness_token_t).cast())
+        };
+        assert_eq!(undeclared, Z_OK);
+        assert_eq!(
+            DELETES.load(Ordering::SeqCst),
+            1,
+            "the token's undeclare retracted it, and the subscriber heard"
+        );
+
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the closure stands with the subscriber"
+        );
+        // SAFETY: a live owned subscriber on this frame, moved once.
+        let undeclared = unsafe {
+            crate::sub::z_undeclare_subscriber(
+                (&mut subscriber as *mut z_owned_subscriber_t).cast(),
+            )
+        };
+        assert_eq!(undeclared, Z_OK);
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "the closure was let go of by the time the undeclare returned"
+        );
+    }
 }

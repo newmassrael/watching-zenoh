@@ -172,7 +172,7 @@ pub(crate) unsafe fn offload_of<'a>(
 }
 
 /// What a subscription is declared on, and so what retracts it.
-enum SubscriberHolder {
+pub(crate) enum SubscriberHolder {
     /// The registry of faces: the subscription is a [`SubId`] of its SSOT.
     Registry {
         shared: Arc<SharedSession>,
@@ -235,7 +235,10 @@ pub(crate) fn subscriber_state_handle(
     )
 }
 
-fn state_handle(holder: SubscriberHolder, keyexpr: String) -> Handle {
+/// Leak a `SubscriberState` for a subscription `holder` retracts, declared on `keyexpr`, and
+/// hand back the handle a `z_owned_subscriber_t` carries: a data subscription's and a liveliness
+/// subscription's alike, so that one `z_undeclare_subscriber` retracts both.
+pub(crate) fn state_handle(holder: SubscriberHolder, keyexpr: String) -> Handle {
     let mut boxed = Box::new(SubscriberState {
         holder,
         keyexpr: crate::keyexpr::DeclaredKeyexpr::new(keyexpr),
