@@ -1916,12 +1916,12 @@ pub(crate) struct Takes {
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `read_pass`, `HandBack`).
-    #[cfg(feature = "threads")]
+    /// (`direct`'s `read_pass`, `HandBack`): a form that keeps the round has no such read.
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
     /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
     /// bound.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
@@ -9723,8 +9723,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Each row of the session's face table that holds a group: its place, the place its group's
-    /// tables name, and whether the row holds no link of the faces' with its life `Idle`.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    /// tables name, and whether the row holds no link of the faces' with its life `Idle`. Compiled
+    /// where its readers are, the tests of members stepped by their read tasks (`tests::group`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn group_face_rows(&self) -> Vec<(usize, usize, bool)> {
         self.live().map_or_else(Vec::new, |core| {
             core.0
@@ -9742,8 +9749,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Whether every group the session joined waits with the session's one pace, which the open
-    /// made, and none with one its join made.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    /// made, and none with one its join made. Compiled where its readers are, as
+    /// [`Self::group_face_rows`] is.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn groups_wait_with_the_sessions_pace(&self) -> bool {
         self.live().is_some_and(|core| {
             core.0.transport.joins_groups()

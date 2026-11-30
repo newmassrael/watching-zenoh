@@ -88,6 +88,13 @@ impl Registry {
             ))]
             decl_watches,
             faces_written: 0,
+            #[cfg(all(
+                feature = "liveliness",
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            retractions_moved: 0,
             #[cfg(all(test, feature = "std"))]
             face_lookups: 0,
             #[cfg(test)]
@@ -113,9 +120,11 @@ mod tests {
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use wz_session_core::on_use::KeyBudget;
+    #[cfg(any(feature = "listen", feature = "group"))]
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::reply_stage::FinalStaging;
+    #[cfg(any(feature = "listen", feature = "group"))]
     use wz_session_core::slot_observer::RequesterRows;
 
     /// Where a registry no session holds hands what its tables match.
@@ -383,6 +392,7 @@ mod tests {
     #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
     #[test]
     fn an_on_use_registry_owes_the_tokens_of_faces_that_went_and_admits_faces_while_they_fit() {
+        use super::super::FaceSets;
         use std::sync::{Arc, Mutex};
         use wz_capi_port::{LivelinessSink, WireKey};
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};

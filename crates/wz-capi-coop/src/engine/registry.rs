@@ -3748,6 +3748,162 @@ mod tests {
         assert_eq!(used(&held.registry), 0);
     }
 
+    /// The tokens of the faces that went are owed apart, their rows kept in the session's token
+    /// pool, and retracted in the order the faces went, each face's in ascending id; the face that
+    /// takes a place after one went holds none of them. Where the round is kept they are handed
+    /// through it, and the CONTROL is a retraction refused for room, which hands nothing and keeps
+    /// every token owed. Where the read hands each token itself it takes them one at a time
+    /// (`Registry::take_lost_token`), and the CONTROL is that the session still owes them once both
+    /// faces went. Turned red by tokens dropped as their face goes rather than owed
+    /// (`Registry::owe_tokens_of`), by owed rows given back to the pool before they are retracted,
+    /// or by a retraction in another order.
+    #[cfg(all(
+        feature = "std",
+        feature = "liveliness",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[test]
+    fn the_tokens_of_faces_that_went_are_owed_apart_in_the_order_the_faces_went() {
+        use std::sync::{Arc, Mutex};
+        use wz_capi_port::{LivelinessSink, WireKey};
+        use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+        use wz_session_core::declare_build::build_declare_token;
+        use wz_session_core::session_tables::KeyForm;
+
+        let mut held = held(3);
+        let mut faces = TestFaces::with_dial(&mut held.registry);
+        let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        held.app
+            .tables
+            .declare_liveliness_subscriber(
+                "demo/**",
+                false,
+                KeyForm::default(),
+                crate::engine::LivelinessRow::new(
+                    WireKey::literal().into_anchor(),
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        if sample.kind == LivelinessSampleKind::Delete {
+                            into.lock()
+                                .unwrap()
+                                .push((sample.keyexpr.to_owned(), sample.token_id));
+                        }
+                    }),
+                ),
+            )
+            .map_err(|refused| refused.why)
+            .expect("the subscriber is declared");
+        for id in [5, 6] {
+            faces.add(&mut held.registry, id).expect("a free place");
+        }
+        for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
+            let delivery = &mut held.registry.delivery;
+            let peer = &mut faces.of(id).peer;
+            for token in tokens {
+                let key = std::format!("demo/{id}/{token}");
+                let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
+                let (_, subscribers) = held.app.tables.liveliness_mut();
+                peer.tokens.dispatch_declare_historical(
+                    subscribers,
+                    delivery,
+                    &declare.body,
+                    peer.subscribers.mapping_spaces(),
+                    false,
+                );
+            }
+            assert_eq!(peer.tokens.count(), 2, "face {id} holds its peer's tokens");
+        }
+        // The appearances are handed out, so the round has room for the retractions.
+        #[cfg(wz_round)]
+        {
+            // SAFETY: this thread is the round's one writer.
+            unsafe { held.registry.delivery.round.seal() };
+            assert!(held.registry.delivery.round.deliver(), "the appearances");
+        }
+        let tokens_used = |registry: &Registry| {
+            registry
+                .sets
+                .pool_counts()
+                .expect("shared pools")
+                .tokens
+                .used
+        };
+        for id in [5, 6] {
+            held.registry.lose_tokens(&mut faces, id);
+            let face = faces.held(id);
+            faces.remove(&mut held.registry, face);
+        }
+        assert_eq!(held.registry.owed.len(), 2, "each face's tokens owed apart");
+        assert_eq!(
+            tokens_used(&held.registry),
+            4,
+            "their rows kept in the session's pool"
+        );
+        #[cfg(wz_round)]
+        assert!(
+            !Dispatch::of(&mut held.app, &mut held.registry, &mut faces)
+                .retract_owed(&mut || false),
+            "CONTROL: no room, so still owed"
+        );
+        #[cfg(not(wz_round))]
+        assert!(
+            held.registry.retracting(&faces),
+            "CONTROL: the faces that went still owe their tokens"
+        );
+        assert!(heard.lock().unwrap().is_empty(), "CONTROL: nothing handed");
+        let next = faces
+            .add(&mut held.registry, 7)
+            .expect("the place a face left");
+        assert_eq!(next.at(), 1, "the first place a face left");
+        assert_eq!(
+            faces.of(7).peer.tokens.count(),
+            0,
+            "the face that comes holds none of the tokens owed"
+        );
+        #[cfg(wz_round)]
+        {
+            assert!(
+                Dispatch::of(&mut held.app, &mut held.registry, &mut faces)
+                    .retract_owed(&mut || true),
+                "every token retracted"
+            );
+            // SAFETY: this thread is the round's one writer.
+            unsafe { held.registry.delivery.round.seal() };
+            assert!(held.registry.delivery.round.deliver(), "the retractions");
+        }
+        // The read hands each token it takes to the subscribers itself; here the test is that
+        // read, and the subscriber's sink is told nothing.
+        #[cfg(not(wz_round))]
+        {
+            let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+            while held.registry.take_lost_token(&mut faces, &mut news) {
+                let sample = news.sample();
+                assert!(
+                    sample.kind == LivelinessSampleKind::Delete,
+                    "a lost token is retracted"
+                );
+                heard
+                    .lock()
+                    .unwrap()
+                    .push((sample.keyexpr.to_owned(), sample.token_id));
+            }
+            assert!(!held.registry.retracting(&faces), "every token retracted");
+        }
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                ("demo/5/1".to_owned(), 1),
+                ("demo/5/3".to_owned(), 3),
+                ("demo/6/2".to_owned(), 2),
+                ("demo/6/4".to_owned(), 4),
+            ],
+            "in the order the faces went, each face's in ascending id"
+        );
+        assert!(held.registry.owed.is_empty(), "nothing is owed any more");
+        assert_eq!(tokens_used(&held.registry), 0, "and their rows went back");
+        drop(faces);
+    }
+
     /// The faces other than the one a call acts on, which its matching verdicts count, are the
     /// other faces the table holds: the dial role's where the call is another face's, and none that
     /// went. Turned red by others that count the caller's set, leave out the dial role's, or read a

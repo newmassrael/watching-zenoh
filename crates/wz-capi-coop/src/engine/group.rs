@@ -552,6 +552,8 @@ where
 }
 
 // Under bounds a holder of the row's handle reads it by in its drop: the cells name no transport.
+// Its one holder is the pump of the form that keeps no round (`GroupPump`).
+#[cfg(not(wz_round))]
 impl<K: ?Sized + DynSink, C: ClockSource, G, X: 'static> GroupRow<K, C, G, X> {
     /// The cells of the join placed last; `None` before the first.
     fn cells(&self) -> Option<GroupShared<'static, X>> {
@@ -1232,8 +1234,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         Some((face, parts))
     }
 
-    /// Whether this join waits with `pace`, the session's one pace.
-    #[cfg(all(test, feature = "std", feature = "app-transport"))]
+    /// Whether this join waits with `pace`, the session's one pace: read where the engine's reader
+    /// of it is compiled (`CoopEngine::groups_wait_with_the_sessions_pace`).
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
     pub(super) fn waits_with(&self, pace: &Rc<dyn Pace>) -> bool {
         Rc::ptr_eq(&self.pace, pace)
     }
