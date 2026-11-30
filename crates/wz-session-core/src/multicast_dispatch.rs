@@ -1384,6 +1384,136 @@ enum Admission {
 pub type MulticastIngressGate =
     alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
 
+/// One declaration a group member sent, read where its frame lies, absorbed into the member's
+/// alias table and subscription table (`aliases`, `subs`, cells of its row) by the rules and
+/// bounds of the owned absorb (`MulticastDispatcher::apply_declared_aliases`,
+/// `MulticastDispatcher::apply_declared_subscriptions`). A keyexpr that does not fit a composed
+/// row (`MAX_KEYEXPR_BYTES`) is not absorbed, as the session's own lent tables keep none.
+#[cfg(feature = "multicast-declarations")]
+fn absorb_declare_view_into(
+    aliases: &core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
+    subs: &core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
+    body: &wz_codecs::declare::DeclareViewVariant<'_>,
+) {
+    use crate::wireexpr_resolve::{KeyexprRow, MappingSpaces, OwnSpace};
+    use wz_codecs::declare::DeclareViewVariant as V;
+    match body {
+        V::CodecZenohDeclKexpr(d) => {
+            let key = crate::wire_id::declared_peer_key(d.id);
+            let mut aliases = aliases.borrow_mut();
+            if aliases.len() >= MAX_ALIASES_PER_PEER && !aliases.contains_key(&key) {
+                return;
+            }
+            let mut composed = KeyexprRow::new_static();
+            let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
+                &d.keyexpr.body,
+                MappingSpaces::peer_only(&aliases),
+                None::<OwnSpace<'_, crate::bounded::Heap>>,
+                &mut composed,
+            ) {
+                Ok(Some(literal)) => alloc::string::String::from(literal),
+                Ok(None) | Err(_) => return,
+            };
+            aliases.insert(key, literal);
+        }
+        V::CodecZenohUndeclKexpr(u) => {
+            aliases
+                .borrow_mut()
+                .remove(&crate::wire_id::declared_peer_key(u.id));
+        }
+        V::CodecZenohDeclSubscriber(d) => {
+            let literal = {
+                let aliases = aliases.borrow();
+                let mut composed = KeyexprRow::new_static();
+                match crate::wireexpr_resolve::resolve_wireexpr_viewed(
+                    &d.keyexpr.body,
+                    MappingSpaces::peer_only(&aliases),
+                    &mut composed,
+                ) {
+                    Ok(Some(literal)) => alloc::string::String::from(literal),
+                    Ok(None) | Err(_) => return,
+                }
+            };
+            let mut subs = subs.borrow_mut();
+            if !(subs.len() >= MAX_SUBS_PER_PEER && !subs.contains_key(&d.id)) {
+                subs.insert(d.id, literal);
+            }
+        }
+        V::CodecZenohUndeclSubscriber(u) => {
+            subs.borrow_mut().remove(&u.id);
+        }
+        _ => {}
+    }
+}
+
+/// What the walk of a group member's frame asks of each record before it is lent
+/// ([`MulticastDispatcher::member_ingress`]): a Declare is absorbed into the member's tables as it
+/// was sent, which hold a member's keys as upstream's router tables hold a multicast face's,
+/// namespace and all (`zenoh/src/net/routing/gateway.rs` @
+/// `tables.data.hats[region].mcast_faces.push(face.clone());`); then the member's namespace,
+/// where the session strips one, judges the record, as upstream strips only on the way to the
+/// session (`zenoh/src/net/routing/namespace.rs` @ `impl EPrimitives for ENamespace {`).
+#[cfg(all(
+    feature = "multicast-declarations",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) struct MemberIngress<'a> {
+    aliases: &'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
+    subs: &'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
+    #[cfg(feature = "routing-namespace")]
+    namespace: Option<core::cell::RefMut<'a, NamespaceIngress>>,
+}
+
+#[cfg(all(
+    feature = "multicast-declarations",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+impl crate::lent_ingress::LentIngress for MemberIngress<'_> {
+    fn push(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = self.namespace.as_deref_mut() {
+            return crate::lent_ingress::LentIngress::push(namespace, key);
+        }
+        let _ = key;
+        true
+    }
+
+    fn keyed(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = self.namespace.as_deref_mut() {
+            return crate::lent_ingress::LentIngress::keyed(namespace, key);
+        }
+        let _ = key;
+        true
+    }
+
+    fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
+        absorb_declare_view_into(self.aliases, self.subs, &declare.body);
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = self.namespace.as_deref_mut() {
+            return crate::lent_ingress::LentIngress::declare(namespace, declare);
+        }
+        true
+    }
+
+    fn interest(&mut self, interest: &mut wz_codecs::interest::InterestView<'_>) -> bool {
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = self.namespace.as_deref_mut() {
+            return crate::lent_ingress::LentIngress::interest(namespace, interest);
+        }
+        let _ = interest;
+        true
+    }
+}
+
 /// A group's sink with the dispatcher's ingress gate asked first of each record the walk reads:
 /// a record the gate refuses is handed nowhere, and one it keeps is asked of the host's own
 /// ingress as any record is. Every other question goes to the host's sink as it is. Built where a
@@ -1391,7 +1521,6 @@ pub type MulticastIngressGate =
 #[cfg(all(
     feature = "multicast-ingress-gate",
     feature = "session-unicast",
-    not(feature = "multicast-declarations"),
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
@@ -1405,7 +1534,6 @@ pub(crate) struct GatedSink<'a, F: ?Sized> {
 #[cfg(all(
     feature = "multicast-ingress-gate",
     feature = "session-unicast",
-    not(feature = "multicast-declarations"),
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
@@ -1422,7 +1550,6 @@ impl<'a, F: crate::driver_loop::EventSink + ?Sized> GatedSink<'a, F> {
 #[cfg(all(
     feature = "multicast-ingress-gate",
     feature = "session-unicast",
-    not(feature = "multicast-declarations"),
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
@@ -1693,7 +1820,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1716,7 +1842,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1748,7 +1873,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "multicast-ingress-gate",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-join",
         feature = "codec-frame",
         feature = "codec-close",
@@ -1979,7 +2103,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "routing-namespace",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -2239,58 +2362,49 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         src: SocketAddr,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
     ) {
-        use crate::wireexpr_resolve::{KeyexprRow, MappingSpaces, OwnSpace};
-        use wz_codecs::declare::DeclareViewVariant as V;
-        let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
-            return;
-        };
-        match body {
-            V::CodecZenohDeclKexpr(d) => {
-                let key = crate::wire_id::declared_peer_key(d.id);
-                let mut aliases = slot.keyexpr_table.borrow_mut();
-                if aliases.len() >= MAX_ALIASES_PER_PEER && !aliases.contains_key(&key) {
-                    return;
-                }
-                let mut composed = KeyexprRow::new_static();
-                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
-                    &d.keyexpr.body,
-                    MappingSpaces::peer_only(&aliases),
-                    None::<OwnSpace<'_, crate::bounded::Heap>>,
-                    &mut composed,
-                ) {
-                    Ok(Some(literal)) => alloc::string::String::from(literal),
-                    Ok(None) | Err(_) => return,
-                };
-                aliases.insert(key, literal);
-            }
-            V::CodecZenohUndeclKexpr(u) => {
-                slot.keyexpr_table
-                    .borrow_mut()
-                    .remove(&crate::wire_id::declared_peer_key(u.id));
-            }
-            V::CodecZenohDeclSubscriber(d) => {
-                let literal = {
-                    let aliases = slot.keyexpr_table.borrow();
-                    let mut composed = KeyexprRow::new_static();
-                    match crate::wireexpr_resolve::resolve_wireexpr_viewed(
-                        &d.keyexpr.body,
-                        MappingSpaces::peer_only(&aliases),
-                        &mut composed,
-                    ) {
-                        Ok(Some(literal)) => alloc::string::String::from(literal),
-                        Ok(None) | Err(_) => return,
-                    }
-                };
-                let mut subs = slot.remote_subs.borrow_mut();
-                if !(subs.len() >= MAX_SUBS_PER_PEER && !subs.contains_key(&d.id)) {
-                    subs.insert(d.id, literal);
-                }
-            }
-            V::CodecZenohUndeclSubscriber(u) => {
-                slot.remote_subs.borrow_mut().remove(&u.id);
-            }
-            _ => {}
+        if let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) {
+            absorb_declare_view_into(&slot.keyexpr_table, &slot.remote_subs, body);
         }
+    }
+
+    /// The alias table of the member at `src`, which the walk of a record it sent reads the
+    /// literal of a key it named through its own alias in (`LentWalk::with_aliases`).
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn member_aliases(
+        &self,
+        src: SocketAddr,
+    ) -> Option<&core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>> {
+        let idx = self.find_by_src(src)?;
+        Some(&self.peers.get(idx)?.keyexpr_table)
+    }
+
+    /// What the walk of a frame the member at `src` sent asks of each record before it is lent:
+    /// the member's declarations absorbed as it sent them, then the member's namespace, if the
+    /// session strips one. `None` for an address no member holds.
+    #[cfg(all(
+        feature = "multicast-declarations",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn member_ingress(&self, src: SocketAddr) -> Option<MemberIngress<'_>> {
+        let idx = self.find_by_src(src)?;
+        let slot = self.peers.get(idx)?;
+        Some(MemberIngress {
+            aliases: &slot.keyexpr_table,
+            subs: &slot.remote_subs,
+            #[cfg(feature = "routing-namespace")]
+            namespace: self.namespace_scope(src),
+        })
     }
 
     /// The session-level FSM state (§3.1 lifecycle observability).
@@ -3619,10 +3733,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
     feature = "codec-frame",
     feature = "codec-join",
     feature = "codec-close",
-    any(
-        not(feature = "alloc"),
-        all(feature = "session-unicast", not(feature = "multicast-declarations"),)
-    )
+    any(not(feature = "alloc"), feature = "session-unicast")
 ))]
 pub(crate) fn ingest_multicast_fragment_in_place<
     const MAX_PEERS: usize,
@@ -3681,7 +3792,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
     ))]
     let mut scope = dispatcher.get().member_scope(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
@@ -3703,13 +3813,22 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
     ))]
     let face = face.with_member(scope.as_deref_mut());
+    // The member's declarations and namespace, and its aliases, ask of each record of the chain as
+    // of a `Frame`'s.
+    #[cfg(feature = "multicast-declarations")]
+    let mut ingress = dispatcher.get().member_ingress(src);
+    #[cfg(feature = "multicast-declarations")]
+    let face = match ingress.as_mut() {
+        Some(ingress) => face.with_admission(ingress),
+        None => face,
+    }
+    .with_aliases(dispatcher.get().member_aliases(src));
     // The member's namespace strips each record of the chain, as a `Frame`'s.
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let mut namespace = dispatcher.get().namespace_scope(src);
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let face = match namespace.as_deref_mut() {
         Some(ingress) => face.with_admission(ingress),
         None => face,
@@ -3761,7 +3880,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             feature = "codec-join",
             feature = "codec-frame",
             feature = "codec-close",
-            not(all(feature = "session-unicast", not(feature = "multicast-declarations"),))
+            not(feature = "session-unicast")
         )
     )
 ))]

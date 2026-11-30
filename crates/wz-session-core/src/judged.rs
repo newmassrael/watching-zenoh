@@ -236,6 +236,25 @@ impl<'a> JudgedFacts<'a> {
         }
     }
 
+    /// These facts, naming `literal` as the message's key: the literal a group member's own alias
+    /// resolves to (`multicast-declarations`), which a policy judges in place of an alias it holds
+    /// no table for, as the owned form judged the member's key rewritten to its literal.
+    #[cfg(feature = "multicast-declarations")]
+    pub fn with_literal_key<'b>(self, literal: &'b str) -> JudgedFacts<'b>
+    where
+        'a: 'b,
+    {
+        let shorter: JudgedFacts<'b> = self;
+        JudgedFacts {
+            key: Some(JudgedKey::Wire {
+                id: 0,
+                suffix: Some(literal),
+                senders: false,
+            }),
+            ..shorter
+        }
+    }
+
     /// The facts of a record the receive lent where its frame lies.
     pub fn of_record(record: &crate::driver_loop::InPlaceRecord<'_, 'a>) -> Self {
         let reliable = record.reliable();

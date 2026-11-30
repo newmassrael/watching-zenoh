@@ -58,7 +58,7 @@ impl MemberTags {
         MemberDeclarations {
             tag,
             held: Vec::new(),
-            #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+            #[cfg(feature = "session-unicast")]
             keyexprs: MemberKeyexprs::new(),
         }
     }
@@ -73,19 +73,19 @@ pub(crate) struct MemberDeclarations {
     /// ([`DeclKind::rank`]), in ascending order: one vector for the three kinds, read kind by kind
     /// and id by id when the member leaves.
     held: Vec<u64>,
-    #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+    #[cfg(feature = "session-unicast")]
     keyexprs: MemberKeyexprs,
 }
 
 /// The keyexpr ids one member holds declared, in rows of its own.
-#[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+#[cfg(feature = "session-unicast")]
 #[derive(Debug)]
 struct MemberKeyexprs {
     ids: [crate::wire_id::ExprId; crate::caps::MAX_MEMBER_KEYEXPRS],
     held: usize,
 }
 
-#[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+#[cfg(feature = "session-unicast")]
 impl MemberKeyexprs {
     const fn new() -> Self {
         Self {
@@ -140,7 +140,6 @@ impl MemberKeyexprs {
 /// alias is bound for it (`MemberDeclarations::scope_lent`).
 #[cfg(all(
     feature = "session-unicast",
-    not(feature = "multicast-declarations"),
     feature = "codec-frame",
     feature = "codec-join",
     feature = "codec-close",
@@ -153,7 +152,6 @@ impl MemberDeclarations {
     /// The tag the member's records reach the observer under.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -198,7 +196,7 @@ impl MemberDeclarations {
     /// Whether the member holds anything a departure retracts: an entity id, or, where its
     /// records are lent, a keyexpr id.
     pub(crate) fn owes_retractions(&self) -> bool {
-        #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+        #[cfg(feature = "session-unicast")]
         if !self.keyexprs.held().is_empty() {
             return true;
         }
@@ -243,7 +241,6 @@ impl MemberDeclarations {
     /// retracts is noted, and one of a new id past the ids it may hold is refused.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -298,14 +295,14 @@ impl MemberDeclarations {
         let entity = move |kind: DeclKind, id: u64| Retraction {
             kind,
             id: self.scoped(id),
-            #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+            #[cfg(feature = "session-unicast")]
             sender: self.tag,
         };
         let entities = self.held.iter().filter_map(move |&key| {
             let kind = DeclKind::of_rank(key >> 32)?;
             Some(entity(kind, key & u64::from(u32::MAX)))
         });
-        #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+        #[cfg(feature = "session-unicast")]
         {
             entities.chain(self.keyexprs.held().iter().map(move |&id| Retraction {
                 kind: DeclKind::Keyexpr,
@@ -313,7 +310,7 @@ impl MemberDeclarations {
                 sender: self.tag,
             }))
         }
-        #[cfg(not(all(feature = "session-unicast", not(feature = "multicast-declarations"),)))]
+        #[cfg(not(feature = "session-unicast"))]
         {
             entities
         }
@@ -330,7 +327,7 @@ pub(crate) enum DeclKind {
     /// A liveliness token.
     Token,
     /// A keyexpr, by the member's own id: retracted lent, under the member's tag.
-    #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+    #[cfg(feature = "session-unicast")]
     Keyexpr,
 }
 
@@ -342,7 +339,7 @@ impl DeclKind {
             Self::Subscriber => Some(0),
             Self::Queryable => Some(1),
             Self::Token => Some(2),
-            #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+            #[cfg(feature = "session-unicast")]
             Self::Keyexpr => None,
         }
     }
@@ -366,7 +363,7 @@ pub(crate) struct Retraction {
     kind: DeclKind,
     id: u64,
     /// The tag of the member that held it, which the lent form is handed under.
-    #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+    #[cfg(feature = "session-unicast")]
     sender: u64,
 }
 
@@ -380,7 +377,7 @@ impl Retraction {
             DeclKind::Subscriber => build_undeclare_subscriber(self.id),
             DeclKind::Queryable => build_undeclare_queryable(self.id),
             DeclKind::Token => build_undeclare_token(self.id),
-            #[cfg(all(feature = "session-unicast", not(feature = "multicast-declarations"),))]
+            #[cfg(feature = "session-unicast")]
             DeclKind::Keyexpr => crate::declare_build::build_undeclare_kexpr(
                 crate::wire_id::declared_expr_id(self.id),
             ),
@@ -392,7 +389,6 @@ impl Retraction {
     /// form the owned one is, with no extension.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -438,7 +434,6 @@ impl Retraction {
     /// The tag of the member that held it, which its lent form is handed under.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -559,7 +554,6 @@ mod tests {
     /// The lent Declare a frame read in place carries for `declare`.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -575,7 +569,6 @@ mod tests {
     /// What `member` makes of the keyexpr declaration (`declared`) or retraction of `id`.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -606,7 +599,6 @@ mod tests {
     /// declared again, and a retraction frees a row for the next.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -644,7 +636,6 @@ mod tests {
     /// tag, and nothing of another member's.
     #[cfg(all(
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -694,7 +685,6 @@ mod tests {
         feature = "codec-close",
         feature = "rx-control",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
     ))]
     #[test]
     fn a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag() {
@@ -754,7 +744,6 @@ mod tests {
         feature = "rx-control",
         feature = "rx-in-place",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
     ))]
     #[test]
     fn a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says() {
@@ -828,7 +817,6 @@ mod tests {
         feature = "session-unicast",
         feature = "transport-stats",
         feature = "reassembly",
-        not(feature = "multicast-declarations"),
     ))]
     #[test]
     fn a_step_that_reads_nothing_lends_no_record_of_a_payload() {
@@ -883,7 +871,6 @@ mod tests {
         feature = "rx-control",
         feature = "session-unicast",
         feature = "reassembly",
-        not(feature = "multicast-declarations"),
     ))]
     #[test]
     fn one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed() {
