@@ -1874,17 +1874,46 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         });
     }
 
-    /// Put a publication on the group, naming its key by the declaration the group was told when
-    /// it is told the session's keyexprs (`GroupDeclarations::declares_keyexprs`), and in full
-    /// otherwise, as a group whose session tells it its entities, or less, is. Written from its parts
-    /// by the session core's publication writer, as a link's is, framed with the sequence number of
-    /// its channel as it is pushed onto the group's stage, and written by this call
-    /// ([`Self::push_lent`]). A group whose
-    /// session ended is sent nothing.
+    /// What the send place of the group's row in the face table holds of this join
+    /// (`direct::RowTx`): the handle on the transmit state its row of the table of groups holds,
+    /// which every join of the group places in that one place, and what the session tells the
+    /// group of its declarations.
+    pub(super) fn send_tx(&self) -> GroupTx<K, C, G> {
+        GroupTx {
+            stage: self.tx,
+            declarations: self.declarations,
+        }
+    }
+
+    /// Put a publication on the group where each face's session is a task, which keeps no send
+    /// place of a row: through the join's send part (`GroupTx::publish`), under the session's
+    /// lock. A group whose session ended is sent nothing.
+    #[cfg(wz_round)]
     pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         if self.has_ended() {
             return Ok(0);
         }
+        self.send_tx().publish(put)
+    }
+}
+
+/// The send part of a group's row (`direct::RowTx`): a handle on the group's transmit state,
+/// which lies in the group's row of the table of groups for the session's life, and what the
+/// session tells the group of its declarations, which a put's key is named by. Each reach of the
+/// transmit state through it is made with the session's lock held as well, as every other path
+/// to that state reaches it, so one thread at a time.
+pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
+    stage: GroupStage<K, C, G>,
+    declarations: GroupDeclarations,
+}
+
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
+    /// Put a publication on the group, naming its key by the declaration the group was told when
+    /// it is told the session's keyexprs (`GroupDeclarations::declares_keyexprs`), and in full
+    /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
+    /// parts by the session core's publication writer, as a link's is, framed with the sequence
+    /// number of its channel as it is pushed onto the group's stage, and written by this call.
+    pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
         // engine's group is; any other by its literal.
         let key = self.declarations.key(put.keyexpr, put.wire);
@@ -1904,7 +1933,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             put.meta,
             put.reliable,
             put.priority,
-            |message| self.push_lent(message),
+            |message| self.stage.push_encoded(message),
         )
         .map_err(|_| FanoutError::ExceedsCapacity)?;
         Ok(0)

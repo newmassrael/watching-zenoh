@@ -541,6 +541,26 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
     SessionDrive::close(&*member);
 }
 
+/// A member's put reaches its group through the group row's send place: the group's leg holds
+/// that place, once for the one group, before it takes the session and sends. Turned red by a
+/// leg that sends on the group with the row's place not held
+/// (`CoopEngine::put_on_group_rows`, `CoopEngine::put_on_group_rows_held`), or a join whose
+/// send part never reaches the row's place (`CoopEngine::group_turn`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_put_on_a_group_holds_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let held = member.takes.group_places_held.load(Ordering::Relaxed);
+    put(&member, "demo/group/a", b"to-the-group");
+    assert_eq!(
+        member.takes.group_places_held.load(Ordering::Relaxed),
+        held + 1,
+        "the group's leg held its row's send place once"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// Every row of a member's face table past the dial role's rests from its making, the group's
 /// among them: a group's session is stepped by a read's walk, which no look of a face makes,
 /// so its row stays at rest through the group's steps, and a walk of the faces that reaches past
