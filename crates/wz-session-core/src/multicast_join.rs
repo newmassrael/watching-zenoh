@@ -356,9 +356,15 @@ fn join_chain<'e>(
 /// Join halves of one wire fact are read by one rule each way.
 #[cfg(feature = "reassembly")]
 pub fn decode_join_patch(bytes: &[u8]) -> u8 {
-    let Some((join, _)) = crate::join_decode::read_join(bytes) else {
-        return crate::extpatch::NO_PATCH;
-    };
+    crate::join_decode::read_join(bytes)
+        .map_or(crate::extpatch::NO_PATCH, |(join, _)| join_patch(&join))
+}
+
+/// [`decode_join_patch`] of a JOIN read already ([`crate::join_decode::read_join`]): the receive
+/// arm reads the beacon once and takes its body, its QoS SNs and its patch level off that one
+/// view.
+#[cfg(feature = "reassembly")]
+pub fn join_patch(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> u8 {
     crate::extpatch::peer_patch_in(crate::ext_view::walked(join.extensions.as_ref()))
 }
 
@@ -375,8 +381,17 @@ pub fn decode_join_patch(bytes: &[u8]) -> u8 {
 pub fn decode_join_qos(
     bytes: &[u8],
 ) -> Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]> {
-    use crate::ext_view::ExtEntryView as _;
     let (join, _) = crate::join_decode::read_join(bytes)?;
+    join_qos(&join)
+}
+
+/// [`decode_join_qos`] of a JOIN read already ([`crate::join_decode::read_join`]), as
+/// the patch level is read off the same view (`join_patch`).
+#[cfg(feature = "transport-qos")]
+pub fn join_qos(
+    join: &wz_codecs::transport_join::TransportJoinView<'_>,
+) -> Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]> {
+    use crate::ext_view::ExtEntryView as _;
     let qos = crate::ext_view::last_by_eid_in(
         crate::ext_view::walked(join.extensions.as_ref()),
         crate::join_decode::JOIN_QOS_EXT_EID,

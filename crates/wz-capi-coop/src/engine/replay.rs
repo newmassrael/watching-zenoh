@@ -539,7 +539,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if taken {
             let tables = super::tables(app);
             for group in self.transport.groups() {
-                tell_group(tables, group, declared);
+                super::through_group::<L, C>(group, tx, |push| {
+                    tell_group(tables, group, push, declared);
+                });
             }
         }
         taken
@@ -600,7 +602,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "group")]
         if let Some(retract) = retract {
             for group in self.transport.groups() {
-                retract.tell_group(group);
+                super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
         }
         for face in self.transport.links.faces_mut() {
@@ -835,14 +837,15 @@ impl Retract<'_> {
     /// row before the row goes (`retract_from_group`), an Interest's Final is told no group, and a
     /// liveliness subscriber's ask of the groups is ended apart.
     #[cfg(feature = "group")]
-    fn tell_group<K, C, G>(self, group: &super::group::GroupFace<K, C, G>)
+    fn tell_group<K, C, G, P>(self, group: &super::group::GroupFace<K, C, G>, push: &P)
     where
+        P: super::group::GroupPush + ?Sized,
         K: ?Sized + DynSink,
         C: ClockSource + 'static,
         G: wz_runtime_coop::group_transport::SplitGroup + 'static,
     {
         if let Self::Keyexpr(id) = self {
-            group.retract_keyexpr(id);
+            group.retract_keyexpr(push, id);
         }
     }
 }
@@ -852,11 +855,13 @@ impl Retract<'_> {
 /// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
 /// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
 #[cfg(feature = "group")]
-fn tell_group<K, C, G>(
+fn tell_group<K, C, G, P>(
     tables: &super::CoopTables,
     group: &super::group::GroupFace<K, C, G>,
+    push: &P,
     declared: DeclaredRow,
 ) where
+    P: super::group::GroupPush + ?Sized,
     K: ?Sized + DynSink,
     C: ClockSource + 'static,
     G: wz_runtime_coop::group_transport::SplitGroup + 'static,
@@ -865,22 +870,24 @@ fn tell_group<K, C, G>(
         if let Some(row) =
             Handle::from_bits(declared.row).and_then(|handle| tables.keyexprs().get(handle))
         {
-            group.announce_keyexpr(row.id(), row.key());
+            group.announce_keyexpr(push, row.id(), row.key());
         }
         return;
     }
-    with_group_entity(tables, declared, |entity| group.announce(entity));
+    with_group_entity(tables, declared, |entity| group.announce(push, entity));
 }
 
 /// Tell `group` the retraction of the entity `declared` names, read off its row in `tables`
 /// before the row goes, as the group's declarations tell it (`GroupFace::retract`). A row of no
 /// entity a group is told of tells it nothing.
 #[cfg(feature = "group")]
-pub(super) fn retract_from_group<K, C, G>(
+pub(super) fn retract_from_group<K, C, G, P>(
     tables: &super::CoopTables,
     group: &super::group::GroupFace<K, C, G>,
+    push: &P,
     declared: DeclaredRow,
 ) where
+    P: super::group::GroupPush + ?Sized,
     K: ?Sized + DynSink,
     C: ClockSource + 'static,
     G: wz_runtime_coop::group_transport::SplitGroup + 'static,
@@ -891,7 +898,7 @@ pub(super) fn retract_from_group<K, C, G>(
     ) {
         return;
     }
-    with_group_entity(tables, declared, |entity| group.retract(entity));
+    with_group_entity(tables, declared, |entity| group.retract(push, entity));
 }
 
 /// Hand `tell` the entity `declared` names as a group is told of it, read off its row in
