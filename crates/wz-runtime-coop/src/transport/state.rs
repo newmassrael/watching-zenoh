@@ -563,6 +563,20 @@ pub type TaskOwnersOf<T, K> = (
     >>::GateOwner,
 );
 
+/// The wire [`TransportState::make_wire`] makes of a link over the transport of `T` by the
+/// session's calls `K`: the session's half, ended by an end that owns the link and its gates.
+pub type TaskWireOf<T, K> = WireOver<
+    T,
+    <K as LinkCalls<
+        <T as TransportFaces>::Clock,
+        <T as TransportFaces>::Lock,
+        StackLinkOf<T>,
+        SinkOf<T>,
+        HandlesOf<T>,
+    >>::Session,
+    HeldTaskEnd<TaskOwnersOf<T, K>>,
+>;
+
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
     /// placed by the open, so `None` is a session no open made.
@@ -1024,7 +1038,7 @@ impl<T: TransportFaces> TransportState<T> {
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         owed: &OwedSlot<TaskOwnersOf<T, K>>,
-    ) -> Result<WireOver<T, K::Session, HeldTaskEnd<TaskOwnersOf<T, K>>>, TransportRefusal>
+    ) -> Result<TaskWireOf<T, K>, TransportRefusal>
     where
         K::Dispatch: EventSink + 'static,
     {
