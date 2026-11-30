@@ -231,7 +231,7 @@ impl<K, C, G> RecordActions for &super::group::GroupReplies<K, C, G>
 where
     K: ?Sized + wz_runtime_coop::session_drive::DynSink,
     C: ClockSource + 'static,
-    G: wz_runtime_coop::group_transport::GroupTransport + 'static,
+    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
 {
     type Sink = super::group::GroupReplies<K, C, G>;
 

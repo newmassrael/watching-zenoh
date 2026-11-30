@@ -203,8 +203,10 @@ mod kept_tests {
         let len = write_body_into(&write, &mut room).expect("it fits");
         assert_eq!(&room[..len], &[0x5d, 1, 2, 3]);
         let mut again = [0u8; 8];
-        let kept = kept_body(&room[..len]);
-        assert_eq!(write_body_into(&kept, &mut again), Some(4));
+        {
+            let kept = kept_body(&room[..len]);
+            assert_eq!(write_body_into(&kept, &mut again), Some(4));
+        }
         assert_eq!(&again[..4], &[0x5d, 1, 2, 3]);
         let mut short = [0u8; 3];
         assert_eq!(
