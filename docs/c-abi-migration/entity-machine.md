@@ -288,17 +288,26 @@ paid where one kind is all there is.
 
 So the four bodies repeat their kinds' decode, not their glue: the key's resolve and the
 extensions' read are inlined once in each kind's read, and no hand-off in the engine reaches them.
-What the note priced for E4 is the session core's: the record's wire expression resolved and its
-extensions read once, before the kind is told apart, in the record's view, so each kind's read
-takes them as values. That step replaces E4 (section 6). The tests written for it stay, over the
+What the note priced for E4 would be the session core's: the record's wire expression resolved
+and its extensions read once, before the kind is told apart. Read off the twin's frames at
+`605d8333c0` (each kind's read inlined into one body, attributed by inline frame), its ceiling is
+low: the code of `wireexpr_resolve.rs` is 526 bytes over the four reads (reply 207, token 154,
+push 87, query 78) and that of `ext_view.rs` 690 (token 267, reply 249, push 174); the rest of
+the owner's 850 and 671 is each kind composing its key in its own room. Shared out of line, most
+of it does not fold (`last_of_each_in` is one instance per message's extension set) and what
+does is inlined on purpose for the receive path (`resolve_viewed_parts_held_over` is
+`inline(always)` so the two short key forms cost no call): at most 500 to 700 on api, with a call
+added to every record's read. Read once before the kind, it needs the face's spaces under the
+lock, which is E4's merged body again (+1,000 of its own). Peer and client share nothing either
+way: no record is read by two kinds. The step is not taken. The tests written for E4 stay, over the
 four entries: `every_lent_kind_is_read_under_one_take_of_the_session` and
 `a_frames_records_are_handed_in_its_order_whatever_their_kinds` (`tests/direct_receive.rs`).
 
 ## 6. Order and what main reads
 
 1. E2 first (largest deletion of this lane's own, and its behaviour is now settled), then E1, E3,
-   E5; E4 is withdrawn (section 5c) for the record's one key resolve and ext read in the session
-   core's view, measured on api, peer and client before it is kept; E6 with B2.
+   E5; E4 is withdrawn, and the record's one key resolve and ext read with it (section 5c); E6
+   with B2.
 2. The cfg form E1 replaces is read in section 5a: both shipped cases link the lent form with
    `alloc` and `tx-lend-only`; E1 writes one lent body per direction and no fourth form.
 3. At each step's SHA: both cases' whole-library explain, the sessions area and the families of
