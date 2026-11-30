@@ -41,9 +41,25 @@ pub struct GatedActions<C: ClockSource + 'static, D: BoxedLinkDriver + 'static, 
 }
 
 /// The hold of a session's link its owner keeps (`spawn_owned_session`): the link's one owner,
-/// with the handle of the actions' gate on it, whose drop retires the gate before the link goes.
-pub type OwnedLinkHold<D, K> =
-    RowCell<D, <K as LockKind>::LinkCount, <K as LockKind>::Word, OwnedHandles>;
+/// with the handle of the actions' gate on it, whose drop retires the gate before the link goes,
+/// and a handle on the gate's cell.
+///
+/// The gate lies in the cell of the actions ([`GatedActions`]), which the last handle on the
+/// actions gives back, and the session's pump holds one of those handles and goes before the
+/// hold: the hold's own handle on the cell keeps the gate where the retire finds it, whichever of
+/// the actions' handles went first. Dropped in the order declared: the gate retired and the link
+/// let go, then the cell's handle.
+pub struct OwnedLinkHold<D: BoxedLinkDriver + 'static, K: LockKind> {
+    row: RowCell<D, K::LinkCount, K::Word, OwnedHandles>,
+    gate: CellRc<RowGate<K::Word>, K::LinkCount>,
+}
+
+impl<D: BoxedLinkDriver + 'static, K: LockKind> OwnedLinkHold<D, K> {
+    /// The link, as its owner holds it.
+    pub fn link(&self) -> &D {
+        self.row.link()
+    }
+}
 
 /// What a session's task keeps of its link ([`spawn_owned_session`]): the pump that reads the
 /// link, the reference [`owned_actions`] made or what [`Self::wrap_pump`] put around it, and
@@ -118,11 +134,20 @@ where
             Ok::<_, HeapRefused>(row)
         })?
     };
-    // SAFETY: the actions are a field of the cell's value, which lives as long as the value does.
-    let actions = unsafe {
-        whole.part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).actions)))
+    // SAFETY: the gate and the actions are fields of the cell's value, which live as long as the
+    // value does.
+    let (gate, actions) = unsafe {
+        (
+            whole
+                .clone()
+                .part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).gate))),
+            whole.part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).actions))),
+        )
     };
-    let held = RowCell::new(row, sink);
+    let held = OwnedLinkHold {
+        row: RowCell::new(row, sink),
+        gate,
+    };
     Ok((CoopActions::Cell(actions), OwnedLinkParts { pump, held }))
 }
 
@@ -460,5 +485,29 @@ mod tests {
             actions.link.tx.place().resolve().is_none(),
             "the actions outlive the link and reach it no more"
         );
+    }
+
+    /// The hold outlives every handle on the actions and still retires their gate where it lies:
+    /// its own handle on the actions' cell keeps the cell, which is given back only after the
+    /// hold let the link go. A hold that kept no handle on the gate's cell would retire a gate in
+    /// a cell given back here, which a run under a memory checker reports; turned red as it runs
+    /// by a hold that lets the link go before it is dropped, or twice.
+    #[test]
+    fn a_hold_that_outlives_the_actions_retires_their_gate_and_lets_the_link_go_once() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let (actions, link) = owned_actions::<Stopped, Dropping, crate::sync::Shared>(
+            crate::ip_link::owned_opened(whole),
+            params(),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        let OwnedLinkParts { held, .. } = link;
+        drop(actions);
+        assert_eq!(drops.get(), 0, "the actions let nothing of the link go");
+        drop(held);
+        assert_eq!(drops.get(), 1, "the hold let the link go, once");
     }
 }
