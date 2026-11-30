@@ -5341,8 +5341,10 @@ impl wz_session_core::plane_lock::LockFamily for CoopLocks {
         unsafe { os::mutex_in(place, make) }
     }
 
+    // A called take: the planes' locks are taken at a connectivity event, a get's final or a queue
+    // found holding something, never per sample, so each site carries a call and not the take.
     fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut lock.lock())
+        f(&mut lock.lock_called())
     }
 }
 
@@ -5377,6 +5379,21 @@ mod plane_lock_tests {
         assert_eq!(CoopLocks::with(lock, |value| (value[0], value[63])), (7, 7));
         // SAFETY: the lock was made in the place and is dropped once, there.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// A plane's `with` hands `f` the value under the lock and lets the lock go as it returns: what
+    /// `f` wrote is there for the next take, and a try finds the lock free between the two. Turned
+    /// red by a `with` whose guard outlives `f`, or that hands `f` a copy of the value.
+    #[test]
+    fn a_planes_with_lets_the_lock_go_when_it_returns() {
+        let lock = Mutex::new(0u32);
+        let written = CoopLocks::with(&lock, |value| {
+            *value += 1;
+            *value
+        });
+        assert_eq!(written, 1);
+        assert!(lock.try_lock().is_some(), "free once `with` returned");
+        assert_eq!(CoopLocks::with(&lock, |value| *value), 1, "what `f` wrote");
     }
 }
 
