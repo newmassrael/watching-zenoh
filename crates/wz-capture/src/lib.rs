@@ -38,44 +38,44 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-/// R311y613 (§1.1f) — the first ANALYSIS plane over the decode: per-keyexpr
-/// throughput. Its own module because it is the first thing here that folds
-/// ACROSS messages rather than decoding one, and because keyexpr resolution
-/// needs both id spaces — something only an observer of both directions has.
+// R311y613 (§1.1f) — the first ANALYSIS plane over the decode: per-keyexpr
+// throughput. Its own module because it is the first thing here that folds
+// ACROSS messages rather than decoding one, and because keyexpr resolution
+// needs both id spaces — something only an observer of both directions has.
 pub mod agg;
-/// Round 2001 (item 473) — the same planes as ROWS, for the tool that reads
-/// tables rather than documents.
-///
-/// A THIRD rendering, and the risk it brings is a third opinion about what a
-/// row is (open-debt item 253's family). It reads the same typed tables
-/// [`census_json`] reads, so a row here is a row there by construction, and the
-/// leg that pins it compares the two renderings of ONE table.
+// Round 2001 (item 473) — the same planes as ROWS, for the tool that reads
+// tables rather than documents.
+//
+// A THIRD rendering, and the risk it brings is a third opinion about what a
+// row is (open-debt item 253's family). It reads the same typed tables
+// [`census_json`] reads, so a row here is a row there by construction, and the
+// leg that pins it compares the two renderings of ONE table.
 pub mod census_csv;
-/// R311y851 (§1.1f) — every analysis plane above as ONE self-describing
-/// document, beside the types that build them rather than inside a consumer.
-///
-/// The measured reason it is here: wz's two consumption surfaces — the
-/// `wz-analyze` command line and the `wz-capi-dissect` C ABI — carried
-/// different halves of the dissection, and the C ABI, which is the surface a
-/// framework LINKS, could reach none of these planes at all. They were in its
-/// dependency graph the whole time and had no symbol. One emit beside the
-/// types is what stops a third consumer from inventing a fourth rendering.
+// R311y851 (§1.1f) — every analysis plane above as ONE self-describing
+// document, beside the types that build them rather than inside a consumer.
+//
+// The measured reason it is here: wz's two consumption surfaces — the
+// `wz-analyze` command line and the `wz-capi-dissect` C ABI — carried
+// different halves of the dissection, and the C ABI, which is the surface a
+// framework LINKS, could reach none of these planes at all. They were in its
+// dependency graph the whole time and had no symbol. One emit beside the
+// types is what stops a third consumer from inventing a fourth rendering.
 pub mod census_json;
-/// The verdicts on a text somebody typed (a declaration block, one key
-/// expression), rendered beside the revisions that declare them so the gate that
-/// derives each family's walk can render them.
-///
-/// UNGATED: the judgement is the declaration reader and the key-expression
-/// validator, neither of which needs a codec or the field walker.
+// The verdicts on a text somebody typed (a declaration block, one key
+// expression), rendered beside the revisions that declare them so the gate that
+// derives each family's walk can render them.
+//
+// UNGATED: the judgement is the declaration reader and the key-expression
+// validator, neither of which needs a codec or the field walker.
 pub mod diagnose_json;
-/// R2100 (open-debt item 509) — the REVISION every emitted document carries,
-/// and the history that makes a key rename an expressible edit instead of an
-/// unexpressible break.
-///
-/// Lives beside the documents rather than in `wz-capi-dissect`, because two of
-/// the six are built here and four are built there: putting the table in the
-/// crate that owns the shapes is what stops the two sides from keeping
-/// separate answers to "what revision is this".
+// R2100 (open-debt item 509) — the REVISION every emitted document carries,
+// and the history that makes a key rename an expressible edit instead of an
+// unexpressible break.
+//
+// Lives beside the documents rather than in `wz-capi-dissect`, because two of
+// the six are built here and four are built there: putting the table in the
+// crate that owns the shapes is what stops the two sides from keeping
+// separate answers to "what revision is this".
 pub mod doc_revision;
 // The end-to-end protection mechanism: a CRC engine, the receiver's judgment of
 // a stream of frames, the profile a caller describes a header with, the frames
@@ -128,31 +128,31 @@ mod e2e_selection_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod e2e_selector_tests;
 pub mod e2e_words;
-/// R311y615 (§1.1f) — the second ANALYSIS plane: Query/Reply exchanges and
-/// their latency at the tap.
-///
-/// Gated on `network-codecs` where [`agg`] is not, and the difference is not
-/// arbitrary. A throughput table without the network codecs still resolves
-/// `id == 0` literals and answers a smaller question correctly; an exchange
-/// table without `Request` / `Response` / `ResponseFinal` has no record it can
-/// correlate at all, so its every answer would be a structural zero. A plane
-/// that cannot be fed is absent rather than empty.
+// R311y615 (§1.1f) — the second ANALYSIS plane: Query/Reply exchanges and
+// their latency at the tap.
+//
+// Gated on `network-codecs` where [`agg`] is not, and the difference is not
+// arbitrary. A throughput table without the network codecs still resolves
+// `id == 0` literals and answers a smaller question correctly; an exchange
+// table without `Request` / `Response` / `ResponseFinal` has no record it can
+// correlate at all, so its every answer would be a structural zero. A plane
+// that cannot be fed is absent rather than empty.
 #[cfg(feature = "network-codecs")]
 pub mod exchange;
-/// R311y713 (§B1) — the exit every flow takes, as a type rather than as prose
-/// beside each door. Private: its whole purpose is that nothing outside can add
-/// to the carried counters, and a `pub` module would hand that back.
+// R311y713 (§B1) — the exit every flow takes, as a type rather than as prose
+// beside each door. Private: its whole purpose is that nothing outside can add
+// to the carried counters, and a `pub` module would hand that back.
 mod exit;
-/// R311y855 — the FIELD layer over a whole capture: every message dissected
-/// into the byte ranges it was decoded from, both halves.
-///
-/// Separate from [`census_json`] because it answers a different question and
-/// costs differently: a census FOLDS across messages and this one EXPANDS each
-/// of them, so it is bounded per flow and a census is not. It also needs the
-/// capture bytes a second time, which no plane does.
-///
-/// Gated on `dissect`, which is DEFAULT-OFF — see the manifest for why an MCU
-/// build must not be charged for a walker only a desktop reader runs.
+// R311y855 — the FIELD layer over a whole capture: every message dissected
+// into the byte ranges it was decoded from, both halves.
+//
+// Separate from [`census_json`] because it answers a different question and
+// costs differently: a census FOLDS across messages and this one EXPANDS each
+// of them, so it is bounded per flow and a census is not. It also needs the
+// capture bytes a second time, which no plane does.
+//
+// Gated on `dissect`, which is DEFAULT-OFF — see the manifest for why an MCU
+// build must not be charged for a walker only a desktop reader runs.
 #[cfg(feature = "dissect")]
 pub mod fields_json;
 // A message an application split over several samples on one key: the header
@@ -186,53 +186,53 @@ mod digest_column;
 mod word_column;
 // Open-debt item 924, step 5 -- what the selector said of each row, kept as a
 // pattern the row names. Private: the census planes are its holders.
-/// R311y869 (§1.1f) — the capture read as DECLARED INTEREST: who asked for
-/// what, and whether anything published is anything anybody asked for.
-///
-/// Gated on `network-codecs` on [`exchange`]'s rule and not [`agg`]'s: this
-/// plane's entire input is the `Declare` message, so a build that cannot
-/// decode one has no declaration to fold, and every answer it gave would be a
-/// structural zero. A plane that cannot be fed is absent rather than empty.
+// R311y869 (§1.1f) — the capture read as DECLARED INTEREST: who asked for
+// what, and whether anything published is anything anybody asked for.
+//
+// Gated on `network-codecs` on [`exchange`]'s rule and not [`agg`]'s: this
+// plane's entire input is the `Declare` message, so a build that cannot
+// decode one has no declaration to fold, and every answer it gave would be a
+// structural zero. A plane that cannot be fed is absent rather than empty.
 #[cfg(feature = "network-codecs")]
-/// R2517 (open-debt item 713) — the captures a CONSUMER of this crate can be
-/// graded against, defined once.
-///
-/// Behind a feature because a `#[cfg(test)]` fixture cannot cross a crate
-/// boundary, and `wz-analyze` renders these dissections through two listings
-/// that nothing currently grades. See the module docs for what is deliberately
-/// duplicated (packet byte layout) and what is not (the capture itself).
+// R2517 (open-debt item 713) — the captures a CONSUMER of this crate can be
+// graded against, defined once.
+//
+// Behind a feature because a `#[cfg(test)]` fixture cannot cross a crate
+// boundary, and `wz-analyze` renders these dissections through two listings
+// that nothing currently grades. See the module docs for what is deliberately
+// duplicated (packet byte layout) and what is not (the capture itself).
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
-/// R2518 — `network-codecs`-gated, which is what this plane always needed and
-/// never said.
-///
-/// It reads DECLARATIONS: `NetworkMessage::Declare` is `codec-declare`-gated in
-/// `wz-session-core`, and `network-codecs` is this crate's name for the set that
-/// forwards it. Ungated, the module referenced a variant that a reduced build
-/// does not have — `cargo build -p wz-capture --no-default-features --features
-/// reassembly` failed on it, which is exactly the set `wz-packet-socket` asks
-/// for (`default-features = false, features = ["reassembly"]`).
-///
-/// The whole module rather than the declare arm alone, on `crate::payload`'s
-/// precedent: gating the arm leaves the open-declaration index, `withdraw`,
-/// `judge_answer` and `space_of` compiled and unreachable, and the compiler said
-/// so as four dead-code errors. A plane whose subject is declarations does not
-/// have a useful half without them.
-///
-/// Both consumers already carry the feature (`wz-analyze`, and one integration
-/// test), so nothing that used this plane loses it.
+// R2518 — `network-codecs`-gated, which is what this plane always needed and
+// never said.
+//
+// It reads DECLARATIONS: `NetworkMessage::Declare` is `codec-declare`-gated in
+// `wz-session-core`, and `network-codecs` is this crate's name for the set that
+// forwards it. Ungated, the module referenced a variant that a reduced build
+// does not have — `cargo build -p wz-capture --no-default-features --features
+// reassembly` failed on it, which is exactly the set `wz-packet-socket` asks
+// for (`default-features = false, features = ["reassembly"]`).
+//
+// The whole module rather than the declare arm alone, on `crate::payload`'s
+// precedent: gating the arm leaves the open-declaration index, `withdraw`,
+// `judge_answer` and `space_of` compiled and unreachable, and the compiler said
+// so as four dead-code errors. A plane whose subject is declarations does not
+// have a useful half without them.
+//
+// Both consumers already carry the feature (`wz-analyze`, and one integration
+// test), so nothing that used this plane loses it.
 #[cfg(feature = "network-codecs")]
 pub mod interest;
-/// The reader of a flow's `context` object, which [`fields_json`] writes: what a
-/// caller that holds that object tells a single-message reader about the
-/// session the message came out of.
-///
-/// Gated on `dissect` with its writer, and for the same reason.
+// The reader of a flow's `context` object, which [`fields_json`] writes: what a
+// caller that holds that object tells a single-message reader about the
+// session the message came out of.
+//
+// Gated on `dissect` with its writer, and for the same reason.
 #[cfg(feature = "dissect")]
 pub mod message_context;
-/// R311y714 (§1.1f) — the capture read as NODES: zids, their roles, and the
-/// links where both ends named themselves. The one plane whose unit is not a
-/// flow.
+// R311y714 (§1.1f) — the capture read as NODES: zids, their roles, and the
+// links where both ends named themselves. The one plane whose unit is not a
+// flow.
 pub mod node;
 #[cfg(feature = "network-codecs")]
 mod verdict_column;
@@ -271,26 +271,26 @@ mod window_tests;
 // only users are the exchange and payload planes, so it is built with them.
 #[cfg(feature = "network-codecs")]
 pub(crate) mod overlay_map;
-/// The capture packets that carried the rows a selector picks, with the
-/// context a reader needs to read them again. Gated with `selection_json`,
-/// whose rows it walks.
+// The capture packets that carried the rows a selector picks, with the
+// context a reader needs to read them again. Gated with `selection_json`,
+// whose rows it walks.
 #[cfg(all(feature = "dissect", feature = "network-codecs"))]
 pub mod selected_packets;
-/// A selector's VERDICT over the rows of [`fields_json`], and nothing
-/// beside it: five values per row and the ceilings, where the field document
-/// renders every row's whole tree.
-///
-/// Gated on `dissect` like the document whose rows it is, and on
-/// `network-codecs` as well: the verdict is decided by the record plane, so a
-/// build without it has no word to write and this document would be a list of
-/// coordinates claiming to answer a question it cannot ask.
+// A selector's VERDICT over the rows of [`fields_json`], and nothing
+// beside it: five values per row and the ceilings, where the field document
+// renders every row's whole tree.
+//
+// Gated on `dissect` like the document whose rows it is, and on
+// `network-codecs` as well: the verdict is decided by the record plane, so a
+// build without it has no word to write and this document would be a list of
+// coordinates claiming to answer a question it cannot ask.
 #[cfg(all(feature = "dissect", feature = "network-codecs"))]
 pub mod selection_json;
 
-/// The typed values of a few payload field paths, for the records after a
-/// cursor a selector picks: the narrow document a plotting consumer reads in
-/// place of the field document. Gated as [`selection_json`] is: its walk is
-/// the payload plane's and its reading is the field layer's.
+// The typed values of a few payload field paths, for the records after a
+// cursor a selector picks: the narrow document a plotting consumer reads in
+// place of the field document. Gated as [`selection_json`] is: its walk is
+// the payload plane's and its reading is the field layer's.
 #[cfg(all(feature = "dissect", feature = "network-codecs"))]
 pub mod field_values;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
@@ -328,85 +328,78 @@ pub mod session_table_json;
 mod session_table_tests;
 pub mod tcp_facts;
 pub mod tls_handshake;
-/// Captures of upstream software outside the calibration corpus
-/// (`captures/upstream/`), each read for the behaviour it was taken to hold,
-/// through the field document a consumer reads.
+// Captures of upstream software outside the calibration corpus
+// (`captures/upstream/`), each read for the behaviour it was taken to hold,
+// through the field document a consumer reads.
 #[cfg(all(test, feature = "dissect"))]
 mod upstream_capture_tests;
-/// The counts of `captures/corpus/` and the weights computed from them, written
-/// by a test and never by hand (`zenoh_calibration_tests`).
+// The counts of `captures/corpus/` and the weights computed from them, written
+// by a test and never by hand (`zenoh_calibration_tests`).
 pub(crate) mod zenoh_calibration_generated;
 #[cfg(test)]
 mod zenoh_calibration_tests;
 #[cfg(test)]
 mod zenoh_corpus_tests;
-/// The terms of model 3 in integers: priors, the bounds on the rejected
-/// hypothesis's largest chances, and the rounding toward the side a sum rejects.
+// The terms of model 3 in integers: priors, the bounds on the rejected
+// hypothesis's largest chances, and the rounding toward the side a sum rejects.
 pub mod zenoh_eprocess;
-/// Whether a flow's bytes are zenoh, as a sequential test over the invariants a
-/// zenoh flow keeps: the checks, their weights and the tallies `session_table`
-/// keeps at ingest. Ungated for the reason the table is.
+// Whether a flow's bytes are zenoh, as a sequential test over the invariants a
+// zenoh flow keeps: the checks, their weights and the tallies `session_table`
+// keeps at ingest. Ungated for the reason the table is.
 pub mod zenoh_evidence;
 #[cfg(test)]
 mod zenoh_hierarchy_tests;
-/// The SN steps of a flow as a mixture over its link's break rate, in integers,
-/// from the counts in one step, and the logarithm model 3's terms stand on.
+// The SN steps of a flow as a mixture over its link's break rate, in integers,
+// from the counts in one step, and the logarithm model 3's terms stand on.
 pub mod zenoh_mixture;
-/// The validation corpus (`captures/validation/`), read against the model frozen
-/// before it was collected (`docs/flow-zenoh-verdict.md` §6.12).
+// The validation corpus (`captures/validation/`), read against the model frozen
+// before it was collected (`docs/flow-zenoh-verdict.md` §6.12).
 #[cfg(test)]
 mod zenoh_validation_tests;
 use exit::ExitingFlow as _;
-/// R311y616 (§1.1f) — the FILTER LANGUAGE: a selector a reader types, compiled
-/// into a three-valued predicate over records.
-///
-#[cfg_attr(
-    feature = "network-codecs",
-    doc = "UNGATED, unlike [`exchange`]: the language is text and a tree walk, and its"
-)]
-#[cfg_attr(
-    not(feature = "network-codecs"),
-    doc = "UNGATED, unlike `exchange`: the language is text and a tree walk, and its"
-)]
-/// one external call is the keyexpr matcher, which `wz-session-core` ships
-/// unconditionally. A build without the network codecs has fewer records to
-/// judge and judges them by the same rules.
+// R311y616 (§1.1f) — the FILTER LANGUAGE: a selector a reader types, compiled
+// into a three-valued predicate over records.
+//
+// UNGATED, unlike `exchange`: the language is text and a tree walk, and its
+// one external call is the keyexpr matcher, which `wz-session-core` ships
+// unconditionally. A build without the network codecs has fewer records to
+// judge and judges them by the same rules.
 pub mod filter;
 
-/// The selector's terms over a record's dissection tree, named by path, and
-/// the field list a consumer completes against. Ungated with [`filter`]: in a
-/// build without `dissect` it declares no path and every path term is refused.
+// The selector's terms over a record's dissection tree, named by path, and
+// the field list a consumer completes against. Ungated with [`filter`]: in a
+// build without `dissect` it declares no path and every path term is refused.
 pub mod field_path;
 
-/// R311y606 — IP fragment reassembly. Its own module rather than part of
-/// [`link`] because it holds STATE across packets and `link` is deliberately a
-/// pure decapsulator; the same division `passive`'s chain reassembly is under.
+// R311y606 — IP fragment reassembly. Its own module rather than part of
+// [`link`] because it holds STATE across packets and `link` is deliberately a
+// pure decapsulator; the same division `passive`'s chain reassembly is under.
 pub mod frag;
 mod lent;
 pub mod link;
-/// The `matches` operator's pattern (`filter-regex`).
+// The `matches` operator's pattern (`filter-regex`).
 mod pattern;
-/// R311y669 (§1.2a) — RECOGNISING QUIC, so a QUIC capture stops being read as
-/// zenoh.
-///
-/// Not a symmetry with [`tls`] but a correction: measured before it existed, a
-/// QUIC exchange on a zenoh port reported four decoded messages including an
-/// `Init` and a `Fragment`, out of a capture holding no zenoh at all. A QUIC
-/// short header's first byte IS a flagged zenoh MID, so the module's whole
-/// design question is what may decide — see its own note.
+// R311y669 (§1.2a) — RECOGNISING QUIC, so a QUIC capture stops being read as
+// zenoh.
+//
+// Not a symmetry with [`tls`] but a correction: measured before it existed, a
+// QUIC exchange on a zenoh port reported four decoded messages including an
+// `Init` and a `Fragment`, out of a capture holding no zenoh at all. A QUIC
+// short header's first byte IS a flagged zenoh MID, so the module's whole
+// design question is what may decide — see its own note.
 pub mod quic;
-/// What a selector says about the messages no census plane judges, so every
-/// row of a document is judged: see the module's own note.
+// What a selector says about the messages no census plane judges, so every
+// row of a document is judged: see the module's own note.
 #[cfg(all(feature = "dissect", feature = "network-codecs"))]
 mod row_plane;
 #[cfg(all(test, feature = "dissect"))]
 mod selector_path_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod selector_row_tests;
-/// The selector a field document's node offers: the sentence that filters by,
-/// adds or excludes the field it shows, written by the grammar that reads it.
-/// Ungated with [`filter`]: in a build without `dissect` no path is declared and
-/// every node is refused as one the grammar cannot spell.
+// The selector a field document's node offers: the sentence that filters by,
+// adds or excludes the field it shows, written by the grammar that reads it.
+// Ungated with [`filter`]: in a build without `dissect` no path is declared and
+// every node is refused as one the grammar cannot spell.
 pub mod selector_term;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod selector_term_tests;
@@ -428,102 +421,102 @@ mod selector_term_tests;
 // the producer gate reads, and moving a type is not a reason to also move every
 // sentence about it.
 pub use wz_session_core::passive_messages as messages;
-/// R3012 (open-debt item 809) — the tracked capture of a compression-negotiated
-/// session with one intact batch and one the lz4 decoder refuses, and the oracle
-/// that keeps it a function of the encoders. Gated on `compression` because the
-/// batches are the compressor's output: a build without lz4 cannot produce them,
-/// and one that read them would say `undecompressible` for both.
+// R3012 (open-debt item 809) — the tracked capture of a compression-negotiated
+// session with one intact batch and one the lz4 decoder refuses, and the oracle
+// that keeps it a function of the encoders. Gated on `compression` because the
+// batches are the compressor's output: a build without lz4 cannot produce them,
+// and one that read them would say `undecompressible` for both.
 #[cfg(all(test, feature = "compression", feature = "network-codecs"))]
 mod compressed_capture_fixture;
-/// Open-debt item 808 — the tracked discovery capture: a Scout to the scouting
-/// group and the Hello that answers its sender, over IPv4 and over IPv6, and its
-/// oracle. Ungated beyond `test`: the Scout and Hello codecs and the responder
-/// that builds the Hello are unconditional dependencies of this crate (the
-/// scouting namespace is read in every build), and only the last test, which
-/// reads the field document, is behind `dissect`.
+// Open-debt item 808 — the tracked discovery capture: a Scout to the scouting
+// group and the Hello that answers its sender, over IPv4 and over IPv6, and its
+// oracle. Ungated beyond `test`: the Scout and Hello codecs and the responder
+// that builds the Hello are unconditional dependencies of this crate (the
+// scouting namespace is read in every build), and only the last test, which
+// reads the field document, is behind `dissect`.
 #[cfg(test)]
 mod discovery_capture_fixture;
-/// R3012 (open-debt item 809) — the tracked capture of one fragmented message in
-/// two flows, one with the handshake the reader needs to resolve the sequence
-/// numbers and one without, and its oracle. Gated on `reassembly` because a
-/// fragment chain is only tracked there, and on `network-codecs` because the
-/// message it cuts is a `Push`.
+// R3012 (open-debt item 809) — the tracked capture of one fragmented message in
+// two flows, one with the handshake the reader needs to resolve the sequence
+// numbers and one without, and its oracle. Gated on `reassembly` because a
+// fragment chain is only tracked there, and on `network-codecs` because the
+// message it cuts is a `Push`.
 #[cfg(all(test, feature = "reassembly", feature = "network-codecs"))]
 mod midsession_capture_fixture;
-/// R311y617 (§1.1f) — the PAYLOAD sub-decoder: what is INSIDE a Put, judged
-/// against the encoding the sender declared rather than rendered on its word.
-///
-/// The decision half is UNGATED (naming an encoding and validating bytes needs
-/// no codec); the census plane over a whole capture is gated on
-/// `network-codecs`, which is where `Push` / `Request` / `Response` come from.
+// R311y617 (§1.1f) — the PAYLOAD sub-decoder: what is INSIDE a Put, judged
+// against the encoding the sender declared rather than rendered on its word.
+//
+// The decision half is UNGATED (naming an encoding and validating bytes needs
+// no codec); the census plane over a whole capture is gated on
+// `network-codecs`, which is where `Push` / `Request` / `Response` come from.
 pub mod payload;
-/// R311y856 — the payload format decoders this workspace SHIPS, re-exported
-/// through [`payload::formats`] where the trait and the map are.
-///
-/// Private on purpose: the file boundary is an authoring convenience and must
-/// not become a second place a caller looks for a decoder.
+// R311y856 — the payload format decoders this workspace SHIPS, re-exported
+// through [`payload::formats`] where the trait and the map are.
+//
+// Private on purpose: the file boundary is an authoring convenience and must
+// not become a second place a caller looks for a decoder.
 mod payload_builtin;
-/// R311y914 (open-debt items 433, 434) — the CBOR scanner and walk, beside the
-/// JSON one it is modelled on.
-///
-/// Private for the same reason [`payload_builtin`] is: [`payload`] is the one
-/// module a caller reads. It is a separate file rather than more of `payload.rs`
-/// because that file is already the largest in this crate, and RFC 8949's head
-/// encoding, chunked strings and simple-value rules are a self-contained
-/// grammar.
+// R311y914 (open-debt items 433, 434) — the CBOR scanner and walk, beside the
+// JSON one it is modelled on.
+//
+// Private for the same reason [`payload_builtin`] is: [`payload`] is the one
+// module a caller reads. It is a separate file rather than more of `payload.rs`
+// because that file is already the largest in this crate, and RFC 8949's head
+// encoding, chunked strings and simple-value rules are a self-contained
+// grammar.
 mod payload_cbor;
-/// R311y856 — APPLYING a declaration to one walked message: resolve the key
-/// expression, pick the rule, decode, rebase the spans.
-///
-/// Gated on `dissect` because it reads a walked [`wz_session_core::dissect`]
-/// tree, which is what that feature builds. The DECODERS
-/// ([`payload::formats::builtin`]) are not gated -- they take bytes and no
-/// walker.
+// R311y856 — APPLYING a declaration to one walked message: resolve the key
+// expression, pick the rule, decode, rebase the spans.
+//
+// Gated on `dissect` because it reads a walked [`wz_session_core::dissect`]
+// tree, which is what that feature builds. The DECODERS
+// ([`payload::formats::builtin`]) are not gated -- they take bytes and no
+// walker.
 #[cfg(feature = "dissect")]
 pub mod payload_decode;
-/// R2114 (open-debt item 237) — a payload format a deployment DESCRIBES in the
-/// declaration dialect rather than implements in Rust.
-///
-/// Private for the same reason [`payload_builtin`] is, and re-exported through
-/// [`payload::formats`] where the trait, the map and the dialect are. A caller
-/// reads one module.
+// R2114 (open-debt item 237) — a payload format a deployment DESCRIBES in the
+// declaration dialect rather than implements in Rust.
+//
+// Private for the same reason [`payload_builtin`] is, and re-exported through
+// [`payload::formats`] where the trait, the map and the dialect are. A caller
+// reads one module.
 mod payload_described;
-/// The facts a row's field tree holds that the row also says: a transport
-/// header, a declared id, the unnamed extensions and a body's timestamp.
-/// Gated on `dissect` because it reads a walked tree.
+// The facts a row's field tree holds that the row also says: a transport
+// header, a declared id, the unnamed extensions and a body's timestamp.
+// Gated on `dissect` because it reads a walked tree.
 #[cfg(feature = "dissect")]
 pub mod tree_facts;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod tree_facts_tests;
 
-/// The `cdr` format: a payload in CDR read by a ROS message definition, the
-/// `cdr@<package>/msg/<Type>` rule. Private for the reason [`payload_builtin`]
-/// is, and reached through [`payload::formats`].
+// The `cdr` format: a payload in CDR read by a ROS message definition, the
+// `cdr@<package>/msg/<Type>` rule. Private for the reason [`payload_builtin`]
+// is, and reached through [`payload::formats`].
 mod payload_cdr;
-/// The `protobuf` format with a body schema: a payload read by the types its
-/// `.proto` schema gives it. Private for the reason [`payload_builtin`] is, and
-/// reached through [`payload::formats`].
+// The `protobuf` format with a body schema: a payload read by the types its
+// `.proto` schema gives it. Private for the reason [`payload_builtin`] is, and
+// reached through [`payload::formats`].
 mod payload_typed;
 #[cfg(test)]
 mod payload_typed_tests;
 pub mod pcap;
 pub mod pcapng;
-/// Open-debt item 924, step 1 — the differential gate of the two-pass
-/// dissection: every unit of a set of captures read a second time, from its
-/// bytes and its first reading's facts, must produce the same records.
+// Open-debt item 924, step 1 — the differential gate of the two-pass
+// dissection: every unit of a set of captures read a second time, from its
+// bytes and its first reading's facts, must produce the same records.
 #[cfg(test)]
 mod redecode_gate;
-/// The ROS message, service and action definitions (`.msg`, `.srv`,
-/// `.action`) a `cdr` rule reads by, declared as schema files are.
+// The ROS message, service and action definitions (`.msg`, `.srv`,
+// `.action`) a `cdr` rule reads by, declared as schema files are.
 mod ros_msg;
-/// The ROS 2 type hash (RIHS01) of a declared ROS type.
+// The ROS 2 type hash (RIHS01) of a declared ROS type.
 mod ros_type_hash;
-/// SHA-256, the digest a ROS 2 type hash is.
+// SHA-256, the digest a ROS 2 type hash is.
 mod sha256;
 
-/// Open-debt item 924, step 5 -- the memory matrix: what a dissection holds per
-/// row for every kind of message list, against the report it makes of itself. See
-/// the module's docs for what it claims and the command that runs it.
+// Open-debt item 924, step 5 -- the memory matrix: what a dissection holds per
+// row for every kind of message list, against the report it makes of itself. See
+// the module's docs for what it claims and the command that runs it.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod memory_matrix;
 // No outer docs on these, for the reason the `e2e_*` modules give: an outer
@@ -564,72 +557,72 @@ use wz_app_frame::proto_parse;
 pub use wz_app_frame::proto_range;
 #[cfg(test)]
 mod proto_range_tests;
-/// `.proto` schema text turned into DECLARATION text: the field names a
-/// protobuf payload's wire format does not carry, in the dialect
-/// [`payload::formats::FormatMap`] already installs.
-///
-/// Ungated like the rest of this crate: a writer of text over the schema
-/// reader of `wz-app-frame`, with no capture and no codec in it.
+// `.proto` schema text turned into DECLARATION text: the field names a
+// protobuf payload's wire format does not carry, in the dialect
+// [`payload::formats::FormatMap`] already installs.
+//
+// Ungated like the rest of this crate: a writer of text over the schema
+// reader of `wz-app-frame`, with no capture and no codec in it.
 pub mod proto_schema;
 #[cfg(test)]
 mod proto_schema_tests;
-/// Open-debt item 811 — the tracked capture of a publish that sets the three
-/// things the demo never sets (the Frame's transport priority on a session that
-/// negotiated QoS, the body's encoding and its timestamp), beside a control
-/// publish that sets none, and the oracle that keeps it a function of the
-/// encoders. Gated on `network-codecs` because both messages are `Push`es.
+// Open-debt item 811 — the tracked capture of a publish that sets the three
+// things the demo never sets (the Frame's transport priority on a session that
+// negotiated QoS, the body's encoding and its timestamp), beside a control
+// publish that sets none, and the oracle that keeps it a function of the
+// encoders. Gated on `network-codecs` because both messages are `Push`es.
 #[cfg(all(test, feature = "network-codecs"))]
 mod publisher_fields_capture_fixture;
-/// R2451 (open-debt item 699) — the oracle over `captures/`, the sample
-/// captures a C-ABI-only consumer reads because it has no way to produce them.
-///
-/// `#[cfg(test)]`: it ships no code, only the grading that keeps a tracked
-/// capture byte-identical to what this workspace's own encoders emit. It lives
-/// INSIDE the crate rather than in `tests/` because the population it draws
-/// from — `datagram_tests::transport_vocabulary` — is `pub(crate)`, and drawing
-/// the sample from the list the MID censuses are derived from is what stops it
-/// falling behind the vocabulary it advertises. R2454 moved that name off
-/// `transport_census`: the census is the vocabulary filtered to what the
-/// compiling build can NAME, and a committed capture must not be a function of
-/// that.
+// R2451 (open-debt item 699) — the oracle over `captures/`, the sample
+// captures a C-ABI-only consumer reads because it has no way to produce them.
+//
+// `#[cfg(test)]`: it ships no code, only the grading that keeps a tracked
+// capture byte-identical to what this workspace's own encoders emit. It lives
+// INSIDE the crate rather than in `tests/` because the population it draws
+// from — `datagram_tests::transport_vocabulary` — is `pub(crate)`, and drawing
+// the sample from the list the MID censuses are derived from is what stops it
+// falling behind the vocabulary it advertises. R2454 moved that name off
+// `transport_census`: the census is the vocabulary filtered to what the
+// compiling build can NAME, and a committed capture must not be a function of
+// that.
 #[cfg(test)]
 mod raweth_capture_fixture;
-/// What a record's time is and how finely it is kept: the stamp a record behind
-/// a hole in a byte stream takes, and the nanosecond clock beside the
-/// millisecond one.
+// What a record's time is and how finely it is kept: the stamp a record behind
+// a hole in a byte stream takes, and the nanosecond clock beside the
+// millisecond one.
 #[cfg(test)]
 mod record_clock_tests;
-/// The receipt a list hands back when a release of containers takes from it,
-/// and the fold that is the only way to be rid of one that counted something.
+// The receipt a list hands back when a release of containers takes from it,
+// and the fold that is the only way to be rid of one that counted something.
 mod released;
-/// R311y615 (§1.1f) — the EXPORT plane: the analysis tables rendered for
-/// something that is not a Rust caller, with their loss counters structurally
-/// attached.
+// R311y615 (§1.1f) — the EXPORT plane: the analysis tables rendered for
+// something that is not a Rust caller, with their loss counters structurally
+// attached.
 pub mod report;
-/// What a dissection still HOLDS, beside the ceilings that decide how much it
-/// may: the retention window a live consumer renders and cannot otherwise read.
-///
-/// Ungated, like [`report`] whose ceilings group it embeds: it counts lists
-/// every build has and walks no tree.
+// What a dissection still HOLDS, beside the ceilings that decide how much it
+// may: the retention window a live consumer renders and cannot otherwise read.
+//
+// Ungated, like [`report`] whose ceilings group it embeds: it counts lists
+// every build has and walks no tree.
 pub mod retention_json;
-/// The selector's `zid` term over captures that name several zids: a prefix is
-/// judged against the zids THE CAPTURE holds, which no other fixture can say.
-///
-/// Gated on `network-codecs` because the records it builds are `Push`es the
-/// planes decode, and its two document tests on `dissect` as well, beside the
-/// document they read.
+// The selector's `zid` term over captures that name several zids: a prefix is
+// judged against the zids THE CAPTURE holds, which no other fixture can say.
+//
+// Gated on `network-codecs` because the records it builds are `Push`es the
+// planes decode, and its two document tests on `dissect` as well, beside the
+// document they read.
 #[cfg(all(test, feature = "network-codecs"))]
 mod selector_zid_tests;
 pub mod serial;
 pub mod tcp;
-/// R311y648 (§1.2a) — RECOGNISING TLS, and deliberately not decrypting it.
-///
-/// UNGATED and dependency-free, like every other module here: reading a 5-byte
-/// record header and walking the chain needs nothing but the bytes. The
-/// decryption that will consume this lives on the far side of this crate's own
-/// seam (a byte stream plus a direction), in a crate that may take the
-/// workspace's already-pinned crypto — `wz-capture` keeps its zero third-party
-/// dependencies.
+// R311y648 (§1.2a) — RECOGNISING TLS, and deliberately not decrypting it.
+//
+// UNGATED and dependency-free, like every other module here: reading a 5-byte
+// record header and walking the chain needs nothing but the bytes. The
+// decryption that will consume this lives on the far side of this crate's own
+// seam (a byte stream plus a direction), in a crate that may take the
+// workspace's already-pinned crypto — `wz-capture` keeps its zero third-party
+// dependencies.
 pub mod tls;
 // Transport messages BUILT from a description, and the structural report of the
 // bytes: the description reader and builder, the report derived from the
@@ -651,11 +644,11 @@ pub mod transport_layout;
 pub mod transport_layout_json;
 #[cfg(all(test, feature = "dissect"))]
 mod transport_layout_json_tests;
-/// A fragment chain read by a reader that never saw the session's InitAck, so
-/// does not know the sequence-number ring: the chains whose every step is `+1`
-/// are reassembled, and a step only a ring could judge ends the chain as
-/// `unresolvable`. Gated on `dissect` for the field document the rows are read
-/// from, on `reassembly` for the router and on `network-codecs` for the `Push`.
+// A fragment chain read by a reader that never saw the session's InitAck, so
+// does not know the sequence-number ring: the chains whose every step is `+1`
+// are reassembled, and a step only a ring could judge ends the chain as
+// `unresolvable`. Gated on `dissect` for the field document the rows are read
+// from, on `reassembly` for the router and on `network-codecs` for the `Push`.
 #[cfg(all(
     test,
     feature = "reassembly",

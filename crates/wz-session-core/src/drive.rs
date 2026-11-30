@@ -1424,7 +1424,7 @@ struct DatagramResume {
 ///   reply;
 /// - any other record is decoded into its owned message in the `reader`'s
 ///   one-record buffer, which the caller keeps across datagrams, and reported as a
-///   [`DriverLoopOutcome::FramePayload`] of that one message; a build that lends its
+///   `DriverLoopOutcome::FramePayload` of that one message; a build that lends its
 ///   control records lends a Declare, an Interest and a
 ///   ResponseFinal as the data kinds are, and decodes no record into an owned message.
 ///

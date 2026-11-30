@@ -103,7 +103,7 @@ impl StampTimestamp {
 
 /// The NTP64 time word of a time given in milliseconds since the Unix epoch: seconds in the
 /// high half, and the milliseconds' share of a second as a fraction of 2^32 in the low half,
-/// which is what [`crate::sample::TimestampHint::time`] and the wire carry. A time that does
+/// which is what `crate::sample::TimestampHint::time` and the wire carry. A time that does
 /// not fit in 32 bits of seconds wraps, as an NTP64 does.
 pub const fn ntp64_from_unix_ms(unix_ms: u64) -> u64 {
     let secs = unix_ms / 1000;

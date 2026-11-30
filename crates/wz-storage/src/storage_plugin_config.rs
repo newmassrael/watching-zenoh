@@ -20,7 +20,7 @@
 //! reached a wz node, and no write could be judged against the one before it.
 //! Open-debt item 773 settled that wz takes the document; this module is the
 //! part every consumer of it shares. It applies nothing: the host holding the
-//! storage manager applies [`ConfigDiff`](crate::storage_plugin_config::ConfigDiff)s,
+//! storage manager applies [`ConfigDiff`]s,
 //! at startup (old = empty) and on a
 //! runtime write alike.
 //!

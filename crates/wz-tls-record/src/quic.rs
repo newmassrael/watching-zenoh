@@ -39,20 +39,20 @@
 
 use crate::{expand_label, Suite};
 
-/// R311y698 (§1.2a) — the CALLER: one connection, followed across a capture.
-///
-/// Everything above is a primitive over one packet. The state a reader of a
-/// FLOW keeps — which space a packet belongs to, which key opens it, how long
-/// the connection ID in a short header is, what the largest packet number was,
-/// which stream a piece belongs to — lives there.
+// R311y698 (§1.2a) — the CALLER: one connection, followed across a capture.
+//
+// Everything above is a primitive over one packet. The state a reader of a
+// FLOW keeps — which space a packet belongs to, which key opens it, how long
+// the connection ID in a short header is, what the largest packet number was,
+// which stream a piece belongs to — lives there.
 pub mod connection;
 
-/// R311y698 (§1.2a) — QUIC packets, BUILT, so a reader of them can be gated.
-///
-/// Compiled for this crate's own tests and for a consumer that asks for the
-/// `fixtures` feature, and for nothing else: `wz-analyze` needs to build a
-/// capture to prove its QUIC pass runs, and duplicating the packet layout there
-/// would be a second opinion about where a header ends.
+// R311y698 (§1.2a) — QUIC packets, BUILT, so a reader of them can be gated.
+//
+// Compiled for this crate's own tests and for a consumer that asks for the
+// `fixtures` feature, and for nothing else: `wz-analyze` needs to build a
+// capture to prove its QUIC pass runs, and duplicating the packet layout there
+// would be a second opinion about where a header ends.
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixture;
 

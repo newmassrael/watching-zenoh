@@ -133,10 +133,10 @@ use crate::driver_loop::IterationEvent;
 ///   the length of the delivery call: the staging is reclaimed the moment the
 ///   call returns, so nothing decoded out of it may keep pointing there. This
 ///   is the synchronous dispatch's contract, and every arena can answer it.
-/// - [`ChainBytes::Lent`] (only where frames can be shared, `rx-shared-bytes`)
+/// - `ChainBytes::Lent` (only where frames can be shared, `rx-shared-bytes`)
 ///   is the staging itself handed up as shared storage: what is decoded out of
 ///   it is a range of it, and it goes home when the last range drops. An arena
-///   answers it when it can ([`ChainStaging::lend`]); the pooled arena lends
+///   answers it when it can (`ChainStaging::lend`); the pooled arena lends
 ///   its slot, the heap arena moves its buffer, so neither copies the chain.
 /// - [`ChainBytes::Kept`] is the chain's buffer taken out of the staging and
 ///   handed to the delivery, which holds it for as long as it reads what was
@@ -1331,7 +1331,7 @@ where
     }
 
     /// [`Self::ingest`], delivering the completed chain as [`ChainBytes`]: lent
-    /// out of the arena when the arena can lend it ([`ChainStaging::lend`]),
+    /// out of the arena when the arena can lend it (`ChainStaging::lend`),
     /// so the bytes the application is handed ARE the staging and no copy of
     /// it is made, and borrowed for the call when it cannot. What the receive
     /// loops call; `ingest` stays the borrowed-only form for a reader that

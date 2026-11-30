@@ -417,10 +417,35 @@ else:
     # drains during it: the id this gate printed can be stale by the time the push
     # reaches it (measured while landing R2639), so the pusher names every run they
     # actually read in the row.
+    #
+    # And the row names EVERY JOB that failed in the run (2026-11-30), so a run that failed in
+    # one more job than the run an earlier row acknowledged is not waved through by a row of the
+    # same form: the new job is one the author names, having read it. The jobs are the run's own,
+    # read here; a run whose jobs cannot be read is not acknowledged, since what the row has to
+    # name is then unknown.
+    local failed_jobs_text
+    local -a ack_jobs=()
+    if failed_jobs_text="$(gh run view "$rid" --json jobs 2>/dev/null | python3 -c '
+import json, sys
+jobs = json.load(sys.stdin)["jobs"]
+for j in jobs:
+    if j.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+        print(j["name"])
+')"; then
+        local job_name
+        while IFS= read -r job_name; do
+            [[ -n "$job_name" ]] && ack_jobs+=(--job "$job_name")
+        done <<< "$failed_jobs_text"
+    else
+        echo "$context: the jobs of run $rid could not be read, so what a row has to name is" >&2
+        echo "          unknown and no row acknowledges it; read them with" >&2
+        echo "          \`gh run view $rid --json jobs\` and push again." >&2
+        return 1
+    fi
     if [[ -n "$range" ]] \
-        && python3 scripts/lib/hosted_red_ack.py --range "$range" --run "$rid"; then
-        echo "$context: previous run $rid is $conclusion — ACKNOWLEDGED by a row this push adds."
-        echo "          Pay it off as its own round; this push proceeds."
+        && python3 scripts/lib/hosted_red_ack.py --range "$range" --run "$rid" ${ack_jobs[@]+"${ack_jobs[@]}"}; then
+        echo "$context: previous run $rid is $conclusion — ACKNOWLEDGED by a row this push adds,"
+        echo "          which names each of its failed jobs. Pay it off as its own round; this push proceeds."
         return 0
     fi
 
@@ -453,9 +478,10 @@ for j in jobs:
     echo "          consecutive rounds proved that a human read will not." >&2
     echo "" >&2
     echo "          Read it, then add a row to docs/hosted-red-acks.md in a commit of" >&2
-    echo "          this push: the run id in backticks in the second column, the" >&2
-    echo "          debt item that owns the red in the note, and a label of your" >&2
-    echo "          own in the first (no round number). Then push again." >&2
+    echo "          this push: the run id in backticks in the second column, every" >&2
+    echo "          failed job above named in the row (its \`Layer <id>\`, or its whole" >&2
+    echo "          name), the debt item that owns each red in the note, and a label" >&2
+    echo "          of your own in the first (no round number). Then push again." >&2
     echo "          (the row is per-run and per-push on purpose — a row from an" >&2
     echo "          earlier push cannot cover the next red)." >&2
     return 1

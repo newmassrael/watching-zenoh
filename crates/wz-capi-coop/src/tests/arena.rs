@@ -3712,17 +3712,26 @@ fn preset_client(dials: usize) -> CoopConfig {
 /// The pico preset with one limit moved off its value: limits a region of the preset was not laid
 /// out for.
 fn other_than_preset() -> SessionLimits {
-    let preset = SessionLimits::PICO_PRESET;
-    let moved = if preset.max_subscriptions() == Quota::at_most(2) {
+    other_than(SessionLimits::PICO_PRESET)
+}
+
+/// `limits` with the subscribers' limit moved off its value and every other limit left as it was:
+/// limits a region laid out under `limits` was not laid out for, which still admit the faces a
+/// config of that region states.
+fn other_than(limits: SessionLimits) -> SessionLimits {
+    let moved = if limits.max_subscriptions() == Quota::at_most(2) {
         1
     } else {
         2
     };
-    let mut other = preset;
+    let mut other = limits;
     other
         .select_max_subscriptions(Quota::at_most(moved))
         .expect("the build admits a few subscribers");
-    assert_ne!(other, preset, "CONTROL: the limits differ from the preset");
+    assert_ne!(
+        other, limits,
+        "CONTROL: the limits differ from the ones moved off"
+    );
     other
 }
 
@@ -4144,8 +4153,10 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
         drop(engine);
         drop(router);
+        // Moved off the set's own limits rather than the preset's: the config keeps the faces the
+        // set's limits admit, which the preset's may not.
         let other = || CoopConfig {
-            limits: other_than_preset(),
+            limits: other_than(sim.config().limits),
             ..sim.config()
         };
         assert_eq!(

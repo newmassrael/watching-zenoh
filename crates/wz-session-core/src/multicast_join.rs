@@ -11,10 +11,10 @@
 //! depend on the tokio crate. The exact multicast sibling of
 //! [`crate::handshake_encode`] (the unicast INIT / OPEN / CLOSE encoders,
 //! hoisted for the same reason). The tokio drive loop keeps the IO: it
-//! calls [`encode_join`] on the beacon tick and [`decode_join`] /
+//! calls `encode_join` on the beacon tick and [`decode_join`] /
 //! [`judge_join`] in its RX classifier.
 //!
-//! Alloc note: [`encode_join`] returns an owned `Vec` and exists on the heap
+//! Alloc note: `encode_join` returns an owned `Vec` and exists on the heap
 //! profile only; [`encode_join_into`] writes the same datagram through a sink the
 //! caller holds, and `MulticastParams` holds its zid as the session bytes of its
 //! profile, so the rest of the module (the decode, the validation, the sink
@@ -111,13 +111,13 @@ pub fn encode_join(params: &MulticastParams, tx_sn: &MulticastTxConduits) -> Vec
     dgram
 }
 
-/// [`encode_join`] into a sink the caller holds: the same datagram, byte for
+/// `encode_join` into a sink the caller holds: the same datagram, byte for
 /// byte, written through the codec's own sink seam and with nothing built on a
 /// heap, so a node with no allocator can beacon from an array on its stack or a
 /// slot its link lends (fixed-memory step S9d; this is the "sink-based encode"
 /// the module header names as the MCU follow-up).
 ///
-/// [`encode_join`] is this over a `VecSink`, so the two cannot disagree about a
+/// `encode_join` is this over a `VecSink`, so the two cannot disagree about a
 /// byte, and the byte-for-byte pins against zenoh-pico (`layer3_join`,
 /// `layer3_join_qos`) hold for both. `MulticastTxConduits` and the params are read
 /// exactly as the owned form reads them. The one refusal is the sink's
@@ -129,7 +129,7 @@ pub fn encode_join(params: &MulticastParams, tx_sn: &MulticastTxConduits) -> Vec
 /// function writes whatever the zid, QoS and patch settings.
 ///
 /// It writes the bare JOIN whatever [`MulticastParams::compression`] says: the batch a
-/// compressing group beacons in is built by [`encode_join`], on a heap. A loop that holds no
+/// compressing group beacons in is built by `encode_join`, on a heap. A loop that holds no
 /// allocator has no compressing group to join.
 pub fn encode_join_into<S: SceSink>(
     params: &MulticastParams,

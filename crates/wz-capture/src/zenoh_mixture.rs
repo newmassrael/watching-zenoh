@@ -19,11 +19,11 @@
 //! * The Beta parameters are fractions of one denominator, `a = a_num / den` and
 //!   `g = g_num / den`, so that every factor of a rising factorial is an INTEGER
 //!   over `den` and its logarithm is the logarithm of an integer.
-//! * [`log2_q64`](crate::zenoh_mixture::log2_q64) is the logarithm of an integer to 64 fractional bits, found by
+//! * [`log2_q64`] is the logarithm of an integer to 64 fractional bits, found by
 //!   squaring a 128-bit mantissa and reading off a bit a time, which is exact in
 //!   integer arithmetic and the same on every target.
 //! * A rising factorial of many factors is a ratio of gamma functions, and
-//!   [`log2_gamma_q64`](crate::zenoh_mixture::log2_gamma_q64) takes it: the argument is shifted up to 16 by the few
+//!   [`log2_gamma_q64`] takes it: the argument is shifted up to 16 by the few
 //!   factors it lacks, and Stirling's series finishes it, so the cost does not
 //!   grow with the number of steps a flow holds.
 //!

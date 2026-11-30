@@ -71,7 +71,7 @@ const KIND: DeclKind = DeclKind::Queryable;
 /// answered from, and whether its target demands COMPLETE responders. The
 /// watch key of the queryable-side `MatchingWatchList` (a code span, not a
 /// link: that type lives behind `session-matching` and this one does not),
-/// and the argument of [`RemoteQueryableRegistry::has_matching_for`].
+/// and the argument of `RemoteQueryableRegistry::has_matching_for`.
 ///
 /// It is a struct rather than three arguments because the watch has to
 /// STORE it: a matching listener must keep re-evaluating under the
@@ -382,7 +382,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// Backbone for `Querier::get_matching_status`, the ordinary-target consult: whether at
     /// least one currently-declared peer queryable's keyexpr intersects `query_keyexpr` under
     /// [`crate::keyexpr_match::keyexpr_intersects`]. A querier whose target demands COMPLETE
-    /// responders asks through [`Self::has_matching_for`].
+    /// responders asks through `Self::has_matching_for`.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, query_keyexpr: &str) -> bool {
         self.0
@@ -415,7 +415,7 @@ impl<P: Storage> RemoteQueryablePeer<P> {
         )
     }
 
-    /// [`Self::has_matching_for`] over the querier's own knobs, the keyexpr borrowed: a poll
+    /// `Self::has_matching_for` over the querier's own knobs, the keyexpr borrowed: a poll
     /// asks it with no criterion made, so no keyexpr is copied and none is refused.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching_at(
@@ -486,7 +486,7 @@ impl<D: DeclSink, U: UndeclSink> RemoteQueryableRegistry<D, U, Profile> {
     ///
     /// R311gb-3d — the generic constructor (no-`alloc` / MCU entry point,
     /// paired with the `*_sink` installers). AP callers use the inferring
-    /// [`new`](RemoteQueryableRegistry::new) shorthand, which fixes
+    /// `new` shorthand, which fixes
     /// `D = BoxedDeclSink` / `U = BoxedUndeclSink`. Defined for the profile alone, so
     /// it names its storage policy by itself.
     pub fn with_sink_backing() -> Self {
@@ -765,7 +765,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
 
     /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every
     /// profile). The `alloc`-only
-    /// [`on_queryable_declared`](RemoteQueryableTable::on_queryable_declared) wrapper funnels
+    /// `on_queryable_declared` wrapper funnels
     /// through here. Duplicate sinks are allowed; dispatch fires them in registration order.
     /// Returns the registry-local observer id for
     /// [`remove_queryable_declared_sink`](Self::remove_queryable_declared_sink).
@@ -939,7 +939,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         );
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]

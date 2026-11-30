@@ -26,9 +26,9 @@
 //! - A dialled link knows its peer from the dial: it is bound from the start.
 //! - An accepting link is bound by the first `InitSyn` it takes, to that datagram's source. What
 //!   arrives before it from anyone is not part of a session
-//!   ([`DatagramVerdict::Stray`](crate::datagram_peer::DatagramVerdict::Stray)).
+//!   ([`DatagramVerdict::Stray`]).
 //! - A bound link takes its peer's datagrams only. Another source's `InitSyn` is
-//!   [`DatagramVerdict::Refused`](crate::datagram_peer::DatagramVerdict::Refused): the link
+//!   [`DatagramVerdict::Refused`]: the link
 //!   carries one session, and a node that accepts several keeps a listener that gives each peer a
 //!   link of its own. Anything else is a stray.
 //!

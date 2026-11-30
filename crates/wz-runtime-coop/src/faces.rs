@@ -720,7 +720,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// at `mark` ([`SiteFacts::write_mark`]), left: whether the link owes its stack a write now
     /// ([`SiteFacts::wrote`]). Every holder that may write the link tells it as it lets go;
     /// nothing is told while the read has the link's send half, as its step's tell follows
-    /// ([`told_owes`]).
+    /// (`told_owes`).
     #[inline]
     pub fn tell_written(&self, mark: WriteMark, held: &mut FaceHeld<P>) {
         if let Some(owes) = held.lend(|parts| told_owes(parts)) {
@@ -1789,7 +1789,7 @@ impl DialNamed {
 /// A face's dial under way: what it holds of the endpoint it dials beside its face's life's row
 /// ([`DialNamed`]), the network's answer still to come, the stack's own dial `D` held by value,
 /// and, with `dial-in-flight`, the addresses of a named host it passes to when that one is
-/// refused once under way ([`HostWalk`](crate::dial::HostWalk)).
+/// refused once under way ([`crate::dial::HostWalk`]).
 pub struct Dial<D> {
     named: DialNamed,
     pending: D,

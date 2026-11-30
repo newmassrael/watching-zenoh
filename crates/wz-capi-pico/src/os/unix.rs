@@ -322,6 +322,43 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     libc::arc4random_buf(buf, len);
 }
 
+/// The whole file at `path`, read as zenoh-pico reads the certificate and key files its TLS
+/// config keys name: Mbed TLS's `mbedtls_pk_load_file` and `mbedtls_x509_crt_parse_file` open
+/// it with the C library's `fopen` and read it with `fread`. `None` when the path holds a NUL,
+/// which no C string carries, or the file cannot be opened or read to its end.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+    if path.as_bytes().contains(&0) {
+        return None;
+    }
+    let mut name = alloc::vec::Vec::with_capacity(path.len().saturating_add(1));
+    name.extend_from_slice(path.as_bytes());
+    name.push(0);
+    // SAFETY: `name` and the mode are NUL-terminated and live across the call.
+    let file = unsafe { libc::fopen(name.as_ptr().cast(), c"rb".as_ptr()) };
+    if file.is_null() {
+        return None;
+    }
+    let mut bytes = alloc::vec::Vec::new();
+    let mut chunk = [0u8; 4096];
+    let whole = loop {
+        // SAFETY: `chunk` is writable for its length and `file` is open.
+        let got = unsafe { libc::fread(chunk.as_mut_ptr().cast(), 1, chunk.len(), file) };
+        bytes.extend_from_slice(chunk.get(..got).unwrap_or(&chunk));
+        if got < chunk.len() {
+            // SAFETY: `file` is open.
+            break unsafe { libc::ferror(file) } == 0;
+        }
+    };
+    // SAFETY: `file` is open, and closed once.
+    unsafe { libc::fclose(file) };
+    whole.then_some(bytes)
+}
+
 /// The host primitives of pico's multi-threaded arm: mutex, condvar and task. pico
 /// compiles its own only under `Z_FEATURE_MULTI_THREAD == 1`
 /// (`vendor/zenoh-pico/src/system/unix/system.c` @ `#if Z_FEATURE_MULTI_THREAD == 1`), and

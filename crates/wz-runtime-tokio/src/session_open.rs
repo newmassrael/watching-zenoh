@@ -119,7 +119,14 @@ use crate::udp_pipeline::{
 // builds that pair (this module needs `transport-unicast`, which the quic-only
 // lanes do not set, and every lane that does set it also carries udp), so it is
 // open-debt item 374's combination gap rather than a lane anyone can point at.
-#[cfg(any(feature = "transport-link-udp", feature = "transport-link-quic"))]
+// `tls_dial_server_name` (tls) names it the same way, and the pico C library's tokio engine with
+// its `tls/` link and no udp (`wz-capi-pico`, `engine-tokio,transport-link-tls`) did not compile
+// for the same reason (2026-11-30).
+#[cfg(any(
+    feature = "transport-link-udp",
+    feature = "transport-link-quic",
+    feature = "transport-link-tls"
+))]
 use std::net::SocketAddr;
 #[cfg(feature = "transport-link-udp")]
 use tokio::net::UdpSocket;

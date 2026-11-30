@@ -5,7 +5,7 @@
 //! APPLICATION registers, and nothing a peer writes (fixed-memory step S9a,
 //! decision Q7).
 //!
-//! [`crate::observer::ApplicationLayerObserver`] is the AP's: one per session,
+//! `crate::observer::ApplicationLayerObserver` is the AP's: one per session,
 //! holding every registry including the tables its peer fills. Under
 //! `session-slot` a process serves several sessions from one set of application
 //! registrations, so the shape splits by who writes the table:
@@ -667,7 +667,7 @@ struct Taken {
 
 /// What the application registered, shared by every session of the process. See
 /// the module documentation. The sinks it registers are the types `K` names
-/// ([`ObserverSinks`]): [`SlotObserver`] is the heap profile's, with boxed closures.
+/// ([`ObserverSinks`]): `SlotObserver` is the heap profile's, with boxed closures.
 ///
 /// `P` is the storage of the tables the application writes (its subscriptions,
 /// queryables, tokens and liveliness subscribers): the build's [`Profile`], or
@@ -942,7 +942,7 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
 
 /// The sink types a node registers on its [`SlotObserverOf`]: one type for each kind of
 /// registration, which is what lets the observer name no heap type. The heap profile's
-/// ([`HeapSinks`]) are the boxed closures; a node with no allocator names closed types
+/// (`HeapSinks`) are the boxed closures; a node with no allocator names closed types
 /// of its own (a function pointer and a `&'static` context, an enum over the few
 /// registrations it makes).
 pub trait ObserverSinks {

@@ -159,26 +159,26 @@ pub mod session_drive;
 #[cfg(feature = "session-unicast")]
 pub mod locator_text;
 
-/// The session's link over a serial line: the line a platform opens ([`serial_link::SerialOpen`],
-/// [`serial_link::SerialDevice`]) under the session core's serial framing.
+// The session's link over a serial line: the line a platform opens ([`serial_link::SerialOpen`],
+// [`serial_link::SerialDevice`]) under the session core's serial framing.
 #[cfg(feature = "serial")]
 pub mod serial_link;
 
-/// The session's link over a WebSocket: the stream link under RFC 6455's framing
-/// ([`ws_link::WsFraming`]).
+// The session's link over a WebSocket: the stream link under RFC 6455's framing
+// ([`ws_link::WsFraming`]).
 #[cfg(feature = "ws")]
 pub mod ws_link;
 
-/// The session's link over a pair of named FIFOs on this host: the FIFOs a platform opens
-/// ([`unixpipe_link::FifoOpen`], [`unixpipe_link::Fifo`]) under the stream link's framing, and
-/// the stack that opens it beside another's ([`unixpipe_link::UnixpipeLinks`]).
+// The session's link over a pair of named FIFOs on this host: the FIFOs a platform opens
+// ([`unixpipe_link::FifoOpen`], [`unixpipe_link::Fifo`]) under the stream link's framing, and
+// the stack that opens it beside another's ([`unixpipe_link::UnixpipeLinks`]).
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe_link;
 
-/// The multicast groups over raw Ethernet on this engine: the device a platform opens on an
-/// interface ([`raweth_group::RawEthOpen`], [`raweth_group::RawEthDevice`]) under the session
-/// core's raweth link, and the joiner that opens it beside another's
-/// ([`raweth_group::RawethJoiner`]).
+// The multicast groups over raw Ethernet on this engine: the device a platform opens on an
+// interface ([`raweth_group::RawEthOpen`], [`raweth_group::RawEthDevice`]) under the session
+// core's raweth link, and the joiner that opens it beside another's
+// ([`raweth_group::RawethJoiner`]).
 #[cfg(all(feature = "raweth", not(feature = "session-slot")))]
 pub mod raweth_group;
 

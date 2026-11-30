@@ -25,7 +25,8 @@ and `wz_router_hat_zenohd_interop.rs` spawn zenohd via `spawn_zenohd(...)` and n
 name `zenohd_binary(` — a 3-token grep mis-classifies BOTH of the flagship zenohd
 proofs as pico-only, and a future zenohd-only test written against the wrapper would
 drop out of the corpus silently. So we resolve `common::*` transitively from the two
-foreign roots.
+foreign roots, and a name a test file imports from a sibling test module
+(`use super::<module>::{..}`) through that module's own call graph (`scan_files`).
 
 Comments and string literals are stripped before matching. Otherwise a lone
 `// zenohd_binary(` comment line in a wz<->wz test buys it corpus membership, and the
@@ -726,10 +727,60 @@ def reexec_edges(raw_code: str, local: dict[str, str]) -> dict[str, set[str]]:
     return edges
 
 
+# A name a body binds with `let` is that local for the rest of the body, not the function of the
+# same name: the console-line reader of `wz_declared_commander_zenohd_target_matrix.rs` keeps the
+# text it parses in `let console`, and its file has a method `console` whose route starts zenohd,
+# so the reader read as a test that starts one (Layer C0, 2026-11-30). A bound name is still an
+# edge where the body also calls it, or reaches it as a method or through a path (`.name`,
+# `::name`, `name(`), which a local cannot shadow; every other identifier is kept, so a body
+# the rule cannot read stays a superset.
+LET_BOUND_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+REACHED_AS_CALL_RE = re.compile(r"(?:\.|::)\s*([A-Za-z_][A-Za-z0-9_]*)|\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
+def referenced(body: str, params: frozenset[str] = frozenset()) -> set[str]:
+    """The identifiers through which ONE body can reach a function or a root.
+
+    `params` are the function's parameters, bound for the whole body as a `let` is after it
+    ([`local_fn_params`]).
+    """
+    idents = set(re.findall(r"[A-Za-z0-9_]+", body))
+    called = {a or b for a, b in REACHED_AS_CALL_RE.findall(body)}
+    return idents - ((set(LET_BOUND_RE.findall(body)) | params) - called)
+
+
+def local_fn_params(code: str) -> dict[str, frozenset[str]]:
+    """Every `fn NAME` in one file, mapped to the names its parameters bind.
+
+    The same `fn` population as [`local_fn_bodies`]; a name defined twice contributes the
+    parameters BOTH definitions share, as only those are bound in every body of the name. A
+    parameter is a `name:` at the outer depth of the parameter list, `mut` allowed; a pattern
+    parameter binds nothing this reads, which keeps its identifiers as edges.
+    """
+    params: dict[str, frozenset[str]] = {}
+    for m in re.finditer(r"\bfn\s+([A-Za-z0-9_]+)\s*(?:<[^{;]*?>)?\s*\(", code):
+        depth, i, n = 1, m.end(), len(code)
+        while i < n and depth:
+            if code[i] in "([{<":
+                depth += code[i] in "(["
+            if code[i] in ")]":
+                depth -= 1
+            i += 1
+        names: set[str] = set()
+        for part in re.split(r",(?![^()\[\]<>]*[)\]>])", code[m.end():i - 1]):
+            pm = re.match(r"\s*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:", part)
+            if pm:
+                names.add(pm.group(1))
+        name = m.group(1)
+        params[name] = params[name] & names if name in params else frozenset(names)
+    return params
+
+
 def reachable_classes(fn_name: str, local: dict[str, str],
                       by_helper: dict[str, set[str]],
                       ffi_names: frozenset[str] = frozenset(),
-                      edges: dict[str, set[str]] | None = None) -> set[str]:
+                      edges: dict[str, set[str]] | None = None,
+                      params: dict[str, frozenset[str]] | None = None) -> set[str]:
     """The foreign classes ONE function can reach, through the call graph."""
     classes: set[str] = set()
     seen: set[str] = set()
@@ -742,7 +793,7 @@ def reachable_classes(fn_name: str, local: dict[str, str],
         body = local.get(name)
         if body is None:
             continue
-        for ident in set(re.findall(r"[A-Za-z0-9_]+", body)):
+        for ident in referenced(body, (params or {}).get(name, frozenset())):
             if ident in FOREIGN_ROOTS:
                 classes.add(FOREIGN_ROOTS[ident])
             if ident in by_helper:
@@ -758,7 +809,8 @@ def reachable_classes(fn_name: str, local: dict[str, str],
 
 
 def reachable_idents(fn_name: str, local: dict[str, str],
-                     edges: dict[str, set[str]] | None = None) -> frozenset[str]:
+                     edges: dict[str, set[str]] | None = None,
+                     params: dict[str, frozenset[str]] | None = None) -> frozenset[str]:
     """Every identifier ONE function can reach, through the same call graph.
 
     R2325 (open-debt item 9). [`reachable_classes`] and [`reachable_external`]
@@ -784,9 +836,8 @@ def reachable_idents(fn_name: str, local: dict[str, str],
         body = local.get(name)
         if body is None:
             continue
-        here = set(re.findall(r"[A-Za-z0-9_]+", body))
-        idents |= here
-        for ident in here:
+        idents |= set(re.findall(r"[A-Za-z0-9_]+", body))
+        for ident in referenced(body, (params or {}).get(name, frozenset())):
             if ident in local and ident not in seen:
                 stack.append(ident)
         for target in (edges or {}).get(name, ()):
@@ -798,7 +849,8 @@ def reachable_idents(fn_name: str, local: dict[str, str],
 def reachable_external(fn_name: str, local: dict[str, str],
                        by_helper: dict[str, set[str]],
                        pkgs_by_helper: dict[str, set[str]],
-                       edges: dict[str, set[str]] | None = None) -> bool:
+                       edges: dict[str, set[str]] | None = None,
+                       params: dict[str, frozenset[str]] | None = None) -> bool:
     """Q1, ONE LEVEL FINER — does THIS TEST reach an external binary?
 
     R2279 (open-debt item 618). `CorpusFile.spawns_external` answers Q1 for the
@@ -834,7 +886,7 @@ def reachable_external(fn_name: str, local: dict[str, str],
         body = local.get(name)
         if body is None:
             continue
-        for ident in set(re.findall(r"[A-Za-z0-9_]+", body)):
+        for ident in referenced(body, (params or {}).get(name, frozenset())):
             if ident in FOREIGN_ROOTS or ident in by_helper:
                 return True
             if ident in WZ_BINARY_ROOTS or ident in pkgs_by_helper:
@@ -919,6 +971,7 @@ def scan_file(path: Path, by_helper: dict[str, set[str]],
     # interop test" must not keep its proofs green.) strip_code preserves line structure,
     # so the two views stay index-aligned.
     local_bodies = local_fn_bodies(code)
+    local_params = local_fn_params(code)
     ffi_names = frozenset(pico_ffi_imports(code))
     edges = reexec_edges(raw, local_fn_bodies(raw))
 
@@ -992,9 +1045,10 @@ def scan_file(path: Path, by_helper: dict[str, set[str]],
                 j += 1
             t = TestFn(fn_name, idx + 1)
             t.ignore_reason = ignore_reason
-            t.classes = reachable_classes(fn_name, local_bodies, by_helper, ffi_names, edges)
+            t.classes = reachable_classes(
+                fn_name, local_bodies, by_helper, ffi_names, edges, local_params)
             t.spawns_external = reachable_external(
-                fn_name, local_bodies, by_helper, pkgs_by_helper, edges)
+                fn_name, local_bodies, by_helper, pkgs_by_helper, edges, local_params)
             t.has_ignore = has_ignore
             t.claims = [(a, k, p) for (_, a, k, p) in pending]
             t.none_reason = pending_none
@@ -1015,12 +1069,153 @@ def scan_file(path: Path, by_helper: dict[str, set[str]],
     return cf
 
 
+# A test reaches a foreign implementation through a helper of a SIBLING test module as
+# surely as through one of `common::*`: `wz_sealed_commander_zenohd_interop.rs` imports
+# `dialling_router` and `Node` from `wz_declared_commander_zenohd_interop.rs`, and those
+# start zenohd. The resolver read only `common::*` and a file's own functions, so the two
+# importing files read as reaching nothing, and the nine tests in them that say
+# `wz-proves: none -- ..` were refused as wz<->wz tests claiming foreign proof (Layer A4-3,
+# 2026-11-29). `use super::<module>::{..}` is the shape the corpus uses for it.
+SIBLING_USE_RE = re.compile(
+    r"\buse\s+super\s*::\s*([A-Za-z0-9_]+)\s*::\s*(\{[^{}]*\}|[A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)")
+
+
+def sibling_imports(code: str) -> dict[str, dict[str, str]]:
+    """`use super::<module>::{..}` in one file: module -> {name here: item there}.
+
+    Read from the STRIPPED text, like every other resolver input here. An `a as b`
+    item is named `b` in the importing file and `a` in the module it comes from.
+    """
+    out: dict[str, dict[str, str]] = {}
+    for m in SIBLING_USE_RE.finditer(code):
+        module, items = m.group(1), m.group(2).strip("{} \n")
+        names = out.setdefault(module, {})
+        for item in items.split(","):
+            words = item.split()
+            if not words or words == ["self"]:
+                continue
+            if len(words) == 3 and words[1] == "as":
+                names[words[2]] = words[0]
+            else:
+                names[words[0]] = words[0]
+    return out
+
+
+def impl_methods(code: str, type_name: str) -> set[str]:
+    """The names of every `fn` inside an `impl` block that names `type_name`.
+
+    A value of an imported type reaches whatever its methods reach, and the test that
+    holds it calls them by a method name this file never defines. Every `impl` header
+    that names the type counts, a trait's included, so the set is a superset: the same
+    direction as the file-level union, which can weaken a check but never invent a
+    failure.
+    """
+    names: set[str] = set()
+    for m in re.finditer(r"\bimpl\b[^{;]*\b" + re.escape(type_name) + r"\b[^{;]*\{", code):
+        depth, i, n = 0, m.end() - 1, len(code)
+        while i < n:
+            if code[i] == "{":
+                depth += 1
+            elif code[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        names |= set(re.findall(r"\bfn\s+([A-Za-z0-9_]+)", code[m.end():i]))
+    return names
+
+
+def _sibling_path(path: Path, module: str) -> Path:
+    """The file `use super::<module>` names from `path`, which a module of its own is.
+
+    Unresolved is a FAILURE, not an empty answer: an import this cannot follow is a
+    route to a foreign implementation it cannot see, which is the defect this exists
+    to close.
+    """
+    for candidate in (path.parent / (module + ".rs"), path.parent / module / "mod.rs"):
+        if candidate.is_file():
+            return candidate.resolve()
+    raise RuntimeError(
+        "crossimpl_corpus: %s imports `super::%s`, which is neither %s.rs nor %s/mod.rs"
+        " beside it. Teach _sibling_path the module layout it uses -- do not let the"
+        " import go unread." % (path, module, module, module))
+
+
+def scan_files(paths: list[Path], by_helper: dict[str, set[str]],
+               pkgs_by_helper: dict[str, set[str]]) -> list[CorpusFile]:
+    """[`scan_file`] over `paths`, each with the helpers its sibling imports add.
+
+    A name a file imports from a sibling module is one more helper for that file: what
+    it reaches is resolved through the SIBLING's call graph (its functions, its re-exec
+    edges, its own sibling imports), from the function of that name or from every method
+    of the type of that name. The `common::*` helpers are unchanged and shared.
+    """
+    raw_of: dict[Path, str] = {}
+    code_of: dict[Path, str] = {}
+
+    def source(path: Path) -> tuple[str, str]:
+        if path not in raw_of:
+            raw_of[path] = path.read_text()
+            code_of[path] = strip_code(raw_of[path])
+        return raw_of[path], code_of[path]
+
+    memo: dict[Path, tuple[dict[str, set[str]], dict[str, set[str]]]] = {}
+
+    def helpers_of(path: Path, seen: frozenset[Path]) -> tuple[dict[str, set[str]],
+                                                                dict[str, set[str]]]:
+        if path in memo:
+            return memo[path]
+        _raw, code = source(path)
+        classes = {k: set(v) for k, v in by_helper.items()}
+        pkgs = {k: set(v) for k, v in pkgs_by_helper.items()}
+        for module, names in sorted(sibling_imports(code).items()):
+            sib = _sibling_path(path, module)
+            if sib in seen or sib == path:
+                continue
+            sib_classes, sib_pkgs = helpers_of(sib, seen | {path})
+            sib_raw, sib_code = source(sib)
+            local = local_fn_bodies(sib_code)
+            local_params = local_fn_params(sib_code)
+            edges = reexec_edges(sib_raw, local_fn_bodies(sib_raw))
+            ffi = pico_ffi_imports(sib_code)
+            for here, there in sorted(names.items()):
+                starts = ([there] if there in local else []) + sorted(impl_methods(sib_code, there))
+                idents: set[str] = set()
+                for start in starts:
+                    idents |= reachable_idents(start, local, edges, local_params)
+                c: set[str] = set()
+                p: set[str] = set()
+                for ident in idents:
+                    if ident in FOREIGN_ROOTS:
+                        c.add(FOREIGN_ROOTS[ident])
+                    c |= sib_classes.get(ident, set())
+                    if ident in WZ_BINARY_ROOTS:
+                        p.add(WZ_BINARY_ROOTS[ident])
+                    p |= sib_pkgs.get(ident, set())
+                if PICO_FFI_CRATE in idents or idents & ffi:
+                    c.add("codec")
+                if c:
+                    classes.setdefault(here, set()).update(c)
+                if p:
+                    pkgs.setdefault(here, set()).update(p)
+        # Only a resolution that saw its whole import tree is cacheable, as in
+        # [`helper_idents`]: one cut short by `seen` is right for its caller alone.
+        if not seen:
+            memo[path] = (classes, pkgs)
+        return classes, pkgs
+
+    out = []
+    for p in paths:
+        classes, pkgs = helpers_of(p.resolve(), frozenset())
+        out.append(scan_file(p, classes, pkgs))
+    return out
+
+
 def scan_all() -> list[CorpusFile]:
     by_helper, pkgs_by_helper = helper_classes()
-    return [
-        scan_file(p, by_helper, pkgs_by_helper)
-        for p in test_sources.require(TESTS_DIR, "the cross-implementation corpus")
-    ]
+    return scan_files(
+        test_sources.require(TESTS_DIR, "the cross-implementation corpus"),
+        by_helper, pkgs_by_helper)
 
 
 # R2280 (open-debt item 619) — the reason reader's own fixture.
@@ -1094,6 +1289,41 @@ _SELFTEST_MUST_IGNORE = {"one_line_reason", "continued_reason",
                          "bracket_in_reason"}
 
 
+# The sibling-import fixture: a module that reaches zenohd through a function and
+# through a type's method, and a module that imports both, a renamed one among them.
+_SELFTEST_SIBLING = '''\
+pub fn dialling() { let _ = zenohd_binary(); }
+pub struct Rig;
+impl Rig { pub fn start(&self) { dialling() } }
+pub const BUDGET: u32 = 1;
+pub fn quiet() {}
+'''
+# A local that shares a method's name: the reader's `let console` and `console` parameter are
+# the text, and only the test that calls the method reaches zenohd.
+_SELFTEST_SHADOW = '''\
+struct Node;
+impl Node { fn console(&self) -> u8 { let _ = zenohd_binary(); 0 } }
+fn read(console: &str) -> usize { console.len() }
+
+#[test]
+fn a_local_named_like_a_method() { let console = "line"; read(console); }
+
+#[test]
+fn the_method_itself() { let node = Node; node.console(); }
+'''
+_SELFTEST_IMPORTER = '''\
+use super::sib::{dialling as dial, quiet, Rig, BUDGET};
+
+#[test]
+fn through_a_function() { dial(); }
+
+#[test]
+fn through_a_method() { let r = Rig; r.start(); }
+
+#[test]
+fn through_nothing() { quiet(); let _ = BUDGET; }
+'''
+
 def selftest() -> bool:
     import tempfile
 
@@ -1119,6 +1349,39 @@ def selftest() -> bool:
                 ok = False
                 print("SELFTEST %s: has_ignore is %s, expected %s"
                       % (t.name, t.has_ignore, want_ignored), file=sys.stderr)
+
+    # A name imported from a sibling test module reaches what that module's function, or
+    # the methods of that module's type, reach; a name that reaches nothing adds nothing.
+    # The CONTROL is the same importing file read by `scan_file` alone, which must reach
+    # nothing, or the fixture no longer holds the shape A4-3 was refused on.
+    with tempfile.TemporaryDirectory() as td:
+        sib = Path(td) / "sib.rs"
+        user = Path(td) / "user.rs"
+        sib.write_text(_SELFTEST_SIBLING)
+        user.write_text(_SELFTEST_IMPORTER)
+        cf = {c.path.name: c for c in scan_files([sib, user], by_helper, pkgs_by_helper)}["user.rs"]
+        got = {t.name: sorted(t.classes) for t in cf.tests}
+        want = {"through_a_function": ["zenohd"], "through_a_method": ["zenohd"],
+                "through_nothing": []}
+        if got != want or sorted(cf.classes) != ["zenohd"]:
+            ok = False
+            print("SELFTEST sibling imports: file %s, tests %s; expected [zenohd], %s"
+                  % (sorted(cf.classes), got, want), file=sys.stderr)
+        shadow = Path(td) / "shadow.rs"
+        shadow.write_text(_SELFTEST_SHADOW)
+        read = {t.name: (sorted(t.classes), t.spawns_external)
+                for t in scan_file(shadow, by_helper, pkgs_by_helper).tests}
+        want_read = {"a_local_named_like_a_method": ([], False),
+                     "the_method_itself": (["zenohd"], True)}
+        if read != want_read:
+            ok = False
+            print("SELFTEST shadowing: %s; expected %s" % (read, want_read), file=sys.stderr)
+        alone = scan_file(user, by_helper, pkgs_by_helper)
+        if alone.classes or any(t.classes for t in alone.tests):
+            ok = False
+            print("SELFTEST CONTROL sibling imports: the importing file reaches %s by "
+                  "itself, so the fixture no longer covers the defect"
+                  % sorted(alone.classes), file=sys.stderr)
 
     # The CONTROL. A line-oriented reader over the same fixture must still be
     # blind to exactly the continued shapes; if it is not, this fixture has

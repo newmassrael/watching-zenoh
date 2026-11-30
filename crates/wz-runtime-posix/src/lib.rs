@@ -13,7 +13,7 @@
 //!    `getentropy(2)`).
 //! 3. [`PosixEpoch`] -- the session core's `EpochSource`, over `clock_gettime(CLOCK_REALTIME)`.
 //! 4. [`net`] -- UDP over the kernel's sockets ([`net::PosixUdpSocket`]), the socket the shared
-//!    link is written against; and, under `session-slot`, [`slot`], the stack the slot profile's
+//!    link is written against; and, under `session-slot`, `slot`, the stack the slot profile's
 //!    session host is given over it. [`stream`] -- TCP over the same, ([`stream::PosixTcpSocket`]),
 //!    the socket the shared stream link (`wz_runtime_coop::stream_link`) is written against.
 //!    [`group`](mod@group) -- a multicast group's two sockets as the group transport the shared
@@ -181,8 +181,8 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 #[cfg(unix)]
 pub mod net;
-/// The host's raw packet sockets as the devices of the cooperative engine's `reth/` groups, on
-/// Linux.
+// The host's raw packet sockets as the devices of the cooperative engine's `reth/` groups, on
+// Linux.
 #[cfg(all(feature = "raweth", not(feature = "session-slot")))]
 pub mod raweth;
 // A host name as the host's resolver is handed it, for `net` and `windows`.
@@ -201,8 +201,8 @@ pub mod stream;
 pub mod unixpipe;
 #[cfg(windows)]
 pub mod windows;
-/// The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links
-/// open with.
+// The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links
+// open with.
 #[cfg(all(unix, feature = "ws"))]
 pub mod ws;
 // The Windows host's arithmetic, compiled where the tests run so that a Linux build checks it.

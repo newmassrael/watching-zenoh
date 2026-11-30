@@ -101,9 +101,10 @@ use wz_integration_tests::common::{
     devices_holding_group, graceful_terminate, project_root, read_captured,
     run_query_until_answered, spawn_zenohd_multicast_scouting_on_any_interface,
     spawn_zenohd_tcp_tls, spawn_zenohd_tls_dialer, wait_for_capture_alive, wait_for_exit,
-    wait_for_substring, wait_for_tcp_accept_alive, zenoh_pico_cli_binary, zenoh_pico_include_dirs,
-    zenoh_pico_include_dirs_single_threaded, zenoh_pico_library_dir, zenohd_binary, ChildGuard,
-    NetnsPair, PicoHeaderArm, PortReservation, QueryAttempts,
+    wait_for_substring, wait_for_tcp_accept_alive, wz_capi_pico_beyond_preset,
+    zenoh_pico_cli_binary, zenoh_pico_include_dirs, zenoh_pico_include_dirs_single_threaded,
+    zenoh_pico_library_dir, zenohd_binary, ChildGuard, NetnsPair, PicoHeaderArm, PortReservation,
+    QueryAttempts,
 };
 
 /// How many one-shot queries the declaration-propagation window may eat.
@@ -2415,52 +2416,168 @@ fn pico_zpubattachment_source_on_wz_capi_is_fully_decoded_by_real_pico() {
 /// choice in `SubscriberRegistry::respond_to_subscriber_interest_borrowed` is
 /// upstream parity (`session/interest.c:274-276` associates an AGGREGATE
 /// interest's replies by `_z_keyexpr_equals`), not something this test pins.
+///
+/// ## The preset's contract and the extension, one leg
+///
+/// The publisher's write filter opens on a wildcard subscription only when the subscriber's
+/// end ANSWERS the publisher's Interest, and zenoh-pico's unicast session answers none
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`).
+/// MEASURED with two real pico programs on this leg's shape (a peer `z_sub` listening on
+/// `demo/**`, a client `z_pub` declaring `demo/declared/leg14`): nothing delivered in 3 of 3
+/// runs, and the exact key delivered in 2 of 2. Answering is wz's own behaviour beyond the preset
+/// (`interest-answer`, which the tokio engine's runtime always does), so the leg reads what the
+/// library it links does beyond the preset from its facts note
+/// ([`wz_capi_pico_beyond_preset`]) and holds it to that:
+///
+/// * with `interest-answer` the subscriber hears the publisher, as above;
+/// * without it the subscriber hears nothing, as zenoh-pico's own does, and the real pico pair
+///   runs first as the control: were the preset's subscriber to hear the publisher, wz's silence
+///   would be a departure and not parity, and the leg says so.
+///
+/// Until the cooperative library could be built without the answer (the capability split of
+/// 2026-11-27) the leg demanded the extension of every build, so a build that kept the preset's
+/// contract read as a broken drop-in.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
 #[ignore = "spawns the real zenoh-pico z_pub CLI and a cc-compiled binary; \
             run by run-ci Layer E"]
 fn pico_zsub_source_on_wz_capi_receives_from_a_real_pico_declared_publisher() {
+    let answers = wz_capi_pico_beyond_preset()
+        .iter()
+        .any(|word| word == wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER);
     let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
     let dropin = dropin_binary("z_sub", dir.path());
-    let z_pub = zenoh_pico_cli_binary("z_pub");
 
+    if answers {
+        let run = wildcard_subscriber_against_a_declared_publisher(
+            "z_sub.c on wz-capi-pico (wildcard)",
+            &dropin,
+            EXCHANGE_TIMEOUT,
+        );
+        assert!(
+            run.delivered,
+            "upstream z_sub.c on wz's C-ABI, subscribed to `demo/**`, never received \
+             anything from the REAL zenoh-pico z_pub — a DECLARED publisher — and this library \
+             says it answers a peer's Interest (`{}` in its facts note).\n\
+             The publisher reached its put loop: {}\n\
+             If it did, pico's write filter never opened, so wz's \
+             `Declare(DeclSubscriber)` for `demo/**` either did not reach the \
+             publisher or did not match its subscriber Interest.\n\
+             --- z_sub.c (on wz) stdout ---\n{}\n\
+             --- REAL pico z_pub (driver) stdout ---\n{}",
+            wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER,
+            run.reached_puts,
+            run.subscriber,
+            run.publisher,
+        );
+        assert!(
+            run.subscriber.contains("Pub from Pico"),
+            "a sample arrived on the key but not the payload the foreign DECLARED \
+             publisher sends.\n--- stdout+stderr ---\n{}",
+            run.subscriber
+        );
+        return;
+    }
+
+    // The preset's contract. CONTROL first: zenoh-pico's own subscriber on the same leg.
+    let oracle = wildcard_subscriber_against_a_declared_publisher(
+        "REAL pico z_sub (wildcard)",
+        &zenoh_pico_cli_binary("z_sub"),
+        PRESET_SILENCE,
+    );
+    assert!(
+        oracle.reached_puts && !oracle.delivered,
+        "CONTROL: zenoh-pico's own peer subscriber on `demo/**` {} the REAL declared \
+         publisher, so on this pin the preset answers an Interest on a unicast face and a wz \
+         build that does not would be a departure, not parity. The publisher reached its put \
+         loop: {}.\n--- REAL pico z_sub stdout ---\n{}\n--- REAL pico z_pub stdout ---\n{}",
+        if oracle.delivered {
+            "HEARD"
+        } else {
+            "never reached"
+        },
+        oracle.reached_puts,
+        oracle.subscriber,
+        oracle.publisher,
+    );
+    let run = wildcard_subscriber_against_a_declared_publisher(
+        "z_sub.c on wz-capi-pico (wildcard)",
+        &dropin,
+        PRESET_SILENCE,
+    );
+    assert!(
+        run.reached_puts,
+        "the REAL pico z_pub never reached its put loop against wz's C-ABI subscriber, so the \
+         leg measured nothing.\n--- REAL pico z_pub stdout ---\n{}\n--- z_sub.c (on wz) stdout ---\n{}",
+        run.publisher,
+        run.subscriber,
+    );
+    assert!(
+        !run.delivered,
+        "upstream z_sub.c on wz's C-ABI heard a REAL pico DECLARED publisher on `demo/**`, which \
+         zenoh-pico's own subscriber does not (the CONTROL above), and this library's facts note \
+         names no `{}`: it answers an Interest beyond the preset without saying so.\n\
+         --- z_sub.c (on wz) stdout ---\n{}",
+        wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER,
+        run.subscriber,
+    );
+}
+
+/// How long a subscriber that should hear nothing is listened to after the publisher has ended.
+/// Everything the publisher sent left it before it exited, and on a loopback link a sample it
+/// sent is printed within milliseconds, so this bounds a delivery already in flight.
+const PRESET_SILENCE: Duration = Duration::from_secs(3);
+
+/// What one wildcard subscriber heard from the REAL zenoh-pico declared publisher.
+struct DeclaredPublisherRun {
+    /// The publisher's key reached the subscriber's output.
+    delivered: bool,
+    /// The publisher printed its first put, so its declaration and its puts were made.
+    reached_puts: bool,
+    subscriber: String,
+    publisher: String,
+}
+
+/// Run `subscriber` (a `z_sub` that takes zenoh-pico's CLI arguments) as a peer listening on a
+/// fresh loopback port and subscribed to `demo/**`, then the REAL zenoh-pico `z_pub` as a client
+/// of it, declaring `demo/declared/leg14` and putting four times; after the publisher has
+/// ended, listen for its key for `listen`.
+fn wildcard_subscriber_against_a_declared_publisher(
+    label: &str,
+    subscriber: &std::path::Path,
+    listen: Duration,
+) -> DeclaredPublisherRun {
+    let z_pub = zenoh_pico_cli_binary("z_pub");
     let reservation = PortReservation::pick();
     let port = reservation.port();
     let endpoint = format!("tcp/127.0.0.1:{port}");
-    // The publisher's literal key. The subscriber below deliberately does NOT
-    // name it — see the doc comment.
+    // The publisher's literal key. The subscriber deliberately does NOT name it: an exact
+    // keyexpr is satisfied without the Interest's answer (the leg's doc comment).
     let key = "demo/declared/leg14";
 
     let mut sub_out = tempfile::tempfile().expect("subscriber stdout capture");
     let writer = sub_out.try_clone().expect("dup subscriber stdout handle");
     let mut sub = ChildGuard::wrap(
-        "z_sub.c on wz-capi-pico (wildcard)",
+        label,
         Command::new("stdbuf")
             .args(["-oL", "-eL"])
-            .arg(&dropin)
-            .args([
-                "-l", &endpoint, "-m", "peer",
-                // WILDCARD, load-bearing: an exact keyexpr passes without the
-                // interest-response and would make this leg vacuous.
-                "-k", "demo/**", "-n", "1",
-            ])
+            .arg(subscriber)
+            .args(["-l", &endpoint, "-m", "peer", "-k", "demo/**", "-n", "1"])
             .stdout(Stdio::from(writer))
             .stderr(Stdio::from(sub_out.try_clone().expect("dup stderr handle")))
             .spawn()
-            .expect("spawn the compiled z_sub drop-in"),
+            .unwrap_or_else(|e| panic!("spawn {label}: {e}")),
     );
-
     if let Err(why) = wait_for_tcp_accept_alive(sub.child_mut(), port, LISTEN_TIMEOUT) {
         panic!(
-            "the z_sub.c drop-in never accepted on {endpoint} — {why}; capture so far:\n{}",
+            "{label} never accepted on {endpoint} — {why}; capture so far:\n{}",
             read_captured(&mut sub_out)
         );
     }
     drop(reservation);
 
-    // The REAL pico publisher. `-n 4` rather than 1: the first put can race the
-    // declaration exchange, and a publisher that is only ever going to send once
-    // would turn a timing question into a delivery question.
+    // `-n 4` rather than 1: the first put can race the declaration exchange, and a publisher
+    // that is only ever going to send once would turn a timing question into a delivery one.
     let mut pub_out = tempfile::tempfile().expect("foreign z_pub stdout capture");
     let pub_writer = pub_out.try_clone().expect("dup foreign z_pub handle");
     let published = Command::new("stdbuf")
@@ -2471,36 +2588,24 @@ fn pico_zsub_source_on_wz_capi_receives_from_a_real_pico_declared_publisher() {
         .stderr(Stdio::from(pub_out.try_clone().expect("dup stderr handle")))
         .status_bounded()
         .expect("run the real zenoh-pico z_pub");
+    let publisher = read_captured(&mut pub_out);
     assert!(
         published.success(),
-        "real zenoh-pico z_pub exited {published:?}\n--- its stdout+stderr ---\n{}\n\
-         --- z_sub.c (on wz) stdout+stderr: the listener's side of the same attempt ---\n{}",
-        read_captured(&mut pub_out),
+        "real zenoh-pico z_pub exited {published:?}\n--- its stdout+stderr ---\n{publisher}\n\
+         --- {label} stdout+stderr: the listener's side of the same attempt ---\n{}",
         read_captured(&mut sub_out)
     );
-
-    let captured =
-        wait_for_substring(&mut sub_out, key, EXCHANGE_TIMEOUT).unwrap_or_else(|captured| {
-            let driver = read_captured(&mut pub_out);
-            panic!(
-                "upstream z_sub.c on wz's C-ABI, subscribed to `demo/**`, never received \
-                 anything from the REAL zenoh-pico z_pub — a DECLARED publisher.\n\
-                 The publisher reached its put loop: {}\n\
-                 If it did, pico's write filter never opened, so wz's \
-                 `Declare(DeclSubscriber)` for `demo/**` either did not reach the \
-                 publisher or did not match its subscriber Interest.\n\
-                 --- z_sub.c (on wz) stdout ---\n{captured}\n\
-                 --- REAL pico z_pub (driver) stdout ---\n{driver}",
-                driver.contains("Putting Data"),
-            )
-        });
-    assert!(
-        captured.contains("Pub from Pico"),
-        "a sample arrived on the key but not the payload the foreign DECLARED \
-         publisher sends.\n--- stdout+stderr ---\n{captured}"
-    );
-
+    let (delivered, subscriber) = match wait_for_substring(&mut sub_out, key, listen) {
+        Ok(captured) => (true, captured),
+        Err(captured) => (false, captured),
+    };
     graceful_terminate(sub.child_mut(), Duration::from_secs(5));
+    DeclaredPublisherRun {
+        delivered,
+        reached_puts: publisher.contains("Putting Data"),
+        subscriber,
+        publisher,
+    }
 }
 
 /// Compile an upstream example against the REAL `libzenohpico.so` — the ORACLE

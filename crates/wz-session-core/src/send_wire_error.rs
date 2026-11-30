@@ -57,7 +57,7 @@ pub enum SendWireError {
     /// reject; the caller retries after the session re-establishes.
     TransportUnavailable,
     /// B5b-2b (R311nc) / R311nf — a non-`Push`
-    /// [`NetworkMessage`](crate::network_message::NetworkMessage)
+    /// `NetworkMessage`
     /// reached the MULTICAST send arm of the
     /// `Session::send_network_message` seam. A multicast session
     /// originates only `Push` (its reply plane is drive-loop-sink-emitted,

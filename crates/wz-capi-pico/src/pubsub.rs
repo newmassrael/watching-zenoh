@@ -3612,7 +3612,7 @@ pub unsafe extern "C" fn z_publisher_delete(
 /// `z_declare_publisher` READS these fields and the publisher then sends every
 /// put and delete with them (`PublisherQos`), as pico's does. The struct is
 /// also what an advanced publisher's options embed
-/// ([`crate::advanced::ze_advanced_publisher_options_t`]), so the two are one
+/// (`crate::advanced::ze_advanced_publisher_options_t`), so the two are one
 /// layout.
 #[repr(C)]
 pub struct z_publisher_options_t {

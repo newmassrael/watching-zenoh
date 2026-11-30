@@ -14,7 +14,7 @@
 //! implementation backs both profiles (ARCHITECTURE.md §2.4 static-first,
 //! dynamic-opt-in):
 //!
-//! - **AP / `alloc` on** — [`BoxedQuerySink`] wraps a heap closure; the
+//! - **AP / `alloc` on** — `BoxedQuerySink` wraps a heap closure; the
 //!   registry stores a homogeneous `BoxedQuerySink`, type-erasing
 //!   arbitrary capturing handlers via the heap (the dynamic-opt-in side).
 //! - **MCU / `alloc` off** — the consumer (a hand-written app, or the
@@ -67,7 +67,7 @@ use alloc::boxed::Box;
 ///
 /// **Feature relationship, stated once for all five projection-gated
 /// accessors** ([`Self::parameters`], [`Self::attachment`],
-/// [`Self::source_info`], [`Self::payload`], [`Self::encoding`]): each
+/// [`Self::source_info`], [`Self::payload`], `Self::encoding`): each
 /// atom's feature gates the DISPATCHER's projection — `extract_query_`
 /// `{attachment, source_info, value}` for the four ext-chain values, and the
 /// `parameters_view` slice for [`Self::parameters`], which is a top-level
@@ -107,7 +107,7 @@ pub trait QueryView {
     /// querier's attached value, zenoh-pico `z_query_payload`). `None` when no
     /// value ext is present. Default impl returns
     /// `None` so `QueryView` impls that predate this accessor stay valid.
-    /// Pairs with [`Self::encoding`] (the value's content type).
+    /// Pairs with `Self::encoding` (the value's content type).
     fn payload(&self) -> Option<&[u8]> {
         None
     }
@@ -149,10 +149,10 @@ pub trait QueryView {
     fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
         None
     }
-    /// [`Self::encoding`] as its parts, the packed id and the schema's bytes, read where they lie
+    /// `Self::encoding` as its parts, the packed id and the schema's bytes, read where they lie
     /// when the view read them in the frame the query came in: a holder that keeps the query
     /// past the call may read the schema there rather than copy it. The provided answer reads
-    /// them off [`Self::encoding`]'s hint, which a holder copies.
+    /// them off `Self::encoding`'s hint, which a holder copies.
     fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
         #[cfg(feature = "alloc")]
         {
@@ -218,7 +218,7 @@ pub trait QueryView {
 /// [`QueryView::requester`] answers `peer` when the link's key proved a zid, `inner`'s own answer
 /// when it proved none. It is the one view the queryable registry hands its sinks, whatever the
 /// dispatcher built, so a sink typed by its view ([`QuerySinkOf`]) is typed by this. A separate
-/// type and not a field of [`BorrowedQuery`] for the reason [`SharedQuery`] is one: that struct is
+/// type and not a field of [`BorrowedQuery`] for the reason `SharedQuery` is one: that struct is
 /// built as a literal in a dozen places that have no link to ask.
 pub struct ProvenQuery<'a> {
     /// The query as the dispatcher built it.
@@ -405,7 +405,7 @@ impl<'a> ReplyMeta<'a> {
 /// the handler that made the mistake never looked.
 ///
 /// The bound-keyexpr methods ([`ReplyOut::reply`], [`ReplyOut::reply_del`],
-/// [`ReplyOut::reply_del_sourced`]) and [`ReplyOut::reply_err`] stay `()`:
+/// `ReplyOut::reply_del_sourced`) and [`ReplyOut::reply_err`] stay `()`:
 /// they stage under the query's own keyexpr, or under none, so no refusal is
 /// representable there and a `Result` would claim a failure mode they do not
 /// have.
@@ -838,7 +838,7 @@ pub trait ReplyOut {
 
 /// Query-dispatch sink: the Dependency-Inversion seam a queryable
 /// registry dispatches matched inbound queries through. See the [module
-/// docs](self) for the AP ([`BoxedQuerySink`]) vs MCU (consumer-supplied
+/// docs](self) for the AP (`BoxedQuerySink`) vs MCU (consumer-supplied
 /// closed `enum`) backing contract.
 pub trait QuerySink {
     /// Handle one matched inbound query. Read the query through `query`

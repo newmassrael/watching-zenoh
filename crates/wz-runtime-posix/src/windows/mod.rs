@@ -58,8 +58,8 @@ pub mod completion;
 pub mod group;
 pub mod net;
 pub mod stream;
-/// Winsock's TCP connections, the counter and the generator as what the cooperative engine's
-/// WebSocket links open with.
+// Winsock's TCP connections, the counter and the generator as what the cooperative engine's
+// WebSocket links open with.
 #[cfg(feature = "ws")]
 pub mod ws;
 

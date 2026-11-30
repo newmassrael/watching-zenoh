@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! THE FIELD TREE AS A PATH SEES IT: the normalised view of a
-//! [`Field`](crate::dissect::Field) tree a
+//! [`Field`] tree a
 //! selector addresses by dotted path, and the declared shape of every tree the
 //! walkers in [`crate::dissect`] can produce.
 //!
@@ -34,8 +34,8 @@
 //!   chose, as the protocol names the two bodies: `z64` and `zbuf`.
 //!
 //! The rules are applied HERE, once, by
-//! [`children`](crate::dissect_schema::children) and
-//! [`name_in`](crate::dissect_schema::name_in), for the
+//! [`children`] and
+//! [`name_in`], for the
 //! two readers that need them to agree: the selector, which matches a path
 //! against a record's tree, and the declared shape below, which says which
 //! paths exist. A path the declaration lists and the matcher cannot reach, or
@@ -44,7 +44,7 @@
 //!
 //! # The declared shape
 //!
-//! [`roots`](crate::dissect_schema::roots) is every message root and what can
+//! [`roots`] is every message root and what can
 //! sit under it, already in the
 //! normalised view. It is DECLARED, not derived: a tree is the output of code,
 //! and the only way to enumerate what code can output is to write it down and

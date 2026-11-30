@@ -8,7 +8,7 @@
 //! # Why it lives here and not in the session kernel
 //!
 //! `wz-auth`, like the session core it is built on, is `no_std`-shaped. It owns the SEAM
-//! ([`CredentialSource`](wz_auth::usrpwd::CredentialSource))
+//! ([`CredentialSource`])
 //! and the pure dictionary PARSER; this crate owns the
 //! machinery that needs `std` — a lock and a filesystem. That split is what lets
 //! the parse be tested without a filesystem and keeps file I/O out of a kernel

@@ -4,7 +4,7 @@
 //! Predefined Encoding constants + the MIME id<->str table — the wz mirror of
 //! zenoh's high-level Encoding API (`zenoh/src/api/encoding.rs`).
 //!
-//! FOUNDATIONAL (always-on, no cfg toggle): the typed [`EncodingHint`]
+//! FOUNDATIONAL (always-on, no cfg toggle): the typed `EncodingHint`
 //! constructors for the well-known encodings + the predefined-id <-> MIME-string
 //! table, layered ON TOP of the already-active `pubsub-encoding` wire field
 //! codec. The encoding identity is a DATA value (a numeric id + an optional
@@ -16,7 +16,7 @@
 //! exactly as keyexpr-canon / pubsub-sample do (implemented, always compiled, not
 //! a knob).
 //!
-//! The wz [`EncodingHint::packed_id`] is the WIRE-packed form
+//! The wz `EncodingHint::packed_id` is the WIRE-packed form
 //! (`id << 1 | schema_present_bit`, zenoh RFC §5.B), so a predefined encoding
 //! with no schema is `id << 1`. zenoh's predefined ids are `0..=52` (53 MIME
 //! types) plus `0xFFFF` for a custom encoding whose whole string rides the schema
@@ -54,7 +54,7 @@ pub const fn packed_no_schema(id: EncodingId) -> u32 {
 }
 
 /// The wire `packed_id` of zenoh's `Encoding::APPLICATION_JSON`, for a replier that has no
-/// [`EncodingHint`] to lend because the build has no heap
+/// `EncodingHint` to lend because the build has no heap
 /// ([`crate::query_sink::ReplyOut::reply_keyed_encoded_parts`] takes the id as a number).
 pub const PACKED_APPLICATION_JSON: u32 = packed_no_schema(ID_APPLICATION_JSON);
 
@@ -167,7 +167,7 @@ pub fn mime_for_id(id: EncodingId) -> Option<&'static str> {
 
 /// The MIME string -> predefined id lookup (zenoh `STR_TO_ID`,
 /// `api/encoding.rs:525-579`). `None` for an unknown MIME (which maps to the
-/// custom id in [`encoding_from_mime`]).
+/// custom id in `encoding_from_mime`).
 pub fn id_for_mime(mime: &str) -> Option<EncodingId> {
     // Linear scan over the 53-entry table; the table is the SSOT (mime_for_id),
     // so the reverse direction stays consistent by construction.
@@ -206,7 +206,7 @@ pub struct ValueParts<'a> {
     pub payload: &'a [u8],
 }
 
-/// [`split_value_body`] read where the value lies: the encoding's packed id and its schema's
+/// `split_value_body` read where the value lies: the encoding's packed id and its schema's
 /// bytes, a slice of `value` as the payload is, so a reader that keeps them past the call reads
 /// them there instead of a copy an owned hint makes.
 pub fn split_value_body_parts(value: &[u8]) -> Option<ValueParts<'_>> {
@@ -234,8 +234,8 @@ pub fn encoding_from_mime(s: &str) -> EncodingHint {
     }
 }
 
-/// [`encoding_from_mime`] as BORROWED parts, `(packed_id, schema)`, with the schema a
-/// slice of `s`: the parse without the `String` an [`EncodingHint`] owns, for a
+/// `encoding_from_mime` as BORROWED parts, `(packed_id, schema)`, with the schema a
+/// slice of `s`: the parse without the `String` an `EncodingHint` owns, for a
 /// caller that hands the parts straight to a reply
 /// ([`crate::query_sink::ReplyOut::reply_keyed_encoded_parts`]) and has no use
 /// for an owned hint. `encoding_from_mime` is this function plus that copy, so
@@ -270,7 +270,7 @@ pub fn encoding_to_mime(e: &EncodingHint) -> String {
     out
 }
 
-/// [`encoding_to_mime`] over borrowed parts and into any sink: the one place the
+/// `encoding_to_mime` over borrowed parts and into any sink: the one place the
 /// id-to-MIME rendering is written, so the manifest an admin node writes into a
 /// fixed buffer and the string the AP builds name an encoding the same way.
 pub fn write_encoding_mime_parts<W: crate::text_out::TextOut + ?Sized>(

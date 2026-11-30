@@ -304,8 +304,8 @@ impl InterestKinds {
     pub const QUERYABLES: Self = Self(0x04);
 
     /// Peer liveliness TOKEN declarations (`T`) — the kind wz has always
-    /// emitted, via [`build_interest_liveliness_subscriber`] /
-    /// [`build_interest_liveliness_get`].
+    /// emitted, via `build_interest_liveliness_subscriber` /
+    /// `build_interest_liveliness_get`.
     pub const TOKENS: Self = Self(0x08);
 
     /// The raw `K|S|Q|T` bits, for composition into the body header.

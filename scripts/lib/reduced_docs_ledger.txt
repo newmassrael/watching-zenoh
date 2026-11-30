@@ -58,7 +58,6 @@ wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: the observation do
 wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: the tokio engine scouts on the host's sockets: a build with it names `scout`, and `scout-mcu` is the cooperative engine's window over one datagram socket
 wz-capi-pico	wz-capi-pico/src/matching.rs	1	error: unresolved link to `wz_capi_core::faces::SharedSession::declare_matching_listener`: no item named `wz_capi_core` in scope
 wz-capi-pico	wz-capi-pico/src/os/mod.rs	1	refused: wz-capi-pico has no host layer for this build: a Unix or Windows host builds it with `os-host` (or the tokio engine's `engine-tokio`), a Zephyr image with `os-zephyr`, and any other system needs src/os/<host>.rs providing the names listed in src/os/mod.rs, modelled on zenoh-pico's system/<host>/system.c
-wz-capi-pico	wz-capi-pico/src/pubsub.rs	1	error: unresolved link to `crate::advanced::ze_advanced_publisher_options_t`: no item named `advanced` in module `wz_capi_pico`
 wz-capi-pico	wz-capi-pico/src/query.rs	1	error: unresolved link to `crate::pubsub::z_sample_source_info`: no item named `z_sample_source_info` in module `pubsub`
 wz-capi-pico	wz-capi-pico/src/session.rs	1	error: unresolved link to `SessionState`: no item named `SessionState` in scope
 wz-capi-pico	wz-node-time/src/lib.rs	1	refused: wz-node-time: `time-hlc` reads the wall clock and takes a lock: name `std`, or `host-sync` for a build without it
@@ -84,8 +83,6 @@ wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: redundant explicit
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: unresolved link to `PoolStorage::owned`: no item named `PoolStorage` in scope
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	2	error: unresolved link to `Self::with_reassembly_arena`: the struct `SessionPump` has no field or associated item named `with_reassembly_arena`
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: unresolved link to `SessionDatagramLink::try_recv`: the trait `SessionDatagramLink` has no associated item named `try_recv`
-wz-runtime-coop	wz-runtime-coop/src/udp_link.rs	1	error: unresolved link to `UdpStack`: no item named `UdpStack` in scope
-wz-runtime-posix	wz-runtime-posix/src/lib.rs	1	error: unresolved link to `slot`: no item named `slot` in scope
 wz-runtime-tokio	-	1	error: unresolved link to `crate::extauth_usrpwd_store`
 wz-runtime-tokio	-	1	error: unresolved link to `crate::udp_pipeline`
 wz-runtime-tokio	-	1	error: unresolved link to `crate::zenoh_config`
@@ -297,46 +294,26 @@ wz-runtime-zephyr	wz-runtime-zephyr/src/lib.rs	1	error: unresolved link to `Glob
 wz-runtime-zephyr	wz-runtime-zephyr/src/lib.rs	1	error: unresolved link to `zephyr_image`: no item named `zephyr_image` in scope
 wz-runtime-zephyr	wz-runtime-zephyr/src/net.rs	1	error: unresolved link to `board_zid`: no item named `board_zid` in scope
 wz-session-core	-	1	error: unresolved link to `crate::attachment`
-wz-session-core	-	1	error: unresolved link to `crate::declare_build`
 wz-session-core	-	1	error: unresolved link to `crate::declare_ext_keyexpr`
-wz-session-core	-	1	error: unresolved link to `crate::declare_routing_context`
 wz-session-core	-	1	error: unresolved link to `crate::drive::check_lease_deadline`
-wz-session-core	-	1	error: unresolved link to `crate::extcompression`
-wz-session-core	-	1	error: unresolved link to `crate::extlowlatency`
-wz-session-core	-	1	error: unresolved link to `crate::extshm`
 wz-session-core	-	1	error: unresolved link to `crate::inbound::inbound_to_fsm_event`
 wz-session-core	-	1	error: unresolved link to `crate::lent_control::NamedKeyexpr`
 wz-session-core	-	1	error: unresolved link to `crate::multicast_join`
-wz-session-core	-	1	error: unresolved link to `crate::push_routing_context`
 wz-session-core	-	1	error: unresolved link to `crate::queryable_info`
-wz-session-core	-	1	error: unresolved link to `crate::response_final_build`
-wz-session-core	-	1	error: unresolved link to `crate::rx_profile::RxShared`
-wz-session-core	-	1	error: unresolved link to `crate::session_slot`
-wz-session-core	-	1	error: unresolved link to `crate::stats::TransportStats::inc_rx_network`
-wz-session-core	-	1	error: unresolved link to `crate::stats::TransportStats`
-wz-session-core	-	1	error: unresolved link to `declare_routing_context`
 wz-session-core	-	1	error: unresolved link to `extfragment`
 wz-session-core	-	1	error: unresolved link to `multicast_join`
-wz-session-core	-	1	error: unresolved link to `push_routing_context`
 wz-session-core	wz-session-core/src/auth_dispatch.rs	1	error: unresolved link to `crate::extmultilink::MultiLinkDispatch::captured_peer_pubkey`: no item named `extmultilink` in module `wz_session_core`
 wz-session-core	wz-session-core/src/auth_dispatch.rs	2	error: unresolved link to `crate::session_actions::SessionLinkActions`: no item named `session_actions` in module `wz_session_core`
-wz-session-core	wz-session-core/src/caps.rs	1	error: unresolved link to `crate::declaration_sync::DeclarationSync`: no item named `declaration_sync` in module `wz_session_core`
 wz-session-core	wz-session-core/src/caps.rs	1	error: unresolved link to `crate::declare::liveliness_get::LivelinessGetRegistry`: no item named `liveliness_get` in module `declare`
 wz-session-core	wz-session-core/src/caps.rs	1	error: unresolved link to `crate::declare::local_token::DeclResponseItem`: no item named `local_token` in module `declare`
 wz-session-core	wz-session-core/src/caps.rs	1	error: unresolved link to `crate::declare::local_token::LocalTokenRegistry`: no item named `local_token` in module `declare`
 wz-session-core	wz-session-core/src/caps.rs	1	error: unresolved link to `crate::pubsub::SubInterestRefusals`: no item named `SubInterestRefusals` in module `pubsub`
 wz-session-core	wz-session-core/src/caps.rs	2	error: unresolved link to `crate::scout_static::synth_static_locators`: no item named `scout_static` in module `wz_session_core`
-wz-session-core	wz-session-core/src/close_reason.rs	1	error: unresolved link to `crate::extmultilink::CLOSE_REASON_MAX_LINKS`: no item named `extmultilink` in module `wz_session_core`
 wz-session-core	wz-session-core/src/compression.rs	1	error: unresolved link to `crate::drive::dispatch_link_event`: no item named `drive` in module `wz_session_core`
-wz-session-core	wz-session-core/src/declare/liveliness.rs	1	error: unresolved link to `Self::dispatch_declare`: the struct `LivelinessRegistry` has no field or associated item named `dispatch_declare`
 wz-session-core	wz-session-core/src/declare/liveliness_get.rs	2	error: unresolved link to `crate::declare::local_token::LocalTokenRegistry`: no item named `local_token` in module `declare`
-wz-session-core	wz-session-core/src/declare/liveliness_subscriber.rs	2	error: unresolved link to `Self::dispatch_declare`: the struct `LivelinessSubscriberTable` has no field or associated item named `dispatch_declare`
+wz-session-core	wz-session-core/src/declare/liveliness_subscriber.rs	1	error: unresolved link to `Self::dispatch_declare`: the struct `LivelinessSubscriberTable` has no field or associated item named `dispatch_declare`
 wz-session-core	wz-session-core/src/declare/matching.rs	1	error: unresolved link to `crate::deferred_fire`: no item named `deferred_fire` in module `wz_session_core`
-wz-session-core	wz-session-core/src/declare/queryable.rs	1	error: unresolved link to `Self::dispatch_declare`: the struct `RemoteQueryableTable` has no field or associated item named `dispatch_declare`
-wz-session-core	wz-session-core/src/declare/queryable.rs	1	error: unresolved link to `crate::declare::subscriber::RemoteSubscriberRegistry::dispatch_declare`: the struct `RemoteSubscriberRegistry` has no field or associated item named `dispatch_declare`
 wz-session-core	wz-session-core/src/declare/subscriber.rs	1	error: unresolved link to `BorrowedDecl`: no item named `BorrowedDecl` in scope
-wz-session-core	wz-session-core/src/declare/subscriber.rs	1	error: unresolved link to `Self::dispatch_declare_with_local`: the struct `RemoteSubscriberTable` has no field or associated item named `dispatch_declare_with_local`
-wz-session-core	wz-session-core/src/declare/subscriber.rs	1	error: unresolved link to `Self::dispatch_declare`: the struct `RemoteSubscriberTable` has no field or associated item named `dispatch_declare`
 wz-session-core	wz-session-core/src/drive.rs	1	error: unresolved link to `check_requested_close`: no item named `check_requested_close` in scope
 wz-session-core	wz-session-core/src/drive.rs	2	error: unresolved link to `dispatch_datagram_reassembling`: no item named `dispatch_datagram_reassembling` in scope
 wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `Self::push`: the struct `InPlaceRecord` has no field or associated item named `push`
@@ -349,9 +326,7 @@ wz-session-core	wz-session-core/src/driver_loop.rs	1	error: unresolved link to `
 wz-session-core	wz-session-core/src/ext_header.rs	1	error: unresolved link to `crate::attachment::ATTACHMENT_EXT_ID_PUSH`: no item named `attachment` in module `wz_session_core`
 wz-session-core	wz-session-core/src/extlowlatency.rs	1	error: unresolved link to `crate::extauth`: no item named `extauth` in module `wz_session_core`
 wz-session-core	wz-session-core/src/extpatch.rs	1	error: unresolved link to `crate::drive`: no item named `drive` in module `wz_session_core`
-wz-session-core	wz-session-core/src/extpatch.rs	1	error: unresolved link to `crate::extcompression`: no item named `extcompression` in module `wz_session_core`
 wz-session-core	wz-session-core/src/extpatch.rs	1	error: unresolved link to `crate::extfragment`: no item named `extfragment` in module `wz_session_core`
-wz-session-core	wz-session-core/src/extpatch.rs	1	error: unresolved link to `crate::extlowlatency`: no item named `extlowlatency` in module `wz_session_core`
 wz-session-core	wz-session-core/src/extpatch.rs	2	error: unresolved link to `crate::session_actions::default_init_patch_ext_entry`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/extpatch.rs	1	error: unresolved link to `crate::session_actions`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/extqos.rs	1	error: unresolved link to `crate::extlowlatency`: no item named `extlowlatency` in module `wz_session_core`
@@ -366,14 +341,12 @@ wz-session-core	wz-session-core/src/frame_encode.rs	2	error: unresolved link to 
 wz-session-core	wz-session-core/src/handshake_encode.rs	1	error: unresolved link to `crate::multicast_rx`: no item named `multicast_rx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/handshake_encode.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::send_close_with_reason`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/handshake_encode.rs	1	error: unresolved link to `encode_init_into`: no item named `encode_init_into` in scope
-wz-session-core	wz-session-core/src/inbound.rs	2	error: unresolved link to `InboundFrame::Frame`: the enum `InboundFrame` has no variant or associated item named `Frame`
-wz-session-core	wz-session-core/src/inbound.rs	1	error: unresolved link to `Self::Frame`: the enum `InboundFrame` has no variant or associated item named `Frame`
+wz-session-core	wz-session-core/src/inbound.rs	1	error: unresolved link to `InboundFrame::Frame`: the enum `InboundFrame` has no variant or associated item named `Frame`
 wz-session-core	wz-session-core/src/inbound.rs	1	error: unresolved link to `Self::Open`: the enum `InboundFrame` has no variant or associated item named `Open`
 wz-session-core	wz-session-core/src/inbound.rs	1	error: unresolved link to `crate::drive`: no item named `drive` in module `wz_session_core`
 wz-session-core	wz-session-core/src/inbound.rs	2	error: unresolved link to `inbound_to_fsm_event`: no item named `inbound_to_fsm_event` in scope
 wz-session-core	wz-session-core/src/join_decode.rs	1	error: unresolved link to `crate::multicast_dispatch::MulticastDispatcher::ingest_join`: no item named `multicast_dispatch` in module `wz_session_core`
 wz-session-core	wz-session-core/src/keyexpr_match.rs	1	error: unresolved link to `crate::keyexpr_prefix::NonWildKeyExpr::new`: no item named `keyexpr_prefix` in module `wz_session_core`
-wz-session-core	wz-session-core/src/keyexpr_prefix.rs	1	error: unresolved link to `crate::namespace`: no item named `namespace` in module `wz_session_core`
 wz-session-core	wz-session-core/src/lease.rs	1	error: unresolved link to `crate::drive::check_keepalive_deadline`: no item named `check_keepalive_deadline` in module `drive`
 wz-session-core	wz-session-core/src/lease.rs	1	error: unresolved link to `crate::drive::check_keepalive_deadline`: no item named `drive` in module `wz_session_core`
 wz-session-core	wz-session-core/src/lease.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::send_keep_alive`: no item named `session_actions` in module `wz_session_core`
@@ -431,15 +404,13 @@ wz-session-core	wz-session-core/src/query.rs	2	error: unresolved link to `Respon
 wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `Self::into_response`: the enum `QueryReply` has no variant or associated item named `into_response`
 wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `Self::send_err`: the struct `QueryResponder` has no field or associated item named `send_err`
 wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`: the struct `SubscriberRegistry` has no field or associated item named `respond_to_subscriber_interest_borrowed`
-wz-session-core	wz-session-core/src/query.rs	2	error: unresolved link to `crate::response_build::ResponseErrBuilder::encoding`: no item named `response_build` in module `wz_session_core`
-wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `crate::response_build::ResponseErrBuilder::responder`: no item named `response_build` in module `wz_session_core`
+wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `crate::response_build::ResponseErrBuilder::encoding`: no item named `response_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `crate::response_build::ResponseErrBuilder`: no item named `response_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query.rs	2	error: unresolved link to `crate::response_build::ResponseReplyBuilder::attachment`: no item named `response_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `crate::response_build::ResponseReplyBuilder::encoding`: no item named `response_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query.rs	3	error: unresolved link to `crate::response_build::ResponseReplyBuilder::source_info`: no item named `response_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query.rs	1	error: unresolved link to `crate::response_build::ResponseReplyBuilder::timestamp`: no item named `response_build` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query.rs	2	error: unresolved link to `crate::response_build::ResponseReplyBuilder`: no item named `response_build` in module `wz_session_core`
-wz-session-core	wz-session-core/src/query_mode.rs	1	error: unresolved link to `crate::request_routing_context::read_request_target`: no item named `request_routing_context` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query_options.rs	1	error: unresolved link to `QueryOptions::effective_accept_replies`: the struct `QueryOptions` has no field or associated item named `effective_accept_replies`
 wz-session-core	wz-session-core/src/query_options.rs	3	error: unresolved link to `QueryOptions::effective_timeout_ms`: the struct `QueryOptions` has no field or associated item named `effective_timeout_ms`
 wz-session-core	wz-session-core/src/query_options.rs	2	error: unresolved link to `QueryOptions::query_metadata`: the struct `QueryOptions` has no field or associated item named `query_metadata`
@@ -451,15 +422,13 @@ wz-session-core	wz-session-core/src/query_value_ext.rs	1	error: unresolved link 
 wz-session-core	wz-session-core/src/query_value_ext.rs	1	error: unresolved link to `crate::attachment::decode_attachment_ext`: no item named `attachment` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query_value_ext.rs	1	error: unresolved link to `crate::attachment::encode_attachment_ext`: no item named `attachment` in module `wz_session_core`
 wz-session-core	wz-session-core/src/query_value_ext.rs	1	error: unresolved link to `crate::attachment`: no item named `attachment` in module `wz_session_core`
-wz-session-core	wz-session-core/src/reassembly_dispatch.rs	1	error: unresolved link to `ChainBytes::Lent`: the enum `ChainBytes` has no variant or associated item named `Lent`
-wz-session-core	wz-session-core/src/reassembly_dispatch.rs	2	error: unresolved link to `ChainStaging::lend`: the trait `ChainStaging` has no associated item named `lend`
 wz-session-core	wz-session-core/src/reassembly_dispatch.rs	1	error: unresolved link to `crate::multicast_dispatch::multicast_chain_key`: no item named `multicast_dispatch` in module `wz_session_core`
 wz-session-core	wz-session-core/src/reassembly_dispatch.rs	1	error: unresolved link to `crate::multicast_rx::sweep_multicast_reassembling`: no item named `multicast_rx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/reassembly_dispatch.rs	1	error: unresolved link to `crate::session_timeouts::SessionTimeouts`: no item named `session_timeouts` in module `wz_session_core`
 wz-session-core	wz-session-core/src/reassembly_dispatch.rs	2	error: unresolved link to `crate::session_timeouts`: no item named `session_timeouts` in module `wz_session_core`
 wz-session-core	wz-session-core/src/reply.rs	2	error: unresolved link to `QueryReply`: no item named `QueryReply` in scope
-wz-session-core	wz-session-core/src/reply.rs	3	error: unresolved link to `Self::dispatch_response_final`: the struct `ReplyRegistry` has no field or associated item named `dispatch_response_final`
-wz-session-core	wz-session-core/src/reply.rs	3	error: unresolved link to `Self::dispatch_response`: the struct `ReplyRegistry` has no field or associated item named `dispatch_response`
+wz-session-core	wz-session-core/src/reply.rs	2	error: unresolved link to `Self::dispatch_response_final`: the struct `ReplyRegistry` has no field or associated item named `dispatch_response_final`
+wz-session-core	wz-session-core/src/reply.rs	2	error: unresolved link to `Self::dispatch_response`: the struct `ReplyRegistry` has no field or associated item named `dispatch_response`
 wz-session-core	wz-session-core/src/reply.rs	1	error: unresolved link to `crate::query::QueryableRegistry::dispatch_iteration_event`: the struct `QueryableRegistry` has no field or associated item named `dispatch_iteration_event`
 wz-session-core	wz-session-core/src/reply.rs	1	error: unresolved link to `crate::query::QueryableRegistry::dispatch_request`: the struct `QueryableRegistry` has no field or associated item named `dispatch_request`
 wz-session-core	wz-session-core/src/reply.rs	1	error: unresolved link to `crate::query::QueryableRegistry::local_query`: the struct `QueryableRegistry` has no field or associated item named `local_query`
@@ -472,33 +441,22 @@ wz-session-core	wz-session-core/src/response_final_build.rs	1	error: unresolved 
 wz-session-core	wz-session-core/src/response_sink.rs	1	error: unresolved link to `Self::send_declare_final_reply`: the trait `DeclareReplySink` has no associated item named `send_declare_final_reply`
 wz-session-core	wz-session-core/src/response_sink.rs	2	error: unresolved link to `Self::send_declare_subscriber_reply`: the trait `DeclareReplySink` has no associated item named `send_declare_subscriber_reply`
 wz-session-core	wz-session-core/src/response_sink.rs	1	error: unresolved link to `Self::send_declare_token_reply`: the trait `DeclareReplySink` has no associated item named `send_declare_token_reply`
-wz-session-core	wz-session-core/src/sample.rs	1	error: unresolved link to `crate::request_build::RequestQueryBuilder::request_qos_typed`: no item named `request_build` in module `wz_session_core`
-wz-session-core	wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::frame_encode::build_fragment_drop_wire`: no item named `build_fragment_drop_wire` in module `frame_encode`
 wz-session-core	wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_fragment_tx_budget`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_fragment_tx_budget`: the struct `SessionLinkActions` has no field or associated item named `set_fragment_tx_budget`
 wz-session-core	wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_max_reassembly_bytes`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_max_reassembly_bytes`: the struct `SessionLinkActions` has no field or associated item named `set_max_reassembly_bytes`
 wz-session-core	wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::tx_refusals`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/send_wire_error.rs	1	error[E0433]: cannot find `link` in `crate`: could not find `link` in the crate root
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `DeclarationCache::generation`: no item named `DeclarationCache` in scope
 wz-session-core	wz-session-core/src/session_actions.rs	2	error: unresolved link to `DeclareOwned`: no item named `DeclareOwned` in scope
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `RequestQueryBuilder`: no item named `RequestQueryBuilder` in scope
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::compresses_batches`: the struct `SessionLinkActions` has no field or associated item named `compresses_batches`
-wz-session-core	wz-session-core/src/session_actions.rs	3	error: unresolved link to `Self::declare_token_recorded`: the struct `SessionLinkActions` has no field or associated item named `declare_token_recorded`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::fragment_tx_budget`: the struct `SessionCore` has no field or associated item named `fragment_tx_budget`
-wz-session-core	wz-session-core/src/session_actions.rs	2	error: unresolved link to `Self::is_qos`: the struct `SessionLinkActions` has no field or associated item named `is_qos`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::prepare_declare_subscriber`: the struct `SessionLinkActions` has no field or associated item named `prepare_declare_subscriber`
-wz-session-core	wz-session-core/src/session_actions.rs	2	error: unresolved link to `Self::prepare_declare_token`: the struct `SessionLinkActions` has no field or associated item named `prepare_declare_token`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::prune_liveliness_get_interest`: the struct `SessionLinkActions` has no field or associated item named `prune_liveliness_get_interest`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::session_stats_registry`: the struct `SessionLinkActions` has no field or associated item named `session_stats_registry`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::set_link_priority_range`: the struct `SessionLinkActions` has no field or associated item named `set_link_priority_range`
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::set_lowlatency_offer`: the struct `SessionLinkActions` has no field or associated item named `set_lowlatency_offer`
-wz-session-core	wz-session-core/src/session_actions.rs	2	error: unresolved link to `Self::set_qos_offer`: the struct `SessionLinkActions` has no field or associated item named `set_qos_offer`
+wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `Self::set_qos_offer`: the struct `SessionLinkActions` has no field or associated item named `set_qos_offer`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `SessionLinkActions::negotiate_qos_link_against_peer`: the struct `SessionLinkActions` has no field or associated item named `negotiate_qos_link_against_peer`
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `build_declare_queryable`: no item named `build_declare_queryable` in scope
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `build_undeclare_subscriber_on_wire`: no item named `build_undeclare_subscriber_on_wire` in scope
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `check_outbound_keyexpr_pico_safe`: no item named `check_outbound_keyexpr_pico_safe` in scope
-wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::compression::BATCH_HEADER_BYTES`: no item named `compression` in module `wz_session_core`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::check_keepalive_deadline`: no item named `check_keepalive_deadline` in module `drive`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::check_requested_close`: no item named `check_requested_close` in module `drive`
 wz-session-core	wz-session-core/src/session_actions.rs	1	error: unresolved link to `crate::drive::dispatch_datagram`: no item named `dispatch_datagram` in module `drive`
@@ -514,21 +472,10 @@ wz-session-core	wz-session-core/src/slot_observer.rs	1	error[E0425]: cannot find
 wz-session-core	wz-session-core/src/slot_observer.rs	1	error[E0425]: cannot find type `LivelinessSubscriberTable` in this scope
 wz-session-core	wz-session-core/src/slot_observer.rs	1	error[E0425]: cannot find type `LocalTokenRegistry` in this scope: not found in this scope
 wz-session-core	wz-session-core/src/slot_observer.rs	1	error[E0425]: cannot find type `SwitchboardRegistry` in this scope: not found in this scope
-wz-session-core	wz-session-core/src/sn.rs	1	error: unresolved link to `crate::multicast_tx::multicast_tx_emit`: no item named `multicast_tx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/sn.rs	3	error: unresolved link to `crate::transport_tx::FrameTxConduits`: no item named `transport_tx` in module `wz_session_core`
 wz-session-core	wz-session-core/src/source_info_ext.rs	1	error: unresolved link to `crate::attachment::encode_attachment_ext`: no item named `attachment` in module `wz_session_core`
 wz-session-core	wz-session-core/src/source_info_ext.rs	1	error: unresolved link to `crate::response_build`: no item named `response_build` in module `wz_session_core`
-wz-session-core	wz-session-core/src/stats.rs	1	error: unresolved link to `TransportStats::inc_rx_network`: no item named `TransportStats` in scope
-wz-session-core	wz-session-core/src/stats.rs	2	error: unresolved link to `TransportStats::inc_tx_drop`: no item named `TransportStats` in scope
-wz-session-core	wz-session-core/src/stats.rs	1	error: unresolved link to `TransportStats`: no item named `TransportStats` in scope
-wz-session-core	wz-session-core/src/stats.rs	1	error: unresolved link to `crate::extshm`: no item named `extshm` in module `wz_session_core`
-wz-session-core	wz-session-core/src/switchboard.rs	1	error: unresolved link to `SwitchboardRegistry::dispatch`: no item named `SwitchboardRegistry` in scope
-wz-session-core	wz-session-core/src/switchboard.rs	2	error: unresolved link to `SwitchboardRegistry`: no item named `SwitchboardRegistry` in scope
 wz-session-core	wz-session-core/src/wire.rs	1	error: unresolved link to `PushOwned`: no item named `PushOwned` in scope
-wz-session-mcu	wz-session-mcu/src/connect_manager.rs	1	error: public documentation for `new` links to private item `Self::in_store`: this item is private
-wz-session-mcu	wz-session-mcu/src/get_mailbox.rs	1	error: unresolved link to `crate::app_layer::SlotDispatch::drain_mailbox`: no item named `SlotDispatch` in module `app_layer`
-wz-session-mcu	wz-session-mcu/src/get_mailbox.rs	1	error: unresolved link to `crate::app_layer::SlotDispatch::get`: no item named `SlotDispatch` in module `app_layer`
-wz-session-mcu	wz-session-mcu/src/get_mailbox.rs	1	error: unresolved link to `crate::slot_client::SlotClientNode::wake`: no item named `slot_client` in module `wz_session_mcu`
 wz-session-mcu	wz-session-mcu/src/group_drive.rs	1	error: unresolved link to `MulticastReplyEnqueue`: no item named `MulticastReplyEnqueue` in scope
 wz-session-mcu	wz-session-mcu/src/group_drive.rs	1	error: unresolved link to `MulticastReplyQueue::pop`: no item named `MulticastReplyQueue` in scope
 wz-session-mcu	wz-session-mcu/src/group_drive.rs	1	error: unresolved link to `MulticastReplyQueue`: no item named `MulticastReplyQueue` in scope

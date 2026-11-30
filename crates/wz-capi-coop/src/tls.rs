@@ -23,11 +23,15 @@
 //! keys), and the channel's policy holds one identity, so the value holds a dial for each role.
 
 #[cfg(feature = "event-ring")]
-use std::cell::Cell;
-use std::ffi::CString;
-use std::net::SocketAddr;
-use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use core::cell::Cell;
+use core::net::SocketAddr;
+
+use alloc::boxed::Box;
+use alloc::ffi::CString;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use wz_host_sync::OnceLock;
 
 use wz_capi_port::os::Mutex;
 use wz_capi_port::tls_material::CapiTlsConfig;
@@ -70,7 +74,7 @@ impl core::fmt::Display for HostTlsError {
     }
 }
 
-impl std::error::Error for HostTlsError {}
+impl core::error::Error for HostTlsError {}
 
 impl From<TlsError> for HostTlsError {
     fn from(e: TlsError) -> Self {
@@ -135,10 +139,12 @@ fn trust(roots: &[u8]) -> Result<&'static Trust, HostTlsError> {
 }
 
 /// The wall clock in seconds since the Unix epoch, which every certificate of a chain is held
-/// to; `None` for a clock set before the epoch, for which no date is a verdict.
+/// to; `None` for a clock set before the epoch, for which no date is a verdict. The host's own
+/// call (`wz_host_sync::wall_clock`: `CLOCK_REALTIME`, or Windows' precise system time), so the
+/// library reads the date without `std`, as it takes its locks and threads.
 fn unix_now() -> Option<i64> {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    i64::try_from(since.as_secs()).ok()
+    let (secs, _) = wz_host_sync::wall_clock()?;
+    i64::try_from(secs).ok()
 }
 
 /// State the time of this dial or accept to the roots it verifies against.
