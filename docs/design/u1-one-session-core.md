@@ -651,6 +651,47 @@ its place (`hold_link`). The tokio crate's 57 `LinkSink: Send + Sync` bounds are
 was paired with the bundle's own). `LinkSink` stays: it is the type a link is handed to a session
 in, which `place_link` places.
 
+
+### 5.7 S1 as built, and its remaining commits
+
+S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting what it replaces:
+
+- **S1a, K3b's columns** (`a72bc0eb78`). The read half's columns are one type of the session core,
+  `wz_session_core::face_read`: `FaceDue` (the life's and the pump's due, one word each, the
+  earlier read with `earliest_us`) and `FaceMarks` (the row's `RowKind`, `Free`, `Face` or
+  `Group`, and its rest in one word written under the session's lock; the quiet deadline in a word
+  of its own written by the slot's holder). Each is a `WordCell`: an atomic with `threads`, a
+  cell without. The engine's `ReadHalf` holds them in the face; a table of one face keeps the due
+  alone. Removed: `DirectFace::holds_face`, `holds_group`, `rests`, `quiet`, `quiet_until_us`,
+  `due_us`, `walked_to`, `note_due`, `mark_quiet`; `DirectSlot::life_due_us`, `pump_due_us`,
+  `noted_us`, `due_us`. No noted copy of a due is kept: a read of many faces loads the rows'.
+- **S1b, the faces' due has one holder** (`7665989d86`). `Core::link_due_us` goes; the read hands
+  `idle_wait` the rows' earliest due. The one face's due test reads the due its wait is given off
+  the row (the internal it read, `link_due_us`, is gone).
+- **S1c, the walk carries its frame** (`2a3314ef27`). `drive::LentDatagram` (a datagram's bytes
+  and `UnitFrame`, the `RxBytes` it lies in where the link lent one) is what a receive dispatches;
+  `LentWalk::with_frame` and `InPlaceRecord::frame` carry it to each record, and a lent Request's
+  value and attachment are handed on as ranges of it (`query/in_place.rs` @ `fn in_frame`), as the
+  owned projection hands them. Tokio's face pump dispatches its `RxFrame` so; the pin is
+  `wz-runtime-tokio` `files::query_reply_e2e::a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame`.
+
+The commits still to write, in this order:
+
+| step | change | deletes | gives its place to |
+|---|---|---|---|
+| S1d | `face_read::{ReadInput, Walked, RecordHand}` and `FaceRead::walk<H: RecordHand>` over L2's receive, the batch a `LentDatagram`; the cooperative read hands records through it | `DirectSink` as an `EventSink`, `take_held_input`, `step_pump`, the coop override of `walk_lent` | L3P H1's `entry_of` (moved, not rewritten: S1d is written on H1 once the main session has merged `l3-parity-1130`); MP4's direct hand |
+| S1e | the row's `transport` column: the link session (pump and records) and its Router in `FaceRead`, written in place at placement | `DirectSlot::pump`, `records`, `router`, `lend`, `RouterCell`, `place_link_session`'s slot half | TL1d (1): a row word says whether the link's actions are placed; a placement that finds them still placed (`threads`: `site_owed` parts holding the old actions until `pay_site`) keeps the link opened with its handshake owed, and the next look begins it after its pay; `take_link` pays before it takes the session's lock, and `let_go` owes the emptying rather than forgetting it. TL1d (2): the pump's actions handle is a placed reference into the row, counting nothing, not a `CellRc` |
+| S1f | `SessionState::look` over `FaceIo` (`LinkIo` and the write through the face's place), `carry` unchanged | `drive_link`, `DirectLinkIo`, `life_turn`, `open_turn`, `open_wait` | TL1d (3): at `take_out` the record is set `Link::Idle` before the slot is cleared |
+| S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it | `read_faces`, `read_pass`, `face_turn`, `pump_turn`, `quiet_step`, `open_links`' loop, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
+| S1h | tokio's face pump on `walk` | `EventSink` and `walk_lent` where no group reads through them (the group's arms go with S2) | |
+
+What changes for the lanes that wait on S1: L3P D1 writes its owed list against S1g's pump, and its
+`hand_out` is called where `Walked::Owed` returns; H1's `DirectSink::entry_of` is the body S1d
+moves into `RecordHand::record`, so `l3-parity-1130` merges before S1d is written. MP5 reads a
+group row's due and rest from `FaceDue` and `FaceMarks` (`RowKind::Group`), already built. W7's
+wait is timed by `CoopEngine::faces_due_us`, the rows' `FaceDue`, handed to `idle_wait` as a
+parameter (S1b).
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
