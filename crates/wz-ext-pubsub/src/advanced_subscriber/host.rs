@@ -1077,7 +1077,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     /// Declare what `options` asks for over `shared`, the subscriber's shared part, made, and
     /// write the subscriber in `place` once nothing is left to refuse, so a refusal leaves it
     /// unwritten. The options are read where the caller holds them, as nothing declared keeps them;
-    /// the entities are declared by `declarer`, in zenoh-pico's order.
+    /// the entities are declared by `declarer`, in zenoh-pico's order ([`Self::declare_entities`]).
     fn declare_over<'p, D: Declarer<E>>(
         place: &'p mut MaybeUninit<Self>,
         engine: &E,
@@ -1085,13 +1085,51 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         options: &AdvancedSubscriberOptions,
         declarer: &D,
     ) -> Result<&'p mut Self, HostError> {
+        // What stands is written into the rows as it stands: a refusal retracts it here, as the
+        // rows go, and nowhere else.
+        let mut rows = Rows::on(engine);
+        let id = Self::declare_entities(&mut rows, engine, &shared, options, declarer)?;
+        rows.cancel = Some(GetCancel {
+            shared: shared.clone(),
+            armed: true,
+        });
+        let at = place.as_mut_ptr();
+        // SAFETY: each field is written once through a pointer to it, inside the place, after the
+        // last step that can refuse.
+        unsafe {
+            addr_of_mut!((*at).rows).write(rows);
+            addr_of_mut!((*at).shared).write(shared);
+            addr_of_mut!((*at).id).write(id);
+        }
+        // Every field is named here, so a field added to the subscriber and not written above fails
+        // to compile rather than leaving its place unwritten.
+        let _every_field_written = |subscriber: &Self| {
+            let Self {
+                rows: _,
+                shared: _,
+                id: _,
+            } = subscriber;
+        };
+        // SAFETY: every field was written above.
+        Ok(unsafe { place.assume_init_mut() })
+    }
+
+    /// The entities and jobs `options` asks for over `shared`, declared by `declarer` in
+    /// zenoh-pico's order, each written into `rows` as it stands: one sequence over the options,
+    /// whose refusal leaves in `rows` exactly what stood, for its caller's one refusal path to
+    /// retract, as zenoh-pico's declaration has one place its failures go to. Answers the
+    /// subscriber's identity, its subscription's.
+    fn declare_entities<D: Declarer<E>>(
+        rows: &mut Rows<E>,
+        engine: &E,
+        shared: &Strong<Shared<E>, ByFns>,
+        options: &AdvancedSubscriberOptions,
+        declarer: &D,
+    ) -> Result<EntityGlobalId, HostError> {
         let zid = engine.session_zid();
         let recovery = options.recovery;
         let history = options.history;
         let base = shared.base();
-
-        // What stands is written into the rows as it stands, so a refusal below retracts it.
-        let mut rows = Rows::on(engine);
 
         // The live subscription.
         let subscriber = declarer.entity(
@@ -1100,7 +1138,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             EntityRole::Subscriber,
             EntityOrder::Subscriber {
                 allowed_origin: options.allowed_origin,
-                sink: own_sink(&shared, on_live::<E>),
+                sink: own_sink(shared, on_live::<E>),
             },
         )?;
         rows.subscriber = Some(subscriber);
@@ -1117,20 +1155,20 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         if let Some(recovery) = recovery {
             rows.retention = Some(start_job(
                 engine,
-                &shared,
+                shared,
                 recovery.retention_period(),
                 sweep_job::<E>,
             )?);
         }
         if let Some(period) = recovery.and_then(|c| c.periodic_queries()) {
-            rows.periodic = Some(start_job(engine, &shared, period, periodic_job::<E>)?);
+            rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
         }
 
         // The startup get, after the live subscription, so a live sample that arrives during it
         // is held until the history is in.
         if let Some(history) = history {
             ask(
-                &shared,
+                shared,
                 GetOn::History,
                 &GetParameters::history(history.sample_depth, history.max_age),
                 Finish::History,
@@ -1179,7 +1217,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     EntityRole::Heartbeat,
                     EntityOrder::Subscriber {
                         allowed_origin: options.allowed_origin,
-                        sink: own_sink(&shared, on_heartbeat::<E>),
+                        sink: own_sink(shared, on_heartbeat::<E>),
                     },
                 )?);
             } else {
@@ -1193,30 +1231,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The detection token, last: a subscriber advertises itself once it can receive.
         rows.detection_token = declare_detection_token(engine, base, options, declarer, id)?;
-
-        rows.cancel = Some(GetCancel {
-            shared: shared.clone(),
-            armed: true,
-        });
-        let at = place.as_mut_ptr();
-        // SAFETY: each field is written once through a pointer to it, inside the place, after the
-        // last step that can refuse.
-        unsafe {
-            addr_of_mut!((*at).rows).write(rows);
-            addr_of_mut!((*at).shared).write(shared);
-            addr_of_mut!((*at).id).write(id);
-        }
-        // Every field is named here, so a field added to the subscriber and not written above fails
-        // to compile rather than leaving its place unwritten.
-        let _every_field_written = |subscriber: &Self| {
-            let Self {
-                rows: _,
-                shared: _,
-                id: _,
-            } = subscriber;
-        };
-        // SAFETY: every field was written above.
-        Ok(unsafe { place.assume_init_mut() })
+        Ok(id)
     }
 
     /// This subscriber's global identity: the session's zid and the id its subscription carries.
