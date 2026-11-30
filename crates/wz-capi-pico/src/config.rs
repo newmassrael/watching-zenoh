@@ -116,8 +116,6 @@ mod entries {
         start: u32,
         /// The value's bytes with its terminator.
         len: u32,
-        /// The bytes its place holds: a later value of the key that fits is written over it.
-        room: u32,
     }
 
     impl Row {
@@ -125,31 +123,24 @@ mod entries {
             key: 0,
             start: 0,
             len: 0,
-            room: 0,
         };
-
-        /// The first byte past the value's place.
-        fn place_end(&self) -> usize {
-            // A place lies in the text, so its end does not saturate.
-            (self.start as usize).saturating_add(self.room as usize)
-        }
     }
 
     /// The numbered keys of a config and their values, each value NUL-terminated in one text.
     ///
     /// The terminator is stored rather than appended per read because [`super::zp_config_get`]
     /// hands the C side a `const char *` into this text: zenoh-pico's contract is a borrow of the
-    /// config, not a rendered copy, and a borrow is a C string only if the stored bytes are one. A
-    /// value's place never moves while the config lives, so a borrow of one key is not disturbed by
-    /// an insert of another; a key's new value is written over its old place when it fits there,
-    /// which zenoh-pico frees on a replacement, and otherwise after the last place, the old one left
-    /// unused.
+    /// config, not a rendered copy, and a borrow is a C string only if the stored bytes are one.
+    /// An insert writes its value after the last one; the value it replaces is left dead, as
+    /// zenoh-pico frees the value it replaces. Only when the text after the last value is short for
+    /// it are the values held moved to the front, once, the dead ones dropped, and then a borrow of
+    /// another key moves with its value; an insert that finds room moves no other key's value.
     ///
     /// The invariant [`Self::get`] reads by: the bytes each held row spans before its terminator
     /// are those of the `&str` the last insert of its key copied there. An insert takes its value as
-    /// a `&str` and writes only over its own key's place or past every place, an empty table holds
-    /// no row and a copy is the bytes of a table that keeps it, so a value is read back as the text
-    /// it was written as, with no second check of its bytes.
+    /// a `&str` and writes only past every value held, a compaction moves each held value whole
+    /// with its row, an empty table holds no row and a copy is the bytes of a table that keeps it,
+    /// so a value is read back as the text it was written as, with no second check of its bytes.
     #[derive(Clone)]
     pub(crate) struct ConfigEntries {
         /// The keys held, the first `held` of the rows, in the order each was first inserted.
@@ -195,22 +186,20 @@ mod entries {
             core::ptr::copy_nonoverlapping(self as *const Self, at, 1);
         }
 
-        fn row(&self, key: u8) -> Option<&Row> {
-            self.rows
+        /// The value of `key` with its terminator, as its place holds it: the one lookup of a key,
+        /// which the Rust side's read and the C side's borrow both take. Out of line: an open reads
+        /// several keys, and each read inlined carried the search of the rows of its own.
+        #[inline(never)]
+        pub(super) fn stored(&self, key: u8) -> Option<&[u8]> {
+            let row = self
+                .rows
                 .get(..self.held)?
                 .iter()
-                .find(|row| row.key == key)
-        }
-
-        /// The value of `key` with its terminator, as its place holds it.
-        pub(super) fn stored(&self, key: u8) -> Option<&[u8]> {
-            let row = self.row(key)?;
+                .find(|row| row.key == key)?;
             self.text.get(row.start as usize..)?.get(..row.len as usize)
         }
 
-        /// The value of `key`, without its terminator. Out of line: an open reads several keys,
-        /// and each read inlined carried the search of the rows of its own.
-        #[inline(never)]
+        /// The value of `key`, without its terminator.
         pub(crate) fn get(&self, key: u8) -> Option<&str> {
             let (_terminator, value) = self.stored(key)?.split_last()?;
             // SAFETY: `value` is the bytes the row of `key` spans before its terminator, which
@@ -239,37 +228,21 @@ mod entries {
                 .rows
                 .get(..self.held)
                 .and_then(|held| held.iter().position(|row| row.key == key));
-            let old = found.and_then(|at| self.rows.get(at).copied());
             if found.is_none() && self.held >= self.rows.len() {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             }
-            let fits = |start: usize| {
-                start
-                    .checked_add(need)
-                    .is_some_and(|end| end <= self.text.len())
-            };
-            // The value goes over the key's own place or past every place, never into the place
-            // of another key, whose text the invariant of `get` holds whole.
-            let start = match old {
-                Some(row) if need <= row.room as usize => row.start as usize,
-                // The last place grows into the free text after it rather than leaving itself
-                // unused.
-                Some(row) if row.place_end() == self.end && fits(row.start as usize) => {
-                    row.start as usize
+            let capacity = self.text.len();
+            let fits_after =
+                |used: usize| used.checked_add(need).is_some_and(|end| end <= capacity);
+            if !fits_after(self.end) {
+                // The text after the last value is short: the values held, the one replaced left
+                // out, are moved to the front once, when they and this one fit the text.
+                if !fits_after(self.live_bytes(found)) {
+                    return Z_ERR_CONFIG_FAILED_INSERT;
                 }
-                _ if fits(self.end) => self.end,
-                _ => return Z_ERR_CONFIG_FAILED_INSERT,
-            };
-            let room = match old {
-                Some(row) if row.start as usize == start => need.max(row.room as usize),
-                _ => need,
-            };
-            let row = Row {
-                key,
-                start: start as u32,
-                len: need as u32,
-                room: room as u32,
-            };
+                self.compact(found);
+            }
+            let start = self.end;
             let (Some(place), Some(slot)) = (
                 self.text
                     .get_mut(start..)
@@ -282,13 +255,62 @@ mod entries {
                 body.copy_from_slice(value.as_bytes());
                 *terminator = 0;
             }
-            *slot = row;
+            *slot = Row {
+                key,
+                start: start as u32,
+                len: need as u32,
+            };
             if found.is_none() {
                 // A new key was refused above unless a row past the held ones was free.
                 self.held = self.held.saturating_add(1);
             }
-            self.end = self.end.max(start.saturating_add(room));
+            self.end = start.saturating_add(need);
             Z_OK
+        }
+
+        /// The bytes of the values held, the row at `skip` (the key an insert replaces) left out.
+        fn live_bytes(&self, skip: Option<usize>) -> usize {
+            self.rows
+                .get(..self.held)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .filter(|&(at, _)| Some(at) != skip)
+                .fold(0, |sum, (_, row)| sum.saturating_add(row.len as usize))
+        }
+
+        /// Moves every value held, the row at `skip` left out, to the front of the text in the
+        /// order the values lie in, and sets the end after the last: the text replaced values
+        /// left dead is free again. A value moves toward the front past none still to be moved,
+        /// so no copy writes over a value before it is moved.
+        #[inline(never)]
+        fn compact(&mut self, skip: Option<usize>) {
+            let mut cursor = 0usize;
+            loop {
+                // The value that lies first at or after the cursor; every value before the cursor
+                // is one already moved.
+                let next = self
+                    .rows
+                    .get(..self.held)
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                    .filter(|&(at, row)| Some(at) != skip && row.start as usize >= cursor)
+                    .min_by_key(|&(_, row)| row.start)
+                    .map(|(at, row)| (at, *row));
+                let Some((at, row)) = next else {
+                    break;
+                };
+                let (from, len) = (row.start as usize, row.len as usize);
+                if let Some(end) = from.checked_add(len).filter(|end| *end <= self.text.len()) {
+                    self.text.copy_within(from..end, cursor);
+                }
+                if let Some(moved) = self.rows.get_mut(at) {
+                    moved.start = cursor as u32;
+                }
+                cursor = cursor.saturating_add(len);
+            }
+            self.end = cursor;
         }
     }
 }
@@ -465,7 +487,8 @@ pub unsafe extern "C" fn zp_config_insert(
 /// the config's OWN storage, which is upstream's contract and is why the value
 /// is not rendered into a temporary: a caller holds it for as long as it holds
 /// the config and does not insert the same key again (zenoh-pico frees the old
-/// value then). An insert of another key never moves it (`ConfigEntries`).
+/// value then). An insert of another key moves it only when the config's text
+/// is full and its values are moved to the front to make room (`ConfigEntries`).
 ///
 /// The stored bytes carry the terminator, which is what makes the borrow a
 /// valid C string.
@@ -676,19 +699,18 @@ mod tests {
         assert_eq!(state.entries.stored(Z_CONFIG_MODE_KEY), None);
     }
 
-    /// An insert replaces the key's value, and one that fits is written over the old place, as
-    /// zenoh-pico's insert frees the value it replaces: a config replaced in a loop takes no more
-    /// text.
+    /// An insert of a key held replaces its value, and the door lends the new one; the value it
+    /// replaced is dead text, which a config replaced in a loop takes back once the text is full,
+    /// as zenoh-pico's insert frees the value it replaces. Turned red by an insert that leaves the
+    /// old value lent, or one that refuses where the dead text would make room.
     #[test]
-    fn a_value_that_fits_is_written_over_the_place_it_replaces() {
+    fn an_insert_of_a_held_key_replaces_its_value_and_the_door_lends_the_new_one() {
         let mut config = Config::new();
         assert_eq!(
             config.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
             Z_OK
         );
-        let place = config.get(Z_CONFIG_CONNECT_KEY);
         assert_eq!(config.insert(Z_CONFIG_CONNECT_KEY, "tcp/10.0.0.1:1"), Z_OK);
-        assert_eq!(config.get(Z_CONFIG_CONNECT_KEY), place);
         assert_eq!(
             config.text(Z_CONFIG_CONNECT_KEY).as_deref(),
             Some("tcp/10.0.0.1:1")
@@ -707,10 +729,11 @@ mod tests {
         }
     }
 
-    /// A longer value of a key that is not the last one written goes after the last place, and the
-    /// value another key lends does not move or change.
+    /// An insert that finds room after the last value moves no other key's value: the pointer the
+    /// door lent for another key is unmoved and still reads its text. Turned red by an insert that
+    /// moves the values held when it has room.
     #[test]
-    fn a_longer_value_leaves_every_other_borrow_where_it_was() {
+    fn an_insert_that_does_not_compact_leaves_every_other_borrow_where_it_was() {
         let mut config = Config::new();
         assert_eq!(config.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
         assert_eq!(config.insert(Z_CONFIG_LISTEN_KEY, "udp/0.0.0.0:7447"), Z_OK);
@@ -724,10 +747,10 @@ mod tests {
         assert_eq!(config.text(Z_CONFIG_MODE_KEY).as_deref(), Some("client"));
     }
 
-    /// The last place written grows into the free text after it: a key replaced by a longer value
-    /// still fits when only its own growth is left, which an append past the old place would not.
+    /// The value an insert replaces is no part of what has to fit: a key replaced by a value as
+    /// long as the whole text is kept, its old value dropped by the compaction that makes room.
     #[test]
-    fn the_last_value_grows_in_its_own_place() {
+    fn the_replaced_value_is_not_counted_against_its_replacement() {
         let mut config = Config::new();
         assert_eq!(config.insert(Z_CONFIG_SESSION_ZID_KEY, "a"), Z_OK);
         let longest = value_of(caps::CONFIG_TEXT_BYTES - 1, b'b');
@@ -761,6 +784,53 @@ mod tests {
         );
     }
 
+    /// An insert into a full text moves the values held to the front once, the dead text of the
+    /// values replaced dropped, and fits; one that would not fit even then is refused with
+    /// pico's code, and every value is kept as it was. Turned red by a compaction that moves a
+    /// value over one still to be moved, keeps a replaced value, or runs for a refused insert.
+    #[test]
+    fn an_insert_into_a_full_text_compacts_once_and_fits_or_is_refused() {
+        let text = caps::CONFIG_TEXT_BYTES;
+        let half = value_of(text / 2 - 1, b'h');
+        let shorter = value_of(text / 2 - 4, b's');
+        let mut entries = ConfigEntries::default();
+        assert_eq!(entries.insert(1, &half), Z_OK);
+        assert_eq!(entries.insert(2, "x"), Z_OK);
+        let lent = entries.c_str(2);
+        // The first value's text is dead; the replacement still fits after the last value.
+        assert_eq!(entries.insert(1, &shorter), Z_OK);
+        assert_eq!(entries.c_str(2), lent, "no compaction, no move");
+        // Nothing fits after the last value now: the held ones move to the front, in the order
+        // they lay in, and the new one follows them.
+        assert_eq!(entries.insert(3, "yy"), Z_OK);
+        let at = |key| entries.c_str(key).expect("a held key") as usize;
+        assert_eq!(
+            at(1) - at(2),
+            2,
+            "the second key's value first, then the first's"
+        );
+        assert_eq!(at(3) - at(1), shorter.len() + 1);
+        assert_eq!(entries.get(1), Some(shorter.as_str()));
+        assert_eq!(entries.get(2), Some("x"));
+        assert_eq!(entries.get(3), Some("yy"));
+        // What is held now leaves less than this needs, whatever moves: refused, all kept.
+        let past = value_of(text - (shorter.len() + 1) - 2 - 3, b'p');
+        let before = (entries.c_str(1), entries.c_str(2), entries.c_str(3));
+        assert_eq!(entries.insert(4, &past), Z_ERR_CONFIG_FAILED_INSERT);
+        assert_eq!(
+            (entries.c_str(1), entries.c_str(2), entries.c_str(3)),
+            before
+        );
+        assert_eq!(entries.get(4), None);
+        assert_eq!(entries.get(1), Some(shorter.as_str()));
+        assert_eq!(entries.get(2), Some("x"));
+        assert_eq!(entries.get(3), Some("yy"));
+        // One byte less fits exactly.
+        let exact = value_of(past.len() - 1, b'e');
+        assert_eq!(entries.insert(4, &exact), Z_OK);
+        assert_eq!(entries.get(4), Some(exact.as_str()));
+    }
+
     /// A key past the config's rows is refused and the keys it holds keep their values; a key it
     /// holds is still replaced.
     #[test]
@@ -778,8 +848,9 @@ mod tests {
     }
 
     /// Each value a config holds reads back as the text last inserted under its key, after every
-    /// insert and in a copy: an insert writes over only its own key's place or past every place,
-    /// which is the invariant `get` reads its text by without checking it again. Values of several
+    /// insert and in a copy: an insert writes only past every value held and a compaction moves
+    /// each value whole with its row, which is the invariant `get` reads its text by without
+    /// checking it again. Values of several
     /// bytes a char make a write into another key's place a cut value here. Turned red by an insert
     /// that writes over a place another key holds.
     #[test]
@@ -795,8 +866,7 @@ mod tests {
         }
         let mut entries = ConfigEntries::default();
         let mut expected: Vec<(u8, &str)> = Vec::new();
-        // Over its own place, shorter and as long; after the last place, longer; the last place
-        // grown into the free text after it.
+        // Each key replaced shorter, as long and longer, the dead text growing behind the values.
         let writes: [(u8, &str); 9] = [
             (1, "\u{e9}\u{e9}\u{e9}"),
             (2, "\u{fc}"),
