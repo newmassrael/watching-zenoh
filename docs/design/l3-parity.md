@@ -564,3 +564,14 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   `a_row_copied_out_with_its_texts_reads_as_it_read_through_its_table`,
   `a_members_row_names_the_endpoint_its_group_holds_by_its_row`; the coop walks of
   `tests/faces.rs` and `tests/group.rs` still allocate nothing.
+- **D3a, read after L1: no step of its own is left.** Its two parts are written or are another
+  step's. "The event read at the call from the face's record" is L1's: a change is taken out of the
+  face's record (its facts' row, or the row its departure holds) as a plain value, with the texts it
+  names copied once (`LinkTexts::copied`), where before the row was cloned through each pass of the
+  hand-out. "Owed by the look" is today's form: the look's effects hold the change in the face's
+  record (`Core::bring_up_with` and `Core::lose_face_link`, through `FacePlane::came` and `went`).
+  What is left of the face places' part of `next_face_change` is the walk of the places for the
+  lowest stamp, the place let go of once its departure is told, and the plane's claim and tell:
+  the walk goes with D1's one owed list (which waits on U1 S1g), the told mark's holder with U1 K3,
+  and the rest is the behaviour the tests pin (`tests/faces.rs`, `engine/told.rs` @
+  `place_is_spent`, `full_for_untold`). Bytes: read on main's explain at L1's SHA.
