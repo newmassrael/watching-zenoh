@@ -971,6 +971,37 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
+    /// takes the session and writes the query, and the get is answered as before. Turned red by a
+    /// leg written through the join's stage with the row's place not held
+    /// (`CoopEngine::ask_get_legs`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        serve(&second, "demo/group/**", b"through-the-held-place");
+        until_members_know_each_other(&first, &second);
+
+        let held = first.takes.group_places_held.load(Relaxed);
+        let (issued, seen) = ask(&first, "demo/group/ask");
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        assert_eq!(
+            first.takes.group_places_held.load(Relaxed),
+            held + 1,
+            "the group's leg held its row's send place once"
+        );
+        eventually("the leg to end", || seen.lock().unwrap().ended);
+        assert_eq!(seen.lock().unwrap().replies.len(), 1, "the member's answer");
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is queued and neither sent nor dropped while
     /// the place is held, and leaves once that thread lets go of it: the get ends with it, long
@@ -993,8 +1024,11 @@ mod asked {
             .holding_the_group_place(|| {
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
-                // The second reads the query and owes its Final while this thread holds the place.
-                std::thread::sleep(Duration::from_millis(200));
+                // The second reads the query and queues the Final it owes, which finds the place
+                // this thread holds: the queue is the witness that the Final was made.
+                eventually("the second to queue the Final it owes", || {
+                    second.group_replies_queued() > 0
+                });
                 assert!(
                     !seen.lock().unwrap().ended,
                     "no Final leaves while the group's place is held"

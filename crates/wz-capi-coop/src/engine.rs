@@ -13635,9 +13635,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // group's JOINs admitted, as the tokio engine's group counts them. A member that leaves
         // before its Final is not taken off the count, there as here: the leg ends at its
         // deadline.
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", wz_round))]
         let mut asked = None;
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", wz_round))]
         loop {
             // A get the tables refused to begin is asked of no group either.
             if unbegun.is_some() {
@@ -13699,8 +13699,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     break;
                 }
             };
-            // Asked through the join's own send part until a get's leg holds the group's row's
-            // send place.
             if !group.ask(&group.send_tx(), rid, keyexpr, wire, request) {
                 // Nothing was queued: the leg goes, and with it its count on the get's row.
                 forget_unsent_leg(
@@ -13714,6 +13712,100 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             issued = issued.saturating_add(1);
             if self.cut_short(fan, tag) {
                 return Ok(issued);
+            }
+        }
+        // Where the read steps each group itself, each group's row is walked in the order of the
+        // face table, its send place held first and then the session, as every send on the row
+        // takes them, and the leg written through the send part that place holds.
+        #[cfg(all(feature = "group", not(wz_round)))]
+        for (at, row) in self.direct.group_rows() {
+            // A get the tables refused to begin is asked of no group either.
+            if unbegun.is_some() {
+                break;
+            }
+            // A row whose place holds no send part is a group no join was seated in yet.
+            let Some(mut place) = row.group_place() else {
+                continue;
+            };
+            #[cfg(test)]
+            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+            let Some(mut guard) = self.live() else {
+                return issued_so_far(issued);
+            };
+            let core = &mut guard.0;
+            // The groups are read by their field, apart from the face table the leg is held in.
+            let Some(group) = wz_runtime_coop::transport::GroupRows::placed(&core.transport.groups)
+                .find(|(placed, _)| *placed == at)
+                .map(|(_, group)| group)
+                .filter(|group| remote && group.declarations().asks_queries())
+            else {
+                continue;
+            };
+            let face = group.id();
+            let finals = opts.remote_finals(group.member_count());
+            // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
+            if finals == 0 {
+                continue;
+            }
+            // Held before the query is written, as a link's leg is before it is sent, under the
+            // get's own request id, which a member's answer names. A group's leg is never known
+            // to be the get's last in its hold: the asker's own leg ends in the hold after the
+            // walk, which finds no group left.
+            let (rid, get) = match self.hold_leg(
+                Dispatch::over(&mut core.session, &mut core.transport.links),
+                &mut core.ledger,
+                &mut ask,
+                LegEntry {
+                    face,
+                    rid: LegRid::OfGet,
+                    finals,
+                    last: false,
+                },
+            ) {
+                LegHeld::Held { rid, get } => (rid, get),
+                LegHeld::Gone => continue,
+                LegHeld::NoRoom => {
+                    unheld = unheld.saturating_add(1);
+                    continue;
+                }
+                LegHeld::Refused { table_full, row } => {
+                    unheld = unheld.saturating_add(usize::from(table_full));
+                    unbegun = Some(row);
+                    break;
+                }
+            };
+            let written = place
+                .tx()
+                .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request));
+            if !written {
+                // Nothing was queued: the leg goes, and with it its count on the get's row.
+                forget_unsent_leg(
+                    Dispatch::over(&mut core.session, &mut core.transport.links),
+                    face,
+                    get,
+                );
+                continue;
+            }
+            drop(guard);
+            drop(place);
+            issued = issued.saturating_add(1);
+            if self.cut_short(fan, tag) {
+                return Ok(issued);
+            }
+        }
+        // The groups' legs are the get's last where the session's own queryables are not asked
+        // after them: the asker's own leg ends in the hold that finds no group left.
+        #[cfg(all(feature = "group", not(wz_round)))]
+        if unbegun.is_none() {
+            #[cfg(feature = "local-queryable")]
+            let groups_last = own.is_none();
+            #[cfg(not(feature = "local-queryable"))]
+            let groups_last = true;
+            if groups_last && ends_in_hold {
+                let Some(mut guard) = self.live() else {
+                    return issued_so_far(issued);
+                };
+                self.end_asker_in(&mut guard.0, &mut *ask.get);
             }
         }
         // Nor of the session's own queryables.

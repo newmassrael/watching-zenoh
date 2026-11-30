@@ -1685,6 +1685,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
+    /// How many replies the group's session queued while its row's send place was held, which a
+    /// test of a reply made while another holder has the place reads as its witness.
+    #[cfg(all(
+        test,
+        feature = "app-transport",
+        feature = "threads",
+        feature = "query",
+        feature = "queryable",
+        not(wz_round)
+    ))]
+    pub(super) fn replies_queued(&self) -> usize {
+        self.slot.replies().queued()
+    }
+
     /// Name the send place of the group's row in the face table, `row`, which the group's replies
     /// are tried through: by the read's turn that seats a join of the group, under the session's
     /// lock (`CoopEngine::group_turn`). The row stands until the engine's drop.

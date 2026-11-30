@@ -56,7 +56,7 @@ use core::sync::atomic::AtomicBool;
 
 #[cfg(feature = "resource-snapshot")]
 use wz_runtime_coop::faces::MessageCount;
-#[cfg(any(wz_face_places, not(any(feature = "listen", feature = "group"))))]
+#[cfg(any(wz_face_places, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
     Dial, DialNamed, FaceAt, FaceSite, LinkEnd, ReadFacts, SendParts, WireParts, WriteMark,
@@ -2094,6 +2094,21 @@ pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> 
 #[cfg(feature = "group")]
 pub(super) type GroupTxOf<L, C> = super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>;
 
+/// A hold of a group's row's send place, as a get's leg to the group holds it before the
+/// session's lock (`CoopEngine::ask_get_legs`): the group's send part, held until the hold drops.
+#[cfg(feature = "group")]
+pub(super) struct GroupRowHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
+    send: SiteSend<'a, DirectLock, DirectParts<L, C>>,
+}
+
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> GroupRowHold<'_, L, C> {
+    /// The group's send part the held place holds.
+    pub(super) fn tx(&mut self) -> Option<&GroupTxOf<L, C>> {
+        self.send.tx().and_then(|tx| tx.group())
+    }
+}
+
 /// What a send writes through a row's send place (`SendParts::Tx`): a link's wire, or, where the
 /// row is a group's, the group's send part (`group::GroupTx`).
 pub(super) enum RowTx<L: CoopLinks + 'static, C: ClockSource + 'static> {
@@ -2912,6 +2927,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static>
         };
         f(group);
         true
+    }
+}
+
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
+    /// Hold the group's row's send place, waiting for whatever holds it now: `None` while the
+    /// place holds no parts. Taken before the session's lock, as every send on the row takes them.
+    pub(super) fn group_place(&self) -> Option<GroupRowHold<'_, L, C>> {
+        // SAFETY: the hold reaches the group's send part only shared, through
+        // `GroupRowHold::tx`, and puts nothing into the parts.
+        let send = unsafe { self.site.hold_send() }?;
+        Some(GroupRowHold { send })
     }
 }
 
@@ -6817,6 +6844,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let answer = held();
         drop(send);
         Some(answer)
+    }
+
+    /// How many replies the groups' sessions queued while their rows' send places were held, read
+    /// under the session's lock: what a test of a reply made while another holder has a group's
+    /// place waits for before it reads what went out.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "group",
+        feature = "app-transport",
+        feature = "query",
+        feature = "queryable",
+        not(feature = "host-sys")
+    ))]
+    pub(crate) fn group_replies_queued(&self) -> usize {
+        self.live().map_or(0, |held| {
+            held.0
+                .transport
+                .groups()
+                .map(GroupFace::replies_queued)
+                .sum()
+        })
     }
 
     /// How many faces that are up an operation reaches through the wire its hold of their place
