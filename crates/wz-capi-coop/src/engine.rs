@@ -5571,7 +5571,7 @@ struct LegAsk<'a> {
     /// last (`CoopEngine::hold_leg`), or it ends in the hold that finds no leg left to issue
     /// (`CoopEngine::end_asker_in`), naming none after either: written where the caller reads it
     /// on every way out of the issue, to end the asker's leg the issue left standing
-    /// (`CoopEngine::end_asker`).
+    /// (`CoopEngine::get`).
     get: &'a mut Option<PendingGetHandle>,
 }
 
@@ -13485,40 +13485,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.wait_until_let_go(&|tables: &CoopTables| tables.pending_gets().holds_slot(handle));
     }
 
-    /// Hand out the end of a get its asker wrote as it let go, its legs having ended while they
-    /// were issued, as a step hands out the ends its read wrote: with no lock held.
+    /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
+    /// by the one walk ([`Self::ask_legs`]); then the asker's own leg, where the walk left it
+    /// standing (its fan was cancelled meanwhile, or no leg was held), ended in a hold of its own,
+    /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
+    /// held, as a step hands out the ends its read wrote. Out of line: every door of every kind
+    /// issues its get through this one body.
     #[cfg(feature = "query")]
-    fn hand_out_asked_ends(&self) {
-        if self.gets_ended.load(Ordering::Acquire) {
-            self.deliver();
-        }
-    }
-
-    /// Issue a get of either kind (a query's [`SessionEngine::get_on_wire`], a snapshot's
-    /// [`SessionEngine::liveliness_get_on_wire`]): its legs by the one walk ([`Self::ask_legs`]),
-    /// then the asker's own leg ended where the walk left it standing, and the ends written meanwhile
-    /// handed out, with no lock held. Out of line where both kinds call it, so neither door carries a
-    /// copy of the walk.
-    #[cfg(feature = "query")]
-    #[cfg_attr(feature = "liveliness-get", inline(never))]
-    fn issue_get(
+    #[inline(never)]
+    pub fn get(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        asked_for: GetAsked<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
+        let asked_for = match ask.of {
+            wz_capi_port::GetOf::Query(opts) => GetAsked::query(opts),
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                GetAsked::snapshot(timeout_ms, told)
+            }
+            // A build with no liveliness get asks none, and lets the callback go.
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => return Err(Declined::NotBuilt),
+        };
         let mut asker = None;
-        let issued = self.ask_legs(keyexpr, wire, asked_for, fan, callback, &mut asker);
-        self.end_asker(asker);
-        self.hand_out_asked_ends();
+        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, fan, callback, &mut asker);
+        if asker.is_some() {
+            if let Some(mut core) = self.live() {
+                self.end_asker_in(&mut core.0, &mut asker);
+            }
+        }
+        if self.gets_ended.load(Ordering::Acquire) {
+            self.deliver();
+        }
         issued
     }
 
     /// The issue of a get's legs, of either kind ([`GetAsked`]): a query's Requests and a
     /// liveliness snapshot's Interests are held and written by this one walk of the faces, the
-    /// get's asker held by its `LegAsk` until it returns ([`Self::issue_get`]).
+    /// get's asker held by its `LegAsk` until it returns ([`Self::get`]).
     #[cfg(feature = "query")]
     fn ask_legs(
         &self,
@@ -13589,7 +13595,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // its own to end it, but only for a get no token can cancel: the issue reads a fan after
         // its last leg (`Self::cut_short`, `Self::attach_after_issue`), so the asker's leg of a get
         // with one, which keeps the get's callback and the fan where its caller keeps it, ends
-        // after the issue (`Self::end_asker`).
+        // after the issue (`Self::get`).
         let ends_in_hold = fan.is_none();
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow> = None;
@@ -14047,20 +14053,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             *ask.get = None;
         }
         LegHeld::Held { rid, get }
-    }
-
-    /// The issue of the get `get` names returned before the hold of its last leg (its fan was
-    /// cancelled meanwhile, or no leg was held): its asker's own leg ends in a hold of its own
-    /// ([`Self::end_asker_in`]). Nothing for a get none was begun for or whose asker ended in the
-    /// hold of its last leg, nor for a session closed meanwhile, whose close retired it.
-    #[cfg(feature = "query")]
-    fn end_asker(&self, mut get: Option<PendingGetHandle>) {
-        if get.is_none() {
-            return;
-        }
-        if let Some(mut core) = self.live() {
-            self.end_asker_in(&mut core.0, &mut get);
-        }
     }
 
     /// The asker's own leg of the get `get` names ends under the hold `core` is, the last leg
@@ -15648,37 +15640,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     #[cfg(feature = "query")]
-    fn get_on_wire(
+    fn get(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
-        self.issue_get(keyexpr, wire, GetAsked::query(opts), fan, callback)
-    }
-
-    #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_wire(
-        &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
-        fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Declined> {
-        let wz_capi_port::LivelinessGetAsk {
-            keyexpr,
-            wire,
-            timeout_ms,
-            told,
-        } = ask;
-        self.issue_get(
-            keyexpr,
-            wire,
-            GetAsked::snapshot(timeout_ms, told),
-            fan,
-            callback,
-        )
+        CoopEngine::get(self, ask, fan, callback)
     }
 
     #[cfg(feature = "queryable")]

@@ -23,7 +23,7 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
-use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
+use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
@@ -409,14 +409,17 @@ impl SessionEngine for Script {
     fn batch_all(&self, _step: BatchStep) -> usize {
         0
     }
-    fn get_on_wire(
+    fn get(
         &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        // The script asks queries alone, as the subscriber does.
+        let wz_capi_port::GetOf::Query(opts) = ask.of else {
+            return Err(Refusal::NotBuilt);
+        };
+        let keyexpr = ask.keyexpr;
         // The script is what ends the legs a cancelled fan tagged, as an engine is.
         let tag = match fan {
             Some(fan) => {

@@ -80,12 +80,11 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             view.payload().to_vec(),
         ));
     });
-    let issued = engine.liveliness_get_on_wire(
-        wz_capi_port::LivelinessGetAsk {
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            timeout_ms,
-            told,
+            of: wz_capi_port::GetOf::Tokens { timeout_ms, told },
         },
         fan,
         callback,

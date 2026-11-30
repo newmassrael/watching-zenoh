@@ -626,10 +626,69 @@ impl SessionEngine for RouterState {
         self.engine.kept.release(id);
     }
 
-    fn get_on_wire(
+    // A query by one leg of the node's own face, the liveliness tokens by another.
+    fn get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        fan: Option<&CancellableFan>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        match ask.of {
+            wz_capi_port::GetOf::Query(opts) => self.query_get(ask.keyexpr, opts, fan, callback),
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { .. } => self.tokens_get(ask.keyexpr, fan, callback),
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
+        }
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn get_shm_on_wire(
         &self,
         keyexpr: &str,
         _wire: &WireKey,
+        opts: &QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        fan: Option<&CancellableFan>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        // Refused when it states what the router does not read, as a query's `get` is.
+        StatementNotHonoured::of_query(opts)?;
+        // The node keeps the query's options past the call: the slots the caller lent are copied.
+        let opts = &opts.to_owned_options();
+        // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
+        // node's own face asks, with the chunk as the value, and the router sends its descriptor
+        // to a face that negotiated shared memory and its bytes to any other
+        // (`RouterState::get_numbered_shm`).
+        let callback = Arc::new(callback);
+        let leg = Arc::clone(&callback);
+        let deliveries = self.engine.deliveries;
+        let id = self
+            .get_numbered_shm(
+                keyexpr,
+                opts,
+                value,
+                None,
+                Box::new(move |view| deliveries.within(|| leg.call(view))),
+                Box::new(|| {}),
+            )
+            // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
+            .map_err(|_| Refusal::ExceedsCapacity)?;
+        if let Some(fan) = fan {
+            let face = Arc::clone(&self.liveliness);
+            crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
+        }
+        Ok(1)
+    }
+}
+
+/// The two kinds of get of the node, which the port's one get ([`SessionEngine::get`]) picks by
+/// the kind its ask names.
+impl RouterState {
+    /// A query of the node ([`SessionEngine::get`]): one leg, the node's own face asking.
+    fn query_get(
+        &self,
+        keyexpr: &str,
         opts: &QueryOptionsOf<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
@@ -663,49 +722,11 @@ impl SessionEngine for RouterState {
         Ok(1)
     }
 
-    #[cfg(feature = "transport-shm")]
-    fn get_shm_on_wire(
+    /// The liveliness tokens alive on `keyexpr` ([`SessionEngine::get`]).
+    #[cfg(feature = "liveliness-get")]
+    fn tokens_get(
         &self,
         keyexpr: &str,
-        _wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        value: wz_session_core::extshm::ShmSendHandle,
-        fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        // Refused when it states what the router does not read, as `get_on_wire` is.
-        StatementNotHonoured::of_query(opts)?;
-        // The node keeps the query's options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
-        // One leg, as `get_on_wire`'s, holding a count of the get's callback as it does: the
-        // node's own face asks, with the chunk as the value, and the router sends its descriptor
-        // to a face that negotiated shared memory and its bytes to any other
-        // (`RouterState::get_numbered_shm`).
-        let callback = Arc::new(callback);
-        let leg = Arc::clone(&callback);
-        let deliveries = self.engine.deliveries;
-        let id = self
-            .get_numbered_shm(
-                keyexpr,
-                opts,
-                value,
-                None,
-                Box::new(move |view| deliveries.within(|| leg.call(view))),
-                Box::new(|| {}),
-            )
-            // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
-            .map_err(|_| Refusal::ExceedsCapacity)?;
-        if let Some(fan) = fan {
-            let face = Arc::clone(&self.liveliness);
-            crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
-        }
-        Ok(1)
-    }
-
-    #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_wire(
-        &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -719,7 +740,6 @@ impl SessionEngine for RouterState {
         // what it was told. The key is asked literally, so the ask's wire form, timeout and
         // `told` are not read.
         use super::{FinalHandler, KeyHandler};
-        let keyexpr = ask.keyexpr;
         let held: Arc<Mutex<Option<ReplyCallback>>> = Arc::new(Mutex::new(None));
         let told = Arc::clone(&held);
         let ended = Arc::clone(&held);

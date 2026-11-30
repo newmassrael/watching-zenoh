@@ -597,7 +597,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// The wire here is the DECLARATION plane, not the query plane: the request is
 /// a CURRENT liveliness `Interest`, each live token comes back as a
 /// `Declare(DeclToken)` and the snapshot ends with one `DeclFinal`. wz models
-/// that through the engine's `liveliness_get_on_wire`, whose application surface is
+/// that through the engine's one `get`, whose application surface is
 /// already reply-shaped — which is why this maps onto the same
 /// `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal that
 /// `z_get` uses, rather than a parallel one.
@@ -707,10 +707,10 @@ pub(crate) unsafe fn ask_snapshot(
         Some(gate),
         token.map(wz_capi_port::cancellation::TokenRef::shared),
         &mut |asked, fan, callback| {
-            engine.liveliness_get_on_wire(
-                wz_capi_port::LivelinessGetAsk {
-                    keyexpr: asked,
-                    wire: &WireKey::literal(),
+            let ask = wz_capi_port::GetAsk {
+                keyexpr: asked,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Tokens {
                     timeout_ms,
                     // zenoh-pico's liveliness get keeps no deadline at all
                     // (`vendor/zenoh-pico/src/net/liveliness.c` @
@@ -718,9 +718,8 @@ pub(crate) unsafe fn ask_snapshot(
                     // deadline wz keeps ends it with the drop alone.
                     told: wz_session_core::reply_sink::DeadlineTold::Silent,
                 },
-                fan,
-                callback,
-            )
+            };
+            engine.get(ask, fan, callback)
         },
     )
 }

@@ -124,7 +124,15 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             view.payload().to_vec(),
         ));
     });
-    let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, fan, callback);
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(opts),
+        },
+        fan,
+        callback,
+    );
     (issued, leg)
 }
 
@@ -209,12 +217,13 @@ fn a_get_is_answered_and_ends_with_its_final() {
         let context = core::ptr::from_ref(inside)
             .cast_mut()
             .cast::<core::ffi::c_void>();
-        let issued = engine.get_on_wire(
-            "demo/g/a",
-            &WireKey::literal(),
-            &remote_get(),
-            None,
-            // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/g/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&remote_get()),
+            },
+            None, // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
             unsafe { ReplyCallback::raw(read_inside, context, Some(inside_ended)) },
         );
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
@@ -911,12 +920,13 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         let opts = remote_get();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = engine.get_on_wire(
-                "demo/g/a",
-                &WireKey::literal(),
-                &opts,
-                Some(&fan),
-                // SAFETY: the counter outlives the get: the test reads its end below.
+            issued = engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/g/a",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                Some(&fan), // SAFETY: the counter outlives the get: the test reads its end below.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
         });
@@ -961,12 +971,13 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
             .cast::<core::ffi::c_void>();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = engine.get_on_wire(
-                "demo/g/a",
-                &WireKey::literal(),
-                &opts,
-                None,
-                // SAFETY: the counter is a static, which outlives every get.
+            issued = engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/g/a",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None, // SAFETY: the counter is a static, which outlives every get.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
         });
@@ -1166,5 +1177,44 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             "no write reached the stand-in"
         );
         assert!(!ended(&first), "the first get is still open");
+    });
+}
+
+/// A get of either kind enters by the session's one get, its kind read as data: a build with no
+/// liveliness get refuses the tokens' kind as not built, its callback dropped once in the call,
+/// and asks no query in its place. Turned red by a get of the tokens issued as a query, or one
+/// whose callback outlives the refusal.
+#[cfg(not(feature = "liveliness-get"))]
+#[test]
+fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let leg = Arc::new(Mutex::new(Leg::default()));
+        let ends = Ends::mint(&leg);
+        let callback = ReplyCallback::shared(move |_: &dyn ReplyView| {
+            let _held = &ends;
+        });
+        let refused = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/g/**",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                },
+            },
+            None,
+            callback,
+        );
+        assert_eq!(refused, Err(Refusal::NotBuilt));
+        assert!(ended(&leg), "its callback was dropped in the call");
+        assert_eq!(leg.lock().unwrap().minted, 1, "one callback, dropped once");
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.queries),
+            0,
+            "no query was asked in its place"
+        );
     });
 }

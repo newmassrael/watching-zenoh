@@ -697,27 +697,32 @@ impl SessionEngine for SharedSession {
     fn release_held(&self, id: wz_capi_port::HeldQueryId) {
         self.kept_queries.release(id);
     }
-    // One leg per connected face, as the snapshot get always fanned; it asks by the literal key,
-    // which the runtime's liveliness get has no other form of, so `ask`'s `wire` is not read.
-    #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_wire(
-        &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
-        fan: Option<&crate::cancellation::CancellableFan>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(ask, LinkRestriction::Any, fan, callback)
-    }
-
+    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
+    // snapshot get always fanned, asked by the literal key, which the runtime's liveliness get has
+    // no other form of, so the ask's `wire` is not read for them.
     #[cfg(feature = "query")]
-    fn get_on_wire(
+    fn get(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
+        let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
+        let opts = match of {
+            wz_capi_port::GetOf::Query(opts) => opts,
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                return self.liveliness_get_on_port(
+                    keyexpr,
+                    (timeout_ms, told),
+                    LinkRestriction::Any,
+                    fan,
+                    callback,
+                );
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => return Err(Refusal::NotBuilt),
+        };
         // A closed session asks nothing; one that is open but reaches nobody issues no leg.
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
@@ -763,9 +768,9 @@ impl SessionEngine for SharedSession {
         }
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
-        // Each leg holds a count of the get's one callback, as `get_on_wire`'s does.
+        // Each leg holds a count of the get's one callback, as `get`'s does.
         let callback = Arc::new(callback);
-        // `get_on_wire`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
+        // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
         // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
         // whose value is a chunk names its key literally, as the registry's own getter does, so
         // `wire` is not used.
@@ -879,15 +884,25 @@ impl SessionEngine for SharedSession {
         }
     }
 
+    // The liveliness tokens on the links of `links`; a query states its links in its options, so
+    // one asked with a set here is refused as the provided answer refuses it.
     #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_link_set(
+    fn get_on_link_set(
         &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(ask, links, fan, callback)
+        match ask.of {
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                self.liveliness_get_on_port(ask.keyexpr, (timeout_ms, told), links, fan, callback)
+            }
+            wz_capi_port::GetOf::Query(_) => {
+                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
+                SessionEngine::get(self, ask, fan, callback)
+            }
+        }
     }
 }
 
@@ -924,7 +939,8 @@ impl SharedSession {
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_port(
         &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
+        keyexpr: &str,
+        (timeout_ms, told): (u32, wz_session_core::reply_sink::DeadlineTold),
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
@@ -934,14 +950,7 @@ impl SharedSession {
         }
         let callback = Arc::new(callback);
         let mut leg = || self.face_leg(&callback);
-        Ok(self.liveliness_get_on_links(
-            ask.keyexpr,
-            ask.timeout_ms,
-            ask.told,
-            links,
-            fan,
-            &mut leg,
-        ))
+        Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
     }
 }
 

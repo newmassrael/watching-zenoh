@@ -12,7 +12,7 @@
 //!
 //! The ordering machine ([`super::state`]) and the plans ([`super::plans`]) decide; this module
 //! does what they ask. It names no runtime: the subscription, the liveliness subscriptions and the
-//! detection token are the port's declarations, a get is the port's `get_on_wire` with its one
+//! detection token are the port's declarations, a get is the port's one `get` with its one
 //! callback, and a periodic job is the port's ticker. So the same host runs on the
 //! cooperative engine, where a tick is as late as the program is slow to step the session, and on
 //! the tokio engine, where it is a task.
@@ -1468,7 +1468,15 @@ fn issue_get<E: EngineHolder>(
     // a get that reached nobody; the row stands until this call has returned as well.
     // SAFETY: the record lies in a row taken for a get of `shared`, and its callback is made once.
     let callback = unsafe { get_callback(shared, record) };
-    let _ = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, Some(fan), callback);
+    let _ = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(opts),
+        },
+        Some(fan),
+        callback,
+    );
     // SAFETY: the row goes back only once both the get's end and this return have come, so the
     // record stands here; the issuer holds the subscriber.
     unsafe {
