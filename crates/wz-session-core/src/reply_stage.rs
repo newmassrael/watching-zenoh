@@ -330,6 +330,14 @@ impl ReplyBounds {
         payload: crate::limits::MaxReplyPayloadBytesHeld::build_default(),
     };
 
+    /// No bound stated yet: all zero bytes, which admit no reply where the build leaves a bound
+    /// to be stated. What a stage in a `static` holds until its creator states the session's
+    /// ([`ReplyStage::limit_to`]).
+    pub const UNSTATED: Self = Self {
+        replies: crate::limits::MaxPendingRepliesHeld::UNSTATED,
+        payload: crate::limits::MaxReplyPayloadBytesHeld::UNSTATED,
+    };
+
     /// The bounds `limits` states.
     pub const fn of(limits: &crate::limits::SessionLimits) -> Self {
         Self {
@@ -478,6 +486,18 @@ impl ReplyStage<Static> {
     /// An empty stage of the static policy. `const`, so a session slot that holds
     /// one can be a `static` whatever the build's profile is.
     pub const fn new_static() -> Self {
+        Self::static_held_to(ReplyBounds::BUILD)
+    }
+
+    /// [`Self::new_static`] held to no bound until its creator states the session's
+    /// ([`Self::limit_to`]): all zero bytes, so a session slot in a `static` that holds one is
+    /// `.bss` and not `.data`.
+    pub const fn unstated_static() -> Self {
+        Self::static_held_to(ReplyBounds::UNSTATED)
+    }
+
+    /// An empty stage of the static policy held to `bounds`.
+    const fn static_held_to(bounds: ReplyBounds) -> Self {
         Self {
             rows: BoundedVec::new_static(),
             arena: BoundedVec::new_static(),
@@ -485,7 +505,7 @@ impl ReplyStage<Static> {
                 staging_full: 0,
                 payload_too_large: 0,
             },
-            bounds: ReplyBounds::BUILD,
+            bounds,
         }
     }
 }
@@ -1023,10 +1043,21 @@ impl FinalStage<Static> {
     /// An empty table of the static policy. `const`, so a session slot that holds
     /// one can be a `static` whatever the build's profile is.
     pub const fn new_static() -> Self {
+        Self::static_held_to(crate::limits::MaxPendingFinalsHeld::build_default())
+    }
+
+    /// [`Self::new_static`] held to no quota until its creator states the session's
+    /// ([`Self::limit_to`]): all zero bytes, as [`ReplyStage::unstated_static`] is.
+    pub const fn unstated_static() -> Self {
+        Self::static_held_to(crate::limits::MaxPendingFinalsHeld::UNSTATED)
+    }
+
+    /// An empty table of the static policy held to `quota`.
+    const fn static_held_to(quota: crate::limits::MaxPendingFinalsHeld) -> Self {
         Self {
             rows: BoundedVec::new_static(),
             refused_requests: 0,
-            quota: crate::limits::MaxPendingFinalsHeld::build_default(),
+            quota,
         }
     }
 }
@@ -1238,6 +1269,26 @@ mod tests {
     use alloc::vec::Vec;
 
     const N: usize = caps::MAX_PENDING_FINALS;
+
+    /// The stages a `static` session slot holds are zero bytes in their bounds until the slot's
+    /// open states the session's, and are then held as the stages the build's bounds make.
+    #[test]
+    fn an_unstated_stage_holds_zero_bounds_until_they_are_stated() {
+        // SAFETY: each bound is a `Limited`, one word or none, of which zero is a value.
+        let zero_bounds = unsafe { core::mem::zeroed::<ReplyBounds>() };
+        assert_eq!(ReplyBounds::UNSTATED, zero_bounds);
+        let mut replies = ReplyStage::unstated_static();
+        assert_eq!(replies.bounds, zero_bounds);
+        replies.limit_to(ReplyBounds::BUILD);
+        assert_eq!(replies.bounds, ReplyStage::new_static().bounds);
+
+        // SAFETY: as above, for the quota of the finals.
+        let zero_quota = unsafe { core::mem::zeroed::<crate::limits::MaxPendingFinalsHeld>() };
+        let mut finals = FinalStage::unstated_static();
+        assert_eq!(finals.quota, zero_quota);
+        finals.limit_to(crate::limits::MaxPendingFinalsHeld::build_default());
+        assert_eq!(finals.quota, FinalStage::new_static().quota);
+    }
 
     /// The finals table, written once and run on every policy: fill it to its
     /// declared capacity, then ask for one more. A policy that enforces the
