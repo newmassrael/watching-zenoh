@@ -99,7 +99,7 @@ fn hello_with_ext(ext: u8) -> Vec<u8> {
     hello.version = wire_const::PROTOCOL_VERSION;
     hello.set_whatami(0x01);
     hello.set_zid_len_m1(1);
-    hello.zid = wz_codecs::Bounded::new(&[0x0A, 0x0B] as &[u8]).unwrap();
+    hello.zid = wz_codecs::Bounded::new(&[0x0A_u8, 0x0B][..]).unwrap();
     let mut wire = vec![wire_const::S_MID_HELLO | 0x80];
     wire.extend_from_slice(&hello.encode_to_vec());
     wire.push(ext);
