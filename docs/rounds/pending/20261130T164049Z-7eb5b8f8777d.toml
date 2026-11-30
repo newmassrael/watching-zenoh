@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/current-status", "watching-zenoh/local-ci-gates"]
+decision = '''
+Batch int-1130b lands the structural lanes of 11-30: every cooperative link is held by one owner (lane U3: the counted handles, sets and spawns deleted, the round's link end owning its gates and hold, owed to the face's one slot when dropped inside its own pass); the session core asks a link for its ends and subject when they are read and writes its facts once into words (U1, B1 and its size steps); lent records reach the registry by kind (one-receive-walk S3); every door of zenoh-c and of the Rust API's tokio engine declares through the port's one entry, with a detached undeclare that keeps upstream's wait_callbacks semantics and a per-leg liveliness sink; the port's order names only the kinds a build serves, and wz-capi-core keeps no queryable or liveliness table where none is built; a periodic job's stop waits for its run in flight and survives the close, woken by a telling; a group's records are lent with stats, ingress gate and namespace on (S5 steps 1 to 3d-ii). E4's merged hand-off and S5a were measured and withdrawn, with their reasons recorded in the notes.
+'''
+changes = '''
+- crates/wz-runtime-coop: owned links only (CellOwner sink, CellRef pump and gates); CoopPlace, CountedHandles, OpenSet, HandleKind, OpenKind deleted; HeldTaskEnd and OwedSlot; deliveries' let-go notice and deferred let-go list; ticker rows kept through the close.
+- crates/wz-session-core: on-demand link ends and subject; FactWords written once; LinkRoom::Gone refuses a send to a retired link; records by kind; group records lent under transport-stats, ingress gate and namespace; feature gates of the frame-walk admission helpers.
+- crates/wz-capi-coop: round link end ownership, cells_of sized from what the gate path places, Dispatch concrete over the state, InPlace history answer in the stand-in, look written into the turn, parts made and dropped in place.
+- crates/wz-capi-port, wz-capi-core, wz-capi-c, wz-zenoh: declare_entity for every door; undeclare_entity_detached; LivelinessSink per leg; EntityOrder by capability features; capi-core tables gated; HeldTick; image stand-in for the kernel arm's tests; the C closure's one thread contract.
+- crates/wz-session-lwip, wz-session-mcu, deploy/mcu-freertos-demo, wz-fuzz: owned links; MemoryLinks owned-only.
+- crates/wz-runtime-tokio: interceptor and scouting imports after the compiled scouting machine; one OwnedRecords adapter deleted.
+- scripts/lib/feature_public_surface_census.py, feature_gate_diagnostic.py, nondefault-tests-gate.sh: bound-field and wrapped-macro readers, four features deferred, host-address-text declared, the no_engine_rows lane row.
+- docs: u3-closed-link-set.md, u1-one-session-core.md, entity-machine.md (E4 withdrawn), advanced-as-kind.md 9.8 (S5a withdrawn), one-receive-walk.md, rustdoc links in session-core.
+'''
+verification = '''
+- Batch 15 on 7eb5b8f877: 64 of 64 legs green on the fleet (capi-coop default, listen, group, threads, on-use, round form, no-default, engine_rows, no_engine_rows; runtime-coop with every link feature; session-core default, accept, stats/multilink, multicast with declarations and namespace; tokio lib, it and multilink e2e; lwIP lend-only; mcu; acceptor; zephyr check; capi-c lib and tests; zenoh lib; capi-core; capi-port default and no-default; ext-pubsub; mbedtls; clippy per crate; census and diagnostic gates; session-core rustdoc default and all-features).
+- The liveliness history regression of S3 step 1 was bisected (162e806918 passes 4/4, 55e2ccb67c fails 4/4, narrowed to builds without group) and fixed at its cause; the liveliness-only set is a leg.
+- Size by explain against f9c1237d46: client -208 B from the port's capability features; U1's steps took client 179,713 to 176,714 before; K1's generic Dispatch growth (+1,227 api) was found and is not in this batch.
+'''
+carry = '''
+- K1 (Registry fields to their owners) continues on orw-s3-1130: groups 1-5 by the owners ruled, measured per group.
+- S5 3d-iii, 3e and step 4 (literal on the record, lending under declarations, the owned arms and OWNED_RECORDS for tokio) continue on orw-s5-1201.
+- After K1: L1 (connectivity hub held by the session's memory), wait_for_let_go by a telling, S5b (advanced subscriber as a session row kind, its count removed).
+- ADR 0168 stage 2 step 3 measurement for the SCE session is unfinished; step 2 was reported (no change, open W-120 +46 Ir is run-to-run).
+'''
