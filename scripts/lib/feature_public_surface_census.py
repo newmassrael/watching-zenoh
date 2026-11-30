@@ -912,9 +912,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `wz --features runtime-coop,switchboard` activate anything at all.
         # `reassembly-slots` gates the session's own reassembly arena
         # (`reassembly_rx::ReassemblyArena` and its re-exports,
-        # `SessionPump::reassembly`). No site is at the crate root; each sits in
-        # a `pub mod` or an `impl`, the shape `AXIS_REACHABLE`'s second clause
-        # reads off the sites.
+        # `SessionPump::reassembly`). The re-exports in `pub mod reassembly_rx` name one item
+        # each under the bare feature, the shape the submodule derivation probes; the rest sit
+        # in an `impl` or behind an `all(..)` with `reassembly`.
         # Round 3279 -- `session-slot` joins: the per-session-slot SELECTOR for the
         # MCU final binary, gating `session_runtime::new_session_in_slot` and the
         # slot handle bindings in `pub mod`s (the shape the sites above have).
