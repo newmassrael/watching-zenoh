@@ -50,6 +50,9 @@ const W_TO_SECS: f64 = 604_800.0;
 /// `read` reads at the head of the text, and a number of zero is refused, as zenoh-pico refuses
 /// one whose reader stopped before the end of its string, which no duration of a range reaches.
 /// An infinite result is refused.
+// Out of line: every bound and the `;` form's span read one, and a copy inlined in each is larger
+// than the call.
+#[inline(never)]
 fn duration(text: &str, read: HeadRead) -> Option<f64> {
     let bytes = text.as_bytes();
     let (multiplier, len) = match bytes.last()? {
@@ -77,6 +80,9 @@ fn duration(text: &str, read: HeadRead) -> Option<f64> {
 
 /// One bound, as zenoh-pico's `_z_time_range_parse_time_bound` reads it: empty is unbounded,
 /// `now()` the moment itself and `now(<duration>)` the moment moved; anything else is refused.
+// Out of line: a range reads a bound at three sites, and a copy inlined at each is larger than the
+// call.
+#[inline(never)]
 fn bound(text: &str, inclusive: bool, read: HeadRead) -> Option<PicoBound> {
     if text.is_empty() {
         return Some(PicoBound::Unbounded);
@@ -95,6 +101,9 @@ fn bound(text: &str, inclusive: bool, read: HeadRead) -> Option<PicoBound> {
 /// The range `text` names, as zenoh-pico reads a `_time` value: `[a..b]` with each bracket
 /// inclusive pointing in and exclusive pointing out, or `[a;d]`, a bounded start and a duration
 /// after it. `None` for a value zenoh-pico refuses, which filters nothing.
+// Out of line: the cache's answer is generic over its time filter, and the reading is one body
+// whatever answer calls it.
+#[inline(never)]
 pub fn parse(text: &str, read: HeadRead) -> Option<PicoRange> {
     let bytes = text.as_bytes();
     if bytes.len() < 4 {
@@ -134,6 +143,9 @@ pub fn parse(text: &str, read: HeadRead) -> Option<PicoRange> {
 /// `base` moved by `offset` seconds in NTP64 words, as zenoh-pico's
 /// `_z_time_range_resolve_offset` moves it: whole seconds and the fraction rounded to the nearest
 /// 2^-32 of a second, wrapping as its unsigned arithmetic does.
+// Out of line: a range resolves its two ends through it, and a copy inlined at each is larger than
+// the call.
+#[inline(never)]
 pub fn resolve(base: u64, offset: f64) -> u64 {
     if offset == 0.0 {
         return base;
@@ -352,5 +364,60 @@ mod tests {
         assert_eq!(resolve(now, 0.0), now);
         assert!(!parse("[..]", core_head).unwrap().filters());
         assert!(range.filters());
+    }
+
+    /// Each bound of a range is read from its own text, in both forms, with its own unit, and the
+    /// `;` form's span is read as a duration added to the start, not as a bound.
+    ///
+    /// # Control
+    ///
+    /// A `bound` handed the other side's text reds the `..` assertions; reading the span as a
+    /// bound (`now(..)` required) reds the `;` assertion.
+    #[test]
+    fn each_bound_of_a_range_reads_its_own_text() {
+        assert_eq!(
+            parse("[now(-2h)..now(-30m)]", core_head),
+            Some(PicoRange {
+                start: PicoBound::Inclusive(-7_200.0),
+                end: PicoBound::Inclusive(-1_800.0),
+            })
+        );
+        assert_eq!(
+            parse("[now(1d)..now(2d)[", core_head),
+            Some(PicoRange {
+                start: PicoBound::Inclusive(86_400.0),
+                end: PicoBound::Exclusive(172_800.0),
+            })
+        );
+        assert_eq!(
+            parse("]now(-90s);30s]", core_head),
+            Some(PicoRange {
+                start: PicoBound::Exclusive(-90.0),
+                end: PicoBound::Inclusive(-60.0),
+            })
+        );
+    }
+
+    /// Each end of a resolved range moves the query's moment by its own offset, the fraction kept
+    /// and a negative offset moving it back.
+    ///
+    /// # Control
+    ///
+    /// Dropping the fraction in `resolve` reds the quarter-second assertions; moving a negative
+    /// offset forward reds the start.
+    #[test]
+    fn a_resolved_end_moves_by_its_own_offset() {
+        let now = 1_000 * SEC;
+        assert_eq!(resolve(now, 1.25), now + SEC + SEC / 4);
+        assert_eq!(resolve(now, -1.25), now - SEC - SEC / 4);
+        assert_eq!(
+            parse("[now(-2s)..now(3s)]", core_head)
+                .unwrap()
+                .resolve_at(now),
+            ResolvedRange {
+                start: ResolvedBound::Inclusive(now - 2 * SEC),
+                end: ResolvedBound::Inclusive(now + 3 * SEC),
+            }
+        );
     }
 }
