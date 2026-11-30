@@ -24,11 +24,11 @@ use sce_rust_runtime::Engine;
 use wz_codecs::lent::{Push, Wireexpr, WireexprLocal, WireexprVariant};
 use wz_codecs::push::PushOwnedVariant;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
+use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz_runtime_tokio::session_fsm_unicast::SessionFsmUnicastPolicy;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, BoxedLinkDriver, DriverLoopOutcome, IterationEvent,
-    NetworkMessage, SessionActionsBinding,
+    new_session_actions, BoxedLinkDriver, DriverLoopOutcome, IterationEvent, NetworkMessage,
+    OsEntropy, SessionActionsBinding,
 };
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
 use wz_session_core::wire::{PushOwned, WireStorage};
@@ -66,11 +66,21 @@ fn frame_event(push: PushOwned) -> DriverLoopOutcome {
     }
 }
 
+/// The table engine over the session policy, built here rather than by `new_session_engine`:
+/// the bridge's `EngineInjector` takes an `Engine`, and the session machine that factory builds
+/// is the compiled form, which has no `raise_external_by_name`. The policy only stands in for an
+/// application chart here, so it is built with the constructor that says so.
 fn fresh_engine() -> Engine<SessionFsmUnicastPolicy<SessionActionsBinding>> {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
         .expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
+    let binding = SessionActionsBinding::<TokioRuntime, TokioTime>::new(actions, OsEntropy);
+    let mut engine = Engine::new(
+        SessionFsmUnicastPolicy::new_simulated_with_checked_session_id(
+            sce_rust_runtime::session_id!("wz-session-unicast"),
+            binding,
+        ),
+    );
     engine.initialize().unwrap_or_else(|never| match never {});
     engine
 }

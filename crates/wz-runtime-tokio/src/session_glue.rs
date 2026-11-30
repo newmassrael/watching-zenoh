@@ -70,8 +70,6 @@ use crate::sync::Mutex;
 // `getrandom` deps (hmac / sha2 moved out with the primitive).
 use zeroize::Zeroizing;
 
-use sce_rust_runtime::Engine;
-
 // R311il — the engine-free session FSM's generated host-action trait.
 // Aliased so the trait name does not collide with host-side identifiers;
 // the `SessionActionsBinding` newtype below carries the impl (the orphan
@@ -79,7 +77,7 @@ use sce_rust_runtime::Engine;
 // directly). The state/event enums + `SessionFsmUnicastPolicy<A>` are
 // reached via the `crate::session_fsm_unicast` re-export (lib.rs) of the
 // runtime-agnostic `wz_session_core::session_fsm_unicast` codegen.
-use crate::session_fsm_unicast::SessionFsmUnicastPolicy;
+use crate::session_fsm_unicast::SessionFsmUnicastMachine;
 use wz_session_core::session_timeouts::HandshakeDeadlineTracker;
 // Re-exported: `drive_session_until_terminal` takes `&SessionTimeouts`, so
 // consumers that drive a session (wz-e2e-harness, wz-ap-demo) reach the
@@ -453,8 +451,8 @@ pub fn new_session_actions<T: TimeSource>(
     Ok(actions)
 }
 
-/// Build a production session engine: an [`Engine`] over the generated
-/// engine-free [`crate::session_fsm_unicast::SessionFsmUnicastPolicy`],
+/// Build a production session engine: the compiled [`SessionFsmUnicastMachine`] over the
+/// generated engine-free [`crate::session_fsm_unicast::SessionFsmUnicastPolicy`],
 /// parameterised over a [`SessionActionsBinding`] wrapping a clone of
 /// `actions`. The caller retains `actions` (to read trace / observe link
 /// state) and drives the engine with [`drive_session_until_terminal`].
@@ -467,7 +465,7 @@ pub fn new_session_actions<T: TimeSource>(
 /// call-site ambiguity).
 pub fn new_session_engine<T: TimeSource>(
     actions: &Arc<SessionLinkActions<TokioRuntime, T>>,
-) -> Engine<SessionFsmUnicastPolicy<SessionActionsBinding<TokioRuntime, T>>> {
+) -> SessionFsmUnicastMachine<SessionActionsBinding<TokioRuntime, T>> {
     wz_session_core::drive::new_session_engine(actions, OsEntropy)
 }
 
@@ -745,7 +743,7 @@ use wz_session_core::unicast_rx::UnicastRx;
 pub async fn poll_and_dispatch<D: LinkDriver, F: EventSink + ?Sized>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     sink: &mut F,
 ) {
     poll_and_dispatch_at(
@@ -764,7 +762,7 @@ pub async fn poll_and_dispatch<D: LinkDriver, F: EventSink + ?Sized>(
 pub async fn poll_and_dispatch_one<D: LinkDriver>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
 ) -> DriverLoopOutcome {
     let mut first = None;
     poll_and_dispatch(driver, actions, engine, &mut |event: IterationEvent<
@@ -784,7 +782,7 @@ pub async fn poll_and_dispatch_one<D: LinkDriver>(
 async fn poll_and_dispatch_at<D: LinkDriver, F: EventSink + ?Sized>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     now: impl Fn() -> u64,
     sink: &mut F,
 ) -> u64 {
@@ -972,7 +970,7 @@ fn drive_rx(actions: &Arc<SessionLinkActions>) -> UnicastRx<DriveRouter> {
 pub async fn drive_session_until_terminal<D, F, T>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     max_iters: Option<usize>,
     clock: &T,
     timeouts: &SessionTimeouts,
@@ -1235,7 +1233,7 @@ pub struct LoopStages<H, P> {
 async fn park_on_drain<T, K>(
     drain: impl core::future::Future<Output = ()>,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     clock: &T,
     hooks: &mut K,
 ) where
@@ -1305,7 +1303,7 @@ fn liveness_deadline(actions: &Arc<SessionLinkActions>) -> Option<u64> {
 /// order, and whether the park ends with them.
 fn park_wake_ends(
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     now: &dyn Fn() -> u64,
     on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
 ) -> bool {
@@ -1617,9 +1615,7 @@ impl SessionDrive {
     fn head(
         &mut self,
         actions: &Arc<SessionLinkActions>,
-        engine: &mut Engine<
-            crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
-        >,
+        engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
         now: &dyn Fn() -> u64,
         hooks: &mut DriveHooks<'_>,
     ) -> Head {
@@ -1736,9 +1732,7 @@ impl SessionDrive {
         &mut self,
         input: LinkEvent,
         actions: &Arc<SessionLinkActions>,
-        engine: &mut Engine<
-            crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
-        >,
+        engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
         now_ms: u64,
         hooks: &mut DriveHooks<'_>,
     ) -> u32 {
@@ -1768,9 +1762,7 @@ impl SessionDrive {
         &mut self,
         kind: Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
         actions: &Arc<SessionLinkActions>,
-        engine: &mut Engine<
-            crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
-        >,
+        engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
         now: &dyn Fn() -> u64,
         hooks: &mut DriveHooks<'_>,
     ) -> bool {
@@ -1795,9 +1787,7 @@ impl SessionDrive {
     fn liveness_checks(
         &mut self,
         actions: &Arc<SessionLinkActions>,
-        engine: &mut Engine<
-            crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
-        >,
+        engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
         now: &dyn Fn() -> u64,
         hooks: &mut DriveHooks<'_>,
     ) {
@@ -1825,7 +1815,7 @@ impl SessionDrive {
 pub async fn drive_session_until_terminal_with_extra_deadline<D, F, T, G, H, P, Fut>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     max_iters: Option<usize>,
     clock: &T,
     timeouts: &SessionTimeouts,
@@ -1889,9 +1879,7 @@ pub type SendHostStage<'s> = Pin<Box<dyn core::future::Future<Output = ()> + Sen
 pub fn drive_session_dyn<'a, 's: 'a>(
     driver: &'a mut crate::session_open::InboundLink,
     actions: &'a Arc<SessionLinkActions>,
-    engine: &'a mut Engine<
-        crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
-    >,
+    engine: &'a mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     max_iters: Option<usize>,
     clock: &'a TokioTime,
     timeouts: &'a SessionTimeouts,
@@ -1910,9 +1898,7 @@ pub fn drive_session_dyn<'a, 's: 'a>(
 pub fn drive_session_dyn_send<'a, 's: 'a>(
     driver: &'a mut crate::session_open::InboundLink,
     actions: &'a Arc<SessionLinkActions>,
-    engine: &'a mut Engine<
-        crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>,
-    >,
+    engine: &'a mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     max_iters: Option<usize>,
     clock: &'a TokioTime,
     timeouts: &'a SessionTimeouts,
@@ -1930,7 +1916,7 @@ pub fn drive_session_dyn_send<'a, 's: 'a>(
 async fn drive_core<D, T, K>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     max_iters: Option<usize>,
     clock: &T,
     timeouts: &SessionTimeouts,
@@ -2053,7 +2039,7 @@ async fn after_read<T, K>(
     units: u32,
     session_work: bool,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<crate::session_fsm_unicast::SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     clock: &T,
     hooks: &mut K,
     turn: &mut Turn,

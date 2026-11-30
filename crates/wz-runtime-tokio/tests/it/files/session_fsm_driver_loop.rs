@@ -21,10 +21,9 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch, poll_and_dispatch_one,
@@ -59,7 +58,7 @@ use wz_codecs::wire_const::T_MID_CLOSE;
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
@@ -69,7 +68,7 @@ fn fresh_setup() -> (
     (actions, engine)
 }
 
-fn drive_to_sent_init_syn(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_sent_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
@@ -183,7 +182,7 @@ async fn r76_link_lost_peer_closed_drives_toward_terminal() {
 }
 
 /// Walk a fresh session to Established.
-fn drive_to_established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     drive_to_sent_init_syn(engine);
     engine.process_event(E::InitAckReceived);
     engine.process_event(E::OpenAckReceived);
@@ -309,7 +308,7 @@ async fn a_session_scope_close_during_the_handshake_deletes_nothing() {
 /// Feed `frames` to the driver loop one at a time and return what each became.
 async fn deliver_frames(
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
     frames: Vec<Vec<u8>>,
 ) -> Vec<DriverLoopOutcome> {
     let count = frames.len();
@@ -470,7 +469,7 @@ fn watched_session(
     limits: wz_session_core::limits::SessionLimits,
 ) -> Option<(
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
     u64,
 )> {
     use wz_runtime_tokio::policy::ReliableGapReconnect as Mode;
@@ -1983,7 +1982,7 @@ async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
 fn fresh_recording_setup() -> (
     Arc<LifecycleRecordingDriver>,
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let recorder = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recorder.clone();

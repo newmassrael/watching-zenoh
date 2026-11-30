@@ -37,7 +37,6 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use std::cell::RefCell;
 use wz_codecs::lent::{Push, Wireexpr, WireexprLocal, WireexprVariant};
 use wz_codecs::push::PushOwnedVariant;
@@ -45,7 +44,8 @@ use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::runtime_impl::TokioRuntime;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent, SessionFsmUnicastPolicy, SessionFsmUnicastState,
+    SessionFsmUnicastEvent, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
+    SessionFsmUnicastState,
 };
 use wz_runtime_tokio::session_glue::LinkSendOutcome;
 use wz_runtime_tokio::session_glue::{
@@ -223,7 +223,7 @@ impl BoxedLinkDriver for CertifiedDriver {
 /// file witnesses starts where both facts are in place.
 fn established_session() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let zid = zid_from_spki_der(COMMANDER_SPKI);
     let driver = CertifiedDriver {
@@ -247,7 +247,7 @@ fn established_session() -> (
 /// the same zid: nothing proved it.
 fn established_unverified_session() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let (actions, engine) = established_session_over(Arc::new(NoopOutboundDriver::default()));
     let zid = zid_from_spki_der(COMMANDER_SPKI);
@@ -265,7 +265,7 @@ fn established_session_over(
     outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
         .expect("the heap has room");

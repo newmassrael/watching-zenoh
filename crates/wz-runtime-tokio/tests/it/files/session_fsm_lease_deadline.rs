@@ -24,11 +24,10 @@
 use std::sync::Arc;
 // R294: lease deadline arithmetic migrated to u64 ms
 
-use sce_rust_runtime::Engine;
 use wz_runtime_core::TimeSource;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     check_lease_deadline, new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason,
@@ -38,7 +37,7 @@ use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDri
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
@@ -48,7 +47,7 @@ fn fresh_setup() -> (
     (actions, engine)
 }
 
-fn drive_to_established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     engine.process_event(E::InitAckReceived);

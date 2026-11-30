@@ -21,10 +21,9 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent, SessionFsmUnicastPolicy, SessionFsmUnicastState,
+    SessionFsmUnicastEvent, SessionFsmUnicastMachine, SessionFsmUnicastState,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, BoxedLinkDriver, SessionActionsBinding,
@@ -46,7 +45,7 @@ const PEER: &str = "c3d4";
 /// `session.close` transition.
 fn established_session() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())

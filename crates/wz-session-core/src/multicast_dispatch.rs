@@ -3,8 +3,8 @@
 
 //! Round A — the multicast Router (dispatcher) that drives the one
 //! session-level [`session_fsm_multicast`](crate::session_fsm_multicast)
-//! Engine plus a bounded pool of per-peer
-//! [`multicast_peer`](crate::multicast_peer) Engines (the §3.2
+//! machine plus a bounded pool of per-peer
+//! [`multicast_peer`](crate::multicast_peer) machines (the §3.2
 //! `multicast_peer_table`): fixed rows, and for a host that builds a table that
 //! grows ([`TableGrowth`]), rows added past them up to
 //! `transport/multicast/max_sessions`.
@@ -36,7 +36,7 @@
 //!   surface; the periodic JoinEmit cadence + the real socket are the
 //!   `wz-runtime-tokio` drive loop.
 //! - **Per-peer membership — the per-peer FSM.** Free -> Discovered ->
-//!   Active -> Expired is the [`crate::multicast_peer`] statechart, one Engine per
+//!   Active -> Expired is the [`crate::multicast_peer`] statechart, one machine per
 //!   pool slot. A peer is keyed by its transport SOURCE ADDRESS (the
 //!   zenoh-pico multicast model — Frame / KeepAlive / Close carry no zid on
 //!   the wire, so they are attributed by `_z_find_peer_entry(addr)`); the
@@ -108,7 +108,8 @@ use crate::driver_loop::{reassembled_chain_outcome, DriverLoopOutcome};
 #[cfg(all(feature = "reassembly", feature = "alloc", feature = "storage-profile"))]
 use crate::driver_loop::{IterationEvent, ReassemblyDropReason};
 use crate::multicast_peer::{
-    MulticastPeerActions, MulticastPeerEvent, MulticastPeerPolicy, MulticastPeerState,
+    MulticastPeerActions, MulticastPeerEvent, MulticastPeerMachine, MulticastPeerPolicy,
+    MulticastPeerState,
 };
 // R311y784 / R311y787 — the departure observer types. UNGATED here, unlike the
 // reassembly imports above: every eviction reports one, so a build without
@@ -128,15 +129,14 @@ use crate::reassembly_dispatch::Fragment as ReassemblyFragment;
 use crate::reassembly_dispatch::ReassemblyDispatcher;
 use crate::runtime_cell::WordCell;
 use crate::session_fsm_multicast::{
-    SessionFsmMulticastActions, SessionFsmMulticastEvent, SessionFsmMulticastPolicy,
-    SessionFsmMulticastState,
+    SessionFsmMulticastActions, SessionFsmMulticastEvent, SessionFsmMulticastMachine,
+    SessionFsmMulticastPolicy, SessionFsmMulticastState,
 };
 use crate::sn;
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its
 /// id, and the generated constructor refuses a text that is not an XML Nmtoken). Constants, so
@@ -554,7 +554,7 @@ impl MulticastPeerActions for PeerBinding {
 /// membership state (peer ZID + last_seen). `zid` is `Some` while the slot
 /// holds a live peer (FSM != Free) and `None` when the slot is free.
 struct PeerSlot<W: WordCell> {
-    engine: Engine<MulticastPeerPolicy<PeerBinding>>,
+    engine: MulticastPeerMachine<PeerBinding>,
     /// Open-debt item 913 — the declarations this member handed the session's observer, while
     /// the dispatcher keeps members apart ([`MulticastDispatcher::scope_member_declarations`]).
     /// `None` for a free slot and on a dispatcher that does not.
@@ -696,8 +696,8 @@ impl<W: WordCell> PeerSlot<W> {
         // whole, and it is lent as such.
         let peer = unsafe {
             let engine = &mut *addr_of_mut!((*at).engine)
-                .cast::<MaybeUninit<Engine<MulticastPeerPolicy<PeerBinding>>>>();
-            Engine::new_in_place(
+                .cast::<MaybeUninit<MulticastPeerMachine<PeerBinding>>>();
+            MulticastPeerMachine::new_in_place(
                 engine,
                 MulticastPeerPolicy::new_with_checked_session_id(
                     MULTICAST_PEER_SESSION_ID,
@@ -993,7 +993,7 @@ pub struct MulticastDispatcher<
     Grow: TableGrowth = FixedTable,
     W: WordCell = core::cell::Cell<u64>,
 > {
-    session: Engine<SessionFsmMulticastPolicy<SessionBinding>>,
+    session: SessionFsmMulticastMachine<SessionBinding>,
     peers: PeerRows<PeerSlot<W>, MAX_PEERS, Grow>,
     /// The row of each member by the address its datagrams come from, kept by a table that grows
     /// and an empty type in one that does not, which scans its few rows. Every datagram is
@@ -1438,8 +1438,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         // With all written the dispatcher is whole, and it is lent as such.
         let dispatcher = unsafe {
             let session = &mut *addr_of_mut!((*at).session)
-                .cast::<MaybeUninit<Engine<SessionFsmMulticastPolicy<SessionBinding>>>>();
-            Engine::new_in_place(
+                .cast::<MaybeUninit<SessionFsmMulticastMachine<SessionBinding>>>();
+            SessionFsmMulticastMachine::new_in_place(
                 session,
                 SessionFsmMulticastPolicy::new_with_checked_session_id(
                     MULTICAST_SESSION_ID,

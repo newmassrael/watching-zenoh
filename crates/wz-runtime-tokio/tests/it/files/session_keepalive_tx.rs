@@ -25,10 +25,9 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, BoxedLinkDriver, SessionActionsBinding,
@@ -38,7 +37,7 @@ use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDri
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
@@ -129,7 +128,7 @@ mod keepalive_emitter {
     fn recording_setup() -> (
         Arc<LifecycleRecordingDriver>,
         Arc<SessionLinkActions>,
-        Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+        SessionFsmUnicastMachine<SessionActionsBinding>,
     ) {
         let recorder = Arc::new(LifecycleRecordingDriver::default());
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = recorder.clone();
@@ -144,7 +143,7 @@ mod keepalive_emitter {
     /// Drive the engine into Established through the initiator event
     /// chain (the lease-deadline test convention); `record_established_at`
     /// fires on entry, stamping the baseline + opening the send gate.
-    fn drive_to_established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+    fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
         engine.process_event(E::InitAckReceived);
@@ -362,7 +361,7 @@ mod keepalive_emitter {
     ) -> (
         Arc<QueuedDriver>,
         Arc<SessionLinkActions>,
-        Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+        SessionFsmUnicastMachine<SessionActionsBinding>,
     ) {
         let driver = Arc::new(QueuedDriver {
             ms_since_write: std::sync::Mutex::new(ms_since_write),
