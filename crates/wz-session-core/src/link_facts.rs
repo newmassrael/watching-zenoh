@@ -142,6 +142,30 @@ impl LinkFacts {
         }
     }
 
+    /// The facts of no link: one that carries and receives nothing, frames no batch, proved no key
+    /// and names no kind, end or subject. What a half reads whose link resolved to nothing where it
+    /// was made.
+    pub fn none() -> Self {
+        Self {
+            reliable_mtu: 0,
+            best_effort_mtu: 0,
+            rx_capacity: 0,
+            reliable_prefixed: false,
+            best_effort_prefixed: false,
+            #[cfg(feature = "link-wire-reports")]
+            reports_wire_writes: false,
+            #[cfg(feature = "link-wire-reports")]
+            reliable_apart: false,
+            #[cfg(feature = "link-wire-reports")]
+            best_effort_apart: false,
+            peer_credential_zid: None,
+            kind: None,
+            ends: None,
+            #[cfg(feature = "alloc")]
+            subject: None,
+        }
+    }
+
     /// The largest frame of `class` the link carries
     /// ([`BoxedLinkDriver::link_mtu_for`]).
     pub fn mtu_for(&self, class: Reliability) -> usize {
@@ -641,5 +665,24 @@ mod tests {
         assert_eq!(words.kind(), None);
         words.place(&first);
         assert_words_hold(&words, &first);
+    }
+
+    /// The facts of no link carry nothing: no frame of either class, no receive, no framing, no
+    /// key, kind, end or subject. Turned red by `LinkFacts::none` answering a fact a link that
+    /// carries nothing would not, such as the default MTU a driver answers.
+    #[test]
+    fn the_facts_of_no_link_carry_nothing() {
+        let none = LinkFacts::none();
+        for class in [Reliability::Reliable, Reliability::BestEffort] {
+            assert_eq!(none.mtu_for(class), 0);
+            assert!(!none.length_prefixed_for(class));
+        }
+        assert_eq!(none.rx_capacity(), 0);
+        assert_eq!(none.peer_credential_zid(), None);
+        assert_eq!(none.kind(), None);
+        assert_eq!(none.ends(), None);
+        #[cfg(feature = "alloc")]
+        assert_eq!(none.subject(), None);
+        assert_words_hold(&FactWords::<Cell<u64>>::of(&none), &none);
     }
 }

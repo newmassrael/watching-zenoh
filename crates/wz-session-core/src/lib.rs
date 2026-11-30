@@ -1280,6 +1280,11 @@ pub mod send_gate;
 /// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
 
+/// A face's link held by value in its row, the generational handle every other holder keeps on it,
+/// and the row whose resolves count their holds where the holders share no lock. Unconditional,
+/// no_std and no_alloc, as the words it is made of are.
+pub mod row_link;
+
 /// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
 /// it. Unconditional, no_std and no_alloc.
 pub mod due_word;

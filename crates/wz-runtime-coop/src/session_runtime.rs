@@ -224,6 +224,34 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
             sink.driver()
         }
     }
+
+    // The transmit half keeps the counted handle on the link's cell (or, on the fixed-memory
+    // profile, on the driver's slot): the cell lives while a handle on it does, so the handle
+    // always resolves, and resolving takes no hold.
+    #[cfg(not(feature = "session-slot"))]
+    type LinkPlace = crate::link_cells::CellRc<D, K::LinkCount>;
+    #[cfg(feature = "session-slot")]
+    type LinkPlace = SlotSink<D>;
+
+    type LinkHold<'a>
+        = &'a D
+    where
+        Self: 'a;
+
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        sink
+    }
+
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
+        #[cfg(not(feature = "session-slot"))]
+        {
+            Some(&**place)
+        }
+        #[cfg(feature = "session-slot")]
+        {
+            Some(place.driver())
+        }
+    }
 }
 
 /// The handle to a session, as this profile holds it: a counted handle on the bundle, or

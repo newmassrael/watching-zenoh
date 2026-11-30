@@ -3272,10 +3272,13 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         // finished a write, and that is when the line spoke (its data frames never mark the
         // tick, `emit_on_link`). Folded in as a stamp on the session's clock: the driver answers
         // an elapsed time, so the two clocks need no common epoch.
-        let driver = actions.link.tx.link_driver();
+        // A link retired under the session reports no write.
+        let held = actions.link.tx.hold();
         let facts = actions.link.tx.facts();
         let written = if facts.reports_wire_writes() {
-            BoxedLinkDriver::ms_since_wire_write(driver).map(|ago| now.saturating_sub(ago))
+            held.as_deref()
+                .and_then(|driver| driver.ms_since_wire_write())
+                .map(|ago| now.saturating_sub(ago))
         } else {
             None
         };
@@ -3284,7 +3287,9 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         // never mark the link's tick (`emit_on_link`), and the link's never stand in for it.
         let class = crate::reliability::Reliability::BestEffort;
         let companion = if facts.carries_apart(class) {
-            let written = BoxedLinkDriver::ms_since_wire_write_for(driver, class)
+            let written = held
+                .as_deref()
+                .and_then(|driver| driver.ms_since_wire_write_for(class))
                 .map(|ago| now.saturating_sub(ago));
             max_stamp(established, written).map(|b| b.saturating_add(interval))
         } else {

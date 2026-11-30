@@ -7,7 +7,7 @@
 //! The row ([`RowLink`]) is the link's one owner: the link is written into it when it is placed and
 //! dropped by the row alone. A holder that reaches the link from elsewhere (the read's pump, a
 //! send's wire) keeps a [`LinkRef`]: the row and the generation the row was at when the link was
-//! placed, the discipline of `wz_session_core::slot_map::Handle`. The generation moves when the link
+//! placed, the discipline of `crate::slot_map::Handle`. The generation moves when the link
 //! is retired, so a handle kept past its link resolves to nothing, and nothing is counted. A
 //! retired link's bytes stay in the row until a holder that excludes every resolve drops them
 //! ([`RowLink::drop_retired`]): a resolve made under one hold before the retire may still be
@@ -20,9 +20,9 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{fence, Ordering};
 
-use wz_session_core::runtime_cell::WordCell;
+use crate::runtime_cell::WordCell;
 
 /// The bits of a row's word that say what its place holds; the rest is the generation.
 const STATE: u64 = 0b11;
@@ -233,6 +233,97 @@ impl<E, W: WordCell> LinkRef<E, W> {
     }
 }
 
+/// A row's link reached by holders that share no lock of the row's (the senders of a session the
+/// runtime's threads drive): the link's place and the count of the holds its resolves have out.
+/// The count is the place's send hold: every resolve takes it before it reads the place's word and
+/// keeps it while it uses the link ([`Self::hold`]), and the drop of a retired link takes it whole,
+/// once no resolve has it out ([`Self::reclaim`]). A resolve never waits on it, so a send that
+/// resolves again from inside another (a flush its link runs on the sender's thread) holds it twice
+/// and waits for nothing.
+pub struct HeldRow<E, W: WordCell> {
+    row: RowLink<E, W>,
+    holds: W,
+}
+
+impl<E, W: WordCell> HeldRow<E, W> {
+    /// A place that holds no link, and no hold out on it.
+    pub fn empty() -> Self {
+        Self {
+            row: RowLink::empty(),
+            holds: W::new(0),
+        }
+    }
+
+    /// The row's link place: where a link is placed and retired.
+    pub fn row(&self) -> &RowLink<E, W> {
+        &self.row
+    }
+
+    /// The link `handle` names, held until the answer is dropped; `None`, no hold kept, for a
+    /// handle of another row or of a generation the row has left.
+    pub fn hold(&self, handle: &LinkRef<E, W>) -> Option<RowHold<'_, E, W>> {
+        self.holds.fetch_add(1, Ordering::Relaxed);
+        // The hold is counted before the word is read, and a reclaim reads the count after the
+        // retire wrote the word: of the two reads at least one sees the other's write, so either
+        // this resolve finds the link retired or the reclaim finds the hold.
+        fence(Ordering::SeqCst);
+        match self.row.resolve(handle) {
+            Some(link) => Some(RowHold {
+                holds: &self.holds,
+                link,
+            }),
+            None => {
+                self.holds.fetch_sub(1, Ordering::Release);
+                None
+            }
+        }
+    }
+
+    /// Drop the retired link the place owes, once no resolve holds it: `true` when the place owes
+    /// none from here on (paid now, or owing nothing), `false` while a hold is out, which the
+    /// caller asks again once the holds it waits for were let go of.
+    ///
+    /// # Safety
+    ///
+    /// The caller is the row's one placer: no other reclaim, placement or retire of this row runs
+    /// while this does.
+    pub unsafe fn reclaim(&self) -> bool {
+        if !self.row.is_owed() {
+            return true;
+        }
+        // The retire's word was written before the count is read (see `Self::hold`).
+        fence(Ordering::SeqCst);
+        if self.holds.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        // SAFETY: no hold is out, and a resolve that takes one from here on reads the retired
+        // word and lends nothing; the caller is the only one to drop or place.
+        unsafe { self.row.drop_retired() }
+    }
+}
+
+/// A resolve's hold of a [`HeldRow`]: the link, lent while the hold is kept, and the hold let go
+/// of when this is dropped.
+pub struct RowHold<'a, E, W: WordCell> {
+    holds: &'a W,
+    link: &'a E,
+}
+
+impl<E, W: WordCell> core::ops::Deref for RowHold<'_, E, W> {
+    type Target = E;
+
+    #[inline]
+    fn deref(&self) -> &E {
+        self.link
+    }
+}
+
+impl<E, W: WordCell> Drop for RowHold<'_, E, W> {
+    fn drop(&mut self) {
+        self.holds.fetch_sub(1, Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +478,57 @@ mod tests {
             .expect("a paid row takes the next");
         assert_eq!(row.resolve(&second).map(|link| link.name), Some(2));
         assert_eq!(drops.get(), 1);
+    }
+
+    /// A resolve's hold keeps a retired link's bytes until it is let go of: a reclaim made while
+    /// a hold is out drops nothing and says so, a resolve made after the retire keeps no hold, and
+    /// the reclaim made once the last hold went drops the link, once. Turned red by a reclaim that
+    /// drops under a hold, by a hold its drop does not let go of, or by a stale resolve that keeps
+    /// one.
+    #[test]
+    fn a_reclaim_waits_for_every_hold_a_resolve_took() {
+        let drops = Cell::new(0);
+        let row: HeldRow<Counted<'_>, Cell<u64>> = HeldRow::empty();
+        let handle = row
+            .row()
+            .place(counted(1, &drops))
+            .expect("an empty row takes a link");
+        let sender = row.hold(&handle).expect("a live link resolves");
+        let nested = row
+            .hold(&handle)
+            .expect("a hold taken inside another waits for nothing");
+
+        assert!(row.row().retire());
+        assert!(
+            row.hold(&handle).is_none(),
+            "a resolve after the retire lends nothing"
+        );
+        // SAFETY: this test is the row's one placer.
+        assert!(!unsafe { row.reclaim() }, "two holds are out");
+        assert_eq!(sender.name, 1, "the held link is whole");
+        assert_eq!(drops.get(), 0);
+
+        drop(nested);
+        // SAFETY: as above.
+        assert!(!unsafe { row.reclaim() }, "one hold is out");
+        assert_eq!(drops.get(), 0);
+
+        drop(sender);
+        // SAFETY: as above.
+        assert!(unsafe { row.reclaim() }, "no hold is out");
+        assert_eq!(drops.get(), 1);
+        // SAFETY: as above.
+        assert!(unsafe { row.reclaim() }, "a paid place owes nothing");
+        assert_eq!(drops.get(), 1);
+
+        let next = row
+            .row()
+            .place(counted(2, &drops))
+            .expect("a paid row takes the next");
+        assert!(
+            row.hold(&handle).is_none(),
+            "the old generation names nothing"
+        );
+        assert_eq!(row.hold(&next).map(|link| link.name), Some(2));
     }
 }

@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use core::future::Future;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll};
 
 use wz_codecs::whatami::WhatAmI;
@@ -25,6 +25,7 @@ use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 use super::SessionLinkActions;
 use crate::link::{BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues};
 use crate::reliability::Reliability;
+use crate::row_link::{HeldRow, LinkRef, RowHold};
 use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
@@ -199,6 +200,44 @@ impl SessionRuntime for PlainRuntime {
     fn link_driver(sink: &Self::LinkSink) -> &Self::Driver {
         &**sink
     }
+
+    type LinkPlace = PlainPlace;
+
+    type LinkHold<'a> = PlainHold<'a>;
+
+    fn place_link(sink: Self::LinkSink) -> PlainPlace {
+        let row = Arc::new(HeldRow::empty());
+        let Ok(handle) = row.row().place(sink) else {
+            unreachable!("a row just made holds no link")
+        };
+        PlainPlace { row, handle }
+    }
+
+    fn hold_link(place: &PlainPlace) -> Option<PlainHold<'_>> {
+        place.row.hold(&place.handle).map(PlainHold)
+    }
+}
+
+/// The link the test runtime's sessions are made over.
+type PlainSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
+
+/// A link's place as the test runtime keeps it: a row of its own, which the bundle's senders on
+/// any thread resolve under the row's counted hold, and the generation the link was placed at, so
+/// a test that retires the row's link sends through a stale handle.
+pub(super) struct PlainPlace {
+    row: Arc<HeldRow<PlainSink, AtomicU64>>,
+    handle: LinkRef<PlainSink, AtomicU64>,
+}
+
+/// A resolve's hold of a [`PlainPlace`], lending the driver.
+pub(super) struct PlainHold<'a>(RowHold<'a, PlainSink, AtomicU64>);
+
+impl core::ops::Deref for PlainHold<'_> {
+    type Target = dyn BoxedLinkDriver;
+
+    fn deref(&self) -> &Self::Target {
+        &**self.0
+    }
 }
 
 /// A clock that stays at zero, so no deadline the bundle reads ever passes.
@@ -334,8 +373,8 @@ fn a_bundle_the_heap_has_no_room_for_is_refused() {
 /// The transmit half of a link is made over its driver alone, with no session: closed to data
 /// sends, its line silent and its batches bare, and a write through it reaches the driver it was
 /// made over, which it lets go of when it goes. Turned red by `LinkTx::new` opening the send
-/// gate, marking the line or compressing before an establishment settles them, by `link_driver`
-/// answering another driver, or by a half that keeps its driver past its drop.
+/// gate, marking the line or compressing before an establishment settles them, by a hold that
+/// resolves another driver, or by a half that keeps its driver past its drop.
 #[test]
 fn a_link_transmit_half_is_made_without_a_session() {
     let link = Arc::new(CountingLink::default());
@@ -356,7 +395,8 @@ fn a_link_transmit_half_is_made_without_a_session() {
         "a batch is bare before an establishment"
     );
     assert_eq!(
-        tx.link_driver()
+        tx.hold()
+            .expect("a link just placed resolves")
             .send_blocking(&[0x04], Reliability::Reliable),
         LinkSendOutcome::Sent
     );
@@ -367,6 +407,45 @@ fn a_link_transmit_half_is_made_without_a_session() {
     );
     drop(tx);
     assert_eq!(Arc::strong_count(&link), 1, "the half lets its driver go");
+}
+
+/// A send through a handle whose link was retired is answered as one whose writer is gone: the
+/// retired link is handed nothing, the send gate closes, and the next send is refused before it
+/// is written. Turned red by a send that reaches a link without resolving its place
+/// (`LinkTx::hold`), or by a stale resolve answered as anything but `WriterGone`.
+#[cfg(all(
+    feature = "codec-push",
+    not(feature = "tx-lend-only"),
+    not(feature = "transport-batching")
+))]
+#[test]
+fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
+    use crate::send_wire_error::SendWireError;
+    let (actions, link) = bundle();
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    let written = link.written.load(Ordering::SeqCst);
+    assert!(written > 0, "the live link is written");
+
+    assert!(
+        actions.link.tx.place().row.row().retire(),
+        "the row's live link retired"
+    );
+    let _ = actions.send_push_literal("a/b", b"x", true);
+    assert_eq!(
+        link.written.load(Ordering::SeqCst),
+        written,
+        "the retired link is handed nothing"
+    );
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "the stale resolve closed the send gate"
+    );
+    assert_eq!(
+        actions.send_push_literal("a/b", b"x", true),
+        Err(SendWireError::TransportUnavailable),
+        "the next send is refused before it is written"
+    );
 }
 
 /// A link whose receive bound the test moves after the link is placed, named by its two ends and

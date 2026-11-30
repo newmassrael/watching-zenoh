@@ -4123,25 +4123,14 @@ impl Receipt for TurnTime {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
-    /// Resolve the runtime-owned link sink (`R::LinkSink`) to the pure
-    /// `&dyn BoxedLinkDriver` write seam. `R::LinkSink` is opaque in
-    /// generic-`R` code — the tokio profile binds it to `Arc<dyn
-    /// BoxedLinkDriver + Send + Sync>`, the lwIP MCU profile to `Rc<dyn
-    /// BoxedLinkDriver>` — so the action methods cannot call
-    /// `send_blocking` on `self.driver` directly; this accessor erases
-    /// the per-profile refcount wrapper through [`R::link_driver`]. The
-    /// returned reference borrows `self`, so the seam call composes
-    /// inline (`self.link_driver().send_blocking(&wire, reliability)`).
-    /// The driver is the link's transmit half's (`LinkTx::link_driver`).
-    fn link_driver(&self) -> &R::Driver {
-        self.link.tx.link_driver()
-    }
-
     /// Whether this session's link would lend a slot now as far as its pool goes
     /// ([`BoxedLinkDriver::tx_slot_claimable`](crate::link::BoxedLinkDriver::tx_slot_claimable)).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     fn tx_slot_claimable(&self) -> bool {
-        self.link_driver().tx_slot_claimable()
+        self.link
+            .tx
+            .hold()
+            .is_none_or(|link| link.tx_slot_claimable())
     }
 
     /// R311y453 — the §5.16 link-derived SUBJECT of this binding's link: the
@@ -4171,7 +4160,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// link has no queue never calls it.
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
     pub fn watch_link_room(&self, waker: Option<alloc::sync::Arc<dyn Fn() + Send + Sync>>) {
-        self.link_driver().watch_room(waker);
+        if let Some(link) = self.link.tx.hold() {
+            link.watch_room(waker);
+        }
     }
 
     /// Write the facts of the link a reconnect placed under this session ([`LinkFacts::of`] of
@@ -4190,9 +4181,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// action bodies only record them, so the step itself does none of the link's I/O.
     pub fn carry_link_intents(&self) {
         for intent in self.link.intents.take().in_order() {
+            // A link retired under the session is neither opened nor closed through it.
+            let Some(link) = self.link.tx.hold() else {
+                continue;
+            };
             match intent {
-                crate::link_intent::LinkIntent::Open => self.link_driver().open_blocking(),
-                crate::link_intent::LinkIntent::Close => self.link_driver().close_blocking(),
+                crate::link_intent::LinkIntent::Open => link.open_blocking(),
+                crate::link_intent::LinkIntent::Close => link.close_blocking(),
             }
         }
     }
@@ -4201,7 +4196,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`BoxedLinkDriver::tx_writer_only`]): what a router asks of the session of each face it
     /// routes to, so that the thread that routes does none of the face's writes.
     pub fn link_writer_only(&self) {
-        self.link_driver().tx_writer_only();
+        if let Some(link) = self.link.tx.hold() {
+            link.tx_writer_only();
+        }
     }
 
     /// R2259 (open-debt item 593) — this session's per-physical-link `(src, dst)`
@@ -4572,7 +4569,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                             .batch_slots
                             .get(idx)
                             .and_then(crate::transport_tx::LentRecord::take);
-                        open.abort(link.link_driver());
+                        // A link retired under the session took its slots with it.
+                        if let Some(driver) = link.hold() {
+                            open.abort(&*driver);
+                        }
                     }
                 });
             });
@@ -4611,10 +4611,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .batch_slots
                     .get(idx)
                     .and_then(crate::transport_tx::LentRecord::take);
+                let Some(driver) = link.hold() else {
+                    // The link was retired with its slots, the frame in this one among them.
+                    batch.stage.count = 0;
+                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
+                    return;
+                };
                 // SAFETY: `link` recorded the slot for this conduit until the line above, and
                 // every send or abort of a conduit's lent slot clears the record first, under the
                 // conduit's lock, which is held here.
-                let slot = unsafe { crate::tx_lease::TxLease::pick_up(link.link_driver(), open) };
+                let slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
                 // The frame is copied to the heap stage, and the lease's drop gives the slot back.
                 #[cfg(not(feature = "tx-lend-only"))]
                 {
@@ -4774,11 +4780,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let granted = self
             .route()
             .with_conduit_link(wire_reliability, route, |link| {
-                link.link_driver().block_first_acquire_for(
-                    wire_reliability,
-                    qos.priority(),
-                    wait_us,
-                )
+                // A retired link grants no slot.
+                link.hold().is_some_and(|driver| {
+                    driver.block_first_acquire_for(wire_reliability, qos.priority(), wait_us)
+                })
             });
         if !granted {
             #[cfg(feature = "transport-stats")]
@@ -4795,8 +4800,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // answers the refusal as a send it made itself would.
             self.route()
                 .with_conduit_link(wire_reliability, route, |link| {
-                    link.link_driver()
-                        .block_first_release_for(wire_reliability, qos.priority())
+                    if let Some(driver) = link.hold() {
+                        driver.block_first_release_for(wire_reliability, qos.priority());
+                    }
                 });
             return Err(refused);
         }
@@ -4868,8 +4874,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         let class = crate::reliability::Reliability::from_reliable_bool(reliable);
         self.route().with_conduit_link(class, route, |link| {
-            link.link_driver()
-                .block_first_release_for(class, qos.priority())
+            if let Some(driver) = link.hold() {
+                driver.block_first_release_for(class, qos.priority());
+            }
         });
     }
 
@@ -5738,12 +5745,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // transport. R2925 — its batches are the link's negotiated batch MTU; what a lane is
         // bounded by is counted in the session's CONFIGURED batch size
         // (`TxQueueShape::queue_unit_bytes` says why).
-        self.link_driver()
-            .shape_tx_queue(self.params.tx_queue.shape(
+        if let Some(link) = self.link.tx.hold() {
+            link.shape_tx_queue(self.params.tx_queue.shape(
                 self.negotiated_qos(),
                 self.negotiated_batch_mtu(),
                 self.params.effective_batch_size() as usize,
             ));
+        }
     }
 
     /// Let data through a link no handshake runs over, with no peer at its far end: the
@@ -10346,7 +10354,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if priority == Priority::Control {
             self.route()
                 .with_conduit_link(wire_reliability, priority, |link| {
-                    link.link_driver().tx_fence()
+                    if let Some(driver) = link.hold() {
+                        driver.tx_fence();
+                    }
                 });
         }
         // From the lock on, the message is the transmit state's: the conduit's windows decide
@@ -10453,7 +10463,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
             if !self.tx.conduits.caller_window_open() {
-                self.link_driver().tx_staged();
+                if let Some(link) = self.link.tx.hold() {
+                    link.tx_staged();
+                }
             }
         }
         match push {
@@ -10643,7 +10655,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
                     if self.tx.conduits.is_auto() {
-                        self.link_driver().tx_staged();
+                        if let Some(link) = self.link.tx.hold() {
+                            link.tx_staged();
+                        }
                     }
                     self.flush_open_batch();
                 });
@@ -11272,9 +11286,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         Ok(self
             .route()
-            .with_conduit_link(reliability, priority, |link| {
-                link.link_driver()
-                    .try_reserve_room_for(reliability, priority)
+            .with_conduit_link(reliability, priority, |link| match link.hold() {
+                Some(driver) => driver.try_reserve_room_for(reliability, priority),
+                // A retired link promises nothing it could not keep: the send answers that its
+                // writer went.
+                None => Some(crate::link::RoomPermit::trivial()),
             }))
     }
 
@@ -11306,9 +11322,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let deadline = PushDeadline::new(false, &self.params.tx_queue);
         let answer = self
             .route()
-            .with_conduit_link(reliability, priority, |link| {
-                link.link_driver()
-                    .wait_for_room_for(reliability, priority, deadline.ask())
+            .with_conduit_link(reliability, priority, |link| match link.hold() {
+                Some(driver) => driver.wait_for_room_for(reliability, priority, deadline.ask()),
+                None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
             });
         if answer.room != crate::link::LinkRoom::Congested || !self.tx_slot_claimable() {
             return Ok(WireRoom::Send);
@@ -11481,9 +11497,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         Ok(self
             .route()
-            .with_conduit_link(reliability, priority, |link| {
-                link.link_driver()
-                    .try_reserve_rooms_for(reliability, priority, frames)
+            .with_conduit_link(reliability, priority, |link| match link.hold() {
+                Some(driver) => driver.try_reserve_rooms_for(reliability, priority, frames),
+                None => Some(crate::link::RoomPermit::trivial()),
             }))
     }
 
@@ -16542,9 +16558,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
 ///
 /// Generic over `R: SessionRuntime` (Stage 2b-②): the actions reach the
 /// runtime-owned `R::Mutex` staging slots through `R::with_mutex_mut` and
-/// the link write seam through the inherent
-/// `SessionLinkActions::link_driver` accessor — no profile-specific
-/// `.lock()` or `R::LinkSink` access leaks into the method bodies.
+/// reach the link only through the intents the holder carries out and the
+/// sends that resolve the link's place (`LinkTx::hold`) — no profile-specific
+/// `.lock()` or link handle leaks into the method bodies.
 /// `transport-unicast` is AP-hosted today, so `TokioRuntime` is the only
 /// live `R`; the generic form is the move-enabling shape for the pending
 /// `wz-session-core` hoist (the lwIP MCU profile binds the same trait).

@@ -2125,6 +2125,27 @@ pub trait SessionRuntime: Runtime + Sized {
     /// The tokio impl is `&**sink` (dropping the `+ Send + Sync` auto traits is an allowed
     /// reference coercion); the MCU impl is the analogous `&**sink` over `Rc`.
     fn link_driver(sink: &Self::LinkSink) -> &Self::Driver;
+
+    /// The transmit half's handle on the link it sends by (`LinkTx`): what each send resolves,
+    /// under the hold the profile's place is reached by, to the link it writes on. A profile that
+    /// keeps its link in a row binds the row's handle ([`crate::row_link::LinkRef`]), which
+    /// resolves to nothing once the row's link was retired; one whose link lives as long as any
+    /// handle on it binds that handle, which always resolves.
+    type LinkPlace;
+
+    /// What a resolve of a [`Self::LinkPlace`] lends a sender: the link, for as long as the hold
+    /// the resolve took is kept, which is let go of when this is dropped.
+    type LinkHold<'a>: core::ops::Deref<Target = Self::Driver>
+    where
+        Self: 'a;
+
+    /// `sink`, the link a session's half is made over, placed: the handle that half keeps on it.
+    /// A link just placed resolves until it is retired.
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace;
+
+    /// Take the hold of `place` and resolve the link it names; `None` once that link was retired,
+    /// which a send answers as a link whose writer is gone ([`LinkDropCause::WriterGone`]).
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>>;
 }
 
 /// Outbound payload to send over a link. The R51 baseline carries

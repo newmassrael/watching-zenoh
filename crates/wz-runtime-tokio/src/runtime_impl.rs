@@ -313,6 +313,21 @@ impl SessionRuntime for TokioRuntime {
         // `+ Send + Sync` form, never the pure `dyn _`.)
         &**sink
     }
+
+    // The transmit half keeps the shared handle on the link, which lives while a handle on it
+    // does: it always resolves, and resolving takes no hold.
+    type LinkPlace = Arc<dyn BoxedLinkDriver + Send + Sync>;
+
+    type LinkHold<'a> = &'a Self::Driver;
+
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        sink
+    }
+
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
+        let driver: &Self::Driver = &**place;
+        Some(driver)
+    }
 }
 
 /// Wrapper around `tokio::task::JoinHandle<T>` that adapts the
