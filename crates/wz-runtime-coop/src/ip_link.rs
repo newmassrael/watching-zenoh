@@ -624,12 +624,14 @@ pub trait AddedKinds: 'static {
     type Pipe: SessionDatagramLink + BoxedLinkDriver + 'static;
 }
 
+/// What a set of kinds names its three kinds by, holding none of them: a function that would make
+/// them, so the set is `Send`, `Sync` and covariant whatever the kinds are.
+type NamesKinds<Ws, Serial, Pipe> = PhantomData<fn() -> (Ws, Serial, Pipe)>;
+
 /// The kinds a closed set adds: `Ws`, `Serial` and `Pipe`, each [`NoLink`] where the build's
 /// wrapping stacks add no link of that kind.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Kinds<Ws = NoLink, Serial = NoLink, Pipe = NoLink>(
-    PhantomData<fn() -> (Ws, Serial, Pipe)>,
-);
+pub struct Kinds<Ws = NoLink, Serial = NoLink, Pipe = NoLink>(NamesKinds<Ws, Serial, Pipe>);
 
 impl<Ws, Serial, Pipe> AddedKinds for Kinds<Ws, Serial, Pipe>
 where
