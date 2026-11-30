@@ -12763,8 +12763,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 match tables_mut(&mut core.session.app).declare_entity(keyexpr, form, ask) {
                     Ok(declared) => declared,
                     // What the program handed is let go of after the lock; a token's and a write
-                    // filter's refusal hands back nothing.
+                    // filter's refusal hands back nothing. A hold the refusal could not give back,
+                    // the last of its declaration, is let go of as a holder's last one goes: the
+                    // table lets the declaration go and the links are told it is retracted.
                     Err(why) => {
+                        let (prefix, named) = why.kept;
+                        for kept in [prefix, named].into_iter().flatten() {
+                            core.let_go_of_keyexpr(kept, tx);
+                        }
                         refused = Some(why.callback);
                         return Err(Declined::from(why.why));
                     }

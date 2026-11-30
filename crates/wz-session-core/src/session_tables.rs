@@ -2036,6 +2036,13 @@ impl EntityIds {
         Some(id)
     }
 
+    /// Give back `id`, the last handed out, as one never handed out: what a declaration refused
+    /// after it was numbered does, so its refusal spends no id.
+    fn give_back(&mut self, id: EntityId) {
+        debug_assert_eq!(id, self.given, "the last id handed out is given back");
+        self.given = id.saturating_sub(1);
+    }
+
     /// Ids handed out from `next` on, or none with `None`. No session hands out 0, so ids from 0
     /// are ids from 1.
     const fn from_next(next: Option<EntityId>) -> Self {
@@ -2154,12 +2161,41 @@ impl KeyexprDeclared {
     }
 }
 
-/// A declaration refused: why, and the callback it was handed, for the caller to drop.
+/// A declaration refused: why, the callback it was handed, for the caller to drop, and the holds
+/// it took and could not give back where they lie, for the caller to let go of through the
+/// session.
 pub struct Refused<C> {
     /// Why.
     pub why: RegisterError,
     /// The callback the declaration was handed.
     pub callback: C,
+    /// Each hold the refused declaration took of a declaration its key names that was that
+    /// declaration's last as it was given back: every other holder let go of it meanwhile, which a
+    /// holder outside the session's lock may, and only the table lets go of a declaration's last
+    /// hold. The caller lets it go as a holder's last hold goes, through the session, which
+    /// retracts the declaration ([`SessionTables::undeclare_keyexpr`] and the retraction on the
+    /// wire), so a refusal leaves no declaration held by no one. None otherwise.
+    pub kept: HeldKeyexprs,
+}
+
+impl<C> Refused<C> {
+    /// A refusal for `why` that hands back `callback` and kept no hold.
+    pub const fn new(why: RegisterError, callback: C) -> Self {
+        Self {
+            why,
+            callback,
+            kept: (None, None),
+        }
+    }
+
+    /// The same refusal, with what the caller drops made into `U` by `into`.
+    fn taking<U>(self, into: impl FnOnce(C) -> U) -> Refused<U> {
+        Refused {
+            why: self.why,
+            callback: into(self.callback),
+            kept: self.kept,
+        }
+    }
 }
 
 impl<C> fmt::Debug for Refused<C> {
@@ -2845,9 +2881,9 @@ struct Declaring<'a, P: Storage> {
 
 impl<'a, P: Storage> Declaring<'a, P> {
     /// Admit an entity on `text` into `table`, as `form` asks: a slot of the table taken for its
-    /// row, its key kept, a hold taken of each declaration the key names, and its id; the first
-    /// refusal met when one fails, with nothing kept. Nothing the row holds besides is handed here,
-    /// so a refusal moves nothing of the caller's: [`EntityPlace::put`] takes it.
+    /// row, its key kept, the declarations the key names found and an id left for it; the first
+    /// refusal met when one fails, with nothing kept. Nothing is held or numbered here, so a place
+    /// dropped unput gives back nothing: [`EntityPlace::put`] numbers the row and takes its holds.
     fn admit<K, R, const N: usize>(
         self,
         table: &'a mut SlotMap<K, R, N, P>,
@@ -2858,9 +2894,7 @@ impl<'a, P: Storage> Declaring<'a, P> {
     }
 
     /// [`Self::admit`] into a table that holds rows of several kinds, where the entity's kind has
-    /// room under its own bound only when `room`. Each step that may refuse comes before the holds
-    /// are taken, so a hold is given back only where its own count refused another, and the id is
-    /// taken last, where nothing refuses it.
+    /// room under its own bound only when `room`.
     fn admit_if<K, R, const N: usize>(
         self,
         room: bool,
@@ -2883,29 +2917,32 @@ impl<'a, P: Storage> Declaring<'a, P> {
             form,
         )?;
         // A table that has no slot after all (a growable one that could not grow) refuses as a
-        // full one; the key is let go of here, and no hold or id was taken.
+        // full one; the key is let go of here, and nothing was held or numbered.
         let vacant = table.vacant().ok_or(RegisterError::TableFull)?;
-        let holds = TakenHolds::take(admitted.holds)?;
-        let id = match next_entity {
-            // Found to be left by the admission of the key, under the same borrow of the ids.
-            Some(ids) => ids.take().ok_or(RegisterError::IdsExhausted)?,
-            None => 0,
-        };
         Ok(EntityPlace {
             vacant,
-            id,
+            ids: next_entity,
             key: admitted.key,
-            holds,
+            holds: admitted.holds,
         })
     }
 }
 
 /// A declaration a row is to hold, found once at the row's admission: its handle and the count of
-/// holders at its row's address, which the admission takes the row's hold of.
+/// holders at its row's address, which the row's put takes the row's hold of.
 #[derive(Clone, Copy)]
 struct FoundDeclaration<'a> {
     handle: KeyexprHandle,
     count: &'a KeyexprCount,
+}
+
+impl FoundDeclaration<'_> {
+    /// Give back a hold taken of the declaration: `None` where it is given back where it lies, the
+    /// declaration's handle where it was its last, which a holder never gives back where it lies
+    /// ([`KeyexprCount::release_shared`]): kept, for the caller to let go of through the table.
+    fn give_back(self) -> Option<KeyexprHandle> {
+        (!self.count.release_shared(self.handle)).then_some(self.handle)
+    }
 }
 
 /// An entity's key as its admission kept it ([`admit_key`]), and the declarations it names whose
@@ -2985,75 +3022,75 @@ fn admit_key<'a, P: Storage>(
     })
 }
 
-/// The holds an admitted row took of the declarations its key names, each counted once, at the
-/// admission ([`Declaring::admit_if`]): the row's from its put on ([`Self::keep`]), given back when
-/// the row is dropped unput.
-struct TakenHolds<'a> {
-    taken: [Option<FoundDeclaration<'a>>; 2],
-}
-
-impl<'a> TakenHolds<'a> {
-    /// A hold of each of `wanted`, taken in turn: refused with
-    /// [`RegisterError::KeyexprHoldsFull`], each hold taken given back, where a count holds as many
-    /// holders as it can, as a row that named the declaration holding nothing would name one its
-    /// last counted holder's going retracts. A declaration retracted since it was found takes no
-    /// hold, as one that went is held by nothing.
-    fn take(wanted: [Option<FoundDeclaration<'a>>; 2]) -> Result<Self, RegisterError> {
-        let mut holds = Self {
-            taken: [None, None],
-        };
-        for (taken, found) in holds.taken.iter_mut().zip(wanted) {
-            let Some(found) = found else {
-                continue;
-            };
-            match found.count.retain(found.handle) {
-                Ok(()) => *taken = Some(found),
-                Err(RowHoldRefused::Full) => return Err(RegisterError::KeyexprHoldsFull),
-                Err(RowHoldRefused::Released) => {}
-            }
-        }
-        Ok(holds)
-    }
-
-    /// The holds, the row's from here on.
-    fn keep(mut self) {
-        self.taken = [None, None];
+/// A hold of each of `wanted`, taken in turn: the row's once it is put. Refused where a count holds
+/// as many holders as it can, as a row that named the declaration holding nothing would name one
+/// its last counted holder's going retracts, with the hold taken before it given back; the refusal
+/// names that hold where it was the declaration's last ([`FoundDeclaration::give_back`]), for the
+/// caller to let go of through the session ([`Refused::kept`]). A declaration retracted since it
+/// was found takes no hold, as one that went is held by nothing.
+fn take_holds(wanted: [Option<FoundDeclaration<'_>>; 2]) -> Result<(), HeldKeyexprs> {
+    let [first, second] = wanted;
+    let first = match first.map(|found| (found, found.count.retain(found.handle))) {
+        Some((found, Ok(()))) => Some(found),
+        Some((_, Err(RowHoldRefused::Full))) => return Err((None, None)),
+        Some((_, Err(RowHoldRefused::Released))) | None => None,
+    };
+    match second.map(|found| found.count.retain(found.handle)) {
+        Some(Err(RowHoldRefused::Full)) => Err((first.and_then(FoundDeclaration::give_back), None)),
+        Some(Ok(()) | Err(RowHoldRefused::Released)) | None => Ok(()),
     }
 }
 
-impl Drop for TakenHolds<'_> {
-    fn drop(&mut self) {
-        // A hold taken here is the declaration's last only where every other holder let go since,
-        // which a holder outside the session's lock may: that one is kept, as the table alone lets
-        // go of a declaration's last hold (`KeyexprCount::release_shared`).
-        for found in self.taken.iter().flatten() {
-            let _ = found.count.release_shared(found.handle);
-        }
-    }
-}
-
-/// An entity admitted to its table ([`Declaring::admit`]): its id, its key, the slot its row is
-/// written in, and the holds of the declarations the key names, which the row keeps once it is
-/// written. Dropped unput, the slot is free again, the key let go of and the holds given back.
+/// An entity admitted to its table ([`Declaring::admit`]): its key, the slot its row is written
+/// in, the ids it is numbered from, and the declarations the key names, which its put holds.
+/// Dropped unput, the slot is free again and the key let go of, and nothing was held or numbered.
 struct EntityPlace<'a, K, R, const N: usize, P: Storage> {
     vacant: Vacant<'a, K, R, N, P>,
-    id: EntityId,
+    ids: Option<&'a mut EntityIds>,
     key: EntityKey<P::Key>,
-    holds: TakenHolds<'a>,
+    holds: [Option<FoundDeclaration<'a>>; 2],
 }
 
 impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
-    /// Write the row `make` builds of the entity's id and key in the slot taken for it, the holds
-    /// taken at its admission its own: what the entity is declared as.
-    fn put(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
-        let (handle, row) = self.vacant.insert(make(self.id, self.key));
-        let key = row.row_key();
-        self.holds.keep();
-        Declared {
-            handle,
-            id: self.id,
+    /// Write the row `make` builds of the entity's id, its key and `carried`, what the caller
+    /// handed it (its callback), in the slot taken for it: numbered, then holding the declarations
+    /// its key names, each held once, here. Refused, with `carried` handed back, the id given back
+    /// and nothing held but what [`Refused::kept`] names, where a count is full ([`take_holds`]).
+    fn put<X>(
+        self,
+        carried: X,
+        make: impl FnOnce(EntityId, EntityKey<P::Key>, X) -> R,
+    ) -> Result<Declared<K>, Refused<X>> {
+        let Self {
+            vacant,
+            mut ids,
             key,
+            holds,
+        } = self;
+        let id = match ids.as_deref_mut() {
+            // Found left by the admission, under the same borrow of the ids.
+            Some(ids) => match ids.take() {
+                Some(id) => id,
+                None => return Err(Refused::new(RegisterError::IdsExhausted, carried)),
+            },
+            None => 0,
+        };
+        if let Err(kept) = take_holds(holds) {
+            if let Some(ids) = ids {
+                ids.give_back(id);
+            }
+            return Err(Refused {
+                why: RegisterError::KeyexprHoldsFull,
+                callback: carried,
+                kept,
+            });
         }
+        let (handle, row) = vacant.insert(make(id, key, carried));
+        Ok(Declared {
+            handle,
+            id,
+            key: row.row_key(),
+        })
     }
 }
 
@@ -3092,54 +3129,67 @@ pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
 
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     /// Write the subscriber's row, calling `callback`, in the slot it was admitted to: it hears
-    /// from here on. What it is declared as.
-    pub fn put(self, callback: F::Subscriber) -> Declared<kind::Subscriber> {
-        self.put_listener(Listener::Samples(callback))
+    /// from here on. What it is declared as; refused, with `callback` handed back, as
+    /// [`EntityPlace::put`] refuses.
+    pub fn put(
+        self,
+        callback: F::Subscriber,
+    ) -> Result<Declared<kind::Subscriber>, Refused<F::Subscriber>> {
+        self.put_listener(callback, Listener::Samples)
     }
 
-    /// Write the row of whichever kind `callback` is in the slot it was admitted to: the one write
-    /// of every kind's row, its kind the callback's variant, so the table's insert is one body.
-    /// A subscriber's moves the epoch a sample's match cache is read under; no other kind's row is
-    /// reached by a sample.
-    fn put_listener(self, callback: SubscriberCallback<F>) -> Declared<kind::Subscriber> {
-        let samples = callback.kind() == ListenerKind::Samples;
+    /// Write the row of the kind the place was admitted as, its callback `carried` made into the
+    /// row's by `into`, in the slot it was admitted to: the one write of every kind's row, so the
+    /// table's insert is one body. A subscriber's moves the epoch a sample's match cache is read
+    /// under; no other kind's row is reached by a sample. A refusal hands `carried` back.
+    fn put_listener<X>(
+        self,
+        carried: X,
+        into: impl FnOnce(X) -> SubscriberCallback<F>,
+    ) -> Result<Declared<kind::Subscriber>, Refused<X>> {
         let RowFacts {
+            kind,
             origin,
             complete,
             history,
-            ..
         } = self.facts;
-        let declared = self.place.put(|id, key| SubscriberRow {
-            facts: KeyFacts::of(key.as_str()),
-            id,
-            key,
-            origin,
-            complete,
-            history,
-            history_complete: Cell::new(false),
-            callback,
-        });
-        if samples {
+        let declared = self.place.put(carried, |id, key, carried| {
+            let callback = into(carried);
+            debug_assert_eq!(callback.kind(), kind, "admitted as another kind");
+            SubscriberRow {
+                facts: KeyFacts::of(key.as_str()),
+                id,
+                key,
+                origin,
+                complete,
+                history,
+                history_complete: Cell::new(false),
+                callback,
+            }
+        })?;
+        if kind == ListenerKind::Samples {
             *self.epoch = self.epoch.wrapping_add(1);
         }
-        declared
+        Ok(declared)
     }
 
     /// Write the row `callback` is the callback of, as [`Self::put_listener`] does, named by the
     /// table of its kind ([`DeclaredTable::of_listener`]): what the one declaration of every kind
     /// of the one table answers ([`SessionTables::declare_entity`]).
-    fn put_entity(self, callback: SubscriberCallback<F>) -> DeclaredEntity {
-        debug_assert_eq!(callback.kind(), self.facts.kind, "admitted as another kind");
-        let table = DeclaredTable::of_listener(callback.kind());
-        let declared = self.put_listener(callback);
-        DeclaredEntity {
+    fn put_entity(
+        self,
+        callback: SubscriberCallback<F>,
+    ) -> Result<DeclaredEntity, Refused<SubscriberCallback<F>>> {
+        let table = DeclaredTable::of_listener(self.facts.kind);
+        let declared = self.put_listener(callback, |callback| callback)?;
+        Ok(DeclaredEntity {
             row: DeclaredRow {
                 table,
                 row: declared.handle.to_bits(),
             },
             id: declared.id,
             key: declared.key,
-        }
+        })
     }
 }
 
@@ -3673,8 +3723,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::Subscriber,
     ) -> Result<Declared<kind::Subscriber>, Refused<F::Subscriber>> {
         match self.admit_subscriber(key, origin, form) {
-            Ok(place) => Ok(place.put(callback)),
-            Err(why) => Err(Refused { why, callback }),
+            Ok(place) => place.put(callback),
+            Err(why) => Err(Refused::new(why, callback)),
         }
     }
 
@@ -3718,12 +3768,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     RowFacts::of_origin(ListenerKind::Token, Locality::Any),
                     Listener::Token(uncalled),
                 ),
-                None => {
-                    return Err(Refused {
-                        why: RegisterError::TableFull,
-                        callback: TakenRow::Token,
-                    })
-                }
+                None => return Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
             },
             EntityAsk::LivelinessSubscriber { history, callback } => (
                 RowFacts {
@@ -3754,18 +3799,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         FilterOwner::Entity,
                     )
                     .map(Declared::entity)
-                    .map_err(|why| Refused {
-                        why,
-                        callback: TakenRow::WriteFilter,
-                    });
+                    .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
         };
         match self.admit_listener(key, form, facts) {
-            Ok(place) => Ok(place.put_entity(callback)),
-            Err(why) => Err(Refused {
-                why,
-                callback: TakenRow::of_listener(callback),
-            }),
+            Ok(place) => place
+                .put_entity(callback)
+                .map_err(|refused| refused.taking(TakenRow::of_listener)),
+            Err(why) => Err(Refused::new(why, TakenRow::of_listener(callback))),
         }
     }
 
@@ -3811,8 +3852,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             history: false,
         };
         match self.admit_listener(key, form, facts) {
-            Ok(place) => Ok(place.put_listener(Listener::Queries(callback)).retag()),
-            Err(why) => Err(Refused { why, callback }),
+            Ok(place) => place
+                .put_listener(callback, Listener::Queries)
+                .map(Declared::retag),
+            Err(why) => Err(Refused::new(why, callback)),
         }
     }
 
@@ -3835,21 +3878,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// Declare a liveliness token on `key`.
+    /// Declare a liveliness token on `key`. A token calls nothing, so its refusal hands back
+    /// nothing but what it kept ([`Refused::kept`]).
     pub fn declare_token(
         &mut self,
         key: &str,
         form: KeyForm,
-    ) -> Result<Declared<kind::Token>, RegisterError> {
+    ) -> Result<Declared<kind::Token>, Refused<()>> {
         // Tables that keep no token have no room for one.
-        let uncalled =
-            <F::LivelinessPresence as Presence>::uncalled().ok_or(RegisterError::TableFull)?;
-        let place = self.admit_listener(
-            key,
-            form,
-            RowFacts::of_origin(ListenerKind::Token, Locality::Any),
-        )?;
-        Ok(place.put_listener(Listener::Token(uncalled)).retag())
+        let Some(uncalled) = <F::LivelinessPresence as Presence>::uncalled() else {
+            return Err(Refused::new(RegisterError::TableFull, ()));
+        };
+        let facts = RowFacts::of_origin(ListenerKind::Token, Locality::Any);
+        match self.admit_listener(key, form, facts) {
+            Ok(place) => place
+                .put_listener((), |()| Listener::Token(uncalled))
+                .map(Declared::retag),
+            Err(why) => Err(Refused::new(why, ())),
+        }
     }
 
     /// Undeclare the liveliness token `handle` names, as a subscriber is
@@ -3881,8 +3927,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             history,
         };
         match self.admit_listener(key, form, facts) {
-            Ok(place) => Ok(place.put_listener(Listener::Tokens(callback)).retag()),
-            Err(why) => Err(Refused { why, callback }),
+            Ok(place) => place
+                .put_listener(callback, Listener::Tokens)
+                .map(Declared::retag),
+            Err(why) => Err(Refused::new(why, callback)),
         }
     }
 
@@ -4118,7 +4166,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: spends.then_some(&mut self.next_entity),
         }
         .admit(filters, key, form)?;
-        Ok(place.put(|id, key| WriteFilterRow {
+        let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
             named: match name {
                 Some(name) => FilterName::Asks(HeldInterest {
@@ -4141,7 +4189,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
             planned: Cell::new(None),
-        }))
+        });
+        // A filter's row holds one declaration at most, the one its key is named by (its own is
+        // that one, or none), so its refusal took no hold before the one refused and keeps none.
+        declared.map_err(|refused| {
+            debug_assert_eq!(refused.kept, (None, None), "a filter holds one declaration");
+            refused.why
+        })
     }
 
     /// Undeclare the write filter `handle` names, and every matching listener declared on it:
@@ -4212,10 +4266,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .and_then(|filters| filters.get(filter))
             .is_none()
         {
-            return Err(Refused {
-                why: RegisterError::OwnerGone,
-                callback,
-            });
+            return Err(Refused::new(RegisterError::OwnerGone, callback));
         }
         self.attach_listener(MatchingRow::on(filter, callback))
     }
@@ -4254,10 +4305,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .kept_matching()
             .is_some_and(|matching| !matching.is_full())
         {
-            return Err(Refused {
-                why: RegisterError::TableFull,
-                callback,
-            });
+            return Err(Refused::new(RegisterError::TableFull, callback));
         }
         let filter = match self.declare_filter(
             plane,
@@ -4268,7 +4316,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             FilterOwner::KeyListener,
         ) {
             Ok(filter) => filter,
-            Err(why) => return Err(Refused { why, callback }),
+            Err(why) => return Err(Refused::new(why, callback)),
         };
         match self.attach_listener(MatchingRow {
             owns_filter: true,
@@ -4294,15 +4342,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(matching) =
             <F::FilterPresence as Presence>::get_mut::<MatchingListeners<F, P>>(&mut self.matching)
         else {
-            return Err(Refused {
-                why: RegisterError::TableFull,
-                callback: row.callback,
-            });
+            return Err(Refused::new(RegisterError::TableFull, row.callback));
         };
-        matching.insert(row).map_err(|CapacityFull(row)| Refused {
-            why: RegisterError::TableFull,
-            callback: row.callback,
-        })
+        matching
+            .insert(row)
+            .map_err(|CapacityFull(row)| Refused::new(RegisterError::TableFull, row.callback))
     }
 
     /// The write filter whose Interest ends when `what` goes, read while it stands: the filter
@@ -4608,22 +4652,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
         } = ask;
         if !self.has_room_for_get(kind) {
-            return Err(Refused {
-                why: RegisterError::TableFull,
-                callback,
-            });
+            return Err(Refused::new(RegisterError::TableFull, callback));
         }
         let gate = match accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
             crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
                 match KeyMaker::shared(&self.keys, key) {
                     Ok(key) => Some(key),
-                    Err(why) => {
-                        return Err(Refused {
-                            why: unkept(why),
-                            callback,
-                        })
-                    }
+                    Err(why) => return Err(Refused::new(unkept(why), callback)),
                 }
             }
         };
@@ -4639,10 +4675,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             callback,
         };
         let Some(gets) = self.kept_pending_gets_mut() else {
-            return Err(Refused {
-                why: RegisterError::TableFull,
-                callback: row.callback,
-            });
+            return Err(Refused::new(RegisterError::TableFull, row.callback));
         };
         match gets.insert(row) {
             Ok(handle) => {
@@ -4652,10 +4685,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     request: request_of(handle),
                 })
             }
-            Err(CapacityFull(row)) => Err(Refused {
-                why: RegisterError::TableFull,
-                callback: row.callback,
-            }),
+            Err(CapacityFull(row)) => Err(Refused::new(RegisterError::TableFull, row.callback)),
         }
     }
 
