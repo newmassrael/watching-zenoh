@@ -102,6 +102,14 @@ impl<E, W: WordCell> RowLink<E, W> {
         })
     }
 
+    /// Write `link` into the place at a new generation, as [`Self::place`] does, and answer the
+    /// generation's word in place of a handle: what a holder that reaches the row through its owner
+    /// keeps, since a word names no address and the row may move after the placement
+    /// ([`HeldRow::hold_word`]). `Err` with the link handed back as `Self::place` refuses it.
+    pub fn place_word(&self, link: E) -> Result<u64, E> {
+        self.place(link).map(|handle| handle.word)
+    }
+
     /// Retire the live link: the generation moves, so every handle on it resolves to nothing
     /// from here on, and its bytes stay, owed a drop. `false`, nothing moved, when the place
     /// holds no live link.
@@ -268,6 +276,25 @@ impl<E, W: WordCell> HeldRow<E, W> {
         // this resolve finds the link retired or the reclaim finds the hold.
         fence(Ordering::SeqCst);
         match self.row.resolve(handle) {
+            Some(link) => Some(RowHold {
+                holds: &self.holds,
+                link,
+            }),
+            None => {
+                self.holds.fetch_sub(1, Ordering::Release);
+                None
+            }
+        }
+    }
+
+    /// The link of the generation `word` names ([`RowLink::place_word`]), held until the answer is
+    /// dropped, under the count [`Self::hold`] takes; `None`, no hold kept, once the row has left
+    /// that generation. The word is resolved against this row, wherever it lies now.
+    pub fn hold_word(&self, word: u64) -> Option<RowHold<'_, E, W>> {
+        self.holds.fetch_add(1, Ordering::Relaxed);
+        // As in `Self::hold`: the hold is counted before the word is read.
+        fence(Ordering::SeqCst);
+        match self.row.resolve_word(word) {
             Some(link) => Some(RowHold {
                 holds: &self.holds,
                 link,
@@ -530,5 +557,67 @@ mod tests {
             "the old generation names nothing"
         );
         assert_eq!(row.hold(&next).map(|link| link.name), Some(2));
+    }
+
+    /// A word kept from a placement resolves while its generation is live and to nothing once the
+    /// link is retired, keeping no hold either way, and the next placement's word is another.
+    /// Turned red by a stale word that resolves, or by a refused resolve that keeps its hold (the
+    /// reclaim would then find one out).
+    #[test]
+    fn a_stale_word_resolves_to_nothing() {
+        let drops = Cell::new(0);
+        let row: HeldRow<Counted<'_>, Cell<u64>> = HeldRow::empty();
+        let first = row
+            .row()
+            .place_word(counted(1, &drops))
+            .expect("an empty row takes a link");
+        assert_eq!(row.hold_word(first).map(|link| link.name), Some(1));
+
+        assert!(row.row().retire());
+        assert!(row.hold_word(first).is_none(), "a retired generation");
+        // SAFETY: this test is the row's one placer.
+        assert!(unsafe { row.reclaim() }, "the refused resolve kept no hold");
+        assert_eq!(drops.get(), 1);
+
+        let second = row
+            .row()
+            .place_word(counted(2, &drops))
+            .expect("a paid row takes the next");
+        assert_ne!(first, second);
+        assert!(
+            row.hold_word(first).is_none(),
+            "the old generation names nothing"
+        );
+        assert_eq!(row.hold_word(second).map(|link| link.name), Some(2));
+        let refused = row
+            .row()
+            .place_word(counted(3, &drops))
+            .expect_err("a live place refuses the next");
+        assert_eq!(refused.name, 3);
+    }
+
+    /// A word names a generation and no address: the row moved after its link was placed still
+    /// resolves the word to that link, and holds it until the answer is dropped. Turned red by a
+    /// word resolved against the place the row lay in when the link was placed.
+    #[test]
+    fn a_word_survives_the_row_being_moved_before_the_hold() {
+        let drops = Cell::new(0);
+        let row: HeldRow<Counted<'_>, Cell<u64>> = HeldRow::empty();
+        let word = row
+            .row()
+            .place_word(counted(1, &drops))
+            .expect("an empty row takes a link");
+        let moved = [row];
+        let held = moved[0]
+            .hold_word(word)
+            .expect("the moved row holds the word's link");
+        assert_eq!(held.name, 1);
+        assert!(moved[0].row().retire());
+        // SAFETY: this test is the row's one placer.
+        assert!(!unsafe { moved[0].reclaim() }, "the hold is out");
+        drop(held);
+        // SAFETY: as above.
+        assert!(unsafe { moved[0].reclaim() });
+        assert_eq!(drops.get(), 1);
     }
 }
