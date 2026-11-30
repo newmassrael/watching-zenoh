@@ -1841,6 +1841,15 @@ pub(crate) struct Takes {
     /// group it stepped (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) delivers: core::sync::atomic::AtomicUsize,
+    /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
+    /// through its kind's one entry (`direct`).
+    #[cfg(not(wz_round))]
+    pub(crate) record_hands: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
+    /// The most takes of the session's lock one record's hand made, by kind as
+    /// [`Self::record_hands`] counts them, what the read hands out after the record apart
+    /// (`direct`).
+    #[cfg(not(wz_round))]
+    pub(crate) record_holds: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
     /// (`direct`): a stream that never lets the read wait, made without a peer that sends one.
     #[cfg(not(wz_round))]

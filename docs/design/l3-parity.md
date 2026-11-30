@@ -471,3 +471,25 @@ reads both cases.
   nothing net; these steps name the bodies they delete so that reading is a lookup.
 - That the hand and the put reach 1.2x in their high cases: sections 2.4 and 5.4 say by how much they
   may miss.
+
+## 11. What each step removed
+
+Each entry names the bodies a step's commit deleted and what it left for a later step, so the
+reading on main's explain at its SHA is a lookup. Nothing below was built or measured by this lane.
+
+- **H1.** Removed: `CoopEngine::hand_lent` (its `Lent` match and per-kind glue), `Registry`'s
+  `Dispatch::lend_record` with the `Lent`, `LentFor` and `RecordRoom` types it answered through,
+  and `DirectSink::dispatch_under_lock`; the Interest drop moved out of both
+  `RecordsLent::dispatch_record` bodies. Written: `DirectSink::KINDS`, one entry per
+  `RecordKind` (`hand_push`, `hand_request`, `hand_response`, `hand_response_final`,
+  `hand_declare`, `hand_interest`, `hand_control`, `drop_record`), each reading its kind alone
+  through a lender of its own (`Dispatch::pin_request`, `Dispatch::lend_reply`, now in every
+  build with `query`, `Dispatch::lend_token`) and taking the session once; an Interest a link
+  drops and an Oam take no lock. Left: the lookup-once half (the `Dispatch` helpers
+  `dispatch_record`, `flush_pending_replies`, `take_pending_final_rids`, `take_lent_answer` and
+  `admit_reply` each look the face up again by its handle, which U1 K3a's face row replaces), the
+  three `walk_lent` bodies (session-core's sink walk, which U1 S1's `walk<H: RecordHand>`
+  replaces), `dispatch_record_but_samples`, `RecordsLent::dispatch` and `owe_final`. Tests:
+  `tests/direct_receive.rs` @ `a_reply_its_final_and_a_declaration_each_take_the_session_once`
+  and `an_interest_a_link_drops_is_handed_with_the_session_not_taken`, over the engine's
+  `Takes::record_hands` and `record_holds`.
