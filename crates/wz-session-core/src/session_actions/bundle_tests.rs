@@ -5573,7 +5573,7 @@ mod group_tx_tests {
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
     use super::PlainRuntime;
-    use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
+    use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, SessionRuntime};
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
