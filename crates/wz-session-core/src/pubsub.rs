@@ -2087,7 +2087,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                not(feature = "multicast-declarations"),
             ))]
             if record.is_past_sender_bound() {
                 self.naming.aliases_mut().count_refused();
@@ -6157,8 +6156,11 @@ mod tests {
             has_ext: false,
             extensions: Vec::new(),
         };
-        crate::driver_loop::deliver_frame(&outcome, |event| {
-            registry.dispatch_iteration_event(event)
+        // A build that lends every record hands the Push lent, taken by its kind.
+        crate::driver_loop::deliver_frame(&outcome, |event| match event {
+            #[cfg(wz_lent_records)]
+            IterationEvent::InPlace(record) => registry.dispatch_record(&record),
+            event => registry.dispatch_iteration_event(event),
         });
         assert_eq!(
             *captured.lock().unwrap(),
@@ -7056,7 +7058,6 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        not(feature = "multicast-declarations"),
     ))]
     #[test]
     fn a_members_keyexpr_binds_under_its_tag_and_one_past_its_bound_is_counted() {

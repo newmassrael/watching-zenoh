@@ -417,8 +417,19 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
 
 // --- matching-listener ownership family ------------------------------------
 
-// A listener's drop is its undeclaration, a door of its own.
-crate::abi::impl_type_facts!(z_owned_matching_listener_t, None);
+/// What lets go of a live listener's handle, for its undeclaration and its drop alike
+/// ([`retract_listener`]).
+///
+/// # Safety
+/// `handle` is a live handle of a [`MatchingPlace`], let go of once.
+unsafe fn retract_handle(handle: *mut c_void) {
+    retract_listener(handle.cast::<MatchingListenerState>());
+}
+
+crate::abi::impl_type_facts!(
+    z_owned_matching_listener_t,
+    Some(retract_handle as unsafe fn(*mut c_void))
+);
 
 /// Null an owned matching listener (pico `z_internal_matching_listener_null`).
 #[no_mangle]
@@ -479,13 +490,11 @@ pub unsafe extern "C" fn z_matching_listener_take(
     Z_OK
 }
 
-/// Release a matching listener without retracting the watch (pico
-/// `z_matching_listener_drop` is `z_undeclare_matching_listener`).
-#[no_mangle]
-pub unsafe extern "C" fn z_matching_listener_drop(
-    listener: *mut z_moved_matching_listener_t,
-) -> ZResult {
-    z_undeclare_matching_listener(listener)
+crate::abi::retire_doors! {
+    /// Drop a matching listener (pico `z_matching_listener_drop` is
+    /// `z_undeclare_matching_listener`): the same path as its undeclaration.
+    z_matching_listener_drop(z_moved_matching_listener_t => z_owned_matching_listener_t)
+        -> ZResult;
 }
 
 // --- publisher-side exports ------------------------------------------------
@@ -541,25 +550,12 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
     guarded(|| declare_on_filter(publisher_filter(publisher), None, callback))
 }
 
-/// Retract a matching listener (pico `z_undeclare_matching_listener`): taken off its entity's write
-/// filter, retracted from its session, and waited for until its closure's `drop(context)` has
-/// run, as pico's undeclare does, unless it is made from inside a callback.
-#[no_mangle]
-pub unsafe extern "C" fn z_undeclare_matching_listener(
-    listener: *mut z_moved_matching_listener_t,
-) -> ZResult {
-    guarded(|| {
-        if listener.is_null() {
-            return Z_OK;
-        }
-        let handle = (*listener)._this.handle;
-        if handle.is_null() {
-            return Z_OK;
-        }
-        (*listener)._this = z_owned_matching_listener_t::null_value();
-        retract_listener(handle.cast::<MatchingListenerState>());
-        Z_OK
-    })
+crate::abi::retire_doors! {
+    /// Retract a matching listener (pico `z_undeclare_matching_listener`): taken off its entity's
+    /// write filter, retracted from its session, and waited for until its closure's
+    /// `drop(context)` has run, as pico's undeclare does, unless it is made from inside a callback.
+    z_undeclare_matching_listener(z_moved_matching_listener_t => z_owned_matching_listener_t)
+        -> ZResult;
 }
 
 /// The one body of every matching listener declare — a publisher's, an advanced

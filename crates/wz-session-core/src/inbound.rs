@@ -59,10 +59,7 @@ use sce_forge_runtime::codec::CodecError;
     all(
         feature = "codec-frame",
         feature = "storage-profile",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(feature = "session-unicast", wz_group_frames)
     )
 ))]
 use sce_forge_runtime::codec::SceCursor;
@@ -81,10 +78,7 @@ use crate::transport_profile::ExtEntryOwned;
     all(
         feature = "codec-frame",
         feature = "storage-profile",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(feature = "session-unicast", wz_group_frames)
     )
 ))]
 use wz_codecs::wire_const;
@@ -1220,10 +1214,7 @@ fn ext_qos_priority(extensions: &[ExtEntryOwned]) -> crate::qos::Priority {
         feature = "alloc",
         all(
             feature = "storage-profile",
-            any(
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+            any(feature = "session-unicast", wz_group_frames)
         )
     )
 ))]
@@ -1258,10 +1249,7 @@ fn qos_priority_of_entry<E: crate::ext_view::ExtEntryView>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InPlaceExtChain {
@@ -1276,10 +1264,7 @@ pub(crate) struct InPlaceExtChain {
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 impl InPlaceExtChain {
     /// The priority the chain's QoS extension carries,
@@ -1441,10 +1426,7 @@ pub fn parse_inbound_consuming_into(
         feature = "alloc",
         all(
             feature = "storage-profile",
-            any(
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+            any(feature = "session-unicast", wz_group_frames)
         )
     )
 ))]
@@ -1490,10 +1472,7 @@ impl KeptChain for Vec<ExtEntryOwned> {
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 impl KeptChain for InPlaceExtChain {
     fn read(cursor: &mut SceCursor<'_>, mid: u8, present: bool) -> Result<Self, InboundParseError> {
@@ -1504,10 +1483,7 @@ impl KeptChain for InPlaceExtChain {
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 impl InPlaceExtChain {
     /// [`KeptChain::read`] of the in-place form: each entry decoded once, by the entry reader the
@@ -1576,10 +1552,7 @@ impl InPlaceExtChain {
         feature = "alloc",
         all(
             feature = "storage-profile",
-            any(
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+            any(feature = "session-unicast", wz_group_frames)
         )
     )
 ))]
@@ -1598,10 +1571,7 @@ pub(crate) struct FrameHead<C> {
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 impl FrameHead<InPlaceExtChain> {
     /// Whether a participant may act on this frame's own extension chain: the
@@ -1635,10 +1605,7 @@ impl FrameHead<InPlaceExtChain> {
         feature = "alloc",
         all(
             feature = "storage-profile",
-            any(
-                feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
-            )
+            any(feature = "session-unicast", wz_group_frames)
         )
     )
 ))]
@@ -1678,10 +1645,7 @@ fn decode_frame_head<C: KeptChain>(
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 pub(crate) fn parse_frame_in_place(
     unit: &[u8],
@@ -1701,11 +1665,7 @@ pub(crate) fn parse_frame_in_place(
 // no receive path that reads a fragment.
 #[cfg(all(
     feature = "reassembly",
-    any(
-        feature = "alloc",
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "alloc", feature = "session-unicast", wz_group_frames)
 ))]
 #[derive(Debug)]
 pub(crate) struct FragmentHead<C> {
@@ -1734,11 +1694,7 @@ pub(crate) struct FragmentHead<C> {
 // The union of those two callers, whose chain forms are the two `KeptChain`s.
 #[cfg(all(
     feature = "reassembly",
-    any(
-        feature = "alloc",
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "alloc", feature = "session-unicast", wz_group_frames)
 ))]
 fn decode_fragment_head<C: KeptChain>(
     unit: &[u8],
@@ -1766,10 +1722,7 @@ fn decode_fragment_head<C: KeptChain>(
 
 #[cfg(all(
     feature = "reassembly",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 impl FragmentHead<InPlaceExtChain> {
     /// The priority the fragment's QoS extension carries: the third part of
@@ -1802,10 +1755,7 @@ impl FragmentHead<InPlaceExtChain> {
 /// rest of its unit, so the payload is `unit[offset..]`.
 #[cfg(all(
     feature = "reassembly",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", wz_group_frames)
 ))]
 pub(crate) fn parse_fragment_in_place(
     unit: &[u8],

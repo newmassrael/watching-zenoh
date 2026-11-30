@@ -1489,3 +1489,105 @@ fn a_build_without_key_listeners_refuses_one_as_not_built() {
         );
     });
 }
+
+/// A holder of a session's engine is taken from the engine's own address while the session is
+/// open, as a record that lies where no holder does reads it back (the key loan an entity's row
+/// keeps), and refused once the session closed, the engine's place still standing. The CONTROL is
+/// the holder taken while the session is open, of the same engine. Turned red by a count from the
+/// address that does not look at the close, or that reads the engine at another place.
+#[test]
+fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let at = EngineHold::address(&engine);
+        // SAFETY: `at` is the address of the engine `engine` holds, which this frame keeps.
+        let held = unsafe { EngineHold::hold_at(at) }.expect("CONTROL: an open session's engine");
+        assert!(EngineHold::ptr_eq(&held, &engine), "the same engine");
+        drop(held);
+        SessionDrive::close(&*engine);
+        // SAFETY: as above.
+        assert!(
+            unsafe { EngineHold::hold_at(at) }.is_none(),
+            "refused once the session closed"
+        );
+    });
+}
+
+/// The words the ABI keeps beside an entity lie in the session's row of it
+/// (`SessionEngine::entity_key_loan`): zero when the entity is declared, written and read back at
+/// one address while it stands, and none once it is undeclared or its session closed; its key
+/// (`SessionEngine::entity_key`) is read off the same row, and absent once it went. The CONTROL
+/// is the entity's id, read off the same row. Turned red by an engine that answers words from a
+/// place other than the row, or answers them past the entity.
+#[test]
+fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
+    use wz_session_core::session_tables::KEY_LOAN_WORDS;
+    let declare = |engine: &SimEngine| {
+        engine
+            .declare_entity_on_wire(
+                "demo/loan/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
+            )
+            .expect("the session declares the subscriber")
+            .id
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let row = declare(&engine);
+        assert!(
+            engine.entity_id_of(row).is_some(),
+            "CONTROL: the row stands"
+        );
+        let key = engine.entity_key(row);
+        // SAFETY: the view names the row's text, which stands while the row does.
+        let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+        assert_eq!(
+            text, b"demo/loan/**",
+            "the row's key, read where the row keeps it"
+        );
+        let at = engine.entity_key_loan(row).expect("the row's words");
+        // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
+        unsafe {
+            assert_eq!(*at.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+            (*at.as_ptr())[0] = 0x5A;
+        }
+        assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
+        assert_eq!(
+            // SAFETY: the row's own words, which stand while it does.
+            unsafe { engine.key_of_loan(at) },
+            engine.entity_key(row),
+            "the words' address names their row"
+        );
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { (*at.as_ptr())[0] },
+            0x5A,
+            "read back where written"
+        );
+        engine.undeclare_entity(row);
+        assert_eq!(engine.entity_key_loan(row), None, "none once undeclared");
+        assert!(engine.entity_key(row).is_absent(), "nor its key");
+        // SAFETY: on the cooperative engine the words' address is read against its table of rows,
+        // which stands with the session, so the words of a row that went name nothing.
+        assert!(
+            unsafe { engine.key_of_loan(at) }.is_absent(),
+            "nor its words' key"
+        );
+        let again = declare(&engine);
+        assert!(
+            engine.entity_key_loan(again).is_some(),
+            "CONTROL: a new row's"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(engine.entity_key_loan(again), None, "none once closed");
+    });
+}

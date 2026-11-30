@@ -142,7 +142,7 @@ use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, Row
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
-    KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables,
+    KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 
@@ -1877,6 +1877,10 @@ struct SubEntry {
     /// The subscription's row in the plane's half, which the plane's link is told of
     /// (`announce_subscriber_on`); `None` when the plane refused it.
     row: Option<SubscriberRow<TokioRuntime>>,
+    /// The words the ABI keeps beside the entity ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), with its id: in a box of their
+    /// own, so they stay where they are when the entries move and the entry is found by the id
+    /// read back from their address ([`wz_capi_port::IdentifiedLoan`]), and go with the entry.
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 // The witness that a build without `queryable` keeps no table of the session's queryables: there
@@ -1938,6 +1942,8 @@ struct QblEntry {
     sink: QueryableSink,
     /// The queryable's row in the plane's half; see [`SubEntry::row`].
     row: Option<QueryableRow<TokioRuntime>>,
+    /// See [`SubEntry::loan`].
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// The callbacks the session's one table set holds for this engine (`docs/c-abi-l3-tables.md`,
@@ -2118,6 +2124,8 @@ struct LiveSubEntry {
     sink: LivelinessSink,
     /// The subscription's row in the plane's half; see [`SubEntry::row`].
     row: Option<LivelinessSubscriberRow<TokioRuntime>>,
+    /// See [`SubEntry::loan`].
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// R2932 — a C-joined GROUP, the eighth SSOT. The aggregate carries the group
@@ -6020,6 +6028,7 @@ impl SharedSession {
             wire,
             sink,
             row,
+            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         });
         drop(guard);
         // What the groups already held is told to the subscription now, on this thread and
@@ -6959,6 +6968,7 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             sink,
             row,
+            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined, by the literal.
         #[cfg(feature = "multicast-transport")]
@@ -7679,6 +7689,61 @@ impl SharedSession {
         released
     }
 
+    /// The key of the entity `id` names as its declaration lent it: the entry's text, which stays
+    /// where it is while the entry does, with the declaration the entry holds that the key begins
+    /// with ([`lent_entry_key`]); absent for a token, whose key no door lends, and an id no list
+    /// holds.
+    pub(crate) fn entity_key(&self, id: EntityId) -> wz_capi_port::KeyView {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        wz_capi_port::KeyView::ABSENT
+    }
+
+    /// The key of the entity whose entry's box holds the words at `words`, as its declaration lent
+    /// it ([`Self::entity_key`]): the entry found by the id its box keeps beside the words.
+    ///
+    /// # Safety
+    /// `words` are an entry's box's, which stands while its entity does.
+    pub(crate) unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's.
+        self.entity_key(unsafe { wz_capi_port::IdentifiedLoan::id_of(words) })
+    }
+
+    /// The words the ABI keeps beside the entity `id` names ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in its
+    /// entry's box: a subscriber's, a liveliness subscriber's or a queryable's, which a door lends
+    /// the key of; `None` for a token, whose key no door lends, and an id no list holds.
+    pub(crate) fn entity_key_loan(
+        &self,
+        id: EntityId,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.loan.words());
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.loan.words());
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return Some(entry.loan.words());
+        }
+        None
+    }
+
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
     /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
@@ -7911,6 +7976,7 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             sink,
             row,
+            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.

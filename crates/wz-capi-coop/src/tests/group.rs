@@ -541,6 +541,45 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
     SessionDrive::close(&*member);
 }
 
+/// A member's put reaches its group through the group row's send place: the group's leg holds
+/// that place, once for the one group, before it takes the session and sends. Turned red by a
+/// leg that sends on the group with the row's place not held
+/// (`CoopEngine::put_on_group_rows`, `CoopEngine::put_on_group_rows_held`), or a join whose
+/// send part never reaches the row's place (`CoopEngine::group_turn`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_put_on_a_group_holds_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let held = member.takes.group_places_held.load(Ordering::Relaxed);
+    put(&member, "demo/group/a", b"to-the-group");
+    assert_eq!(
+        member.takes.group_places_held.load(Ordering::Relaxed),
+        held + 1,
+        "the group's leg held its row's send place once"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// An operation reaches each group through the group row's send place its hold keeps: a member
+/// that declares a subscriber tells its group through that place. Turned red by an operation's
+/// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
+/// arm that reaches the group's transmit state through its join and not through its row
+/// (`through_group`).
+#[cfg(not(wz_round))]
+#[test]
+fn an_operation_tells_the_group_through_the_group_rows_send_place() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let told = member.groups_told();
+    let _heard = subscribe(&member, "demo/group/a");
+    assert!(
+        member.groups_told() > told,
+        "the subscriber's declaration reached the group through its row's send place"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// Every row of a member's face table past the dial role's rests from its making, the group's
 /// among them: a group's session is stepped by a read's walk, which no look of a face makes,
 /// so its row stays at rest through the group's steps, and a walk of the faces that reaches past
@@ -936,6 +975,50 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// The Final a member owes a get it has no queryable for, made by its read while another
+    /// thread holds its group's row's send place, is queued and neither sent nor dropped while
+    /// the place is held, and leaves once that thread lets go of it: the get ends with it, long
+    /// before its deadline would end it. Turned red by a reply sent past the held place, or one
+    /// dropped or left queued once the place is free (`RowReplies`,
+    /// `CoopEngine::drain_group_replies`).
+    #[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+    #[test]
+    fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+        use std::time::{Duration, Instant};
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        let seen = second
+            .holding_the_group_place(|| {
+                let (issued, seen) = ask(&first, "demo/group/unserved");
+                assert_eq!(issued, Ok(1), "one leg: the group");
+                // The second reads the query and owes its Final while this thread holds the place.
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(
+                    !seen.lock().unwrap().ended,
+                    "no Final leaves while the group's place is held"
+                );
+                seen
+            })
+            .expect("the second's group row holds its send part");
+        let let_go = Instant::now();
+        eventually("the leg to end once the place is let go of", || {
+            seen.lock().unwrap().ended
+        });
+        assert!(
+            let_go.elapsed() < Duration::from_millis(2_000),
+            "the Final ended the leg, not the get's deadline"
+        );
+        assert!(seen.lock().unwrap().replies.is_empty(), "a Final alone");
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }

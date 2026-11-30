@@ -755,14 +755,11 @@ crate::abi::impl_handle_ownership7!(
     ze_advanced_publisher_drop
 );
 
-/// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
-/// answering `Z_OK` on every path as pico's does.
-#[no_mangle]
-pub unsafe extern "C" fn ze_undeclare_advanced_publisher(
-    pub_: *mut ze_moved_advanced_publisher_t,
-) -> ZResult {
-    crate::abi::obj_drop(pub_.cast(), ze_owned_advanced_publisher_t::facts());
-    Z_OK
+crate::abi::retire_doors! {
+    /// Retract an advanced publisher (pico `ze_undeclare_advanced_publisher`): its family's drop,
+    /// answering `Z_OK` on every path as pico's does.
+    ze_undeclare_advanced_publisher(ze_moved_advanced_publisher_t => ze_owned_advanced_publisher_t)
+        -> ZResult;
 }
 
 /// Publish through an advanced publisher (pico `ze_advanced_publisher_put`).
@@ -1640,14 +1637,12 @@ crate::abi::impl_handle_ownership7!(
     ze_advanced_subscriber_drop
 );
 
-/// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's drop,
-/// answering `Z_OK` on every path as pico's does.
-#[no_mangle]
-pub unsafe extern "C" fn ze_undeclare_advanced_subscriber(
-    subscriber: *mut ze_moved_advanced_subscriber_t,
-) -> ZResult {
-    crate::abi::obj_drop(subscriber.cast(), ze_owned_advanced_subscriber_t::facts());
-    Z_OK
+crate::abi::retire_doors! {
+    /// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's
+    /// drop, answering `Z_OK` on every path as pico's does.
+    ze_undeclare_advanced_subscriber(
+        ze_moved_advanced_subscriber_t => ze_owned_advanced_subscriber_t
+    ) -> ZResult;
 }
 
 // --- the sample-miss listener ----------------------------------------------
@@ -1929,7 +1924,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
 /// publisher-detection key of `subscriber`'s key, made as the plain liveliness subscriber is. `out`
 /// is the handle the owned form writes; the background form has none, so it refuses a closed
 /// session (the count it keeps is read only while the session is open), its closure holds the
-/// session's count open until the row lets go of it, and its owner lets go of the place at once.
+/// session's count open until the row lets go of it. No place of the session's is taken for it.
 /// Consumes the moved closure on every path.
 ///
 /// R2959 — upstream builds this listener with the plain `z_liveliness_declare_subscriber`
@@ -1970,15 +1965,7 @@ unsafe fn detect_publishers_on(
         };
         let ke = key.prefix();
         let history = !options.is_null() && (*options).history;
-        // The subscriber's place is taken from its session before anything is declared, so a
-        // session with no place left refuses the declaration and declares nothing.
         let engine = state.subscriber().engine().clone();
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            &engine,
-            crate::object_slot::Kind::LivelinessSubscriber,
-        ) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
         // SAFETY: the count kept in the state is its session's, read only for the background
         // form, whose session was found open above.
         let session = match out {
@@ -1987,21 +1974,21 @@ unsafe fn detect_publishers_on(
                 .session
                 .map(|count| unsafe { crate::session::session_hold_let_go(count) }),
         };
-        // Its closure lies in the place, as a session's own liveliness subscriber's does, and its
-        // handle is let go of as that one's is.
+        // Its closure lies in its row, as a session's own liveliness subscriber's does, and its
+        // handle is that one's ([`crate::entity_handle::EntityHandle`]); a background one keeps
+        // none, its row letting the closure go.
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, ke, None, closure, history, session,
+            &engine, ke, None, closure, history, session,
         ) {
-            Ok(placed) => {
-                match out {
-                    Some(handle) => {
-                        *handle = z_owned_subscriber_t {
-                            handle: placed as *mut c_void,
-                            _pad: [core::ptr::null_mut(); 3],
-                        };
-                    }
-                    // No handle will undeclare it: its owner lets go of it at once, with no wait.
-                    None => crate::object_slot::release_entity(placed),
+            Ok(declared) => {
+                if let Some(handle) = out {
+                    handle.cast::<crate::entity_handle::EntityHandle>().write(
+                        crate::entity_handle::EntityHandle::declared(
+                            &engine,
+                            declared.id,
+                            declared.key,
+                        ),
+                    );
                 }
                 Z_OK
             }
@@ -3925,34 +3912,22 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// An advanced subscriber's background publisher detection takes a liveliness subscriber's
-    /// place of the session for its declaration and gives it back at once, its row holding the
-    /// closure, which is let go of by the time the session's close returns; one asked for once the
-    /// session is closed is refused with its closure dropped. Turned red by a detection whose place
-    /// is kept past its declaration (no handle will give it back), or whose closure the close does
-    /// not let go of.
+    /// An advanced subscriber's background publisher detection lies in its row, which holds the
+    /// closure and is let go of by the time the session's close returns; one asked for once the
+    /// session is closed is refused with its closure dropped. Turned red by a detection whose
+    /// closure the close does not let go of, or one taken on a closed session.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_background_publisher_detections_closure_lies_in_its_row_until_the_close() {
-        use crate::object_slot::{Kind, Slot};
         use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
-            z_session_loan, z_session_loan_mut, z_session_move,
+            listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
+            z_session_move,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
-        // SAFETY: as above.
-        let handle = unsafe { session_handle(loaned) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many places of `kind` `engine` has free: each claimed, then all given back.
-        let free = |engine: &crate::session::EngineHold, kind: Kind| {
-            let claimed: alloc::vec::Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, kind)).collect();
-            claimed.len()
-        };
 
         // SAFETY: a view is plain data, and the text is a live C string.
         let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
@@ -3962,11 +3937,6 @@ mod tests {
         assert_eq!(viewed, Z_OK);
         // SAFETY: the view is live for the rest of the frame.
         let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
-        let detections = free(&engine, Kind::LivelinessSubscriber);
-        assert!(
-            detections > 0,
-            "the session's limit admits liveliness subscribers"
-        );
 
         let kept_drops = AtomicUsize::new(0);
         let mut callback = counted_sample_closure(&kept_drops);
@@ -3995,13 +3965,7 @@ mod tests {
             )
         };
         assert_eq!(code, Z_OK);
-        assert_eq!(
-            free(&engine, Kind::LivelinessSubscriber),
-            detections,
-            "the background detection's place goes back at once: no handle gives it back"
-        );
         assert_eq!(detect_drops.load(Ordering::SeqCst), 0);
-        drop(engine);
 
         // SAFETY: the session is live and owned here.
         let code = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };

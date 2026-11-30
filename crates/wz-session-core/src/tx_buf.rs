@@ -51,6 +51,7 @@ mod encode;
 
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
 pub use encode::{encoded_len, try_encoded_len};
+pub use encode::{kept_body, write_body_into};
 pub use encode::{wire_body, WireWrite};
 
 /// What an outbound frame encoder needs of the place it writes to.

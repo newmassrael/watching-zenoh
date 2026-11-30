@@ -12,26 +12,14 @@ use sce_forge_runtime::codec::{CodecError, SceCursor};
 // The entries a lent Push's read keeps, as `read_push`'s readers are.
 #[cfg(any(
     test,
-    all(
-        feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
+    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
 ))]
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::push::PushView;
 
 #[cfg(any(
     test,
-    all(
-        feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
+    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
 ))]
 use super::PushExts;
 use crate::ext_admit::{ChainAdmission, ExtAdmission};
@@ -45,13 +33,7 @@ use wz_codecs::push::PushIn;
 /// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Push alone ([`read_push`]).
 #[cfg(any(
     test,
-    all(
-        feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
+    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
 ))]
 impl<'f> PushExts<'f> {
     /// The next entry of the Push's own chain.
@@ -96,13 +78,7 @@ impl<'f> PushExts<'f> {
 // tests of every reader of a lent Push.
 #[cfg(any(
     test,
-    all(
-        feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
-    )
+    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
 ))]
 pub(crate) fn read_push<'f>(
     cursor: &mut SceCursor<'f>,
