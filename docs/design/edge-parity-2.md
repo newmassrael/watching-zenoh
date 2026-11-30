@@ -1,0 +1,468 @@
+# Edge parity 2: doors, scouting, links and advanced at zenoh-pico's bytes in the worst case
+
+Status: design, 2026-11-30, on `6e0274026f`. It closes what the second closure analysis of the byte plan
+(closure 2, 2026-11-30) found no step owns, for `pico-api-coop-nostd` (the twin, bar 280,287 B) and
+`pico-client-coop-nostd` (the client, bar 170,500 B). Four jobs of the size ledger's job ratchet:
+
+| job | case | wz B | zenoh-pico B | budget B | after every designed step, best / worst (closure 2) |
+|---|---|---:|---:|---:|---:|
+| doors | twin | 53,586 | 26,222 | 26,080 | 26,985 / 36,495 |
+| doors | client | 26,341 | 18,508 | 18,344 | 21,635 / 25,534 |
+| scouting | twin | 8,983 | 3,197 | 3,180 | 4,749 / 5,909 |
+| links | twin | 16,573 | 6,712 | 6,676 | 6,381 / 10,657 |
+| links | client | 8,813 | 6,559 | 6,501 | 6,937 / 8,537 |
+| advanced | twin | 38,504 | 29,361 | 29,203 | 27,079 / 32,617 |
+
+A job's budget is zenoh-pico's bytes times the bar over zenoh-pico's sum (0.9946 twin, 0.9912 client), as
+closure 2 sets it. Nothing here was built or measured by this note.
+
+**Measured** means read from the size ledger's explain reports of `6e0274026f` (the twin 582,558 B, the
+client 182,125 B; zenoh-pico `6a881c21dad1` in the same reports) or from the ledger's job ceilings.
+**Estimated** means a range this note or another design gives, with its basis beside it.
+
+Inputs, read whole: closure 2 and its body table (each wz body's bytes split by the ledger's job rules,
+each body given to at most one step group); `u2-doors-as-data.md` (branch u2-doors-1130);
+`edge-parity.md` (edge-parity-1130); `u456-advanced-group-kinds.md` (u456-design-1130);
+`u3-closed-link-set.md` (u3-links-1130); `u1-one-session-core.md` (u1-core-1130); zenoh-pico's sources at
+the pin (`vendor/zenoh-pico`).
+
+## 0. Why the designed steps stop above the budget
+
+Closure 2 prices a step by spreading its range over the jobs of the bodies it owns, at the low end of the
+range for the worst case. Two things follow for these four jobs, and this note answers both.
+
+1. **A range is not a shape.** U2's range (-17,300 at its low end over 40,708 B of bodies, 79 % of them doors
+   lines) leaves 57.5 % of every family's doors lines in place at worst, whatever the family's zenoh-pico
+   counterpart is. The answer is a target body list per family at zenoh-pico's bytes, a ceiling the step
+   that rewrites the family meets, and a step of this note where the ceiling is tighter than the step's
+   own design.
+2. **The owner rules give a step bodies its design does not name.** Of the 32,254 B of twin doors lines
+   closure 2 gives U2, 12,059 B lie in bodies U2's design names nowhere (they reach U2 by their module):
+   the get's reply call (`call` 960), the write filter (`FilteredKey::declare_at` 548,
+   `WriteFilter::retract` 299, `declare_on_filter` 469), the plain publisher (`publish` 359,
+   `declare_entity_at` 218, `declare` 166), the wire key (`wire_key_of` 189,
+   `WireDeclaration::held` 182, `key_pair` 119), the sample views. In the client the share is
+   6,892 of 13,354 B, led by `z_declare_publisher` (1,104, the publisher's declaration inlined into it) and
+   `element_copy_into` (1,063, the sample's keep inlined into it). This note gives each of them a step.
+
+Figures by body list are whole-body attributions (closure 2's body table) and run above the ledger's owner
+lines by 5.3 % (twin doors: 56,435 against 53,586), 2.3 % (client doors), 5.3 % (scouting), 0.8 % (links).
+Each target below is a body-list figure; the job's figure in ledger terms is the target times that ratio,
+which is how the margins of section 6 are stated.
+
+## 1. Doors
+
+### 1.1 zenoh-pico's flow
+
+A door of `src/api/api.c` checks its arguments, reads the session from the loaned handle, calls one
+function of the net layer and maps its code: `z_get` is `z_get_with_parameters_substr` (372 B whole),
+which defaults the options and calls `_z_query`; `z_query_reply` upgrades the query's weak session
+and calls `_z_send_reply`; `z_declare_publisher` (223) calls `_z_declare_publisher` and makes the write
+filter in `src/net/filtering.c` (the session job); `z_put` (222) calls `_z_write`. A value a door hands out
+is a `_z_*` collection type (bytes are a vector of reference-counted slices; a clone is a count), whose
+bodies are the collections job's, not the doors'. An owned key expression is a `_z_declared_keyexpr_t`:
+the text and the declared id, no second copy of the text. `serialization.c` and `encoding.c` are doors.
+
+zenoh-pico's doors by family (owner lines, edge-parity 2.2's reading moved by the ledger's E0 rows, within
+about 300 B a family): query and get 5,000, pubsub 4,050, payload values and serde 10,550, key expressions
+1,725, session 2,240, liveliness 1,000, ownership 1,040, other 620. Its whole door shells (bodies of
+`api.c`, `liveliness.c`): query and get 3,058, pubsub 2,400, key expressions 2,334, session 1,130,
+liveliness 812.
+
+### 1.2 Where the excess is
+
+The twin's doors lines by family, the step closure 2 gives each body, and the worst case after every
+designed step (closure 2's pricing applied to each family's bodies), body-list figures:
+
+| family | now | owned by (B) | after, best / worst | zenoh-pico |
+|---|---:|---|---:|---:|
+| query and get | 18,207 | U2 12,602, U6 5,482, U4 123 | 8,167 / 11,460 | 5,000 |
+| pubsub | 7,876 | U2 7,579, U6 120, EDGE-C 122 | 3,172 / 4,574 | 4,050 |
+| payload values | 8,995 | none 6,026, EDGE-DP 2,748 | 7,627 / 8,190 | 10,550 with serde |
+| advanced (serde and advanced lines) | 3,639 | U4 1,683, none 1,592 (serde), U2 364 | 2,978 / 3,260 | in the line above, and advanced |
+| key expressions | 4,875 | U2 4,702, EDGE-DP 173 | 1,956 / 2,832 | 1,725 |
+| session | 4,703 | U2-OPEN 3,364, U2 1,069, EDGE-S 194 | 1,225 / 2,192 | 2,240 |
+| liveliness | 2,044 | U2 2,007 | 831 / 1,191 | 1,000 |
+| ownership | 551 | U2 539 | 225 / 322 | 1,040 |
+| other | 5,145 | U2 3,259, none 770, U4 569, GROUP 185 | 2,672 / 3,476 | 620 |
+| connectivity | 400 | EDGE-C 366 | 181 / 246 | 0 |
+
+Two findings:
+
+- **Payload values, serde and the channels are at parity by work and need no structure.** Their bodies are
+  families already (`slice_from` one constructor body by mode, `push`, `take_one`, `clear` one body
+  for both channel kinds, `one_shot` and `deserialize_record` one body each for serde), and wz's doors
+  figure holds the storage zenoh-pico keeps in collections (`bytes.c`, `slice.c`, `string.c`,
+  `arc_slice.c`, `refcount.c`, `fifo_mt.c`, `ring_mt.c`, about 14,000 B). wz's payload, serde
+  and channels together are 10,587 B of doors lines against zenoh-pico's 10,550 B without its storage.
+  Edge's D-P1 and D-P3 (built) are the trim; the 8,522 B closure 2 found "no step owns" are these, and
+  they stay.
+- **The excess is query and get (+6,460 at worst), other (+2,860), key expressions (+1,100) and pubsub
+  (+520).** All of it is in bodies U2, U6 and U4 rewrite or that reach U2 by module alone.
+
+The client, the same way (body-list figures):
+
+| family | now | owned by (B) | after, best / worst | zenoh-pico (whole shells) |
+|---|---:|---|---:|---:|
+| pubsub | 6,277 | U2 6,151 | 5,184 / 6,277 | 2,208, and query-get 829 |
+| payload values | 8,371 | none 5,421, EDGE-DP 2,669 | 7,106 / 7,671 | 5,771 |
+| advanced (serde) | 1,680 | none 1,544 | 1,656 / 1,680 | 5,608 (serializer) |
+| key expressions | 4,489 | U2 4,316 | 3,644 / 4,445 | 2,326 |
+| session | 2,980 | U2-OPEN 2,111, U2 530 | 1,908 / 2,943 | 1,014 |
+| ownership | 1,413 | U2 1,413 | 1,162 / 1,413 | 177 |
+| other | 1,735 | none 994, U2 602 | 1,580 / 1,709 | 405 |
+
+The client stays over at worst only because closure 2 prices U2 and its open at 0 to -3,000 and 0 to -1,500
+for the client: U2 states no client figure. The bodies are the twin's, so section 1.3 prices them for both.
+
+### 1.3 The target, by body list
+
+The doors lines each family keeps when its step lands, low / high. "Rows" are a family's exports, each a
+facts row and a jump into the family's body (12 to 17 B an export, measured on the ownership family).
+
+| family | bodies at the target (twin) | twin, low / high | client, low / high | step |
+|---|---|---:|---:|---|
+| query and get: the get | one body over `GetFacts` for `z_get`, `_with_parameters_substr`, `zext_get_to_peer`, `z_querier_get` and its substring form, `z_liveliness_get`; the options read where they lie, the moved parts taken once | 800 / 1,200 | 0 | DR1 |
+| query and get: a reply handed to the C closure, a query answered | the reply's call reads the reply row (no marshal); one reply body over the reply's kind for `z_query_reply`, `_err`, `_del`; a kept query and a kept reply a count of the row | 1,000 / 1,550 | 0 | DR2 |
+| query and get: declare | the queryable a D1 facts row; the querier a DR3 facts row | 300 / 500 | 0 | U2 D1, DR3 |
+| query and get: accessors, ids, defaults, undeclares | rows of the accessor, retire and options families | 900 / 1,250 | 0 | U2 A1, R1, O1 |
+| pubsub: declare | the subscriber a D1 row; the publisher and the matching listener one filtered-entity body (DR3) | 650 / 1,050 | 500 / 800 | U2 D1, DR3 |
+| pubsub: write | one write body for put, delete, a publisher's put and delete | 700 / 1,000 | 600 / 850 | DR4 |
+| pubsub: sample views, matching status, ids, defaults | field rows over the sample row | 1,150 / 1,350 | 1,250 / 1,600 | U2 A1, R1 |
+| key expressions | the owned key expression the key arena's handle; one composition body; rows | 1,300 / 1,800 | 1,300 / 1,800 | DK1 |
+| session | `z_open` a plan's door, `z_close`, the read task's doors | 1,100 / 1,600 | 1,100 / 1,550 | U2 S1, U1 R1 |
+| liveliness | D1 rows for the token and the liveliness subscriber | 850 / 1,180 | 0 | U2 D1 |
+| ownership | the ownership rows; the kept sample (DS1) | 400 / 551 | 550 / 700 | DS1 |
+| other | the result-code table, `zext_redeclare` (a wz door, kept), the recovery rows; the callback table gone (U2 X1) | 1,300 / 1,500 | 900 / 1,200 | U2 X1 |
+| advanced lines and serde | serde as it is; U4's door lines at U4's own worst | 2,900 / 3,200 | 1,680 / 1,680 | U4 |
+| payload values | as edge D-P left them | 7,627 / 8,190 | 7,106 / 7,671 | edge D-P |
+| connectivity | edge C | 181 / 246 | 0 | edge C |
+| the lock's calls in doors (TD4) | one take a family body, not one a door: about 40 sites | 300 / 600 | 0 (one-thread lock, edge Y3) | TD4 |
+| **doors, body list** | | **21,458 / 26,767** | **14,986 / 17,851** | |
+| **doors, ledger terms** | | **20,374 / 25,415** | **14,650 / 17,451** | |
+
+The client's ownership row assumes DS1: `element_copy_into`'s 1,063 B are the sample's keep, inlined
+because the client links one keeper. Without DS1 the row reads 1,413 and the client's high end 18,564
+body-list, 18,148 in ledger terms, still under its 18,344 by 196.
+
+TD4's own pricing puts +800 / +1,600 of call bytes into doors (one call a door). The families change that
+count: a family body takes the lock once, so a call site is a family's, about 40 for the twin's
+families, at 8 B a call.
+
+### 1.4 The doors steps
+
+**DR1, the get family (replaces U2 G1).** G1's range (-6,000 to -8,000) leaves 4,300 to 6,300 B of the get
+in place at its ends; the get family's zenoh-pico shells are 1,459 B. The shape at that size:
+
+- one `#[inline(never)]` body `get_family(session_or_querier, key, params, closure, options, &GetFacts)`: validate,
+  adopt the closure once (`abi::ClosureBlock`'s three words), build the core's get request from the
+  options where they lie (`GetFacts`: each option's `offset_of!` or absent, and which are moved), take the
+  moved parts once on every path, one core call (U6-1's inherent get), the code through
+  `refusal::refusal_code`;
+- rows: `z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer` (session, its target),
+  `z_querier_get`, `z_querier_get_with_parameters_substr` (querier), `z_liveliness_get` (the liveliness
+  plane);
+- deleted: `get_door`, `get_options`, `GetMoved::take`, `GetMoved::adopt`, `asked_on_session`, the body of
+  `zext_get_to_peer`, and the get halves of `take_recovery_row` and `give_back_recovery_row` (the
+  recovery row is the core's get row after U6-1).
+
+Ceiling: 800 / 1,200 doors lines for the body and its rows. Prerequisites: U1 P1, U6-1.
+
+**DR2, the reply and the held query (replaces the door half of U6-3 and U2 W1's reply rows).** One body
+over the reply kind (`Reply`, `Err`, `Del`) with the reply options' field table; the C closure of a
+get is called with a view of the reply row (the reply's `call`, 960, and `flush_one`, 538, lose their
+marshal); a query lent to a queryable is a view of the held query row and a kept query a count of it.
+Deleted: `QueryMarshal::reply`, `QueryMarshal::bind`, `send_reply`, the bodies of `z_query_reply`, `_err`
+and `_del` (rows), `marshal` (the query's), `z_owned_query_t::keep_copy`, `keep_reply_copy`.
+Ceiling: 1,000 / 1,550. Prerequisites: U6-3 (its core half: the held query row), U6-2 (the reply stage
+over the get row), U2 A1.
+
+**DR3, the filtered entities (replaces U2 D2).** The publisher, the querier and the matching listener are
+one body over `FilteredFacts`; the write filter's key and its interest are the entity row's (zenoh-pico's
+write filter is made beside the declaration from the same key, `_z_write_filter_create`), so the filter
+holds no declaration of its own. Deleted: `declare_publisher_row`, `declare_querier_row`,
+`PlainPublisher::declare`, `PlainPublisher::declare_entity_at`, `declare_on_filter`,
+`FilteredKey::declare_at`, `WriteFilter::retract`, `free_querier`'s body (a retire row's release).
+Ceiling: 650 / 1,050 pubsub with the querier's 300 / 500 in query and get. Prerequisites: U2 D1, doors-g's
+P1b and P1c (the publisher's and the querier's handle), U1 K1.
+
+**DR4, the write family (replaces U2 W1's put rows).** One body over the put kind (put, delete) and the
+source (session, publisher), the options read by `SendFacts`, one core call. Deleted: `session_write`,
+`publisher_write`, `PutCarried::fold`, `PlainPublisher::publish`, `SampleParts::write_kept`,
+`SampleMarshal::write_over`, `PublisherQos::apply`. Ceiling: 700 / 1,000. Prerequisites: U1 P1; the
+option-field reader gate taught the table form (U2 section 6, its own commit).
+
+**DK1, the key expressions (replaces U2 K1).** Edge parity 2.2 asks K1 to go 3,300 B past its range and no
+step writes it. The owned key expression is the key arena's handle (its row id and the session's lock) and
+nothing else: a key a door composes is written once into the arena by the core's key hold (U1 P1), the
+owned block holds the handle, `z_keyexpr_as_view_string` lends the arena's bytes, and a clone is a hold.
+One composition body (`concat`, `join`, a declared key's suffix) writes into the arena's place.
+Deleted: `DeclaredKeyexpr::kept_with`, `KeyText` (its `kept` and drop), `key_from`, `extended_from`,
+`key_compose`, `key_pair`, `WireDeclaration::held`, the text copy in `store_canonized` (it writes the
+handle), `wire_key_of`'s second resolution. Ceiling: 1,300 / 1,800 in both cases (zenoh-pico 1,725 owner
+lines, 2,334 whole shells). Prerequisites: U1 P1 (the core's key holds).
+
+**DS1, the kept sample (no step owns it).** A sample kept by `z_sample_clone` or a channel is the
+payload's count and the sample's fixed fields copied (zenoh-pico's `_z_sample_copy`: a count of each
+slice, a copy of the rest), one body for the type's keeper; the timestamp source is called, not inlined.
+Deleted: the sample's keep as the macro writes it per type (`z_owned_sample_t::keep_copy`), and with it the
+1,063 B the client inlines into `element_copy_into`. Ceiling: 200 / 350. Prerequisites: U2 A1 (the
+sample's fields as field rows), so the copy reads one layout.
+
+**What U2 keeps, priced for the client.** U2's R1, D1, A1, X1 and S1 are the same bodies in the client:
+`declare_subscriber_row` (760) to a D1 row, `SampleMarshal`'s views and `marshal_sample` (518) to field
+rows, `enter` and `CountIn::let_go` (214) out, `z_open` and `open_request` (2,111) to the plan's door. The
+table of 1.3 is their client figure; no client step is added for them.
+
+## 2. Scouting
+
+### 2.1 zenoh-pico's flow
+
+`z_scout` (533 B whole) reads what, the multicast locator and the timeout from the options or the config
+and calls `_z_scout_inner` (2,977 whole, `src/session/scout.c`): one UDP link per interface that carries
+multicast (the interface iterator), one Scout encoded into a 32-byte buffer and sent on each, then until
+the timeout a wait readable over the links and, for each ready one, one datagram decoded and, if a Hello,
+prepended to a list (`_z_scout_process_hello` 380: the locators turned to strings). The list is handed to
+the callback newest first after the window. A hello lent to the callback is the list's element; a clone
+copies it. The hello doors and the hello closure are rows of the value and closure macros (about 350 B).
+
+### 2.2 wz's bodies (scouting lines)
+
+`z_scout` 2,423 (the window's run, the delivery and the lend inline), `window_hellos` 1,973,
+`HelloRow::locator_views` 706, `HelloTable::stage` 667, `ScoutConfig::read` 653, `open_request` 583 (the
+open's lookup), `z_hello_clone` 460, `hold_table` 424, `execute_transition_content` 386 and
+`guard_holds` 73 (the interpreter's glue), `config_number` 225, `ScoutWindow::write_in` 190,
+`parse_multicast_locator` 166, and about 250 B of hello doors and closure rows. Edge's S1 to S3
+(-3,400 to -4,700) leave 5,006 / 5,993; edge's own target is 2,350 / 3,450 and the 2,000 to 3,000 B
+between them (the door's inline run and lend, the hello doors, the delivery) have a target and no step.
+
+### 2.3 The target, by body list
+
+| body | now | target, low / high | step |
+|---|---:|---:|---|
+| `z_scout`: the keys through the open's reader, then one call of the window and one of the delivery | 2,423 | 250 / 350 | SW2 (with edge S1) |
+| the config read | 878 | 0 / 100 | edge S1 |
+| the window, one loop | 2,163 | 900 / 1,000 | edge S3 |
+| a Hello decoded into the table's row | 667 | 250 / 400 | edge S2 |
+| the hello's one form: lent as the row, cloned as a copy of the row, locator views made per call | 1,347 | 250 / 350 | edge S2 |
+| the table's claim: a called lock and its wait | 424 | 100 / 150 | SW2 |
+| the machine's glue | 459 | 0 / 50 | H1 (ADR 0168 stage 1) |
+| the open's lookup through the same window and delivery | 635 | 150 / 300 | SW2, U2 S1 |
+| the multicast locator through the one grammar | 212 | 50 / 100 | edge T4 |
+| hello doors, the hello closure family and the lend, as rows over the one form | about 250, and the lend's lines in `z_scout` | 200 / 250 | SW1 |
+| **scouting, body list** | **9,457** | **2,150 / 3,050** | |
+| **scouting, ledger terms** | **8,983** | **2,042 / 2,897** | |
+
+### 2.4 The scouting steps
+
+**SW1, the hello doors as rows (no step owns them; it completes edge S2).** After S2 a hello has one row
+layout. The hello's value doors (`z_hello_zid`, `_whatami`, `_locators`, `zp_hello_locators`, clone,
+drop, take, loan, null, check) are rows of the value family (`ValueFacts`, twin-doors-data DD1) over the row,
+and the hello closure's are rows of `impl_closure_doors!`. Deleted: `hello_state`, `lend_hello`, `loan_of`,
+`locator_bytes`, the hand-written `z_closure_hello_drop` and `_take`, `z_hello_take_from_loaned`'s body.
+Ceiling: 200 / 250 for the rows and the lend. Prerequisites: edge S2, U2 R1 (the facts form).
+
+**SW2, the door and the lookup over one delivery (no step owns it).** `z_scout` reads its keys through the
+open's reader (edge S1), runs the window once and hands the table to one `deliver(table, closure)` body,
+newest first, which the open's lookup (`locators_by_scout`, `FirstHello`) also reads. The table's claim
+takes a called lock (TD4's primitive) and waits on its condition variable as it does now. Deleted:
+`run_scout`'s inline delivery in `z_scout`, `node_of`'s two forms, the claim's in-line take and release.
+Ceiling: 250 / 350 for the door, 100 / 150 for the claim, 150 / 300 for the open's lookup. Prerequisites:
+edge S1 and S3, TD4 D1.
+
+## 3. Links
+
+### 3.1 zenoh-pico's flow
+
+A link is `_z_link_t`: the endpoint, the socket, the MTU and a table of eight functions set by the
+scheme's `_z_new_link_*`. The open reads the endpoint (`_z_open_link` 356), makes the link
+(`_z_new_link_tcp` 295, `_z_new_link_udp_unicast` 305) and opens its socket
+(`_z_tcp_open` 390: `getaddrinfo`, `socket`, `connect`; `_z_udp_unicast_open` 643). A send is
+`_z_link_send_wbuf` (276): each slice of the transport's write buffer written whole. A read is
+`_z_link_recv_zbuf`: one read of the socket into the transport's read buffer, whose length-prefixed
+batches the transport splits. The read task waits readable over the sockets (`_z_socket_wait_readable`
+396). Listen and accept are `_z_listen_link` 502, `_z_tcp_listen` 484, `_z_tcp_accept` 329.
+
+### 3.2 Where the excess is
+
+The posix sockets are at parity and need no step: `PosixUdpSocket::open` 575 against
+`_z_udp_unicast_open` 643, `accept` 400 against `_z_tcp_accept` 329, `receive` 273 against
+`_z_udp_unicast_read` and `_read_exact` 287; the address conversions are one pair out of line already
+(`RawAddr::of` 130, `socket_addr_at` 111, `name_of` 195, `call_at` 76). The excess is the link form
+above the socket:
+
+| what | twin bodies (links lines) | client | zenoh-pico counterpart |
+|---|---|---|---|
+| the open | `begin_initiator` 1,925, `dial::begin` 861, `dial_step` 314, `LinkPlace::tcp` 453 | 1,704, 861, 314, 263 | `_z_open_link`, `_z_new_link_*`, `_z_f_link_open_*`: about 1,100 |
+| the send | U3's 26 tag-tested `tx_slot_*` and lender bodies: `StreamDriver::tx_slot_send` 833, `UdpDriver::tx_slot_send` 373, `TxLender::acquire` 281, `copied_send` 189, and 18 more (3,485) | 1,680 | `_z_link_send_wbuf` 276 and the writes |
+| the stream's read and the waits | `step_pump`'s `stream_link` lines 1,731, `IdleWait::wait` 521, and the faces' link lines (`read_faces` 621, `open_links` 506, `tell_facts` 221) | `pump_turn` 1,718, `IdleWait::wait` 321 | `_z_link_recv_zbuf`, `_z_socket_wait_readable`: about 500 |
+| the group's sockets | GROUP 1,649 (`drop_sent_by` 638, `open_group`'s 506) | 0 | zenoh-pico's multicast job |
+| the runtime's small bodies | `claim_none`, `RuntimeTables::runtime`, `last_placed`, `try_draw`, `SiteSend`'s drop (about 1,100) | about 530 | none |
+
+U3's own reading (section 4 there) says the closing steps read -1,650 to -3,600 and that what makes the
+link job 2.2 times zenoh-pico's is "the faces' holding of their links and the open's text, not dispatch".
+U3 prices no client figure for TL1 or TL3.
+
+### 3.3 The target, by body list
+
+| part | twin now | twin, low / high | client now | client, low / high | step |
+|---|---:|---:|---:|---:|---|
+| the open from its plan | 3,553 | 1,400 / 1,600 | 3,142 | 1,300 / 1,500 | LK1 |
+| the send | 3,485 | 700 / 900 | 1,680 | 600 / 800 | LK2 |
+| the posix sockets | 1,712 | 1,500 / 1,712 | 974 | 900 / 974 | none |
+| the stream carriage's read and the wait | 3,780 | 700 / 900 | 2,171 | 700 / 900 | LK3, U1 S1 |
+| the faces' send places | 664 | 100 / 200 | 0 | 0 | U3 TL1c, TL1d |
+| the group's sockets | 1,649 | 400 / 500 | 0 | 0 | U5-4 |
+| the scouting window's socket lines | 264 | 0 / 100 | 0 | 0 | edge S3 |
+| the open's other lines (U2 S1, U1 R1, L2) | 462 | 100 / 200 | 386 | 100 / 200 | U1 R1 |
+| the runtime's small bodies | about 1,140 | 400 / 600 | about 530 | 300 / 450 | U1 S1, K3b |
+| **links, body list** | **16,706** | **5,300 / 6,712** | **8,886** | **3,900 / 4,824** | |
+| **links, ledger terms** | **16,573** | **5,258 / 6,658** | **8,813** | **3,868 / 4,784** | |
+
+### 3.4 The links steps
+
+**LK1, the open from its plan at zenoh-pico's shape (replaces U3 TL3's pricing).** A link is opened from
+its plan once into the row's place (TL3), and the plan is the open's one reading of the endpoint: the dial
+is one body per carriage, `open_in(row, plan)`, which resolves (the host's `getaddrinfo` as now), opens the
+socket, connects or binds and writes the link into the row; no `begin_initiator` over a set of dials and
+no `LinkPlace` beside the row. Deleted: `IpLinks::begin_initiator`, `dial::begin`, `dial_step`,
+`LinkPlace::tcp`. Ceiling: 1,400 / 1,600 twin, 1,300 / 1,500 client. Prerequisites: U3 TL1b (on U1
+K4e), U1 R1.
+
+**LK2, the send at zenoh-pico's shape (replaces U3 C1).** C1 shares the transmit lender between the two
+drivers (-800 to -1,500). zenoh-pico's send is the transport's batch written whole. The shape: the session's
+staging buffer (the L2 batch) is the only send buffer; the link's send is `write_all(bytes)` per carriage
+(the stream's owed tail kept by the carriage, the datagram's whole send), called by the holder of the row's
+send place (U1 K4c); no lender per link and no `tx_slot_*` entries. Deleted: `TxLender`, the drivers'
+`tx_slot_acquire`, `_storage`, `_send`, `_abort`, `_spare`, `_claimable`, `copied_send`, `IpLink`'s tag
+tests of them. Ceiling: 700 / 900 twin, 600 / 800 client. Prerequisites: U1 K4c, U3 TL1c, transport-l2's
+TR1 (the staged batch). Read against `ir-send-query.md`'s send count before it lands: the lent slot is a
+copy the send no longer makes, and the step is kept only if the send's instructions a message do not rise.
+
+**LK3, the stream carriage's read (no step owns it).** The stream's read is one body of the carriage,
+called by the pump: one read into the face's receive buffer and the length-prefixed batches split there
+(zenoh-pico's `_z_link_recv_zbuf` and its transport's split); the pump's `stream_link` lines (1,731 twin,
+1,718 client) are that body's call. `IdleWait::wait` is the pump's one wait (edge K1). Ceiling: 700 / 900
+with the wait. Prerequisites: U1 S1.
+
+## 4. Advanced
+
+### 4.1 zenoh-pico's flow
+
+`src/api/advanced_publisher.c` and `advanced_subscriber.c` (4,785 and 15,357 B by owner) declare plain
+entities and keep their state in one reference-counted struct each. The cache is a ring of sample copies
+(`src/collections/advanced_cache.c` 2,576, `lru_cache.c` 1,527). A cache query reads its `_time` range with
+`_z_time_range_from_str` (`src/utils/time_range.c`, 2,369 B by owner): two bounds, each `now()` or
+`now(<duration>)`, a duration `strtod`'s number scaled by its last character, each function one body. A
+sample miss listener is an entry of an integer map in the subscriber's state
+(`ze_advanced_subscriber_declare_sample_miss_listener`: `_ze_closure_miss_intmap_insert` under the state's
+id). Held samples wait per source in a sorted map by sequence number.
+
+### 4.2 Where U4 stops
+
+U4's range (-6,800 to -13,400) leaves the job at 32,617 at worst, +3,414 over 29,203. By owner, wz's
+subscriber (`advanced_subscriber::host`, `::state`, `::plans`, `::sources` and its doors, about 18,000) and
+publisher (`advanced_block` and its doors, about 5,200) are at zenoh-pico's (18,696 and 5,491 with their
+headers). The excess is three places:
+
+| place | wz (advanced lines) | zenoh-pico | where |
+|---|---:|---:|---|
+| the time range | 3,979 (`answer_cache` 3,422 inlined, `bound` 343, `duration` 214) | 2,369 | the explain puts 3,422 B of the module's lines in the cache's answer; the source calls `bound` at three sites and `duration` at four (two bounds of the `..` form, one bound and the span of the `;` form) and `resolve` at two, each small enough to be inlined at each |
+| the miss listeners | about 2,700 (`ExtListenerRows::insert` 762, `::retract` 300, `fire_adv_miss` 539, the rows' other lines) | about 742 | a table of extension listener rows beside the subscriber's place, each row a hold of the place |
+| the held samples and the ring | about 10,800 (`Block::publish` 2,111, `State::admit` 1,935, `drain_timestamped` 1,338, `Outlet::hold` 991, `hold_sequenced` 908, `flush_sequenced` 906, `RecordRing::write` 864, `held` 646, `Outlet::find` 543 and the ring's small bodies) | 4,103 and the subscriber's sorted map | U4-1, U4-5, U4-8 and U4-9 price -1,900 to -3,900 of it |
+
+### 4.3 The advanced steps
+
+**AV1, the time range as one copy of each part (no step owns it; it does not touch U4-2's parameter
+reader).** `parse`, `bound`, `duration` and `resolve` of `wz_ext_pubsub::pico_time_range` each one body out of
+line, as zenoh-pico's `_z_time_range_from_str`, `_z_time_range_parse_time_bound`,
+`_z_time_range_parse_duration` and `_z_time_range_resolve_offset` are: the cache's answer calls `parse` once
+a query and `resolve_at` calls `resolve` once an end. Removed: the inlined copies (three of `bound`, four
+of `duration`, two of `resolve`). Estimate: the 3,979 B fall to 1,500 to 2,500 (one copy of about 150
+lines of parsing and float arithmetic), -1,500 / -2,300. Prerequisites: none.
+
+**AV2, a miss listener a row of the subscriber's place (no step owns it).** The subscriber's place holds its
+miss listeners as zenoh-pico's state does: a small table of (id, closure) in the place, the id the place's
+counter, fired by the one miss body under the subscriber's ordering lock; undeclaring is removing the id.
+Deleted: `ExtListenerRows` (its `insert`, `retract`), the listener's hold of the place, `fire_adv_miss`'s
+walk of the rows. `drop_advanced_subscriber`'s lodge lines are U4-4's. Ceiling: 600 / 900 for the
+listeners (-1,100 / -1,600 of today's 2,700, at most the 1,846 the behaviour row D-API-1 allows).
+Prerequisites: U4-4 (the place's one count), U1 P2.
+
+**AV3, one admission over the source row (replaces U4-8 and U4-9).** U4-8 shares the search of an owner's
+next held record (-400 to -900) and U4-9 heads a source's chain (-800 to -1,500). The shape at zenoh-pico's:
+a source's row heads the chain of its held records in sequence order (U4-9's), and the sequenced and the
+timestamped arms are one `admit` that inserts into the chain or hands on, and one `drain` that hands on the
+chain's head while it is next; `hold_sequenced`, `hold_timestamped`, `flush_sequenced`,
+`drain_timestamped`, `Outlet::find`, `Outlet::hand_on` and `State::admit`'s two arms go. Ceiling:
+-2,300 / -3,700 of advanced lines against U4-8 and U4-9's -1,020 / -2,040 there, so -1,280 / -1,660 more.
+Prerequisites: U4-1 (the ring's one writer).
+
+### 4.4 The target
+
+| | best | worst |
+|---|---:|---:|
+| after every designed step (closure 2) | 27,079 | 32,617 |
+| AV1 | -2,300 | -1,500 |
+| AV2 | -1,600 | -1,100 |
+| AV3, beyond U4-8 and U4-9 | -1,660 | -1,280 |
+| **advanced, after** | **21,519** | **28,737** |
+| against the budget 29,203 | -7,684 | -466 |
+
+## 5. Steps, in order
+
+Each step is one commit, deletes the bodies it replaces in the same commit, keeps every existing test and
+adds its own. "Red if" names the change of the step's code that turns the test red.
+
+| step | change | prerequisites | job, est. B (ledger terms) | tests |
+|---|---|---|---:|---|
+| **AV1** | the time range's `parse`, `bound`, `duration` and `resolve` each one body | none | advanced -1,500 / -2,300 | `pico_time_range::tests`: `a_range_is_read_as_zenoh_picos_reads_it`, `text_after_the_number_is_left_unread`, `membership_is_read_in_ntp64_words_at_the_querys_moment` unchanged; new `each_bound_of_a_range_reads_its_own_text` (red if `bound` reads the other side's text, or the `;` form's span is read as a bound); new `a_resolved_end_moves_by_its_own_offset` (red if `resolve` drops the fraction or moves a negative offset forward); `advanced_cache::tests`' pico-reader test unchanged |
+| DR1 | the get family | U1 P1, U6-1 | doors -2,650 / -3,000 | a row of each source issues with its own facts (red if a querier row reads the session's options); a refused get consumes the closure once and takes the moved payload and attachment (red if a refusal leaves a moved part); null options read as the defaults; `get_roundtrip.rs`, `a_get_is_answered_and_ends_with_its_final` unchanged |
+| DR2 | the reply and the held query | U6-2, U6-3, U2 A1 | doors -3,700 / -4,200 | one reply body answers each kind with its own message (red if `_del` sends a put); a kept query's final leaves after its last count (red if a clone's drop sends it); a reply's call reads the row's fields (red if a field is read at another kind's offset); `queryable_roundtrip.rs`, `reply_options_roundtrip.rs` unchanged |
+| DR3 | the filtered entities | U2 D1, doors-g P1b and P1c, U1 K1 | doors -1,050 / -1,400 twin, -1,300 / -1,500 client | the publisher, querier and matching rows each declare with their own filter plane (red if a querier's filter is the publisher's); a publisher's filter retracts with its row (red if the filter outlives its undeclare); `matching_listener_release.rs` unchanged |
+| DR4 | the write family | U1 P1, the option-field gate's table form | doors -730 / -1,020 twin, -1,030 / -1,270 client | put and delete from the session and from a publisher, each with each option set and absent (red if a publisher's put reads the session's QoS); a refused put takes its moved payload; `pubsub_roundtrip.rs` unchanged |
+| DK1 | the key expressions | U1 P1 | doors -1,300 / -1,780 twin, -2,920 / -3,400 client | a composed key is held once and its view is the arena's bytes (red if the owned block keeps a text); a clone is a hold dropped once; a full arena refuses with its code and writes the null key; the pure-function oracle's key rows unchanged |
+| DS1 | the kept sample | U2 A1 | client doors -700 / -840, twin 0 / -50 | a kept sample's payload shares the block and counts it (red if the payload is copied or not counted); its fixed fields read as the lent sample's; a sample kept past its session reads the same |
+| SW1 | the hello doors as rows | edge S2, U2 R1 | scouting -100 / -300 | each hello row reads its field from the row (red if a row reads another's offset); a clone outlives the scouted hello; the hello closure's drop runs once |
+| SW2 | the scout door and the lookup over one delivery | edge S1, S3; TD4 D1 | scouting -2,500 / -2,800 | the delivery hands newest first (red if oldest first); the open's lookup and `z_scout` read one table; `two_threads_that_scout_at_once_both_complete` and `the_static_table_is_waited_for_and_refused_only_to_its_own_thread` unchanged |
+| LK1 | the open from its plan | U3 TL1b (U1 K4e), U1 R1 | links -1,950 / -2,150 twin, -1,650 / -1,850 client | a plan of each carriage opens into its row (red if a datagram plan connects); a resolve that answers nothing refuses the open with no socket left; the dial tests of `ip_stack` unchanged |
+| LK2 | the send | U1 K4c, U3 TL1c, transport-l2 TR1 | links -2,550 / -2,750 twin, -900 / -1,100 client | a stream's short write keeps the owed tail and sends it first (red if the tail is dropped or sent after the next batch); a datagram's send is whole or refused; the send's instruction count read before and after |
+| LK3 | the stream carriage's read | U1 S1 | links -750 / -1,350 twin, -900 / -1,000 client, beyond U1 S1 | a batch split across two reads is handed once whole (red if handed at the first read); two batches in one read are handed in order; a length past the buffer closes the link |
+| AV2 | a miss listener a row of the place | U4-4, U1 P2 | advanced -1,100 / -1,600 | two listeners on one subscriber each fire once for a miss (red if one fires twice); a listener undeclared from its own callback fires no more; a full table refuses with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and drops the closure |
+| AV3 | one admission over the source row | U4-1 | advanced -1,280 / -1,660 beyond U4-8 and U4-9 | U4-8's and U4-9's tests; two sources interleaved hand per source in order (red if a chain is walked past another source's record); a timestamped and a sequenced source on one subscriber each hand by their own order |
+
+The "est." column is, for a step that replaces another, the reduction from the replaced step's worst
+(closure 2's pricing of the same bodies) to this note's ceiling, in ledger terms; the replaced step is no
+longer counted. For a step that replaces none it is the reduction from today. The family targets of 1.3 also
+hold U2's R1, D1, A1, X1 and S1 and U6's core halves, so the steps' figures do not add up to a family.
+
+## 6. Summary
+
+| job | case | wz B | zenoh-pico B | budget B | target B, low / high (ledger terms) | steps | prerequisite | worst-case margin |
+|---|---|---:|---:|---:|---:|---|---|---:|
+| doors | twin | 53,586 | 26,222 | 26,080 | 20,374 / 25,415 | DR1, DR2, DR3, DR4, DK1, DS1; U2 R1, D1, A1, X1, S1; U6; U4; edge D-P | U1 P1, K1; U6-1, U6-2, U6-3; U2 D1, A1; doors-g P1b, P1c | -665 |
+| doors | client | 26,341 | 18,508 | 18,344 | 14,650 / 17,451 | the same, priced in 1.3; DS1 | as the twin's | -893 |
+| scouting | twin | 8,983 | 3,197 | 3,180 | 2,042 / 2,897 | SW1, SW2; edge S1, S2, S3, T4; H1 | edge S1 to S3, T2, T4; TD4 D1; SCE ADR 0168 stage 1 | -283 |
+| links | twin | 16,573 | 6,712 | 6,676 | 5,258 / 6,658 | LK1, LK2, LK3; U3 TL1; U5-4 | U3 TL1b to TL1d (U1 K4e); U1 K4c, R1, S1; transport-l2 TR1 | -18 |
+| links | client | 8,813 | 6,559 | 6,501 | 3,868 / 4,784 | LK1, LK2, LK3 | as the twin's | -1,717 |
+| advanced | twin | 38,504 | 29,361 | 29,203 | 21,519 / 28,737 | AV1, AV2, AV3; U4-1 to U4-7, U4-10, U4-11 | AV1 none; U4-1, U4-4, U1 P2 | -466 |
+
+Every worst-case margin is a ceiling the steps meet, not a reading: the scouting, links and doors margins
+hold only if each step lands at or under its ceiling's high end, and section 0's ratio of body-list to
+ledger bytes holds after the step. A step whose reading on the main session's explain report at its SHA
+is above its ceiling's high end is paid inside the step before the next lands.
+
+## 7. What this note does not claim
+
+- Nothing here was built or measured by this note. The readings are the explain reports of `6e0274026f`;
+  every target is an estimate from the bodies named, each to be read on the main session's report.
+- zenoh-pico's per-family doors figures are edge-parity 2.2's classifier by name moved by E0, within about
+  300 B a family; only the doors job's total is the ledger's.
+- AV1's range assumes the inlined copies are most of `answer_cache`'s 3,422 B of time-range lines; the
+  explain names the owner of a line, not which call site it came from. Its reading is the first thing the
+  main session takes from this note.
+- LK2 changes the send's form. It is kept only if the send's instruction count a message does not rise, and
+  this note does not know that it will not.
+- The client's doors margin depends on DS1's reading of `element_copy_into`: its 1,063 B are the sample's
+  keep in the client's image (one keeper linked) and 130 B in the twin's, and the step's figure is read on
+  each.
