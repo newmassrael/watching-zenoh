@@ -496,6 +496,73 @@ the bytes before the word, which a run under Miri reports as a read of the freed
 `hold_link` resolves a row's place without its gate, or a `RowCell` leaves the gate live on bytes
 let go of, or retires a later link).
 
+**TL1d, read before it is written: not taken.** The step as the table lays it (the actions and
+their two halves a field of the face's row, their cell of the session's table gone, the records',
+the wire's session's and `KernelCount`'s handles on the row) is the first step that writes bytes
+into the row, which TL1bc stepped around by leaving the link's bytes in a counted cell the parts
+keep. Read on `a5ce1741c2`, three seams have no form yet:
+
+1. *A placement while the last link's parts are owed.* `place_link_session` drops the last link
+   and places the next in one look, under the session's lock
+   (`crates/wz-capi-coop/src/engine/direct.rs` @ `fn place_link_session(`: `slot.drop_link`,
+   then `place_wire`). With `threads`, `empty_site` that finds the face's send place held leaves
+   the parts in it (`site_owed`), and their wire keeps the last link's actions
+   (`LinkSession::actions`, a counted handle) until `pay_site`. With the actions in the row, the
+   next link's actions cannot be written there while the place is owed. "The place owed a drop"
+   above took the answer (the made link waits in `slot.opened` until the pay), but neither caller
+   has a way to say "later": `begin_handshake` answers the life `HandshakeBegun` or
+   `HandshakeRefused`, and after `DialMade` the life's dial stage is `Made`, which runs no
+   deadline and asks for the handshake only once (`crates/wz-session-core/src/link_life.rs` @
+   `fn dialing(`); `take_link` (`listen`) places or takes the face out. And `let_go` forgets an
+   owed emptying (`site_owed = None`), leaving the parts in the place until it is next filled, so a
+   row whose actions those parts hold would stay occupied with no pay to come.
+2. *The handle the pump keeps.* The pump holds the actions as `SessionHandle<C, D, K>`
+   (`crates/wz-runtime-coop/src/session_drive.rs` @ `pub struct LinkSession<`), the runtime's
+   `ActionsHandle<T>`, which the session core asks to be
+   `Clone + Deref<Target = SessionLinkActions>` (`crates/wz-session-core/src/link.rs` @
+   `type ActionsHandle<T: TimeSource>`), and the statechart's binding keeps a clone of it
+   (`SessionActionsBinding::inner`, `session_actions.rs`). The cooperative runtime binds it to
+   `CellRc<SessionLinkActions, LinkCount>` (`session_runtime.rs`), one type for a task's link
+   (`make_wire`, the round form) and a face's (`place_wire`). The pump, its binding and the read's
+   records go in `drop_pump`, before the parts could let the row's actions go, so a pointer that
+   counts nothing is sound for them; naming one needs a second form of the runtime's handle.
+3. *The snapshot's last reading of a link.* `KernelCount` keeps the actions so that a link let go
+   of is retired by what it counted (`crates/wz-runtime-coop/src/faces.rs` @ `fn relink(`,
+   `fn drop_face(`, `fn end_faces(`: `receive_ledger.retire`), which keeps the session's reading
+   from falling when a link goes. A `KernelCount` that resolves through the face's gate reads
+   nothing once `drop_pump` retired it, so every retire of a record's reading must come before
+   the read's `drop_link`. `end_handshake` and `lose` order it so (the record set `Idle` first);
+   `take_out` does not (`slot.clear`, then `core.remove_face`), which loses the count wherever the
+   record still holds a wire there.
+
+The forms proposed, each to be ruled before a line is kept:
+
+- For 1: a word of the row says whether its actions are present, set at the placement and cleared
+  by the parts' drop of them (the parts keep a guard that drops the actions in place, declared
+  before `_held`, so the actions go before the link). A placement that finds the actions present
+  leaves the made link in `slot.opened`, marks the handshake owed and answers the life nothing
+  (`Tick`: the dial stays `Made`); the read's next look, after its pay, begins the handshake and
+  answers the life then. `take_link` pays the face's place before it takes the session's lock
+  (the slot is held, the lock is not). `let_go` empties the place where it is not held and owes
+  it otherwise, as `empty_site` does, instead of forgetting it. All of it is the direct engine's;
+  `link_life` is not changed.
+- For 2: the runtime's handle becomes `CoopActions { Cell(CellRc<..>), Row(PlacedRef<..>) }`, as
+  `CoopPlace` is for the link, a transition that leaves with the `Cell` arm; the pump, its
+  binding and the records hold `Row`. The wire's session and `KernelCount` hold a gate handle on
+  the actions of the same generation as the link's (a `RowPlace` made beside the link's,
+  `RowPlace::beside`), which resolves to nothing once the gate moved; every reader of
+  a wire's actions (34 reads of `.actions` in `engine.rs` and `engine/`) answers a face whose link went as it answers
+  a face that is down. The other form, the handle a place the pump resolves per step as K4c made
+  the link's, changes the session core's seam for every runtime.
+- For 3: `take_out` sets the record `Idle` before `slot.clear`, and `drop_link` asserts in a
+  debug build that the face's record holds no wire.
+
+Every later step stands on 1: TL3 writes the link's bytes into the row and meets the same owed
+placement, and the closed-set step (the `Cell` arms) waits for TL3. What TL1d removes once ruled:
+the actions' table in the direct form (`TransportState::actions_cells`, the arena's third cell
+table, `ActionsCell`'s cell bytes in `engine.rs`); the round form keeps it, its links being
+tasks. The face's row grows by an `ActionsCell`, which the arena's tests read off `size_of`.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
