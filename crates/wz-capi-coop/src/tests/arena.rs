@@ -2300,6 +2300,54 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     assert_eq!(tables.in_use(), 0);
 }
 
+/// A receive buffer lies behind the head that counts its holders, in one cell of the table the
+/// open lends: the plan reads that cell as the buffer, the batch up to the next whole head, and
+/// the head, a row each, so the buffers' row is the advertised batch wherever the batch is a whole
+/// number of heads, and the links' rows' spans are what their lend takes for any batch. Turned red
+/// by a buffers' row that counts the head into the batch, by no row of the heads, or by rows whose
+/// spans leave out the bytes that align a head.
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take() {
+    use wz_session_core::byte_cells::CELL_HEAD;
+
+    for batch in [1024_u16, 1000] {
+        let config = CoopConfig {
+            batch_size: batch,
+            max_faces: BESIDE_DIAL,
+            ..client_config()
+        };
+        let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+        let buffers = row(&plan, "link receive buffers");
+        let heads = row(&plan, "link receive heads");
+        assert_eq!(
+            buffers.entry_bytes,
+            usize::from(batch).next_multiple_of(CELL_HEAD),
+            "a buffer of a batch of {batch}"
+        );
+        assert_eq!(
+            (heads.count, heads.entry_bytes),
+            (buffers.count, CELL_HEAD),
+            "a head for each buffer"
+        );
+        let links: usize = plan
+            .rows()
+            .filter(|row| row.part().starts_with("link "))
+            .map(|row| row.span().expect("within the address space"))
+            .sum();
+        let mut session =
+            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+        let mut lend = session.lender();
+        let _tables = plan.transport().links_from(&mut lend);
+        lend.finish().expect("the plan lays the links out");
+        assert_eq!(
+            session.arena_mut().high_water(),
+            links,
+            "the links' rows are what their lend takes, a batch of {batch}"
+        );
+    }
+}
+
 /// A link's actions and the two halves they hold (the link's own state and the session's kernel)
 /// lie in the link's one cell of the session's table of actions: the dial role's link holds one,
 /// and the link dialled again after the first is lost holds one, the lost link's given back first
@@ -2775,7 +2823,11 @@ const LINK_PARTS: [&str; 1] = ["link places"];
 /// The parts of the pool of receive buffers the links share (`RX_POOL_BUFFERS`, at most one for
 /// each link).
 #[cfg(feature = "listen")]
-const RX_PARTS: [&str; 2] = ["link receive flags", "link receive buffers"];
+const RX_PARTS: [&str; 3] = [
+    "link receive flags",
+    "link receive buffers",
+    "link receive heads",
+];
 
 /// The parts of the pool of outbound slots the links share (`TX_POOL_SLOTS`, at most one for each
 /// link).

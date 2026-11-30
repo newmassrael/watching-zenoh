@@ -293,6 +293,7 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
     for part in [
         "link receive flags",
         "link receive buffers",
+        "link receive heads",
         "link transmit flags",
         "link transmit slots",
         "link places",
