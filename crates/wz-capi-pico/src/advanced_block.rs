@@ -241,16 +241,16 @@ fn keep_in(
     cache: &CacheOf,
     engine: &EngineHold,
     body: SampleBody<'_>,
-    source_info: Option<SourceInfo>,
-    timestamp: TimestampHint,
+    source_info: Option<&SourceInfo>,
+    timestamp: &TimestampHint,
 ) {
     let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
         return;
     };
-    let mut sample = Some((body, source_info));
+    let mut body = Some(body);
     ring.with_cache_bytes(&mut |span| {
-        if let Some((body, source_info)) = sample.take() {
-            cache.keep(span, body, source_info, &timestamp);
+        if let Some(body) = body.take() {
+            cache.keep(span, body, source_info, timestamp);
         }
     });
 }
@@ -261,8 +261,8 @@ fn keep_in(
     cache: &CacheOf,
     engine: &EngineHold,
     body: SampleBody<'_>,
-    source_info: Option<SourceInfo>,
-    timestamp: TimestampHint,
+    source_info: Option<&SourceInfo>,
+    timestamp: &TimestampHint,
 ) {
     let _ = engine;
     cache.retain(body, source_info, timestamp);
@@ -282,8 +282,8 @@ impl SampleKeep for KeepIn<'_> {
     fn keep(
         &self,
         body: SampleBody<'_>,
-        source_info: Option<SourceInfo>,
-        timestamp: TimestampHint,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
     ) {
         keep_in(self.cache, self.engine, body, source_info, timestamp);
     }
@@ -608,10 +608,7 @@ impl Block {
             || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
             wire,
             |options| {
-                // The options the put body stamped, lent for no longer than the publisher's borrow,
-                // which its publish ties them to.
-                let mut stamped: PublishOptions<'_> = options;
-                match publisher.publish(engine, payload, Some(&mut stamped)) {
+                match publisher.publish(engine, payload, Some(options)) {
                     code if code == Z_OK => Ok(payload.len()),
                     // Dropped behind a held conduit: the same drop the plain put answers.
                     code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
@@ -913,7 +910,7 @@ mod tests {
                 || Ok(1),
                 PublishOptions::put(),
                 |options| {
-                    *number = options.source_info.map(|source| source.sn);
+                    *number = options.source_info.as_ref().map(|source| source.sn);
                     Ok(1)
                 },
             );

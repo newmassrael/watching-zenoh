@@ -84,7 +84,7 @@ use super::state::{
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
-use wz_capi_port::lodge::{Lodging, NoPlace, Strong, WeakRef};
+use wz_capi_port::lodge::{ByFns, Lodging, NoPlace, Strong, WeakRef};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -445,7 +445,7 @@ unsafe fn give_back_boxed(_context: *const c_void, row: NonNull<c_void>) {
 unsafe fn owner_of<'a, E: EngineHolder>(record: NonNull<RecoveryGet>) -> &'a Shared<E> {
     // SAFETY: the caller's: `owner` was written before the get's callback was made, and the
     // subscriber stands while the get does.
-    unsafe { Strong::<Shared<E>>::value_of((*record.as_ptr()).owner) }
+    unsafe { Strong::<Shared<E>, ByFns>::value_of((*record.as_ptr()).owner) }
 }
 
 /// The get's one callback over its record, holding the get and a count of the subscriber until
@@ -454,7 +454,7 @@ unsafe fn owner_of<'a, E: EngineHolder>(record: NonNull<RecoveryGet>) -> &'a Sha
 /// # Safety
 /// `record` lies in a row taken for a get of `owner`, and its callback is made once.
 unsafe fn get_callback<E: EngineHolder>(
-    owner: &Strong<Shared<E>>,
+    owner: &Strong<Shared<E>, ByFns>,
     record: NonNull<RecoveryGet>,
 ) -> ReplyCallback {
     // The count of the subscriber the callback holds, let go of by `end_get`.
@@ -546,14 +546,14 @@ unsafe fn end_get<E: EngineHolder>(context: *mut c_void) {
         if other_done(record) {
             give_back_row::<E>(record);
         }
-        drop(Strong::<Shared<E>>::from_raw(owner.cast_mut()));
+        drop(Strong::<Shared<E>, ByFns>::from_raw(owner.cast_mut()));
     }
 }
 
 /// A subscription callback of the subscriber's own, in the engine's raw form over a count of the
 /// subscriber, which the engine lets go of with the callback: no memory is taken for it.
 fn own_sink<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
 ) -> SubscriberSink {
     let context = Strong::into_raw(shared.clone());
@@ -566,7 +566,7 @@ fn own_sink<E: EngineHolder>(
 ///
 /// # Safety
 /// `context` is a count of a subscriber ([`own_sink`]) not yet let go of.
-unsafe fn held<E: EngineHolder>(context: *mut c_void) -> ManuallyDrop<Strong<Shared<E>>> {
+unsafe fn held<E: EngineHolder>(context: *mut c_void) -> ManuallyDrop<Strong<Shared<E>, ByFns>> {
     // SAFETY: the caller's; the count is not let go of here, as the value is never dropped.
     ManuallyDrop::new(unsafe { Strong::from_raw(context) })
 }
@@ -650,7 +650,7 @@ unsafe fn on_late_publisher<E: EngineHolder>(context: *mut c_void, sample: Livel
 /// `context` is a weak count of a subscriber ([`WeakRef::into_raw`]) not yet let go of.
 unsafe fn unregister_miss<E: EngineHolder>(context: *mut c_void, id: usize) {
     // SAFETY: the caller's; the count is not let go of here.
-    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
     if let Some(shared) = weak.upgrade() {
         shared.lock().miss_handlers().unregister(id);
     }
@@ -662,7 +662,7 @@ unsafe fn unregister_miss<E: EngineHolder>(context: *mut c_void, id: usize) {
 /// As [`unregister_miss`]'s, called once, last.
 unsafe fn let_go_weak<E: EngineHolder>(context: *mut c_void) {
     // SAFETY: the caller's.
-    drop(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    drop(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
 }
 
 /// What a subscriber declared on its engine, as the rows of the engine's tables it took and the
@@ -745,7 +745,7 @@ impl<E: EngineHolder> Drop for Rows<E> {
 /// The teardown of the gets in flight. Armed until the subscriber goes to the background, which
 /// leaves them running to their Final.
 struct GetCancel<E: EngineHolder> {
-    shared: Strong<Shared<E>>,
+    shared: Strong<Shared<E>, ByFns>,
     armed: bool,
 }
 
@@ -771,7 +771,7 @@ impl<E: EngineHolder> Drop for GetCancel<E> {
 /// its objects in places of its own lends [`EngineSubscriber::declare_in`]: sized for it, and
 /// holding nothing until a declaration lodges the part there.
 #[repr(transparent)]
-pub struct SubscriberCore<E: EngineHolder>(MaybeUninit<Lodging<Shared<E>>>);
+pub struct SubscriberCore<E: EngineHolder>(MaybeUninit<Lodging<Shared<E>, ByFns>>);
 
 impl<E: EngineHolder> SubscriberCore<E> {
     /// A place holding no subscriber's part.
@@ -785,9 +785,25 @@ impl<E: EngineHolder> SubscriberCore<E> {
 /// ([`Self::with_get_rows`]).
 pub struct LentCore<E: EngineHolder> {
     core: NonNull<SubscriberCore<E>>,
-    give_back: unsafe fn(*mut c_void),
-    context: *mut c_void,
+    counted: CoreCounted,
     rows: GetRows<E>,
+}
+
+/// Who counts a [`SubscriberCore`]'s part.
+#[derive(Clone, Copy)]
+enum CoreCounted {
+    /// The lodging itself, and `give_back(context)` gives its place back after its last count.
+    Own {
+        give_back: unsafe fn(*mut c_void),
+        context: *mut c_void,
+    },
+    /// The host that lent the place, by `counts` over `counted`
+    /// (`wz_capi_port::lodge::Strong::lodge_counted_in`): its count of the place is the part's
+    /// one count.
+    Lender {
+        counts: &'static wz_capi_port::lodge::CountFns,
+        counted: *mut c_void,
+    },
 }
 
 impl<E: EngineHolder> LentCore<E> {
@@ -805,8 +821,29 @@ impl<E: EngineHolder> LentCore<E> {
     ) -> Self {
         Self {
             core,
-            give_back,
-            context,
+            counted: CoreCounted::Own { give_back, context },
+            rows: GetRows::boxed(),
+        }
+    }
+
+    /// `core`, whose part the host that lent it counts by `counts` over `counted`: each count of
+    /// the part is the host's count of the place, each keep its keep, so the part is counted once
+    /// (`wz_capi_port::lodge::Strong::lodge_counted_in`). Nothing is counted until the part is
+    /// lodged, so a declaration refused before that gives nothing back.
+    ///
+    /// # Safety
+    /// `core` is valid for writes, holds no subscriber's part, and stands, with `counted`, until
+    /// the host has seen the part gone and the last keep let go of; `counts` may be called with
+    /// `counted` from any thread, the engine's among them as it lets a callback go with no lock of
+    /// its own held, so none takes a lock the engine holds then.
+    pub unsafe fn counted_by(
+        core: NonNull<SubscriberCore<E>>,
+        counts: &'static wz_capi_port::lodge::CountFns,
+        counted: *mut c_void,
+    ) -> Self {
+        Self {
+            core,
+            counted: CoreCounted::Lender { counts, counted },
             rows: GetRows::boxed(),
         }
     }
@@ -832,69 +869,53 @@ pub struct Callbacks {
 pub struct EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>> {
     // Retracted before the shared part is let go of, as the field order drops them.
     rows: Rows<E>,
-    shared: Strong<Shared<E>>,
+    shared: Strong<Shared<E>, ByFns>,
     id: EntityGlobalId,
 }
 
-/// How a host declares the four entities an advanced subscriber is made of on its engine, each
-/// with the callback the host hands it: the subscription on the subscriber's key, the
+/// Which of the four entities an advanced subscriber is made of a declaration is: what decides how a
+/// host names the entity's key on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityRole {
+    /// The subscription on the subscriber's own key.
+    Subscriber,
+    /// The heartbeat subscription on the publishers' `@adv` key derived from the subscriber's.
+    Heartbeat,
+    /// The late-publisher liveliness subscription on the publishers' `@adv` key, which asks for
+    /// the tokens already alive.
+    LatePublishers,
+    /// The detection token.
+    Token,
+}
+
+impl EntityRole {
+    /// The plane an engine that refuses this entity as not built lacks, as a refusal names it.
+    pub fn plane(self) -> &'static str {
+        match self {
+            Self::Subscriber | Self::Heartbeat => "the engine has no subscribers",
+            Self::LatePublishers | Self::Token => "the engine has no liveliness plane",
+        }
+    }
+}
+
+/// How a host declares the four entities an advanced subscriber is made of on its engine, by one
+/// entry with the entity's role and order as data, as the engine declares every kind by one entry
+/// ([`SessionEngine::declare_entity_on_wire`]): the subscription on the subscriber's key, the
 /// late-publisher liveliness subscription and the heartbeat subscription on the publishers' `@adv`
 /// key, and the detection token. An ABI declares them by its own plain declarations, so each entity
 /// names its key on the wire as that ABI's plain entry point does and the session's record of the
-/// entity holds what names it while the entity stands, in the background too. The provided
-/// methods declare each entity on its literal key ([`Literal`]).
+/// entity holds what names it while the entity stands, in the background too. The provided method
+/// declares each entity on its literal key ([`Literal`]).
 pub trait Declarer<E: EngineHolder> {
-    /// The subscription on `keyexpr`, the subscriber's own key, admitting traffic from `origin`.
-    fn subscriber(
+    /// The entity `order` asks for, in `role`, on `keyexpr`, its callback carried in `order`.
+    fn entity(
         &self,
         engine: &E,
         keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
+        role: EntityRole,
+        order: EntityOrder,
     ) -> Result<EntityRow, HostError> {
-        literal_subscription(engine, keyexpr, origin, sink)
-    }
-
-    /// The heartbeat subscription on `keyexpr`, the publishers' `@adv` key derived from the
-    /// subscriber's, admitting traffic from `origin`.
-    fn heartbeat(
-        &self,
-        engine: &E,
-        keyexpr: &str,
-        origin: Locality,
-        sink: SubscriberSink,
-    ) -> Result<EntityRow, HostError> {
-        literal_subscription(engine, keyexpr, origin, sink)
-    }
-
-    /// The late-publisher liveliness subscription on `keyexpr`, which asks for the tokens already
-    /// alive.
-    fn late_publishers(
-        &self,
-        engine: &E,
-        keyexpr: &str,
-        sink: LivelinessSink,
-    ) -> Result<EntityRow, HostError> {
-        engine
-            .declare_entity_on_wire(
-                keyexpr,
-                WireKey::literal(),
-                None,
-                EntityOrder::LivelinessSubscriber {
-                    history: true,
-                    sink,
-                },
-            )
-            .map(|declared| declared.id)
-            .map_err(HostError::of(NO_LIVELINESS))
-    }
-
-    /// The detection token on `keyexpr`.
-    fn token(&self, engine: &E, keyexpr: &str) -> Result<EntityRow, HostError> {
-        engine
-            .declare_entity_on_wire(keyexpr, WireKey::literal(), None, EntityOrder::Token)
-            .map(|declared| declared.id)
-            .map_err(HostError::of(NO_LIVELINESS))
+        literal_entity(engine, keyexpr, role, order)
     }
 }
 
@@ -904,28 +925,17 @@ pub struct Literal;
 
 impl<E: EngineHolder> Declarer<E> for Literal {}
 
-/// What a refusal of a liveliness entity says when the engine holds no liveliness plane.
-const NO_LIVELINESS: &str = "the engine has no liveliness plane";
-
-/// A subscription on `keyexpr`'s literal key, retracted by its id.
-fn literal_subscription<E: EngineHolder>(
+/// The entity `order` asks for, in `role`, on `keyexpr`'s literal key, retracted by its id.
+fn literal_entity<E: EngineHolder>(
     engine: &E,
     keyexpr: &str,
-    origin: Locality,
-    sink: SubscriberSink,
+    role: EntityRole,
+    order: EntityOrder,
 ) -> Result<EntityRow, HostError> {
     engine
-        .declare_entity_on_wire(
-            keyexpr,
-            WireKey::literal(),
-            None,
-            EntityOrder::Subscriber {
-                allowed_origin: origin,
-                sink,
-            },
-        )
+        .declare_entity_on_wire(keyexpr, WireKey::literal(), None, order)
         .map(|declared| declared.id)
-        .map_err(HostError::of("the engine has no subscribers"))
+        .map_err(HostError::of(role.plane()))
 }
 
 impl<E: EngineHolder> EngineSubscriber<E> {
@@ -1000,7 +1010,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         };
         // SAFETY: `make` makes the whole shared part in the place it is handed. Refused, `make` is
         // dropped uncalled, and the callbacks with it.
-        let shared = unsafe { Strong::try_boxed_in(make) }.map_err(|NoPlace| HostError::NoRoom)?;
+        let shared =
+            unsafe { Strong::try_boxed_own_in(make) }.map_err(|NoPlace| HostError::NoRoom)?;
         let mut place = MaybeUninit::uninit();
         Self::declare_over(&mut place, engine, shared, &options, &Literal)?;
         // SAFETY: `declare_over` answered `Ok`, which it does with every field written.
@@ -1031,8 +1042,12 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             Ok(base_keyexpr) => base_keyexpr,
             Err(refused) => {
                 drop(callbacks);
-                // SAFETY: `LentCore::new`'s: nothing was lodged, so the place goes back now, once.
-                unsafe { (core.give_back)(core.context) };
+                // Nothing was lodged: a place its lodging would have counted goes back now, once
+                // (`LentCore::new`), and one its host counts was never counted.
+                if let CoreCounted::Own { give_back, context } = core.counted {
+                    // SAFETY: `LentCore::new`'s.
+                    unsafe { give_back(context) };
+                }
                 return Err(refused);
             }
         };
@@ -1042,15 +1057,19 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             // moved while it is counted.
             unsafe { write_shared_part(place, engine, rows, base_keyexpr, options, callbacks) }
         };
-        // SAFETY: `LentCore::new`'s; a `SubscriberCore` is the place of its lodging
-        // (`repr(transparent)`); `make` makes the whole shared part in the place it is handed.
+        let lodging = core.core.cast::<MaybeUninit<Lodging<Shared<E>, ByFns>>>();
+        // SAFETY: `LentCore::new`'s or `LentCore::counted_by`'s; a `SubscriberCore` is the place
+        // of its lodging (`repr(transparent)`); `make` makes the whole shared part in the place it
+        // is handed.
         let shared = unsafe {
-            Strong::lodge_in(
-                core.core.cast::<MaybeUninit<Lodging<Shared<E>>>>(),
-                make,
-                core.give_back,
-                core.context,
-            )
+            match core.counted {
+                CoreCounted::Own { give_back, context } => {
+                    Strong::lodge_own_in(lodging, make, give_back, context)
+                }
+                CoreCounted::Lender { counts, counted } => {
+                    Strong::lodge_counted_in(lodging, make, counts, counted)
+                }
+            }
         };
         Self::declare_over(place, engine, shared, options, declarer)
     }
@@ -1062,7 +1081,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     fn declare_over<'p, D: Declarer<E>>(
         place: &'p mut MaybeUninit<Self>,
         engine: &E,
-        shared: Strong<Shared<E>>,
+        shared: Strong<Shared<E>, ByFns>,
         options: &AdvancedSubscriberOptions,
         declarer: &D,
     ) -> Result<&'p mut Self, HostError> {
@@ -1075,11 +1094,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         let mut rows = Rows::on(engine);
 
         // The live subscription.
-        let subscriber = declarer.subscriber(
+        let subscriber = declarer.entity(
             engine,
             base,
-            options.allowed_origin,
-            own_sink(&shared, on_live::<E>),
+            EntityRole::Subscriber,
+            EntityOrder::Subscriber {
+                allowed_origin: options.allowed_origin,
+                sink: own_sink(&shared, on_live::<E>),
+            },
         )?;
         rows.subscriber = Some(subscriber);
         // A subscription its session's close retracted at once names the null id, as
@@ -1132,7 +1154,15 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     Some(let_go::<E>),
                 )
             };
-            rows.late_publishers = Some(declarer.late_publishers(engine, keyexpr, sink)?);
+            rows.late_publishers = Some(declarer.entity(
+                engine,
+                keyexpr,
+                EntityRole::LatePublishers,
+                EntityOrder::LivelinessSubscriber {
+                    history: true,
+                    sink,
+                },
+            )?);
         }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
@@ -1143,11 +1173,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 .finish()
                 .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
             if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
-                rows.heartbeat = Some(declarer.heartbeat(
+                rows.heartbeat = Some(declarer.entity(
                     engine,
                     keyexpr,
-                    options.allowed_origin,
-                    own_sink(&shared, on_heartbeat::<E>),
+                    EntityRole::Heartbeat,
+                    EntityOrder::Subscriber {
+                        allowed_origin: options.allowed_origin,
+                        sink: own_sink(&shared, on_heartbeat::<E>),
+                    },
                 )?);
             } else {
                 wz_session_core::diag_warn!(
@@ -1338,7 +1371,9 @@ fn declare_detection_token<E: EngineHolder, D: Declarer<E>>(
     let ke = key
         .finish()
         .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
-    declarer.token(engine, ke).map(Some)
+    declarer
+        .entity(engine, ke, EntityRole::Token, EntityOrder::Token)
+        .map(Some)
 }
 
 /// The options every get of this subscriber carries: it reads each reply's timestamp (it is the
@@ -1371,7 +1406,7 @@ fn get_options<'a, E: EngineHolder>(
 /// issued for. The row goes back once the get is over and this issue has returned, whichever
 /// comes last, so the fan the engine is handed stands for the whole call.
 fn issue_get<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     keyexpr: &str,
     opts: &QueryOptionsOf<'_>,
     finish: Finish,
@@ -1495,7 +1530,7 @@ enum GetOn<'a> {
 // Out of line: the recovery, the history and the late publishers' gets call this one body.
 #[inline(never)]
 fn ask<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     on: GetOn<'_>,
     parameters: &GetParameters,
     finish: Finish,
@@ -1521,7 +1556,10 @@ fn ask<E: EngineHolder>(
 
 /// Issue a `_sn` recovery get against the gapped source's `@adv` cache: the open range from the
 /// next sequence number, or the bounded one a heartbeat asks for.
-fn issue_recovery_query<E: EngineHolder>(shared: &Strong<Shared<E>>, request: RecoveryRequest) {
+fn issue_recovery_query<E: EngineHolder>(
+    shared: &Strong<Shared<E>, ByFns>,
+    request: RecoveryRequest,
+) {
     ask(
         shared,
         GetOn::Source(request.source.zid(), request.source.eid()),
@@ -1533,7 +1571,7 @@ fn issue_recovery_query<E: EngineHolder>(shared: &Strong<Shared<E>>, request: Re
 /// The late-publisher liveliness callback: on a `Put`, open a slot for the detected publisher and
 /// issue its history get (outside the lock); on a `Delete`, only mark it gone.
 fn on_late_publisher_detected<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     kind: LivelinessSampleKind,
     token_keyexpr: &str,
     depth: Option<usize>,
@@ -1617,7 +1655,7 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 /// job takes no memory, and its run moves nothing: the count is the job's context.
 fn start_job<E: EngineHolder>(
     engine: &E,
-    shared: &Strong<Shared<E>>,
+    shared: &Strong<Shared<E>, ByFns>,
     period: core::time::Duration,
     run: unsafe fn(context: *mut c_void) -> bool,
 ) -> Result<TickerId, HostError> {
@@ -1636,9 +1674,11 @@ fn start_job<E: EngineHolder>(
 ///
 /// # Safety
 /// `context` is a weak count of a subscriber ([`start_job`]) not yet let go of.
-unsafe fn job_subscriber<E: EngineHolder>(context: *mut c_void) -> Option<Strong<Shared<E>>> {
+unsafe fn job_subscriber<E: EngineHolder>(
+    context: *mut c_void,
+) -> Option<Strong<Shared<E>, ByFns>> {
     // SAFETY: the caller's; the count is not let go of here.
-    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
     weak.upgrade().filter(|shared| !shared.is_closing())
 }
 
@@ -1674,7 +1714,7 @@ unsafe fn periodic_job<E: EngineHolder>(context: *mut c_void) -> bool {
 
 /// One periodic recovery tick: collect each source's `_sn=last+1..` request under the state lock,
 /// then issue the gets with it released.
-fn run_periodic_tick<E: EngineHolder>(shared: &Strong<Shared<E>>) {
+fn run_periodic_tick<E: EngineHolder>(shared: &Strong<Shared<E>, ByFns>) {
     let requests = shared.lock().periodic_requests();
     for request in requests {
         issue_recovery_query(shared, request);

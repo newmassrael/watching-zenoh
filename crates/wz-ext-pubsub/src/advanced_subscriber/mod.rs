@@ -31,8 +31,8 @@ pub mod state;
 
 #[cfg(feature = "engine-host")]
 pub use host::{
-    Callbacks, Declarer, EngineSubscriber, GetRows, GiveBackRow, HostError, LentCore, Literal,
-    RecoveryGet, SubscriberCore, TakeRow, TakenRow,
+    Callbacks, Declarer, EngineSubscriber, EntityRole, GetRows, GiveBackRow, HostError, LentCore,
+    Literal, RecoveryGet, SubscriberCore, TakeRow, TakenRow,
 };
 
 #[cfg(feature = "advanced-history")]
