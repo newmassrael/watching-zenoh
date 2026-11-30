@@ -11525,15 +11525,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The session closed during the call: the callback goes with no row to go to.
             None => (called.map(|(_, sink)| (sink, None)), None),
         };
+        // Read before the drop: an undeclaration waiting on the row is told once it is let go of,
+        // with no lock held. With one thread no undeclaration waits on another's call.
+        #[cfg(feature = "threads")]
         let released = gone.as_ref().is_some_and(|(_, row)| row.is_some());
         drop(gone);
-        // An undeclaration waiting on the row is told, with no lock held.
         #[cfg(feature = "threads")]
         if released {
             self.deliveries.tell_let_go();
         }
-        #[cfg(not(feature = "threads"))]
-        let _ = released;
         next
     }
 
