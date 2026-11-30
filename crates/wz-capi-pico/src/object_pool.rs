@@ -32,7 +32,8 @@
 //! The pools are reported by size class (`zext_object_pool_class`), the pools whose slots a
 //! class holds together, the kinds' and the payload blocks': the class's largest slot, their slots
 //! and the bytes those take (a slot is its object's own size, so the slots of one class differ),
-//! those in use, the most in use at once and the objects refused for want of a free slot. A
+//! those in use, the most in use at once and the objects refused for want of a free slot, an open
+//! whose config states more of a held value than its pool holds among them. A
 //! payload refused is counted in the class of the smallest pool of payload blocks that holds it,
 //! or of its own bytes when none does. A pool whose slots are larger than the largest class is
 //! reported by none.
@@ -248,7 +249,8 @@ pub struct zext_object_pool_class_t {
     pub in_use: usize,
     /// The most slots that held an object at once since the reservation.
     pub high_water: usize,
-    /// The objects it refused for want of a free slot since the reservation.
+    /// The objects it refused for want of a free slot since the reservation, and the opens refused
+    /// for stating more of a held value than the slots of its pool here.
     pub refused: usize,
     /// The bytes its slots take, each slot its object's own size; zero while no pool is reserved.
     pub bytes: usize,

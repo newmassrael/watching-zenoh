@@ -276,6 +276,22 @@ ship form, as zenoh-pico fails an open whose allocation fails. So `lay_stage`, `
 check. Pinned by `process_pool`'s
 reservation tests rewritten to the region and the open's refusal of counts past the build's.
 
+Landed. Removed: `Stage` with `Stage::of`, `Stage::holding`, `Stage::ALL` and `STAGES`;
+`Reserved::stage`, `Reserved::at_open`, `Reserved::holds`, `Reserved::whole`, `Reserved::give_back`
+and the `whole` and `fixed` flags; `lay_stage` with its `Unlaid`; `lay_missing`; `Origin::Unfound`;
+`reserve_at_open` and both `open_reservation`s; the stage argument of `Pools::lay`. In their
+place one region (`Reserved { pools: Option<Pools> }`): `Reserved::region` reserves it from the
+build's plan at the first asking (an object's take, a payload block's or an open's) and every
+later asking finds it; `Reserved::lay` is the one place a region is laid, by `region` and by the
+doors' `install`; `admit_open` judges an open against it (`Pools::admit`, the old `holds` over
+one set of pools) and names its refusal, `OpenRefusal::NoMemory` or `OpenRefusal::PastCounts`,
+the second counted in its pool's class as a take from a full pool is. `z_open` answers both with
+`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the code the unnamed refusal answered. An open no longer sizes the
+pools: one that states fewer than the build's counts leaves the region at them. `heap_memory`
+refuses zero bytes itself, which `lay_stage`'s `Empty` did. Pinned by
+`the_region_is_reserved_once`, `an_open_past_the_regions_counts_is_refused_by_name_and_counted`,
+`an_open_with_no_region_reserves_it_or_is_refused_for_want_of_memory` and the doors' arm 6b.
+
 ### H13. One region core under every view (after H1, H8, H11, H12)
 
 The process pools' `Pool::take` and `Pools::give_back`, the byte tables' flags and the counted

@@ -331,6 +331,29 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(code, Z_OK);
         assert_eq!(in_use(), 4);
 
+        // ARM 6b: an open whose config states one more small payload block than the program's
+        // pools hold is refused before it dials, as out of memory, and the refusal is counted in
+        // the class of that pool; it consumes its config and takes nothing.
+        #[cfg(feature = "config-limits")]
+        if wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks {
+            let past = zext_object_pool_counts_t {
+                small_payload_blocks: counts.small_payload_blocks + 1,
+                ..counts
+            };
+            let mut past_cfg = config(Z_CONFIG_LISTEN_KEY, &past);
+            let mut past_session: z_owned_session_t = std::mem::zeroed();
+            assert_eq!(
+                z_open(
+                    &mut past_session,
+                    z_config_move(&mut past_cfg),
+                    std::ptr::null()
+                ),
+                Z_ERR_SYSTEM_OUT_OF_MEMORY
+            );
+            assert!(!z_internal_session_check(&past_session));
+            assert_eq!((in_use(), refused()), (4, 3), "counted, and nothing taken");
+        }
+
         // ARM 7: the one session the counts state is open; a second open is refused before it
         // dials, and consumes its config: on the tokio engine for want of its handle's slot, on
         // the cooperative engine for want of a row of its engine's table, which the reservation
