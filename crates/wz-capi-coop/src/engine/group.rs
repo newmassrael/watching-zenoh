@@ -3358,7 +3358,7 @@ mod place_tests {
     impl EventSink for Reading {
         fn event(&mut self, event: IterationEvent<'_, '_>) {
             if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
-                self.seen.push(table_of(&self.members).members().count());
+                self.seen.push(table_of(self.members).members().count());
             }
         }
     }
@@ -3419,16 +3419,16 @@ mod place_tests {
         };
         arrive(&silent, at_silent, 0);
         arrive(&talking, at_talking, 0);
-        assert_eq!(table_of(&members).members().count(), 2);
+        assert_eq!(table_of(members).members().count(), 2);
         arrive(&talking, at_talking, 4_000);
         assert_eq!(
-            table_of(&members).members().count(),
+            table_of(members).members().count(),
             2,
             "CONTROL: no lease passed yet"
         );
         arrive(&talking, at_talking, 6_000);
         let left: alloc::vec::Vec<SocketAddr> =
-            table_of(&members).members().map(|m| m.locator).collect();
+            table_of(members).members().map(|m| m.locator).collect();
         assert_eq!(
             left,
             [at_talking],
@@ -3520,13 +3520,13 @@ mod place_tests {
             "the datagram stays in the socket"
         );
         assert!(!place.read_to_bound());
-        assert_eq!(table_of(&members).members().count(), 0);
+        assert_eq!(table_of(members).members().count(), 0);
         assert!(shell.step(&mut place).is_none());
         assert!(
             wire.borrow().inbound.is_empty(),
             "CONTROL: a sink that takes it reads it"
         );
-        assert_eq!(table_of(&members).members().count(), 1);
+        assert_eq!(table_of(members).members().count(), 1);
     }
 
     /// The sink a step hands a member's arrival to reads the group's member table, as the face
@@ -3547,7 +3547,7 @@ mod place_tests {
             ..seed(&wire, &shared)
         });
         assert_eq!(
-            table_of(&members).members().count(),
+            table_of(members).members().count(),
             0,
             "CONTROL: no member yet"
         );
@@ -3601,16 +3601,16 @@ mod place_tests {
         let from = SocketAddr::from(([127, 0, 0, 1], 7447));
         first.borrow_mut().inbound.push_back((join, from));
         assert!(shell.step(&mut group).is_none());
-        let came = table_of(&members)
+        let came = table_of(members)
             .members_in_arrival()
             .next()
             .expect("the member was admitted");
         assert_eq!(
-            table_of(&members).take_untold(),
+            table_of(members).take_untold(),
             Some((FaceEventKind::Up, came))
         );
         assert_eq!(
-            table_of(&members).first_untold(),
+            table_of(members).first_untold(),
             None,
             "CONTROL: everything told"
         );
@@ -3624,12 +3624,12 @@ mod place_tests {
             ..seed(&second, &again)
         });
         assert_eq!(
-            table_of(&members).members_in_arrival().count(),
+            table_of(members).members_in_arrival().count(),
             0,
             "the member went with the last session"
         );
         assert_eq!(
-            table_of(&members).take_untold(),
+            table_of(members).take_untold(),
             Some((FaceEventKind::Down, came)),
             "its departure is held in the renewed table"
         );
