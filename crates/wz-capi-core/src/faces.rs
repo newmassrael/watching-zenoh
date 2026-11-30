@@ -400,6 +400,17 @@ fn interest_on_link<'f>(
     std::borrow::Cow::Borrowed(form)
 }
 
+/// What the row of a write filter keeps for a write of its entity, read out of the registry
+/// under its lock ([`SharedSession::filter_put`]).
+struct FilterPut {
+    /// The entity's key.
+    keyexpr: Arc<str>,
+    /// The declaration the entity's writes name its whole key by, `0` for the literal.
+    mapping_id: ExprId,
+    /// The plain form the row keeps, with the declaration it names the key by.
+    plain: Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
+}
+
 /// A C-declared write filter — the SSOT replayed onto every face that comes up,
 /// as every other entry here is.
 struct FilterEntry {
@@ -6523,24 +6534,25 @@ impl SharedSession {
     /// What the row of write filter `filter` keeps for a write of its entity: its key, the
     /// declaration its writes name the whole key by (`0` for the literal), and the plain form it
     /// keeps; `None` for a filter the registry holds no more.
-    fn filter_put(
-        &self,
-        filter: FilterId,
-    ) -> Option<(
-        Arc<str>,
-        ExprId,
-        Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
-    )> {
+    fn filter_put(&self, filter: FilterId) -> Option<FilterPut> {
         let guard = self.lock();
         let entry = guard.filters.iter().find(|e| e.id == filter)?;
-        Some((Arc::clone(&entry.keyexpr), entry.mapping_id, entry.plain))
+        Some(FilterPut {
+            keyexpr: Arc::clone(&entry.keyexpr),
+            mapping_id: entry.mapping_id,
+            plain: entry.plain,
+        })
     }
 
     /// The key a write of the entity holding write filter `filter` is published on and how the
     /// wire names it, as the filter's row keeps them; `None` for a filter the registry holds no
     /// more.
     pub fn filter_wire(&self, filter: FilterId) -> Option<(Arc<str>, WireKey)> {
-        let (keyexpr, mapping_id, _) = self.filter_put(filter)?;
+        let FilterPut {
+            keyexpr,
+            mapping_id,
+            ..
+        } = self.filter_put(filter)?;
         let wire = if mapping_id == 0 {
             WireKey::literal()
         } else {
@@ -6602,7 +6614,12 @@ impl SharedSession {
             }
         }
         // A filter the registry holds no more has no entity to write for.
-        let Some((keyexpr, declared, kept)) = self.filter_put(filter) else {
+        let Some(FilterPut {
+            keyexpr,
+            mapping_id: declared,
+            plain: kept,
+        }) = self.filter_put(filter)
+        else {
             return FilteredPut::Suppressed;
         };
         let targets = self.fan_targets();
