@@ -12,10 +12,12 @@
 
 use crate::text_out::TextOut;
 
-/// zenoh's locator separators (`zenoh-protocol/src/core/endpoint.rs:22-24`),
-/// mirrored by pico (`include/zenoh-pico/link/endpoint.h:49,71`).
-/// Each is one ASCII byte, as every separator of this grammar is: the text is cut where a byte
-/// search finds it, so a cut is a char boundary and no character searcher is linked to find one.
+/// zenoh's locator separators (`commons/zenoh-protocol/src/core/endpoint.rs`
+/// @ `pub const PROTO_SEPARATOR: char = '/';` and the two after it), mirrored by pico
+/// (`vendor/zenoh-pico/include/zenoh-pico/link/endpoint.h`
+/// @ `#define LOCATOR_METADATA_SEPARATOR '?'` and `ENDPOINT_CONFIG_SEPARATOR`). Each is one ASCII
+/// byte, as every separator of this grammar is: the text is cut where a byte search finds it, so a
+/// cut is a char boundary and no character searcher is linked to find one.
 pub(crate) const LOCATOR_METADATA_SEPARATOR: u8 = b'?';
 pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 /// The separator of the pairs of a `key=value;...` span, and of a pair's key from its value.
@@ -88,7 +90,8 @@ pub fn endpoint_config(endpoint: &str) -> &str {
 }
 
 /// An endpoint's text cut into the parts of zenoh's grammar,
-/// `<scheme>/<address>[?<metadata>][#<config>]` (`zenoh-protocol/src/core/endpoint.rs:460`), as
+/// `<scheme>/<address>[?<metadata>][#<config>]` (`commons/zenoh-protocol/src/core/endpoint.rs`
+/// @ `string is hence in the form of`), as
 /// views into the text. The one reader of an endpoint every reader of one goes through: the pico
 /// doors' reading of a link's config keys, the cooperative runtime's readers of a dial and of an
 /// address, and the scout's reading of its group.
@@ -157,7 +160,7 @@ fn split_tail(text: &str) -> (&str, &str, &str, bool) {
 /// R311y469 — the three spans of a locator BODY (everything after the
 /// `<proto>/` separator) under zenoh's canon form
 /// `<proto>/<address>[?<metadata>][#<config>]`
-/// (`zenoh-protocol/src/core/endpoint.rs:460`).
+/// (`commons/zenoh-protocol/src/core/endpoint.rs` @ `string is hence in the form of`).
 ///
 /// Borrowed slices, so the split allocates nothing and every leaf can share it.
 pub(crate) struct LocatorParts<'a> {
@@ -222,10 +225,10 @@ pub const SERIAL_DEFAULT_BAUDRATE: u32 = 9_600;
 /// upstream's own defaults.
 ///
 /// zenoh's serial link declares FOUR keys in its `pub mod config`
-/// (`io/zenoh-links/zenoh-link-serial/src/lib.rs` @ `pub const PORT_EXCLUSIVE_RAW: &str = "exclusive";`)
-/// and reads every one off the endpoint config; wz bound only `baudrate`, so a
-/// locator asking for any of the other three was silently ignored. They are one
-/// struct rather than three loose fields because they share a fate: all three
+/// (`io/zenoh-links/zenoh-link-serial/src/lib.rs`
+/// @ `pub const PORT_EXCLUSIVE_RAW: &str = "exclusive";`) and reads every one off the endpoint
+/// config; wz bound only `baudrate`, so a locator asking for any of the other three was silently
+/// ignored. They are one struct rather than three loose fields because they share a fate: all three
 /// are READ at the same place (the locator) and CONSUMED at the same place (the
 /// tty open), and a default that lives in one named place cannot drift between
 /// the parser and the renderer the way two hand-kept copies would.
@@ -405,10 +408,10 @@ const fn bool_text(flag: bool) -> &'static str {
 /// The fallback is upstream's and is deliberately looser than [`baudrate`]'s.
 /// These three keys exist in zenoh only, and zenoh reads each as
 /// `T::from_str(v).unwrap_or(DEFAULT)`
-/// (`io/zenoh-links/zenoh-link-serial/src/lib.rs` @ `pub fn get_exclusive(endpoint: &EndPoint) -> bool {`),
-/// so an unparseable value takes the default and the locator still dials.
-/// `baudrate` is the one key BOTH references know, and zenoh-pico REFUSES a
-/// malformed one, so the refusing arm stays there: where the two references
+/// (`io/zenoh-links/zenoh-link-serial/src/lib.rs`
+/// @ `pub fn get_exclusive(endpoint: &EndPoint) -> bool {`), so an unparseable value takes the
+/// default and the locator still dials. `baudrate` is the one key BOTH references know, and
+/// zenoh-pico REFUSES a malformed one, so the refusing arm stays there: where the two references
 /// disagree about an error arm, wz takes the one that fails fast, and where only
 /// zenoh has an opinion, wz takes zenoh's.
 fn options(config: &str) -> SerialOptions {
@@ -462,7 +465,8 @@ fn positive_u32(text: &str) -> Result<u32, SerialTextError<'_>> {
 pub const UNIXPIPE_SCHEME: &str = "unixpipe";
 
 /// zenoh's one unixpipe config key, the creation mode of the link's FIFOs
-/// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs` @ `pub const FILE_ACCESS_MASK: &str = "file_mask";`).
+/// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs`
+/// @ `pub const FILE_ACCESS_MASK: &str = "file_mask";`).
 pub const UNIXPIPE_FILE_MASK_KEY: &str = "file_mask";
 
 /// A `unixpipe/...` locator read into its parts, borrowed from its text.
@@ -472,8 +476,8 @@ pub struct UnixpipeLocatorText<'a> {
     pub path: &'a str,
     /// The `#file_mask=<n>` creation mode, `None` when the locator names none and the
     /// opener's default applies. Decimal, as upstream reads it
-    /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `val.parse().unwrap_or(*FILE_ACCESS_MASK)`),
-    /// so `file_mask=511` is `0o777`.
+    /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs`
+    /// @ `val.parse().unwrap_or(*FILE_ACCESS_MASK)`), so `file_mask=511` is `0o777`.
     pub file_mask: Option<u32>,
     /// The `?metadata` span, empty when there is none.
     pub metadata: &'a str,

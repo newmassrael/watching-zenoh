@@ -46,7 +46,7 @@ wz is under pico's figure.
 
 | # | pass over the payload | wz (cooperative engine) | zenoh-pico | bytes per message |
 |---|---|---|---|---:|
-| B1 | socket to user memory | `StreamDriver::receive` reads into the link's buffer (`wz-runtime-coop/src/stream_link.rs`, `self.socket.try_read`) | `_z_link_recv_zbuf` into `_common._zbuf` (`vendor/zenoh-pico/src/transport/unicast/rx.c`) | 3,090 + headers, both: the kernel's copy |
+| B1 | socket to user memory | `StreamDriver::receive` reads into the link's buffer (`wz-runtime-coop/src/stream_link.rs`, `self.socket.try_read`) | `_z_link_recv_zbuf` into `_common._zbuf` (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_link_recv_zbuf(ztu->_common._link, &ztu->_common._zbuf, NULL);`) | 3,090 + headers, both: the kernel's copy |
 | B2 | partial batch moved to the front | `part.copy_within(start.., 0)` when a read leaves part of a batch and the stream must be read for the rest | `_z_zbuf_compact` before such a read | 0 to 2,048, both; same rule (moved only before a read for the rest) |
 | B3 | fragment header read | `parse_frame_in_place` probe, then `parse_fragment_in_place` (`wz-session-core/src/inbound.rs`): header bytes only | `_z_fragment_decode`: header bytes only, payload aliased (`_z_slice_alias_buf`) | header only |
 | B4 | **payload staged into the chain** | `LentStaging::append`, `into.copy_from_slice(payload)` (`wz-session-core/src/chain_staging.rs`) from where the unit lies | `_z_wbuf_write_bytes(dbuf, msg->_payload.start, ...)` | 3,090, both: the one copy |

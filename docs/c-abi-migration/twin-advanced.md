@@ -108,8 +108,8 @@ rest. Client case 0 (no `advanced`, no table). Receive Ir 0 (nothing on a sample
   `InCallback` and `catch`, as `fire_miss` did.
 - The subscriber's undeclare retracts every row it owns, background and handled, waiting for a
   running call outside a callback: zenoh-pico clears every miss handler of the subscriber at its
-  undeclare (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `// clear miss handlers to
-  release user callbacks`), where the rooms let a handled listener's closure stand until its handle
+  undeclare (`vendor/zenoh-pico/src/api/advanced_subscriber.c`
+  @ `// clear miss handlers to release user callbacks`), where the rooms let a handled listener's closure stand until its handle
   went. A handle's later undeclare finds its row gone by the row's id and does nothing. A background
   listener's closure is no longer counted in the place: the retraction is its wait.
 - A handled listener keeps its subscriber's place as now (`KeptIn::into_place` in the handle's

@@ -71,7 +71,7 @@ and recovery rows. Which of the 23,305 each is, is main's step-library explain t
 
 ### 2.2 The cache: a sample ring beside a queryable
 
-`vendor/zenoh-pico/src/collections/advanced_cache.c`: `_ze_advanced_cache_new` 878 B makes a ring
+`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `_ze_advanced_cache_new(`: 878 B makes a ring
 of `max_samples` heap samples and an outbox, two mutexes, an optional token and a queryable whose
 handler (`_ze_advanced_cache_query_handler` 1,617 B) parses `_sn`, `_max` and `_time`, copies
 the matching samples into the outbox under the ring's lock and replies them after it;

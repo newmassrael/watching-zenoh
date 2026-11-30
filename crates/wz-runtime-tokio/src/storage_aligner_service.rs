@@ -35,10 +35,13 @@
 //! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs:415-467`
 //! and `core/aligner_query.rs:73-172`): the queryable is declared on the
 //! `aligner_key_expr_formatter` `@zid/${zid:*}/${hash_configuration:*}/aligner`
-//! (core.rs:47) with `allowed_origin(Locality::Remote)` (core.rs:444); a query
-//! with an empty attachment is skipped (core.rs:460-462, aligner_query.rs:74-80);
-//! otherwise the attachment is deserialized into an `AlignmentQuery` and the
-//! matching reply(s) are emitted via `reply_to_query`
+//! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `pub aligner_key_expr_formatter:`) with `allowed_origin(Locality::Remote)`
+//! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `.declare_queryable(&aligner_ke)`); a query with an empty attachment is skipped
+//! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `if query.attachment().is_none() {`, aligner_query.rs:74-80); otherwise the attachment is
+//! deserialized into an `AlignmentQuery` and the matching reply(s) are emitted via `reply_to_query`
 //! (aligner_query.rs:340-362): `q.reply(q.key_expr(), value).encoding(enc)
 //! .attachment(bincode(reply))` for a retrieval, or an empty-payload
 //! `q.reply(q.key_expr(), ZBytes::new()).attachment(bincode(reply))` for a
@@ -48,10 +51,11 @@
 //!
 //! - **Callback-driven, not a `recv_async` loop with a task per query.** zenoh
 //!   loops `while queryable.recv_async()` and spawns a fresh task per received
-//!   query (core.rs:459-467) because its answer awaits an async `RwLock` over
-//!   the replication log / storage. wz's [`StorageState::answer_alignment_query`]
-//!   is synchronous and pure over the locked snapshot — it returns the full
-//!   `Vec<AlignmentResponse>` in one shot with no awaits mid-answer — so the
+//!   query (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//!   @ `tokio::task::spawn(async move { replication.aligner(query).await });`) because its answer
+//!   awaits an async `RwLock` over the replication log / storage. wz's
+//!   [`StorageState::answer_alignment_query`] is synchronous and pure over the locked snapshot — it
+//!   returns the full `Vec<AlignmentResponse>` in one shot with no awaits mid-answer — so the
 //!   session's queryable registry fires the answer closure directly. There is
 //!   no per-query task to spawn and nothing to block the drive loop.
 //! - **No replication log.** zenoh reads `EventMetadata` and `Fingerprint`s out
@@ -74,8 +78,9 @@
 //! which returns an [`AlignmentFollowup`] the driver follows
 //! (`next_query`) — issuing the next, finer query until convergence. zenoh
 //! `spawn_query_replica_aligner` + `process_alignment_reply`
-//! (core.rs:484-577, core/aligner_reply.rs:99-303): zenoh spawns a fresh task
-//! per followup; wz drains a work queue (the same request tree, one task).
+//! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//! @ `pub(crate) fn spawn_query_replica_aligner(`, core/aligner_reply.rs:99-303): zenoh spawns a
+//! fresh task per followup; wz drains a work queue (the same request tree, one task).
 //!
 //! ## Coverage + the remaining live leg
 //!
@@ -172,9 +177,10 @@ type DecodedReply = (AlignmentReply, Option<RetrievedValue>);
 
 /// The keyexpr this replica's aligner queryable answers on:
 /// `@zid/<zid-hex>/<config-fp>/aligner`. zenoh `aligner_key_expr_formatter`
-/// `@zid/${zid:*}/${hash_configuration:*}/aligner` (core.rs:47), filled with
-/// this replica's zid and configuration fingerprint — the SAME two values the
-/// digest keyexpr carries.
+/// `@zid/${zid:*}/${hash_configuration:*}/aligner`
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `pub aligner_key_expr_formatter:`), filled with this replica's zid and configuration
+/// fingerprint — the SAME two values the digest keyexpr carries.
 ///
 /// Both components render through zenoh's `keformat` `set<S: Display>`: the zid
 /// via zenoh's `ZenohId` Display (the
@@ -211,10 +217,10 @@ pub fn aligner_keyexpr_for_hex(config: &ReplicationConfig, zid_hex: &str) -> Str
 /// clock — the testable core of the queryable callback.
 ///
 /// A query with no attachment, or an attachment that fails to decode, produces
-/// no replies (zenoh skips it: core.rs:460-462 + aligner_query.rs:74-91) —
-/// never fatal. Each response's reply keyexpr is the query's own keyexpr (the
-/// aligner keyexpr the query arrived on), matching zenoh's
-/// `q.reply(q.key_expr(), ..)` (aligner_query.rs:351/356); a metadata-only
+/// no replies (zenoh skips it: `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `if query.attachment().is_none() {` + aligner_query.rs:74-91) — never fatal. Each response's
+/// reply keyexpr is the query's own keyexpr (the aligner keyexpr the query arrived on), matching
+/// zenoh's `q.reply(q.key_expr(), ..)` (aligner_query.rs:351/356); a metadata-only
 /// response (every reply but a Put `Retrieval`) carries an empty payload, the
 /// retrieved value (a Put `Retrieval`) carries its payload + encoding. The
 /// serialized `AlignmentReply` always rides the attachment.
@@ -228,8 +234,10 @@ fn answer_alignment_into<B: StorageBackend>(
 ) {
     let query_bytes = match view.attachment() {
         Some(bytes) => bytes,
-        // zenoh skips a query with an empty attachment (core.rs:460-462,
-        // aligner_query.rs:74-80) — there is nothing to align against.
+        // zenoh skips a query with an empty attachment
+        // (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+        // @ `if query.attachment().is_none() {`, aligner_query.rs:74-80) — there is nothing to
+        // align against.
         None => return,
     };
     let query = match decode_alignment_query(query_bytes) {
@@ -278,10 +286,12 @@ fn answer_alignment_into<B: StorageBackend>(
 ///
 /// The queryable uses [`Locality::Remote`] so a replica does not answer its
 /// OWN alignment queries (zenoh `allowed_origin(Locality::Remote)`,
-/// core.rs:444), and is left INCOMPLETE (zenoh declares the aligner queryable
-/// without `.complete(..)`, core.rs:441-444): an asker targets a specific
-/// replica's fully-qualified aligner keyexpr, so the BestMatching completeness
-/// signal is irrelevant here.
+/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `.declare_queryable(&aligner_ke)`), and is left INCOMPLETE (zenoh declares the aligner
+/// queryable without `.complete(..)`,
+/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `.declare_queryable(&aligner_ke)`): an asker targets a specific replica's fully-qualified
+/// aligner keyexpr, so the BestMatching completeness signal is irrelevant here.
 pub struct AlignerService<R: SessionRuntime, T: TimeSource> {
     _queryable: Queryable<R, T>,
 }
@@ -331,10 +341,12 @@ where
 /// The query consolidation an [`AlignmentQuery`] is issued with.
 ///
 /// `Discovery` wants the single most-reactive replica, so `Monotonic` forwards
-/// only the first answer (zenoh core.rs:506-515). Every other query may produce
-/// several Samples — one reply per event — so `None` keeps them all
-/// (the `ConsolidationMode::None` default, core.rs:504); `Monotonic`/`Latest`
-/// would consolidate all but one away.
+/// only the first answer (zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `consolidation = ConsolidationMode::Monotonic;`). Every other query may produce several
+/// Samples — one reply per event — so `None` keeps them all (the `ConsolidationMode::None` default,
+/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `let mut consolidation = ConsolidationMode::None;`); `Monotonic`/`Latest` would consolidate
+/// all but one away.
 fn consolidation_for(query: &AlignmentQuery) -> ConsolidationMode {
     match query {
         AlignmentQuery::Discovery => ConsolidationMode::Monotonic,
@@ -360,7 +372,8 @@ fn retrieved_value(view: &dyn ReplyView) -> RetrievedValue {
 /// Decode one inbound aligner reply into the kernel's `(AlignmentReply, value)`
 /// input. The serialized [`AlignmentReply`] rides the reply attachment (A8b
 /// `ReplyView::attachment`); a reply with no attachment, or one that fails to
-/// decode, is skipped (zenoh core.rs:539-557) — `None`, never fatal. Only a
+/// decode, is skipped (zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `Skipping reply without attachment`) — `None`, never fatal. Only a
 /// **Put** `Retrieval` carries a value (the stored payload + encoding); a
 /// **Delete** `Retrieval` and every metadata reply carry `None` — matching the
 /// answer side, which emits a value only for a Put `Retrieval`
@@ -498,10 +511,10 @@ where
 /// `initial_query` on `peer_aligner_ke`, process each reply through the kernel,
 /// and follow every [`AlignmentFollowup`] (a finer same-peer query, or an `All`
 /// against a discovered replica) until the request tree is exhausted. zenoh
-/// spawns a fresh task per followup (core.rs:559-572, aligner_reply.rs); wz
-/// drains a work queue in one task — the same tree, no per-step spawn (the wz
-/// answer + process are synchronous over the locked state). The state lock is
-/// only ever held across the synchronous `process_alignment_reply` calls, never
+/// spawns a fresh task per followup (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `.process_alignment_reply(`, aligner_reply.rs); wz drains a work queue in one task — the same
+/// tree, no per-step spawn (the wz answer + process are synchronous over the locked state). The
+/// state lock is only ever held across the synchronous `process_alignment_reply` calls, never
 /// across the query await.
 async fn run_alignment<R, T, B>(
     session: &Session<R, T, Unicast>,
@@ -531,10 +544,11 @@ async fn run_alignment<R, T, B>(
             issue_and_collect(session, &ke, encode_alignment_query(&query), consolidation).await;
 
         // Discovery selects a SINGLE replica: Monotonic should deliver one
-        // reply, but zenoh defensively stops after the first (core.rs:567-572).
-        // Mirror that so several Discovery replies do not fan out into several
-        // `All` pulls. Every other query keeps all replies
-        // (ConsolidationMode::None -- one reply per event).
+        // reply, but zenoh defensively stops after the first
+        // (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+        // @ `to discover / align with a single Replica so we break here.`). Mirror that so several
+        // Discovery replies do not fan out into several `All` pulls. Every other query keeps all
+        // replies (ConsolidationMode::None -- one reply per event).
         if matches!(query, AlignmentQuery::Discovery) {
             replies.truncate(1);
         }
@@ -564,7 +578,8 @@ async fn run_alignment<R, T, B>(
 /// digest-driven `Diff` pull, or [`discovery_keyexpr`] for an initial
 /// `Discovery`); `initial_query` is what to ask first (`Diff(diff)` from the
 /// digest subscriber's `on_diff`, or `Discovery`). zenoh
-/// `spawn_query_replica_aligner` (core.rs:484-577).
+/// `spawn_query_replica_aligner` (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `pub(crate) fn spawn_query_replica_aligner(`).
 pub fn query_replica_aligner<R, T, B>(
     session: &Session<R, T, Unicast>,
     state: Arc<Mutex<StorageState<B>>>,
@@ -601,7 +616,10 @@ where
 /// pull lands both reflect the one live store. Dropping the returned subscriber
 /// undeclares it (RAII), so no further auto-pulls are spawned (an in-flight pull
 /// runs to completion or its 10s timeout). zenoh `spawn_digest_subscriber` ->
-/// `spawn_query_replica_aligner` (core.rs:331-399 + 484-577).
+/// `spawn_query_replica_aligner` (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `pub(crate) fn spawn_digest_subscriber(`, then
+/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `pub(crate) fn spawn_query_replica_aligner(`).
 pub fn spawn_digest_aligner<R, T, B>(
     session: &Session<R, T, Unicast>,
     state: Arc<Mutex<StorageState<B>>>,
@@ -934,9 +952,11 @@ mod tests {
     #[test]
     fn decode_reply_skips_a_reply_with_no_attachment() {
         let view = reply_view("@zid/aa/1/aligner", &[], None, None);
+        // zenoh skips it too: `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+        // @ `Skipping reply without attachment`.
         assert!(
             decode_reply(&view).is_none(),
-            "a reply without an attachment is skipped (zenoh core.rs:540-543)"
+            "a reply without an attachment is skipped"
         );
     }
 

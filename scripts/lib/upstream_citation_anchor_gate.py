@@ -761,7 +761,9 @@ ROOTLESS_STALE_LINE_BUDGET = 0
 # its row (its tokens are graded by the line and bare budgets instead).
 ROOTLESS_RESIDUE_BY_SEGMENT: dict[str, int] = {
     "auth": 5,
-    "codec": 4,
+    # 4 -> 3: a root-less citation of the transport codec went with the code the merged lanes
+    # removed from the session drive.
+    "codec": 3,
     # 48 -> 47: the router forwarder's note on its forward-path stamp, rewritten when the
     # stamp moved to the first route with a destination, cites the dispatcher's
     # `if !route.is_empty()` with its root in place of a root-less line citation.
@@ -778,7 +780,8 @@ ROOTLESS_RESIDUE_BY_SEGMENT: dict[str, int] = {
     "routing": 1,
     "runtime": 1,
     "storages_mgt": 25,
-    "unicast": 75,
+    # 75 -> 74: a root-less citation of the unicast link went with the same removal.
+    "unicast": 74,
     "universal": 6,
     "zenoh-backend-traits": 8,
     "zenoh-codec": 40,
@@ -796,7 +799,9 @@ ROOTLESS_RESIDUE_BY_SEGMENT: dict[str, int] = {
     # 42 -> 41: the same count cites the transport body's random generator with its
     # root and a needle.
     # 41 -> 40: one went with the code the twelfth pico ABI integration removed.
-    "zenoh-protocol": 40,
+    # 40 -> 38: the locator grammar, moved into its own module with a third citation of the
+    # endpoint module, cites all three with their root and a needle.
+    "zenoh-protocol": 38,
     "zenoh-runtime": 2,
     "zenoh-util": 3,
 }
@@ -923,7 +928,9 @@ def rootless_undeclared_budget() -> int:
 # session core's locator for the group locator, and four root-less citations went with them.
 # 466 -> 465, the `zenoh-protocol` row 41 -> 40: one went with the code the twelfth pico
 # ABI integration removed.
-ROOTLESS_TOTAL_BUDGET = 465
+# 465 -> 461, the `codec` row 4 -> 3, the `unicast` row 75 -> 74 and the `zenoh-protocol` row
+# 40 -> 38, as noted on each row.
+ROOTLESS_TOTAL_BUDGET = 461
 
 #: The pico axis's two legacy forms, held both ways like `LINE_BUDGET`. MEASURED
 #: when the axis landed, by reading `PICO_LINE_CITE` and the plain path pattern
@@ -956,7 +963,14 @@ PICO_BARE_BUDGET = 125
 #: 1180 -> 1170: ten went with the code the twelfth pico ABI integration removed.
 #: 1170 -> 1169: a pico transport line citation went with the code it annotated.
 #: 1169 -> 1164: line citations of foreign files went with the code they annotated.
-BASENAME_LINE_BUDGET = 1164
+#: 1164 -> 1162: the vendored copy of tokio left the tree, and with it the file names that had
+#: kept 61 citations out of this count (the storage replication notes' citations of upstream's
+#: replication core, the uhlc id module's, a massif fixture frame and a census row of a deleted
+#: lane). 60 are now a rooted path and a needle, the fixture frame carries no line table and the
+#: row names the commit that deleted its subject; the one left is in the session core's
+#: manifest, a comment on its bincode test dependency. Three more went with code the merged
+#: lanes removed.
+BASENAME_LINE_BUDGET = 1162
 
 #: A LIVE invocation of the RESOLUTION arm. R2242 split this gate in two and,
 #: in doing so, made `--resolve` a flag someone can simply stop passing: delete
