@@ -884,7 +884,10 @@ where
         }
     }
     // Each record is asked of the host's admission gate before it is handed, after the member's
-    // scope, as the owned batch is gated after it is scoped.
+    // scope, as the owned batch is gated after it is scoped. The sink is the gate's type from here,
+    // so the walk's methods are its `EventSink`'s.
+    #[cfg(feature = "multicast-ingress-gate")]
+    use crate::driver_loop::EventSink as _;
     #[cfg(feature = "multicast-ingress-gate")]
     let mut gated =
         crate::multicast_dispatch::GatedSink::new(dispatcher.get().ingress_gate(), on_event);

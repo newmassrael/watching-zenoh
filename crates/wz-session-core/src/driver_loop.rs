@@ -914,6 +914,16 @@ mod no_records {
         pub const fn new() -> Self {
             Self
         }
+
+        /// The list's records `keep` answers `true` for, as `Vec::retain` keeps them: a filter of
+        /// an owned batch (a group's admission gate) reads the list in either form, and this one
+        /// holds none to judge.
+        pub fn retain(&mut self, _keep: impl FnMut(&NetworkMessage) -> bool) {}
+
+        /// The list's records `keep` answers `true` for, each lent mutably to it, as
+        /// `Vec::retain_mut` keeps them: a strip of an owned batch (a namespace's) reads the list in
+        /// either form, and this one holds none to judge.
+        pub fn retain_mut(&mut self, _keep: impl FnMut(&mut NetworkMessage) -> bool) {}
     }
 
     // A table reads the list as a slice (`owned_records`, `iter`, `is_empty`) in either form;
