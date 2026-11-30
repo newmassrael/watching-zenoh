@@ -40,7 +40,7 @@ use crate::dial::Begun;
 use crate::dial::HostWalk;
 use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    DynLink, LinkFacts, LinkOpenError, LinkWait, LinkWaits, OpenedLink, PendingDial,
+    DynLink, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
     SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 #[cfg(feature = "listen")]
@@ -266,7 +266,7 @@ impl LinkEnd for TaskEnd {
 }
 
 /// One link of a face: the session's half of it (`S`), how its session ends (`E`, [`LinkEnd`]),
-/// the facts of the link the session's step reads ([`LinkFacts`]), and what its owner waits on for
+/// the facts of the link the session's step reads ([`LinkReadiness`]), and what its owner waits on for
 /// its input and its room, read off the link when it is made. It reads as the session's half
 /// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
@@ -274,7 +274,7 @@ impl LinkEnd for TaskEnd {
 pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
     session: S,
     end: E,
-    link: CellRc<dyn LinkFacts, N>,
+    link: CellRc<dyn LinkReadiness, N>,
     input: Option<WaitOn>,
     room: Option<WaitOn>,
 }
@@ -282,7 +282,7 @@ pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
 /// back (`SessionDatagramLink::waits_for_buffer`): never in a build that only dials, whose links
 /// read into buffers of their own.
-fn waits_for_buffer<L: ?Sized + LinkFacts, N: CountKind>(link: &CellRc<L, N>) -> bool {
+fn waits_for_buffer<L: ?Sized + LinkReadiness, N: CountKind>(link: &CellRc<L, N>) -> bool {
     #[cfg(feature = "session-unicast-accept")]
     {
         link.fact_waits_for_buffer()

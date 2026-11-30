@@ -433,10 +433,9 @@ impl<R: SessionRuntime> TransportTx<R> {
         // back while its streams are silent.
         #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
         {
-            let driver = link.link_driver();
-            if !crate::link::BoxedLinkDriver::carries_apart(driver, reliability)
-                && (priority == crate::qos::Priority::Control
-                    || !crate::link::BoxedLinkDriver::reports_wire_writes(driver))
+            let facts = link.facts();
+            if !facts.carries_apart(reliability)
+                && (priority == crate::qos::Priority::Control || !facts.reports_wire_writes())
             {
                 link.spoke
                     .store(true, core::sync::atomic::Ordering::Relaxed);
@@ -459,15 +458,10 @@ impl<R: SessionRuntime> TransportTx<R> {
         // produced by SEVEN production drivers — five tokio pipelines
         // (stream, udp, ws, serial, quic-datagram), the accept-side glue, and
         // the lwIP driver; the eighth, `wz-capi-core`'s `InertLinkDriver`, feeds
-        // no channel and so has no writer to lose. The two remaining impls are
-        // the reconnect seam's FORWARDING wrappers (`SwappableLink` and
-        // `LocalSwappableLink` in `crate::reconnect`), and their forwarding is
-        // what makes this disposition reach the case that needs it most: a
-        // RECONNECTING session is the likeliest one to be holding a dead
-        // writer, and if either wrapper had swallowed the inner outcome the
-        // gate could never learn about it there. R2371 made them forward for
-        // the sibling reason — a swallowed drop would have made `n_dropped`
-        // read zero for exactly those sessions.
+        // no channel and so has no writer to lose. A send whose link was retired
+        // under its half answers `WriterGone` too (`LinkTx::hold`), which is the
+        // case that needs this disposition most: a RECONNECTING session is the
+        // likeliest one to be holding a dead writer.
         //
         // Every one of those refusals was consumed ONLY by the counter above,
         // which is
@@ -554,16 +548,19 @@ impl<R: SessionRuntime> TransportTx<R> {
                 slot.give_back();
             }
             // transport-stats — count the ACTUAL wire bytes (post-compression).
-            let driver = link.link_driver();
-            let outcome = if urgent {
-                crate::link::BoxedLinkDriver::send_urgent(driver, &wrapped, reliability)
-            } else {
-                crate::link::BoxedLinkDriver::send_prioritized(
-                    driver,
+            let outcome = match link.hold() {
+                Some(driver) if urgent => {
+                    crate::link::BoxedLinkDriver::send_urgent(&*driver, &wrapped, reliability)
+                }
+                Some(driver) => crate::link::BoxedLinkDriver::send_prioritized(
+                    &*driver,
                     &wrapped,
                     reliability,
                     priority,
-                )
+                ),
+                None => {
+                    crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
+                }
             };
             count_tx_wire(wrapped.len(), outcome);
             dispose(outcome);
@@ -573,15 +570,22 @@ impl<R: SessionRuntime> TransportTx<R> {
         let outcome = match lent {
             // The slot the frame was encoded into goes to the link as it is.
             Some(slot) => slot.hand_over(reliability, priority),
-            None if urgent => {
-                crate::link::BoxedLinkDriver::send_urgent(link.link_driver(), bytes, reliability)
-            }
-            None => crate::link::BoxedLinkDriver::send_prioritized(
-                link.link_driver(),
-                bytes,
-                reliability,
-                priority,
-            ),
+            // Resolved per send: a link retired under the half answers as one whose writer is
+            // gone, which the disposal below takes as it takes a driver's own.
+            None => match link.hold() {
+                Some(driver) if urgent => {
+                    crate::link::BoxedLinkDriver::send_urgent(&*driver, bytes, reliability)
+                }
+                Some(driver) => crate::link::BoxedLinkDriver::send_prioritized(
+                    &*driver,
+                    bytes,
+                    reliability,
+                    priority,
+                ),
+                None => {
+                    crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
+                }
+            },
         };
         count_tx_wire(wire_len, outcome);
         dispose(outcome);
@@ -665,11 +669,13 @@ impl<R: SessionRuntime> TransportTx<R> {
 /// state: the link and whether the line spoke
 /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `volatile bool _transmitted;`).
 pub struct LinkTx<R: SessionRuntime> {
-    /// R::LinkSink — the per-profile owning handle to the link write
-    /// seam (tokio `Arc<dyn BoxedLinkDriver + Send + Sync>`, lwIP MCU
-    /// `Rc<dyn BoxedLinkDriver>`). The generic action methods reach the
-    /// pure `&dyn BoxedLinkDriver` through `LinkTx::link_driver`.
-    pub driver: R::LinkSink,
+    /// The handle on the link this half sends by ([`SessionRuntime::LinkPlace`]), resolved by
+    /// each send under the place's hold ([`Self::hold`]): the half keeps no link of its own.
+    place: R::LinkPlace,
+    /// The facts of the link the session reads ([`crate::link_facts`]), copied from the driver
+    /// where the link was placed and written again by the placement of the next one
+    /// ([`Self::place_facts`]); no read of them asks the driver.
+    facts: crate::link_facts::PlacedFacts<R>,
     /// F2 — is the transport currently accepting data sends? `false` at
     /// construction: data leaves only over an established link, as upstream's
     /// transport exists only once the Open exchange is over
@@ -691,6 +697,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// A [`crate::send_gate::SendGate`] and not a lock: every data send reads it, and nothing
     /// reads and writes it in one step.
     pub transport_available: crate::send_gate::SendGate,
+    /// Whether the session asked its link to leave every data frame to the link's own writer
+    /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
+    /// of, and is made again of each link placed after it.
+    writer_only: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: set by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear. A bit and not a
@@ -754,9 +764,29 @@ impl<R: SessionRuntime> LinkTx<R> {
         driver: R::LinkSink,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        let place = R::place_link(driver);
+        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
+        Self::over_place(
+            place,
+            facts,
+            #[cfg(feature = "transport-stats")]
+            stats_slot,
+        )
+    }
+
+    /// [`Self::new`] over a link already placed: `place`, whose link's facts are `facts`
+    /// ([`crate::link_facts::LinkFacts::placed_in`]), for a maker that read them first.
+    #[inline]
+    pub fn over_place(
+        place: R::LinkPlace,
+        facts: crate::link_facts::LinkFacts,
+        #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
+    ) -> Self {
         Self {
-            driver,
+            place,
+            facts: crate::link_facts::PlacedFacts::of(facts),
             transport_available: crate::send_gate::SendGate::new(false),
+            writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             spoke: core::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "transport-compression")]
@@ -770,15 +800,63 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
-    /// Resolve the runtime-owned link sink (`R::LinkSink`) to the pure
-    /// `&dyn BoxedLinkDriver` write seam. `R::LinkSink` is opaque in
-    /// generic-`R` code — the tokio profile binds it to `Arc<dyn
-    /// BoxedLinkDriver + Send + Sync>`, the lwIP MCU profile to `Rc<dyn
-    /// BoxedLinkDriver>` — so the action methods cannot call
-    /// `send_blocking` on `self.driver` directly; this accessor erases
-    /// the per-profile refcount wrapper through `SessionRuntime::link_driver`.
-    pub(crate) fn link_driver(&self) -> &R::Driver {
-        R::link_driver(&self.driver)
+    /// The link this half sends by, resolved under its place's hold, which the answer keeps until
+    /// it is dropped; `None` once the link was retired, which a send answers as a link whose writer
+    /// is gone (`LinkDropCause::WriterGone`).
+    #[inline]
+    pub fn hold(&self) -> Option<R::LinkHold<'_>> {
+        R::hold_link(&self.place)
+    }
+
+    /// The handle this half keeps on its link.
+    pub fn place(&self) -> &R::LinkPlace {
+        &self.place
+    }
+
+    /// The scalar facts of the link, as its placement copied them.
+    #[inline]
+    pub fn facts(&self) -> &crate::link_facts::FactWords<R::Word> {
+        self.facts.words()
+    }
+
+    /// Every fact of the link its placement copied, its ends and its subject among them.
+    #[inline]
+    pub fn placed_facts(&self) -> &crate::link_facts::PlacedFacts<R> {
+        &self.facts
+    }
+
+    /// Write the facts of the link placed in this half's place, the link a reconnect dialled:
+    /// what every read of the facts answers from here on. Called while no frame is sent on the
+    /// link, its send gate closed.
+    pub fn place_facts(&self, facts: crate::link_facts::LinkFacts) {
+        self.facts.place(facts);
+    }
+
+    /// Ask the link this half sends by to leave every data frame to its own writer, and remember
+    /// the ask for each link placed after it ([`Self::ask_placed`]).
+    pub fn ask_writer_only(&self) {
+        crate::runtime_cell::FlagCell::store(
+            &self.writer_only,
+            true,
+            core::sync::atomic::Ordering::Release,
+        );
+        if let Some(link) = self.hold() {
+            crate::link::BoxedLinkDriver::tx_writer_only(&*link);
+        }
+    }
+
+    /// Ask the link just placed in this half's place what the session asked of the links before
+    /// it: to leave its data frames to its writer, once asked.
+    pub fn ask_placed(&self) {
+        if !crate::runtime_cell::FlagCell::load(
+            &self.writer_only,
+            core::sync::atomic::Ordering::Acquire,
+        ) {
+            return;
+        }
+        if let Some(link) = self.hold() {
+            crate::link::BoxedLinkDriver::tx_writer_only(&*link);
+        }
     }
 
     /// Whether this link's batches are compressed (its `compresses`).
@@ -825,8 +903,9 @@ impl<R: SessionRuntime> LinkTx<R> {
 impl<R: SessionRuntime> Drop for LinkTx<R> {
     fn drop(&mut self) {
         for record in &self.batch_slots {
-            if let Some(slot) = record.take() {
-                crate::link::BoxedLinkDriver::tx_slot_abort(self.link_driver(), slot);
+            // A link retired before its half went took its slots with it.
+            if let (Some(slot), Some(driver)) = (record.take(), self.hold()) {
+                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, slot);
             }
         }
     }
@@ -1293,10 +1372,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 return;
             };
             let _ = link.batch_slots.get(idx).and_then(LentRecord::take);
+            let Some(driver) = link.hold() else {
+                // The link was retired with its slots, the frame in this one among them.
+                lend.lost = lend.lost.wrapping_add(1);
+                return;
+            };
             // SAFETY: `link` recorded the slot for this conduit until the line above, and every
             // send or abort of a conduit's lent slot clears the record first, under the
             // conduit's lock, which the caller holds (`batch`).
-            let mut slot = unsafe { crate::tx_lease::TxLease::pick_up(link.link_driver(), open) };
+            let mut slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
             let channel = crate::frame_encode::frame_wire_reliability(slot.as_slice());
             self.send_lent_batch(link, &mut slot, channel, priority, lend);
         });
@@ -1491,11 +1575,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ))]
     pub(crate) fn lease_on<'l>(
         &self,
-        link: &'l LinkTx<R>,
+        link: &LinkTx<R>,
+        driver: &'l R::Driver,
         want: usize,
         priority: crate::qos::Priority,
     ) -> Option<crate::tx_lease::TxLease<'l, R::Driver>> {
-        let driver = link.link_driver();
         if let Some(slot) = crate::tx_lease::TxLease::acquire(driver, want, priority) {
             return Some(slot);
         }
@@ -1519,6 +1603,22 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if TX_CONDUITS > 1 && self.send_open_lent_batches(link) {
             return crate::tx_lease::TxLease::acquire(driver, want, priority);
         }
+        #[cfg(not(all(
+            feature = "transport-batching",
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )
+        )))]
+        let _ = link;
         None
     }
 
@@ -1569,8 +1669,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         want: usize,
         write: &dyn LentWrite,
     ) -> Lend<sce_forge_runtime::codec::CodecError> {
-        // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
-        let mut lent = self.lease_on(link, want, priority);
+        // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot; the hold the
+        // link was resolved under is kept until the slot is sent.
+        let held = link.hold();
+        let mut lent = held
+            .as_deref()
+            .and_then(|driver| self.lease_on(link, driver, want, priority));
         let Some(slot) = lent.as_mut() else {
             return Lend::NoSlot;
         };
@@ -1650,12 +1754,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // The room of the queue this message's class leaves by: a best-effort message on a link
         // that carries it apart never waits for its streams' room.
         let answer = self.with_conduit_link(reliability, priority, |link| {
-            crate::link::BoxedLinkDriver::wait_for_room_for(
-                link.link_driver(),
-                reliability,
-                priority,
-                deadline.ask(),
-            )
+            match link.hold() {
+                Some(driver) => crate::link::BoxedLinkDriver::wait_for_room_for(
+                    &*driver,
+                    reliability,
+                    priority,
+                    deadline.ask(),
+                ),
+                // A retired link has no room to wait for: the send answers that its writer went.
+                None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
+            }
         });
         deadline.spend(answer.waited_us);
         answer.room == crate::link::LinkRoom::Congested
@@ -1894,9 +2002,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     };
                     let _ = link.batch_slots.get(idx).and_then(LentRecord::take);
                     batch.stage.count = 0;
+                    let Some(driver) = link.hold() else {
+                        // The link was retired with its slots, the frame in this one among them.
+                        batch.lend.lost = batch.lend.lost.wrapping_add(1);
+                        return false;
+                    };
                     // SAFETY: as above; the record is cleared just now, under the same lock.
-                    let mut slot =
-                        unsafe { crate::tx_lease::TxLease::pick_up(link.link_driver(), open) };
+                    let mut slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
                     self.send_lent_batch(link, &mut slot, open_channel, priority, &mut batch.lend);
                     false
                 });
@@ -1987,8 +2099,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let lent = self.with_conduit_link(reliability, lend_priority, |link| {
             use sce_forge_runtime::codec::CodecError;
             // Lent from where `acquire` wrote it: bound out of its `Option` it would be copied
-            // first.
-            let mut lease = self.lease_on(link, want, lend_priority);
+            // first. A link retired under the half lends nothing, and the heap frame's send
+            // answers that its writer went.
+            let held = link.hold();
+            let mut lease = held
+                .as_deref()
+                .and_then(|driver| self.lease_on(link, driver, want, lend_priority));
             let Some(slot) = lease.as_mut() else {
                 return FrameLend::Heap;
             };
@@ -2033,7 +2149,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     // A record with no open frame naming it: the stage and the link disagree,
                     // which the shared conduit lock rules out. Give the slot back rather than
                     // lose it, and say so.
-                    crate::link::BoxedLinkDriver::tx_slot_abort(link.link_driver(), stale);
+                    if let Some(driver) = held.as_deref() {
+                        crate::link::BoxedLinkDriver::tx_slot_abort(driver, stale);
+                    }
                     batch.lend.lost = batch.lend.lost.wrapping_add(1);
                 }
                 batch.lend.slot_frames = batch.lend.slot_frames.wrapping_add(1);
@@ -2042,7 +2160,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 // this message alone, as the window's flush would send it, and the next link that
                 // asks for a slot finds one.
                 #[cfg(feature = "session-unicast-accept")]
-                let keeps = crate::link::BoxedLinkDriver::tx_slot_spare(link.link_driver());
+                let keeps = held
+                    .as_deref()
+                    .is_none_or(crate::link::BoxedLinkDriver::tx_slot_spare);
                 #[cfg(not(feature = "session-unicast-accept"))]
                 let keeps = true;
                 if keeps {
@@ -2437,14 +2557,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // congestion drop. A chain whose every frame's room the sender reserved asks for
             // none: that room is the sender's, and asking would count its own promise.
             if !deadline.is_covered() {
-                let answer = self.with_conduit_link(reliability, priority, |link| {
-                    crate::link::BoxedLinkDriver::wait_for_room_for(
-                        link.link_driver(),
-                        reliability,
-                        priority,
-                        deadline.ask(),
-                    )
-                });
+                let answer =
+                    self.with_conduit_link(reliability, priority, |link| match link.hold() {
+                        Some(driver) => crate::link::BoxedLinkDriver::wait_for_room_for(
+                            &*driver,
+                            reliability,
+                            priority,
+                            deadline.ask(),
+                        ),
+                        None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
+                    });
                 deadline.spend(answer.waited_us);
                 if answer.room == crate::link::LinkRoom::Congested {
                     // (A stop marker the link lends no slot for is lost, and the
@@ -2556,7 +2678,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "transport-tx-lend")]
         let lent = self.with_conduit_link(reliability, priority, |link| {
             // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
-            let mut lease = self.lease_on(link, span.wire_bound(), priority);
+            let held = link.hold();
+            let mut lease = held
+                .as_deref()
+                .and_then(|driver| self.lease_on(link, driver, span.wire_bound(), priority));
             let Some(slot) = lease.as_mut() else {
                 return Err(None);
             };
@@ -3417,8 +3542,13 @@ impl<R: SessionRuntime> GroupTx<R> {
         if !self.link.transport_available.is_open() {
             return Err(crate::send_wire_error::SendWireError::TransportUnavailable);
         }
+        // A link retired under the group promises nothing it could not keep: its send answers
+        // that its writer went.
+        let Some(driver) = self.link.hold() else {
+            return Ok(Some(crate::link::RoomPermit::trivial()));
+        };
         Ok(crate::link::BoxedLinkDriver::try_reserve_rooms_for(
-            self.link.link_driver(),
+            &*driver,
             crate::reliability::Reliability::from_reliable_bool(message.conduit.reliable),
             self.conduit_of(message.conduit.priority),
             frames,
@@ -3459,7 +3589,9 @@ impl<R: SessionRuntime> GroupTx<R> {
                 },
             );
         }
-        crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
+        if let Some(driver) = self.link.hold() {
+            crate::link::BoxedLinkDriver::tx_fence(&*driver);
+        }
     }
 
     /// The conduit a message of `priority` rides in this group ([`GroupTxLimits::conduit_of`]):
@@ -3517,7 +3649,9 @@ impl<R: SessionRuntime> GroupTx<R> {
         // link holds leaves before it, so a retraction never overtakes data sent before it that
         // still names what it retracts.
         if priority == Priority::Control {
-            crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
+            if let Some(driver) = self.link.hold() {
+                crate::link::BoxedLinkDriver::tx_fence(&*driver);
+            }
         }
         let deadline = if reserved {
             PushDeadline::covered(message.droppable(), conf)

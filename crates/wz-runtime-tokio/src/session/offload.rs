@@ -719,7 +719,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     ) -> Result<OffloadedSubscriber<R>, OffloadError>
     where
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         T: 'static,
         <R as SessionRuntime>::IterationWork: BufferedWork,
     {

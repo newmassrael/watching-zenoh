@@ -17,8 +17,8 @@ use wz_session_core::session_tables::TableRows;
     feature = "declarations-synced-event"
 ))]
 use super::DeclWatches;
-#[cfg(feature = "local-queryable")]
-use super::Gets;
+#[cfg(feature = "query")]
+use super::Legs;
 use super::{App, AppHold, Registry};
 use crate::arena::{ArenaRefused, FacePeers, GetTables};
 use crate::engine::RoundDelivery;
@@ -41,8 +41,8 @@ impl AppHold {
 
 impl Registry {
     /// A session's registry that holds nothing and has been told nothing, made by value: what
-    /// builds each face's set of `gets` rows of gets and `peers`' rows of its peer's tables as the
-    /// face is made, and the session's own gets where it answers its own, every table holding no
+    /// builds each face's set of `peers`' rows of its peer's tables as the face is made, and the
+    /// legs of the session's gets, `gets` counting them where it asks them, every table holding no
     /// row until its first and held to `limits`, every key counted against `keys`, the session's
     /// key budget. What the application's subscribers match goes to `delivery`. Refused when
     /// `limits` admit more declaration watches than the build.
@@ -53,9 +53,9 @@ impl Registry {
         peers: FacePeers,
         delivery: RoundDelivery,
     ) -> Result<Self, ArenaRefused> {
-        let sets = super::sets::SetSource::counted(keys, gets.rows, &peers, *limits);
-        #[cfg(feature = "local-queryable")]
-        let local = Gets::counted(keys, gets.rows, limits);
+        let sets = super::sets::SetSource::counted(keys, &peers, *limits);
+        #[cfg(not(feature = "query"))]
+        let _ = gets;
         // The watches' events wait in the session's round where the build keeps one; a read that
         // hands each record out as it reads it hands them out itself.
         #[cfg(all(
@@ -80,8 +80,10 @@ impl Registry {
             sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             owed: super::owed::Owed::counted(&peers, limits),
+            #[cfg(feature = "query")]
+            legs: Legs::counted(gets.legs()),
             #[cfg(feature = "local-queryable")]
-            local,
+            local_replies: wz_session_core::reply::ReplyReceive::default(),
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
@@ -115,7 +117,7 @@ impl Registry {
 mod tests {
     use super::super::test_faces::TestFaces;
     #[cfg(any(feature = "listen", feature = "group"))]
-    use super::super::FaceTables;
+    use super::super::FaceRow;
     use super::super::DIAL_FACE;
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
@@ -243,7 +245,7 @@ mod tests {
     /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
     /// declaration is dispatched against the application's half `app`.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn declares_on(app: &mut App, set: &mut FaceTables, key: &str) -> bool {
+    fn declares_on(app: &mut App, set: &mut FaceRow, key: &str) -> bool {
         use wz_session_core::declare_build::build_declare_subscriber;
         let peer = &mut set.peer;
         let declare = build_declare_subscriber(1, 0, Some(key)).expect("a declaration");
@@ -304,9 +306,9 @@ mod tests {
     }
 
     /// A group's face on an on-use session holds every member's aliases: its alias table, which
-    /// holds none yet, is counted to `GROUP_FACE_ALIASES` (`hold_member_aliases`), and the face
-    /// that takes its place after it is counted as one peer's, its set built anew. Turned red by a
-    /// `limit_aliases_to` that recounts nothing on use, whose table then keeps a peer's
+    /// holds none yet, is counted to `GROUP_FACE_ALIASES` (`FaceRow::hold_aliases_for`), and the
+    /// face that takes its place after it is counted as one peer's, its set built anew. Turned red
+    /// by a `limit_aliases_to` that recounts nothing on use, whose table then keeps a peer's
     /// `MAX_PEER_KEYEXPR_ALIASES` rows.
     #[cfg(feature = "multicast-declarations")]
     #[test]
@@ -323,7 +325,7 @@ mod tests {
         let mut faces = TestFaces::with_dial(&mut registry);
         let face = faces.add(&mut registry, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers.alias_rows();
-        faces.of(5).hold_member_aliases();
+        faces.of(5).hold_aliases_for(GROUP_FACE_ALIASES);
         let held = faces.of(5).peer.subscribers.alias_rows();
         if MaxPeerKeyexprAliasesHeld::select(Quota::at_most(GROUP_FACE_ALIASES)).is_err() {
             // A domain that states no such quota leaves the face at a peer's rows.

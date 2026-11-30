@@ -428,7 +428,12 @@ impl Interceptor for DownsamplingInterceptor {
         let Some(keyexpr) = ctx.full_keyexpr(facts) else {
             return true;
         };
-        self.admit_at(Instant::now(), kinds, &keyexpr, ctx.link_subject())
+        let now = Instant::now();
+        let mut admit = true;
+        ctx.with_link_subject(&mut |link: Option<&LinkSubject>| {
+            admit = self.admit_at(now, kinds, &keyexpr, link);
+        });
+        admit
     }
 }
 

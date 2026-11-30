@@ -306,10 +306,9 @@ pub(crate) fn established_actions(
     actions
 }
 
-/// A4 — a bare [`RecordingLinkDriver`] handle, for tests that wire the
-/// recorder BEHIND another [`BoxedLinkDriver`] layer (the `SwappableLink`
-/// transport-replacement seam) instead of using it as the actions driver
-/// directly.
+/// A4 — a bare [`RecordingLinkDriver`] handle, for tests that place the
+/// recorder under a session themselves (a reconnect's placement) instead of
+/// using it as the driver the actions are made over.
 pub(crate) fn recording_driver() -> Arc<RecordingLinkDriver> {
     Arc::new(RecordingLinkDriver {
         frames: Mutex::new(Vec::new()),
@@ -597,8 +596,8 @@ pub(crate) fn probing_actions() -> (Arc<SessionLinkActions>, Arc<ObserverProbeLi
 }
 
 /// A4 — [`recording_actions`] variant that accepts the caller's driver
-/// (e.g. a `SwappableLink` wrapping a [`RecordingLinkDriver`]) so a test
-/// can interpose on the link seam while keeping the deterministic
+/// (e.g. a [`RecordingLinkDriver`] it keeps a handle on, to place another
+/// link after it) while keeping the deterministic
 /// [`fixture_session_init_params`]. Gated like its sole consumer
 /// (`session_glue::reconnect_tx_tests`) so the C1j deny-warnings subset
 /// lane (no `session-reconnect`) does not see it as dead code.

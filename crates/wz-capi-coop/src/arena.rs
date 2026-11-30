@@ -15,14 +15,14 @@
 //!   (`MAX_LIVELINESS_SUBSCRIPTIONS`); with `liveliness` its tokens (`MAX_LOCAL_TOKENS`), and
 //!   the lists of the watchers of what a peer declares, two for each plane that has them
 //!   (`MAX_DECL_OBSERVERS` rows each), one row of their spans;
-//! - one table of the gets pending on a face (`MAX_PENDING_QUERIES`, and with `liveliness-get`
-//!   `MAX_PENDING_LIVELINESS_GETS`) for each face the session may hold at once, which a face
-//!   takes when it comes and gives back when it goes, and with `local-queryable` one of those
-//!   pending on the session's own queryables, which no face holds ([`GetTables`]), and with
+//! - the legs of the session's gets, one relation the faces share, a share of it
+//!   (`MAX_PENDING_QUERIES`, and with `liveliness-get` `MAX_PENDING_LIVELINESS_GETS`) for each
+//!   face the session may hold at once, and with `local-queryable` one for those pending on the
+//!   session's own queryables, which no face holds ([`GetTables`]), and with
 //!   `query` a row for the end of each get those tables hold, waiting for its delivery;
 //! - one table of what a face's peer is owed for each face the session may hold at once, taken
-//!   and given back as the face's gets are ([`FacePeers`]): the answers staged back to its
-//!   interests and to its liveliness interests (`MAX_PENDING_DECLARES`) and the `Final`s owed to
+//!   when the face comes and given back when it goes ([`FacePeers`]): the answers staged back to
+//!   its interests and to its liveliness interests (`MAX_PENDING_DECLARES`) and the `Final`s owed to
 //!   its queries (`MAX_PENDING_FINALS`, none in a build without `queryable`). Its reply stage is
 //!   lent no row: the engine's queryable answers into a stage of its own (`peer_rows`);
 //! - one pool of each kind of row a peer writes by its own choice, which every face's tables share
@@ -182,7 +182,7 @@ use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
 
 #[cfg(all(feature = "query", wz_lent))]
-use crate::engine::set_get_bytes;
+use crate::engine::leg_bytes;
 use crate::engine::ChainSource;
 #[cfg(all(wz_lent, wz_round))]
 use crate::engine::REGISTRY_LEND_BYTES;
@@ -1432,15 +1432,27 @@ pub struct EntityRows {
     pub keyexprs: usize,
 }
 
-/// The tables of pending gets a session's arena lends: how many rows each registry of one is lent,
-/// and how many there are, one for each face the session may hold at once and, with
-/// `local-queryable`, one for the gets its own queryables answer.
+/// The legs of the session's pending gets a session's arena lends, as shares of one relation: how
+/// many rows of each kind one holder of legs takes, and how many holders there are, one for each
+/// face the session may hold at once and, with `local-queryable`, one for the gets its own
+/// queryables answer. A get has at most one leg on each holder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GetTables {
-    /// The rows of each registry of one table.
+    /// The rows of one holder's share: the gets of each kind the session holds pending.
     pub rows: RequesterRows,
-    /// How many tables.
+    /// How many holders.
     pub tables: usize,
+}
+
+impl GetTables {
+    /// The rows of the session's relations of legs (`engine::registry::Legs`): one holder's share
+    /// for each holder.
+    pub const fn legs(&self) -> RequesterRows {
+        RequesterRows {
+            queries: self.rows.queries.saturating_mul(self.tables),
+            liveliness_gets: self.rows.liveliness_gets.saturating_mul(self.tables),
+        }
+    }
 }
 
 /// The tables of what a face's peer writes and is owed that a session's arena lends: how many rows
@@ -2601,13 +2613,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             },
             tables,
         };
-        // A row of tables, each the spans of one face's registries: a face takes one whole. A build
-        // that asks no query holds no table of gets (`NoRequesters`), and its plan no row of them.
-        // A build of the region's form holds its face's gets in its region (`RegistryRegion`).
+        // The legs of the session's gets, one relation the registry is lent at the open
+        // (`GetTables::legs`), counted as a share for each holder of legs: the shares' spans hold
+        // the one span of all of them. A build that asks no query holds no leg, and its plan no row
+        // of them. A build of the region's form holds them in its region (`RegistryRegion`).
         #[cfg(all(feature = "query", wz_lent))]
         {
-            let get_bytes = self.sized(set_get_bytes(self.session.gets.rows));
-            self.put(ArenaPart::PendingGets, self.session.gets.tables, get_bytes);
+            let share_bytes = self.sized(leg_bytes(self.session.gets.rows));
+            self.put(
+                ArenaPart::PendingGets,
+                self.session.gets.tables,
+                share_bytes,
+            );
         }
         // The replies the gets that consolidate hold to their ends: a row for each reply, in one
         // table of the session's tables shared by every get, each tagged with its get's handle,
@@ -2643,7 +2660,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             dial: shape.dial_role(),
         };
         // Each face's set is a column of its record in the face table, which the face table's rows
-        // carry (`engine::registry::FaceSet`): no table of sets or of marks is laid out apart. What
+        // carry (`engine::registry::RowHold`): no table of sets or of marks is laid out apart. What
         // each set's tables hold is the span of its place (`PeerTables`, `PendingGets`).
         // What the face holding each set names for a wait for its room, a place for each set
         // (`crate::engine::LinkRooms`); a build of the region's form holds its one set's place in
@@ -3432,8 +3449,8 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
         ArenaLimit::MaxMatchingListeners,
         limits.max_matching_listeners(),
     ));
-    // As many as the tables of pending gets hold rows of each (`GetTables`): a get the ABI
-    // holds pending takes one row of every face's table, so no more are pending at once.
+    // As many as the session's table of pending gets holds rows of each (`GetTables`): a get the
+    // ABI holds pending takes one row of it, so no more are pending at once.
     let pending_gets = if cfg!(feature = "query") {
         tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
             ArenaLimit::MaxPendingQueries,

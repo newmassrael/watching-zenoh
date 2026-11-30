@@ -83,8 +83,8 @@ impl LinkSnapshot {
 
     /// The link of `row` as [`Self::of_row`] reads it, with what its snapshot says beyond the row
     /// (`facts`): the same link [`FaceSnapshot::of_actions`] reads, where `facts` were read off
-    /// the same session (`LinkFacts::of_actions`).
-    pub fn of_row_with(row: &FaceLinkRow, facts: &LinkFacts) -> Option<Self> {
+    /// the same session (`SnapshotFacts::of_actions`).
+    pub fn of_row_with(row: &FaceLinkRow, facts: &SnapshotFacts) -> Option<Self> {
         let mut link = Self::of_row(row)?;
         link.interfaces = facts.interfaces.clone();
         link.cert_common_name = facts.cert_common_name.clone();
@@ -173,7 +173,7 @@ pub struct GroupLink {
 /// of it ([`LinkSnapshot::of_row_with`]). The names it holds are on the heap, as a snapshot's
 /// are, so a session that takes no heap after its open keeps the rows alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LinkFacts {
+pub struct SnapshotFacts {
     /// As [`LinkSnapshot::interfaces`].
     pub interfaces: Option<Vec<String>>,
     /// As [`LinkSnapshot::cert_common_name`].
@@ -185,18 +185,23 @@ pub struct LinkFacts {
 }
 
 #[cfg(feature = "session-unicast")]
-impl LinkFacts {
+impl SnapshotFacts {
     /// What the link of the session `actions` are the end of says beyond its row: what its
     /// transport's subject names, and the band and the class the handshake's QoS extension
     /// carried.
     pub fn of_actions<R: SessionRuntime, T: TimeSource>(
         actions: &SessionLinkActions<R, T>,
     ) -> Self {
-        let subject = actions.link_subject();
+        let (interfaces, cert_common_name) = actions.with_link_subject(|subject| {
+            (
+                subject.and_then(|s| s.interfaces.clone()),
+                subject.and_then(|s| s.cert_common_name.clone()),
+            )
+        });
         let (priorities, reliable) = negotiated_band(actions);
         Self {
-            interfaces: subject.and_then(|s| s.interfaces.clone()),
-            cert_common_name: subject.and_then(|s| s.cert_common_name.clone()),
+            interfaces,
+            cert_common_name,
             priorities,
             reliable,
         }
@@ -287,7 +292,7 @@ impl FaceSnapshot {
         for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
             *into = *byte;
         }
-        let subject = actions.link_subject().cloned();
+        let subject = actions.with_link_subject(|subject| subject.cloned());
         let mtu = u16::try_from(actions.negotiated_batch_mtu()).unwrap_or(u16::MAX);
         // What the handshake negotiated for the links of the transport: the band and the class the
         // QoS extension carried, which the links of the face share.
@@ -798,7 +803,7 @@ impl FaceLinkRow {
         for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
             *into = *byte;
         }
-        let kind = actions.link_subject().and_then(|subject| subject.kind);
+        let kind = actions.link_kind();
         let mtu = u16::try_from(actions.negotiated_batch_mtu()).unwrap_or(u16::MAX);
         #[cfg(feature = "transport-qos")]
         let is_qos = actions.is_qos();
@@ -1201,7 +1206,7 @@ mod tests {
     use super::*;
 
     /// A link read from its row with the facts kept beside it carries every fact the row does not
-    /// hold, and the row's own. Turned red by a fact of [`LinkFacts`] left out of
+    /// hold, and the row's own. Turned red by a fact of [`SnapshotFacts`] left out of
     /// `LinkSnapshot::of_row_with`, which reads as not known.
     #[test]
     fn a_link_read_from_its_row_keeps_the_facts_kept_beside_it() {
@@ -1214,7 +1219,7 @@ mod tests {
             links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 1024)],
         };
         let row = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
-        let facts = LinkFacts {
+        let facts = SnapshotFacts {
             interfaces: Some(alloc::vec![String::from("eth0")]),
             cert_common_name: Some(String::from("peer")),
             priorities: Some((1, 6)),

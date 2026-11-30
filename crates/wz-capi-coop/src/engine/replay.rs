@@ -615,7 +615,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         for face in self.transport.links.faces_mut() {
             // The wire and the replay are fields apart: the replay's cursor moves while the wire
             // is held.
-            if face.life.phase() != LinkPhase::Up {
+            if face.row.life.phase() != LinkPhase::Up {
                 continue;
             }
             let Some(wire) = face.link.wire() else {

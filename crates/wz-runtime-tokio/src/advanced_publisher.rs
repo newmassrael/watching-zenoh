@@ -76,7 +76,6 @@ pub struct AdvancedPublisher<R, T>
 where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Send + Sync + 'static,
 {
@@ -98,7 +97,6 @@ impl<R, T> AdvancedPublisher<R, T>
 where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Send + Sync + 'static,
 {
@@ -282,7 +280,6 @@ impl<R, T> Drop for AdvancedPublisher<R, T>
 where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Send + Sync + 'static,
 {
@@ -303,7 +300,6 @@ impl<R, T> AdvancedPublisher<R, T>
 where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Send + Sync + 'static,
 {

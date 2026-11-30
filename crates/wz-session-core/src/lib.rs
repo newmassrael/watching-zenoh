@@ -827,10 +827,16 @@ pub mod plane_lock;
 /// registered in, as the session's state ends them. Unconditional: its rows are a bounded table.
 pub mod pending_get;
 
-/// The legs of the gets pending on one face: which of its peer's answers names which get of the
-/// session's tables, and how a Response of that peer is read. Unconditional: its rows are a
-/// bounded table.
+/// The legs of the gets a session holds pending, one relation keyed by face: which of a face's
+/// peer's answers names which get of the session's tables. Unconditional: its rows are a bounded
+/// table.
 pub mod get_legs;
+
+/// The session half of a face's row: its number, the life of its link and the columns of what its
+/// peer wrote and what the session asked of it, written where the row lies. Gated as the peer's
+/// tables ([`peer_tables`]) and the life ([`link_life`]) are.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod face_row;
 
 /// The session's round of deliveries: what the session hands its callbacks under its lock, held
 /// until the lock is let go and handed to them after it, with the calls it owes and the kinds of
@@ -1274,9 +1280,24 @@ pub mod send_gate;
 /// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
 
+/// A face's link held by value in its row, the generational handle every other holder keeps on it,
+/// and the row whose resolves count their holds where the holders share no lock. Unconditional,
+/// no_std and no_alloc, as the words it is made of are.
+pub mod row_link;
+
+/// A link's row its session owns by value, the generation its sends resolve moved by a
+/// replacement, for a runtime whose senders share no lock of the session's. Unconditional, no_std
+/// and no_alloc.
+pub mod owned_row;
+
 /// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
 /// it. Unconditional, no_std and no_alloc.
 pub mod due_word;
+
+/// The read half of a face's row: when the face is next due, and the marks a walk of many rows
+/// reads, each a word written by its fact's one holder and read with no lock. Unconditional,
+/// no_std and no_alloc.
+pub mod face_read;
 
 /// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
 /// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
@@ -2283,6 +2304,20 @@ pub mod session_actions;
 ))]
 pub mod transport_tx;
 
+/// The facts of a link the session reads, copied from its driver where the link is placed: its
+/// frame bounds, its batch framing, its wire reports and the key its peer proved. Kept by the
+/// transmit half of a link (`transport_tx`), and gated as it is.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+pub mod link_facts;
+
+/// What a session's machine asks of its link, recorded by its action bodies and carried out by
+/// the link's holder after the step (`drive::step_session`). Gated as the action bundle is.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod link_intent;
+
 /// An owned network message a transport sends, and the one framing of each owned kind, which a
 /// link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
 /// (`transport_tx`) whose message it frames into.
@@ -2310,11 +2345,9 @@ pub mod session_slot;
 // A4 (session-reconnect) — re-dial + re-handshake support types: the
 // `reconnect::CachedDeclaration` declaration-cache entry (zenoh-pico
 // `_z_session_t._declaration_cache` parity), the
-// `reconnect::ReplayDeclarationsError` typed reject, and the
-// `reconnect::SwappableLink` transport-replacement seam. Gated like
-// `session_actions` (the cache types name `SendDeclareError` /
-// `SendWireError` and the swap seam names `SessionRuntime`'s link sink);
-// the cache STORAGE on the actions bundle additionally gates on the
+// `reconnect::ReplayDeclarationsError` typed reject, and the reconnectable
+// locator. Gated like `session_actions` (the cache types name
+// `SendDeclareError` / `SendWireError`); the cache STORAGE on the actions bundle additionally gates on the
 // `session-reconnect` feature — these types stay compiled so the
 // signature-stable `replay_declarations` / `declaration_cache_snapshot`
 // surface keeps its types across feature states (R311g1).

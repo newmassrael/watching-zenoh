@@ -90,7 +90,10 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
-    engine.process_event(crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost);
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+    );
     DriverLoopOutcome::LinkLost(cause)
 }
 
@@ -98,7 +101,10 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 pub fn dispatch_link_ready<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
 ) -> DriverLoopOutcome {
-    engine.process_event(crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkOpened);
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkOpened,
+    );
     DriverLoopOutcome::AdvancedFsm
 }
 
@@ -208,7 +214,7 @@ fn dispatch_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions:
     // sent) is the deepest path the receive reaches, and the decoded message was a slot under it
     // that nothing read.
     if let Some(event) = decided {
-        engine.process_event(event);
+        step_session(engine, event);
     }
     outcome
 }
@@ -1229,7 +1235,7 @@ fn admit_head_in_place<
         return HeadAdmission::Admitted;
     };
     if let Some(event) = to_engine {
-        engine.process_event(event);
+        step_session(engine, event);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&refused));
     if matches!(refused, DriverLoopOutcome::RxSnRejected { .. }) {
@@ -1473,6 +1479,75 @@ pub fn dispatch_datagram<
     now_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
+    dispatch_datagram_in(
+        LentDatagram::bytes(unit),
+        actions,
+        engine,
+        reader,
+        now_ms,
+        on_event,
+    )
+}
+
+/// The frame a datagram lies in, where its link hands it up as shareable storage
+/// (`rx-shared-bytes`): the walk carries it to every record it lends
+/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
+/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
+/// bytes and for a batch inflated into a buffer of its own.
+#[cfg(feature = "rx-shared-bytes")]
+pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
+/// The frame a datagram lies in: nothing, in a build that shares no frame.
+#[cfg(not(feature = "rx-shared-bytes"))]
+pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
+
+/// A datagram a link lends the receive: its bytes, and the frame they lie in ([`UnitFrame`]).
+/// The face's walk carries one in every build of the session (`face_read`); what reads it is the
+/// dispatch of a build that decodes frames, through [`LentDatagram::parts`].
+#[derive(Clone, Copy)]
+pub struct LentDatagram<'u> {
+    bytes: &'u [u8],
+    frame: UnitFrame<'u>,
+}
+
+impl<'u> LentDatagram<'u> {
+    /// A datagram lent as bare bytes, in no frame the walk can share.
+    pub fn bytes(bytes: &'u [u8]) -> Self {
+        Self {
+            bytes,
+            frame: UnitFrame::default(),
+        }
+    }
+
+    /// A datagram that is the whole of `frame`, whose ranges the walk lends on.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn frame(frame: &'u crate::link::RxBytes) -> Self {
+        Self {
+            bytes: frame.as_slice(),
+            frame: Some(frame),
+        }
+    }
+
+    /// The datagram's bytes and the frame they lie in.
+    pub fn parts(self) -> (&'u [u8], UnitFrame<'u>) {
+        (self.bytes, self.frame)
+    }
+}
+
+/// [`dispatch_datagram`] of `datagram`, its records carrying the frame it lies in.
+#[cfg(feature = "codec-frame")]
+pub fn dispatch_datagram_in<
+    R: SessionRuntime,
+    T: TimeSource,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    datagram: LentDatagram<'_>,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    reader: &mut DatagramReader,
+    now_ms: u64,
+    on_event: &mut F,
+) -> DatagramPath {
+    let (unit, frame) = datagram.parts();
     // A link that keeps its datagram is read where it lies and stopped where the host has no
     // room, to go on from there when the link lends it again; with no allocator, none keeps it.
     #[cfg(feature = "alloc")]
@@ -1485,10 +1560,11 @@ pub fn dispatch_datagram<
         Ok(inflated) => inflated,
         Err(path) => return path,
     };
+    // An inflated batch lies in a buffer of its own, no range of the frame.
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept) = match &inflated {
-        Some(batch) => (batch.as_slice(), false),
-        None => (unit, kept),
+    let (unit, kept, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
+        None => (unit, kept, frame),
     };
     let DatagramReader { resume } = reader;
     let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
@@ -1497,7 +1573,7 @@ pub fn dispatch_datagram<
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_datagram_unit(unit, step, actions, engine, on_event)
+        dispatch_datagram_unit(unit, frame, step, actions, engine, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -1540,7 +1616,7 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
     match crate::compression::decompress_batch(datagram, actions.negotiated_batch_mtu()) {
         Some(batch) => Ok(Some(batch)),
         None => {
-            engine.process_event(E::FramingError);
+            step_session(engine, E::FramingError);
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::ParseError(
                     crate::parse_error::InboundParseError::CompressionFailed,
@@ -1635,6 +1711,7 @@ fn dispatch_datagram_unit<
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     unit: &[u8],
+    frame: UnitFrame<'_>,
     step: UnitStep,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
@@ -1644,6 +1721,7 @@ fn dispatch_datagram_unit<
         Ok(InPlaceUnit::Frame(head, payload_at)) => {
             let (_, used, stopped) = frame_in_place(
                 unit,
+                frame,
                 head,
                 step.frame_at(payload_at),
                 actions,
@@ -1771,6 +1849,44 @@ where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers,
 {
+    dispatch_datagram_reassembling_in(
+        LentDatagram::bytes(unit),
+        actions,
+        engine,
+        reader,
+        reasm,
+        now_ms,
+        on_event,
+    )
+}
+
+/// [`dispatch_datagram_reassembling`] of `datagram`, its records carrying the frame it lies in.
+/// A message rejoined from fragments lies in its chain's buffer, no range of the frame.
+#[cfg(feature = "reassembly")]
+pub fn dispatch_datagram_reassembling_in<
+    R,
+    T,
+    const SLOTS: usize,
+    const CAP: usize,
+    S,
+    P,
+    F: crate::driver_loop::EventSink + ?Sized,
+>(
+    datagram: LentDatagram<'_>,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    reader: &mut DatagramReader,
+    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
+    now_ms: u64,
+    on_event: &mut F,
+) -> DatagramPath
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers,
+{
+    let (unit, frame) = datagram.parts();
     // A link that keeps its datagram, as [`dispatch_datagram`] reads it.
     #[cfg(feature = "alloc")]
     let kept = on_event.holds_datagram();
@@ -1785,9 +1901,9 @@ where
         Err(path) => return path,
     };
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept) = match &inflated {
-        Some(batch) => (batch.as_slice(), false),
-        None => (unit, kept),
+    let (unit, kept, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
+        None => (unit, kept, frame),
     };
     let mut rejoin = Rejoin {
         reasm,
@@ -1801,7 +1917,7 @@ where
             may_stop: kept,
             received_ms: now_ms,
         };
-        dispatch_datagram_reassembling_unit(unit, step, engine, &mut rejoin, on_event)
+        dispatch_datagram_reassembling_unit(unit, frame, step, engine, &mut rejoin, on_event)
     });
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if inflated.is_some() {
@@ -1824,6 +1940,7 @@ fn dispatch_datagram_reassembling_unit<
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     unit: &[u8],
+    frame: UnitFrame<'_>,
     step: UnitStep,
     engine: &mut SessionEngine<R, T>,
     rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
@@ -1846,6 +1963,7 @@ where
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
                 unit,
+                frame,
                 head,
                 step.frame_at(payload_at),
                 actions,
@@ -1955,7 +2073,7 @@ fn refused_data_unit<R: SessionRuntime, T: TimeSource>(
     };
     #[cfg(not(any(feature = "transport-stats", feature = "resource-snapshot")))]
     let _ = actions;
-    engine.process_event(E::FramingError);
+    step_session(engine, E::FramingError);
     Some(outcome)
 }
 
@@ -1981,7 +2099,7 @@ fn dispatch_control_in_place<R: SessionRuntime, T: TimeSource>(
 ) -> (DriverLoopOutcome, usize) {
     let (outcome, decided, used) = read_control_in_place(unit, actions, engine);
     if let Some(event) = decided {
-        engine.process_event(event);
+        step_session(engine, event);
     }
     (outcome, used)
 }
@@ -2109,6 +2227,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     let walked = walk_records_in_place(
         unit,
         carrier,
+        UnitFrame::default(),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         #[cfg(feature = "routing-namespace")]
@@ -2126,7 +2245,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             note_rx_transport_message(actions);
         }
         Err(parse_err) => {
-            engine.process_event(E::FramingError);
+            step_session(engine, E::FramingError);
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::ParseError(parse_err),
             ));
@@ -2153,6 +2272,7 @@ fn frame_records_extent(payload: &[u8]) -> usize {
 #[cfg(feature = "codec-frame")]
 fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     unit: &[u8],
+    frame: UnitFrame<'_>,
     head: crate::inbound::FrameHead<crate::inbound::InPlaceExtChain>,
     read: FrameRead,
     actions: &SessionLinkActions<R, T>,
@@ -2214,6 +2334,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // within the unit.
         unit.get(records_at..).unwrap_or_default(),
         carrier,
+        frame,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         #[cfg(feature = "routing-namespace")]
@@ -2226,7 +2347,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (admitted, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
-            engine.process_event(E::FramingError);
+            step_session(engine, E::FramingError);
             on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
                 parse_err,
             )));
@@ -2344,6 +2465,7 @@ impl RecordCarrier {
 pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
     carrier: RecordCarrier,
+    frame: UnitFrame<'_>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
         &crate::network_message::RecordClass<'_>,
     ),
@@ -2363,6 +2485,10 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     let walk = walk.with_ext(carrier.has_ext);
     #[cfg(feature = "routing-namespace")]
     let walk = walk.with_admission(ingress);
+    #[cfg(feature = "rx-shared-bytes")]
+    let walk = walk.with_frame(frame);
+    #[cfg(not(feature = "rx-shared-bytes"))]
+    let _ = frame;
     on_event.walk_lent(walk)
 }
 
@@ -2652,14 +2778,14 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         .is_some_and(|deadline_ms| now_ms >= deadline_ms)
         && actions.expire_declaration_watch() == crate::declaration_sync::WatchExpiry::LosesLink
     {
-        engine.process_event(E::LinkLost);
+        step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     // Only the watch asks the actions anything here.
     #[cfg(not(feature = "declaration-sync-watch"))]
     let _ = actions;
     if now_ms >= deadlines.expiry {
-        engine.process_event(E::LeaseExpired);
+        step_session(engine, E::LeaseExpired);
         LeaseCheckOutcome::Expired
     } else {
         LeaseCheckOutcome::WithinLease
@@ -2696,7 +2822,7 @@ pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
 ) -> bool {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if actions.take_requested_close() {
-        engine.process_event(E::SessionClose);
+        step_session(engine, E::SessionClose);
         true
     } else {
         false
@@ -2730,7 +2856,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     // before and which, as zenoh 1.10.2 deletes the transport, sends no Close frame.
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-        engine.process_event(E::TxCongestionExhaust);
+        step_session(engine, E::TxCongestionExhaust);
         return true;
     }
     // The peer deleted the transport on another link of this session: this link
@@ -2738,7 +2864,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-multilink")]
     if actions.take_transport_deleted() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-        engine.process_event(E::PeerClose);
+        step_session(engine, E::PeerClose);
         return true;
     }
     false
@@ -3266,9 +3392,13 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         // finished a write, and that is when the line spoke (its data frames never mark the
         // tick, `emit_on_link`). Folded in as a stamp on the session's clock: the driver answers
         // an elapsed time, so the two clocks need no common epoch.
-        let driver = actions.link.tx.link_driver();
-        let written = if BoxedLinkDriver::reports_wire_writes(driver) {
-            BoxedLinkDriver::ms_since_wire_write(driver).map(|ago| now.saturating_sub(ago))
+        // A link retired under the session reports no write.
+        let held = actions.link.tx.hold();
+        let facts = actions.link.tx.facts();
+        let written = if facts.reports_wire_writes() {
+            held.as_deref()
+                .and_then(|driver| driver.ms_since_wire_write())
+                .map(|ago| now.saturating_sub(ago))
         } else {
             None
         };
@@ -3276,8 +3406,10 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         // The companion's line is its own last write and nothing the session marks: its frames
         // never mark the link's tick (`emit_on_link`), and the link's never stand in for it.
         let class = crate::reliability::Reliability::BestEffort;
-        let companion = if BoxedLinkDriver::carries_apart(driver, class) {
-            let written = BoxedLinkDriver::ms_since_wire_write_for(driver, class)
+        let companion = if facts.carries_apart(class) {
+            let written = held
+                .as_deref()
+                .and_then(|driver| driver.ms_since_wire_write_for(class))
                 .map(|ago| now.saturating_sub(ago));
             max_stamp(established, written).map(|b| b.saturating_add(interval))
         } else {
@@ -3386,6 +3518,18 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
 /// ([`SessionFsmUnicastActions`], which [`SessionActionsBinding`] implements), so what runs is
 /// the compiled machine and not the table engine over the same policy.
 pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R, T>>;
+
+/// Raise `event` on a session's machine, then carry out what the step asked of the link
+/// ([`SessionLinkActions::carry_link_intents`]): the one step a holder of a session takes, so the
+/// machine's action bodies record the link's open and close and do none of its I/O.
+#[inline]
+pub fn step_session<R: SessionRuntime, T: TimeSource>(
+    engine: &mut SessionEngine<R, T>,
+    event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+) {
+    engine.process_event(event);
+    engine.policy().actions().carry_link_intents();
+}
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
 /// [`SessionFsmUnicastPolicy`], parameterised over a [`SessionActionsBinding`]
@@ -3738,6 +3882,7 @@ mod walk_admission_tests {
         super::walk_records_in_place(
             &payload,
             carrier,
+            super::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(feature = "routing-namespace")]
@@ -3771,5 +3916,94 @@ mod walk_admission_tests {
                 "judges {judges}, admits {admits}"
             );
         }
+    }
+}
+
+/// A datagram a link lends as shareable storage hands that storage to every record walked out of
+/// it, so a dispatch takes a range of it rather than a copy.
+#[cfg(all(
+    test,
+    feature = "rx-shared-bytes",
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "session-unicast"
+))]
+mod walk_frame_tests {
+    use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
+    use crate::link::RxBytes;
+
+    /// A host that notes, of each record it is lent, whether it carries `frame` itself.
+    struct Frames<'s> {
+        frame: &'s RxBytes,
+        carried: alloc::vec::Vec<bool>,
+    }
+
+    impl EventSink for Frames<'_> {
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            if let IterationEvent::InPlace(record) = event {
+                self.record(record);
+            }
+        }
+
+        fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+            self.carried.push(
+                record
+                    .frame()
+                    .is_some_and(|held| core::ptr::eq(held, self.frame)),
+            );
+        }
+    }
+
+    /// The records of `payload`, walked as lying in `frame`, into `host`.
+    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+        let carrier = super::RecordCarrier {
+            reliable: true,
+            sn: 0,
+            priority: crate::qos::Priority::DEFAULT,
+            has_ext: false,
+            may_stop: false,
+        };
+        super::walk_records_in_place(
+            payload,
+            carrier,
+            frame,
+            #[cfg(feature = "transport-stats")]
+            &mut |_record: &crate::network_message::RecordClass<'_>| {},
+            #[cfg(feature = "routing-namespace")]
+            &mut (),
+            host,
+        )
+        .expect("the frame walks");
+    }
+
+    /// Each of two Requests walked out of a lent frame reaches the host with that very frame.
+    /// CONTROL: the same bytes walked as lying in no frame lend records with none. Turned red by a
+    /// walk that drops the frame (`LentWalk::with_frame` not reached, or `report_lent_record`
+    /// handing the record on without `lying_in`).
+    #[test]
+    fn each_record_of_a_lent_frame_carries_it() {
+        let key = || crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let mut payload = alloc::vec::Vec::new();
+        for rid in [1, 2] {
+            let request = crate::request_build::build_request_query(rid, key()).expect("request");
+            payload.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+        }
+        let frame = RxBytes::lend(payload);
+        let mut host = Frames {
+            frame: &frame,
+            carried: alloc::vec::Vec::new(),
+        };
+        walk(frame.as_slice(), Some(&frame), &mut host);
+        assert_eq!(host.carried, [true, true], "each record carries the frame");
+        let mut control = Frames {
+            frame: &frame,
+            carried: alloc::vec::Vec::new(),
+        };
+        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        assert_eq!(
+            control.carried,
+            [false, false],
+            "CONTROL: a walk in no frame lends none"
+        );
     }
 }

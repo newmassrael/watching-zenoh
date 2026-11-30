@@ -311,7 +311,11 @@ impl Interceptor for LowPassInterceptor {
         };
         // Measure the ACTUAL buffer bytes (zenoh reads `put.payload.len()`), not
         // the producer-supplied `payload_len` wire field.
-        self.admit_message(message, payload, attachment, &keyexpr, ctx.link_subject())
+        let mut admit = true;
+        ctx.with_link_subject(&mut |link: Option<&LinkSubject>| {
+            admit = self.admit_message(message, payload, attachment, &keyexpr, link);
+        });
+        admit
     }
 }
 

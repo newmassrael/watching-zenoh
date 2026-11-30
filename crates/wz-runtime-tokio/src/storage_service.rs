@@ -148,7 +148,6 @@ where
     R: SessionRuntime,
     T: TimeSource + 'static,
     B: StorageBackend + Send + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     /// Declare a storage on `session` from a [`StorageConfig`], backed by an
@@ -368,7 +367,6 @@ impl<R, T> StorageService<R, T, MemoryStorage>
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     /// Declare an in-memory `History::Latest` storage from a [`StorageConfig`]

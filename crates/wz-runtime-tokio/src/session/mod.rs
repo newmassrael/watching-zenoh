@@ -1763,10 +1763,10 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
         crate::peer_identity::peer_zid_routing(self.actions)
     }
 
-    // Borrowed from `actions`, which outlives `&self` — no interface-name clone
-    // per message, exactly as the face contexts do it.
-    fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
-        self.actions.link_subject()
+    // Lent by `actions` for the read — no interface-name clone per message,
+    // exactly as the face contexts do it.
+    fn with_link_subject(&self, read: &mut dyn FnMut(Option<&wz_session_core::link::LinkSubject>)) {
+        self.actions.with_link_subject(read);
     }
 
     fn username(&self) -> Option<String> {
@@ -7441,11 +7441,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // R311ou — same honest bound as the literal `declare_subscriber` it
         // delegates to: the routed subscriber's RAII retraction box captures the
         // `SessionLinkActions<R, T>`, so a `Send` handle needs a `Send + Sync`
-        // link sink and a `'static` clock.
-        <R as SessionRuntime>::LinkSink: Send + Sync,
-        // R311y205 (transport-multilink IMPL-2b-i) — propagated from
-        // `declare_subscriber`: the `R::Shared<_>`-held bundle must be `Send +
-        // Sync` for the retraction closure (transparent on concrete `TokioRuntime`).
+        // bundle (transparent on concrete `TokioRuntime`) and a `'static` clock.
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -7477,7 +7473,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -7826,7 +7821,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     ) -> Result<AdminSpace<R, T>, AdminSpaceError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         T: 'static,
     {
         #[cfg(feature = "adminspace-core")]
@@ -7874,7 +7868,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     ) -> Result<AdminSpace<R, T>, AdminSpaceError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         T: 'static,
     {
         self.declare_adminspace_with_config(
@@ -7909,7 +7902,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     ) -> Result<AdminSpace<R, T>, AdminSpaceError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         T: 'static,
     {
         let config = Arc::new(std::sync::Mutex::new(config));
@@ -7963,7 +7955,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     ) -> Result<Subscriber<R>, SubscribeError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         T: 'static,
     {
         let zid_hex = wz_session_core::zid_hex::zid_to_zenoh_hex(&self.actions().params.zid);
@@ -8537,7 +8528,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         I: Send + 'static,
         P: FnMut(&dyn SampleView) -> I + Send + 'static,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         T: 'static,
         // R2708 (item 785) — the profile must offer the two SYNCHRONOUS things
         // a generic session needs of its per-iteration work. The awaiting is
@@ -8631,19 +8621,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     where
         // R311ou — honest bound: a ROUTED subscriber's RAII `Drop` emits the
         // `Declare(UndeclSubscriber)` from the type-erased retraction closure,
-        // which captures the `Arc<SessionLinkActions<R, T>>`. For that closure
-        // (and so the `Subscriber<R>` handle) to be `Send` — droppable from any
-        // thread — the runtime's link sink must be `Send + Sync`. Satisfied by
-        // `TokioRuntime`; the same requirement `declare_token` carries
-        // implicitly via its concrete `LivelinessToken<R, T>` handle's auto
-        // `Send`. `T: 'static` so the captured `SessionLinkActions<R, T>`
-        // outlives the `'static` retraction box.
-        <R as SessionRuntime>::LinkSink: Send + Sync,
-        // R311y205 (transport-multilink IMPL-2b-i) — the actions bundle sits
-        // behind the opaque `R::Shared<_>` GAT; the `Subscriber<R>` handle's
-        // `Drop` retraction closure captures it, so it needs `SessionLinkActions:
-        // Send + Sync` (concrete `TokioRuntime` `Shared = Arc` satisfies it
-        // transparently). Propagated from `announce_subscriber`.
+        // which captures the `Arc<SessionLinkActions<R, T>>` behind the opaque
+        // `R::Shared<_>` GAT. For that closure (and so the `Subscriber<R>`
+        // handle) to be `Send` — droppable from any thread — the bundle must be
+        // `Send + Sync` (concrete `TokioRuntime` `Shared = Arc` satisfies it
+        // transparently). `T: 'static` so the captured `SessionLinkActions<R, T>`
+        // outlives the `'static` retraction box. Propagated from
+        // `announce_subscriber`.
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -8670,7 +8654,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
     ) -> Result<Subscriber<R>, SubscribeError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -8736,7 +8719,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         suffix: Option<&str>,
     ) -> Result<SubscriberAnnouncement<R>, SubscribeAliasError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -8779,7 +8761,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         callback: impl CallbackForm,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -8839,7 +8820,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         options: &SubscribeOptions,
     ) -> Result<Option<SubscriberRetraction>, SubscribeAliasError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -8872,7 +8852,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         options: &SubscribeOptions,
     ) -> Result<Option<SubscriberRetraction>, SubscribeAliasError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
@@ -8943,15 +8922,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         options: &SubscribeOptions,
     ) -> Result<Option<SubscriberRetraction>, SubscribeAliasError>
     where
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         // R311y205 (transport-multilink IMPL-2b-i) — the shared session kernel +
         // per-link state are held behind the opaque `R::Shared<_>` GAT, whose
-        // auto-traits generic-`R` code cannot infer (exactly like `LinkSink`
-        // above). The type-erased retraction closure captures the actions handle
-        // (`Arc<SessionLinkActions>`), so it needs `SessionLinkActions: Send +
-        // Sync`; concrete-`R` (`TokioRuntime`, `Shared = Arc`) satisfies it
-        // transparently. One bound spells the whole bundle, mirroring the
-        // `LinkSink: Send + Sync` proxy already here.
+        // auto-traits generic-`R` code cannot infer. The type-erased retraction
+        // closure captures the actions handle (`Arc<SessionLinkActions>`), so it
+        // needs `SessionLinkActions: Send + Sync`; concrete-`R` (`TokioRuntime`,
+        // `Shared = Arc`) satisfies it transparently. One bound spells the whole
+        // bundle.
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {

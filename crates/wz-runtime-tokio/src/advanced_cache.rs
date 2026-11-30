@@ -33,7 +33,6 @@ impl<R, T> AdvancedCache<R, T>
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     /// Declare the cache queryable on `queryable_keyexpr` (the publisher's

@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use core::future::Future;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::task::{Context, Poll};
 
 use wz_codecs::whatami::WhatAmI;
@@ -24,7 +24,9 @@ use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 
 use super::SessionLinkActions;
 use crate::link::{BoxedLinkDriver, HeapRefused, LinkSendOutcome, SessionRuntime, ShareValues};
+use crate::owned_row::OwnedRow;
 use crate::reliability::Reliability;
+use crate::row_link::RowHold;
 use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
@@ -196,8 +198,32 @@ impl SessionRuntime for PlainRuntime {
         Ok(Arc::new(actions))
     }
 
-    fn link_driver(sink: &Self::LinkSink) -> &Self::Driver {
-        &**sink
+    // A row the half owns by value, which the bundle's senders on any thread resolve under the
+    // row's counted hold, so a test retires or replaces its link as a reconnect does.
+    type LinkPlace = OwnedRow<PlainSink, AtomicU64>;
+
+    type LinkHold<'a> = PlainHold<'a>;
+
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        OwnedRow::of(sink)
+    }
+
+    fn hold_link(place: &Self::LinkPlace) -> Option<PlainHold<'_>> {
+        place.hold().map(PlainHold)
+    }
+}
+
+/// The link the test runtime's sessions are made over.
+type PlainSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
+
+/// A resolve's hold of the test runtime's link row, lending the driver.
+pub(super) struct PlainHold<'a>(RowHold<'a, PlainSink, AtomicU64>);
+
+impl core::ops::Deref for PlainHold<'_> {
+    type Target = dyn BoxedLinkDriver;
+
+    fn deref(&self) -> &Self::Target {
+        &**self.0
     }
 }
 
@@ -243,8 +269,12 @@ impl TimeSource for StillClock {
 struct CountingLink {
     /// How many times the session opened the link.
     opened: AtomicUsize,
+    /// How many times the session closed the link.
+    closed: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
+    /// How many times the session asked the link to leave its frames to its writer.
+    writer_only: AtomicUsize,
 }
 
 impl BoxedLinkDriver for CountingLink {
@@ -257,7 +287,30 @@ impl BoxedLinkDriver for CountingLink {
         self.opened.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn close_blocking(&self) {}
+    fn close_blocking(&self) {
+        self.closed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn tx_writer_only(&self) {
+        self.writer_only.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// `link` as the sink a session is made over or a reconnect places.
+fn sink_of(link: &Arc<CountingLink>) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
+    link.clone()
+}
+
+/// Place `next` under `actions` as a reconnect does: the current link vacated, retired and
+/// replaced, and the placement reported with the next link's facts.
+fn place_next(actions: &SessionLinkActions<PlainRuntime, StillClock>, next: &Arc<CountingLink>) {
+    let facts = crate::link_facts::LinkFacts::of(&**next);
+    actions.vacate_link();
+    assert!(
+        actions.link.tx.place().try_replace(sink_of(next)).is_ok(),
+        "no send holds the link"
+    );
+    actions.link_placed(facts);
 }
 
 fn params() -> SessionInitParams {
@@ -330,8 +383,8 @@ fn a_bundle_the_heap_has_no_room_for_is_refused() {
 /// The transmit half of a link is made over its driver alone, with no session: closed to data
 /// sends, its line silent and its batches bare, and a write through it reaches the driver it was
 /// made over, which it lets go of when it goes. Turned red by `LinkTx::new` opening the send
-/// gate, marking the line or compressing before an establishment settles them, by `link_driver`
-/// answering another driver, or by a half that keeps its driver past its drop.
+/// gate, marking the line or compressing before an establishment settles them, by a hold that
+/// resolves another driver, or by a half that keeps its driver past its drop.
 #[test]
 fn a_link_transmit_half_is_made_without_a_session() {
     let link = Arc::new(CountingLink::default());
@@ -352,7 +405,8 @@ fn a_link_transmit_half_is_made_without_a_session() {
         "a batch is bare before an establishment"
     );
     assert_eq!(
-        tx.link_driver()
+        tx.hold()
+            .expect("a link just placed resolves")
             .send_blocking(&[0x04], Reliability::Reliable),
         LinkSendOutcome::Sent
     );
@@ -363,6 +417,302 @@ fn a_link_transmit_half_is_made_without_a_session() {
     );
     drop(tx);
     assert_eq!(Arc::strong_count(&link), 1, "the half lets its driver go");
+}
+
+/// A send through a handle whose link was retired is answered as one whose writer is gone: the
+/// retired link is handed nothing, the send gate closes, and the next send is refused before it
+/// is written. Turned red by a send that reaches a link without resolving its place
+/// (`LinkTx::hold`), or by a stale resolve answered as anything but `WriterGone`.
+#[cfg(all(
+    feature = "codec-push",
+    not(feature = "tx-lend-only"),
+    not(feature = "transport-batching")
+))]
+#[test]
+fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
+    use crate::send_wire_error::SendWireError;
+    let (actions, link) = bundle();
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    let written = link.written.load(Ordering::SeqCst);
+    assert!(written > 0, "the live link is written");
+
+    assert!(
+        actions.link.tx.place().retire(),
+        "the row's live link retired"
+    );
+    let _ = actions.send_push_literal("a/b", b"x", true);
+    assert_eq!(
+        link.written.load(Ordering::SeqCst),
+        written,
+        "the retired link is handed nothing"
+    );
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "the stale resolve closed the send gate"
+    );
+    assert_eq!(
+        actions.send_push_literal("a/b", b"x", true),
+        Err(SendWireError::TransportUnavailable),
+        "the next send is refused before it is written"
+    );
+}
+
+/// A reconnect's placement moves every send to the next link: the link before it is handed
+/// nothing more, and is let go of by the session. Turned red by a send that resolves anything but
+/// the generation the placement moved its place to.
+#[cfg(all(
+    feature = "codec-push",
+    not(feature = "tx-lend-only"),
+    not(feature = "transport-batching")
+))]
+#[test]
+fn a_placement_moves_every_send_to_the_next_link() {
+    let (actions, first) = bundle();
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    let written = first.written.load(Ordering::SeqCst);
+    assert!(written > 0, "the first link is written");
+
+    let next = Arc::new(CountingLink::default());
+    place_next(&actions, &next);
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "the vacated link closed the send gate"
+    );
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"y", true), Ok(()));
+    assert_eq!(
+        first.written.load(Ordering::SeqCst),
+        written,
+        "the link placed before is handed nothing more"
+    );
+    assert!(next.written.load(Ordering::SeqCst) > 0, "the next link is");
+    assert_eq!(
+        Arc::strong_count(&first),
+        1,
+        "the session let the first link go"
+    );
+}
+
+/// The session's ask that its link leave every data frame to its writer outlives the link: it is
+/// made of the link live when asked and again of each link placed after, never of a link placed
+/// before the ask. Turned red by `link_placed` that does not ask the next link again.
+#[test]
+fn the_writer_only_ask_is_made_again_of_each_link_placed() {
+    let (actions, first) = bundle();
+    let live = Arc::new(CountingLink::default());
+    place_next(&actions, &live);
+    assert_eq!(
+        live.writer_only.load(Ordering::SeqCst),
+        0,
+        "nothing asked yet"
+    );
+
+    actions.link_writer_only();
+    let later = Arc::new(CountingLink::default());
+    place_next(&actions, &later);
+    assert_eq!(
+        first.writer_only.load(Ordering::SeqCst),
+        0,
+        "a link placed before the ask"
+    );
+    assert_eq!(
+        live.writer_only.load(Ordering::SeqCst),
+        1,
+        "the live link is asked"
+    );
+    assert_eq!(
+        later.writer_only.load(Ordering::SeqCst),
+        1,
+        "a link placed after is asked too"
+    );
+}
+
+/// The facts of a placed link are read through its place's hold: the link's own while it is live,
+/// the facts of no link once it was retired. Turned red by `LinkFacts::placed_in` reading
+/// anything but the place's resolve.
+#[test]
+fn a_places_facts_are_its_links_and_none_once_retired() {
+    use crate::link::LinkKind;
+    use crate::link_facts::LinkFacts;
+    let link = BoundLink::new(512, ("here", "there"), LinkKind::Tcp);
+    let expected = LinkFacts::of(&link);
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(link);
+    let place = PlainRuntime::place_link(sink);
+    assert_eq!(LinkFacts::placed_in::<PlainRuntime>(&place), expected);
+    assert!(place.retire());
+    assert_eq!(
+        LinkFacts::placed_in::<PlainRuntime>(&place),
+        LinkFacts::none()
+    );
+}
+
+/// A link whose receive bound the test moves after the link is placed, named by its two ends and
+/// its subject's kind.
+struct BoundLink {
+    rx: AtomicUsize,
+    ends: (&'static str, &'static str),
+    subject: crate::link::LinkSubject,
+}
+
+impl BoundLink {
+    fn new(rx: usize, ends: (&'static str, &'static str), kind: crate::link::LinkKind) -> Self {
+        Self {
+            rx: AtomicUsize::new(rx),
+            ends,
+            subject: crate::link::LinkSubject {
+                kind: Some(kind),
+                ..crate::link::LinkSubject::UNKNOWN
+            },
+        }
+    }
+}
+
+impl BoxedLinkDriver for BoundLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
+
+    fn link_rx_capacity(&self) -> usize {
+        self.rx.load(Ordering::SeqCst)
+    }
+
+    fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
+        Some(crate::link::LinkEnds::named(
+            crate::link::LinkKind::UnixsockStream,
+            self.ends.0,
+            self.ends.1,
+        ))
+    }
+
+    fn link_subject(&self) -> Option<&crate::link::LinkSubject> {
+        Some(&self.subject)
+    }
+}
+
+/// The source end of `actions`' link, as the session holds it.
+fn held_src(
+    actions: &SessionLinkActions<PlainRuntime, StillClock>,
+) -> Option<alloc::string::String> {
+    actions.with_link_ends(|ends| {
+        ends.map(|ends| match ends.src {
+            crate::link::LinkEnd::Named(name) => alloc::string::String::from(name),
+            crate::link::LinkEnd::Ip(at) => alloc::format!("{at}"),
+        })
+    })
+}
+
+/// The facts a session reads of its link are copied where the link is placed, and only a
+/// placement writes them: a driver whose answer moves later is not asked again, and the facts of
+/// the next link a reconnect places, its ends and its subject among them, are read from there on.
+/// Turned red by a fact read through the driver (`own_batch_advertisement` asking
+/// `link_rx_capacity` again), or by `link_placed` leaving any of the first link's facts in
+/// place.
+#[test]
+fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
+    use crate::link::LinkKind;
+    let first = Arc::new(BoundLink::new(
+        512,
+        ("first-local", "first-peer"),
+        LinkKind::Tcp,
+    ));
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = first.clone();
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    assert_eq!(
+        actions.own_batch_advertisement(),
+        512,
+        "the link's bound caps the configured 1024"
+    );
+
+    assert_eq!(held_src(&actions).as_deref(), Some("first-local"));
+    assert_eq!(actions.link_kind(), Some(LinkKind::Tcp));
+    assert_eq!(
+        actions.with_link_subject(|subject| subject.and_then(|subject| subject.kind)),
+        Some(LinkKind::Tcp)
+    );
+
+    first.rx.store(128, Ordering::SeqCst);
+    assert_eq!(
+        actions.own_batch_advertisement(),
+        512,
+        "the facts copied at the placement, not the driver's answer now"
+    );
+
+    let next = BoundLink::new(256, ("next-local", "next-peer"), LinkKind::Udp);
+    actions.link_placed(crate::link_facts::LinkFacts::of(&next));
+    drop(next);
+    assert_eq!(
+        actions.own_batch_advertisement(),
+        256,
+        "the reconnect's link from here on"
+    );
+    assert_eq!(
+        held_src(&actions).as_deref(),
+        Some("next-local"),
+        "its ends, held past its driver"
+    );
+    assert_eq!(actions.link_kind(), Some(LinkKind::Udp), "its kind");
+    assert_eq!(
+        actions.with_link_subject(|subject| subject.and_then(|subject| subject.kind)),
+        Some(LinkKind::Udp),
+        "its subject"
+    );
+    assert_eq!(
+        actions.link_endpoints_all().len(),
+        1,
+        "one link, the one placed last"
+    );
+}
+
+/// The machine's open and close of the link are intents of the step: the action bodies record
+/// them and do no I/O, and the holder carries them out after the step, once, the open before the
+/// close. Turned red by an action body that opens or closes the link itself, or by a carry that
+/// leaves an intent for the next.
+#[test]
+fn the_link_s_open_and_close_are_intents_carried_out_after_the_step() {
+    use crate::session_actions::SessionActionsBinding;
+    use crate::session_fsm_unicast::SessionFsmUnicastActions;
+
+    let (actions, link) = bundle();
+    let mut binding =
+        SessionActionsBinding::<PlainRuntime, StillClock>::new(Arc::clone(&actions), NoEntropy);
+    binding.link_driver_open();
+    binding.release_link();
+    assert_eq!(
+        (
+            link.opened.load(Ordering::SeqCst),
+            link.closed.load(Ordering::SeqCst)
+        ),
+        (0, 0),
+        "the actions recorded the open and the close and did neither"
+    );
+
+    binding.carry_link_intents();
+    assert_eq!(
+        (
+            link.opened.load(Ordering::SeqCst),
+            link.closed.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "the holder carried out each once"
+    );
+
+    actions.carry_link_intents();
+    assert_eq!(
+        (
+            link.opened.load(Ordering::SeqCst),
+            link.closed.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "a carry takes what it carried out: nothing is left for the next"
+    );
 }
 
 /// A face's read raises the hold of its replies only in a build with `query-replies-with-final`:
@@ -628,10 +978,11 @@ mod action_trace {
 
         let after = actions.trace_snapshot();
         assert_eq!(after.link_driver_open, 1, "one open, one count");
+        binding.carry_link_intents();
         assert_eq!(
             link.opened.load(Ordering::SeqCst),
             1,
-            "CONTROL: the open the count records reached the link"
+            "CONTROL: the open the count records reached the link once carried out"
         );
         assert_eq!(after.free_pool_slots, 2, "two runs, two counts");
         assert_eq!(after.set_close_reason_count, 1);

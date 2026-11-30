@@ -16,8 +16,8 @@
 //!   say how long the link may wait and judge the handshake, lease and
 //!   keep-alive deadlines when the loop hands them the time; the loop keeps
 //!   none of its own.
-//! - outbound is transparent: the FSM action methods call
-//!   `link_driver().send_blocking` on the link's own `BoxedLinkDriver`.
+//! - outbound is transparent: each send of the session resolves the link's
+//!   place and writes on the link's own `BoxedLinkDriver`.
 //!
 //! R2915 — the loop used to live in `wz-session-lwip`, typed on lwIP's link
 //! and UDP driver, so no MCU profile could run a session over any other
@@ -45,6 +45,7 @@ use critical_section::Mutex;
 use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
 use wz_session_core::drive::new_session_engine_in;
+use wz_session_core::drive::LentDatagram;
 use wz_session_core::drive::SessionEngine;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::IterationEvent;
@@ -82,7 +83,7 @@ use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 /// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
 /// the rest of [`SessionDatagramLink`] (the copying receive among it) is reached by no table. Every
 /// link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
-pub trait LinkFacts {
+pub trait LinkReadiness {
     /// [`SessionDatagramLink::holds_input`].
     fn fact_holds_input(&self) -> bool;
 
@@ -101,7 +102,7 @@ pub trait LinkFacts {
     fn fact_write_owed_now(&self);
 }
 
-impl<T: SessionDatagramLink> LinkFacts for T {
+impl<T: SessionDatagramLink> LinkReadiness for T {
     fn fact_holds_input(&self) -> bool {
         self.holds_input()
     }
@@ -132,7 +133,7 @@ impl<T: SessionDatagramLink> LinkFacts for T {
 /// [`wz_session_core::link::BoxedLinkDriver`], which lives inside the
 /// session's action bundle and is reached by the FSM action methods, not by
 /// the loop. One object usually implements both.
-pub trait SessionDatagramLink: LinkFacts {
+pub trait SessionDatagramLink: LinkReadiness {
     /// Advance the stack's input path by one pass. A stack the loop must
     /// pump (lwIP `NO_SYS`, polled from this thread) does its work here; one
     /// whose input runs on its own thread or ISR does nothing.
@@ -1139,10 +1140,10 @@ pub trait DynLink: SessionDatagramLink + 'static {
         link: crate::link_cells::CellRc<Self, N>,
     ) -> crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
 
-    /// `link` read behind the table of [`LinkFacts`] alone, as a face keeps it.
+    /// `link` read behind the table of [`LinkReadiness`] alone, as a face keeps it.
     fn into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkFacts, N>;
+    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N>;
 }
 
 /// A link of a type of its own is read behind its type's table.
@@ -1156,9 +1157,9 @@ impl<T: SessionDatagramLink + 'static> DynLink for T {
 
     fn into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
         // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
-        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
     }
 }
 
@@ -1173,10 +1174,10 @@ impl DynLink for dyn SessionDatagramLink {
 
     fn into_facts<N: crate::link_cells::CountKind>(
         link: crate::link_cells::CellRc<Self, N>,
-    ) -> crate::link_cells::CellRc<dyn LinkFacts, N> {
+    ) -> crate::link_cells::CellRc<dyn LinkReadiness, N> {
         // SAFETY: the closure is the upcasting coercion of the pointer it is handed to the
         // link's supertrait.
-        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkFacts> { value }) }
+        unsafe { link.unsize(|value| -> core::ptr::NonNull<dyn LinkReadiness> { value }) }
     }
 }
 
@@ -2162,6 +2163,18 @@ impl<
             .take_input_now(&mut self.transport, now_ms, on_event)
     }
 
+    /// `datagram`, a unit of the link's input its owner read, handed to the session at `now_ms`
+    /// ([`LinkSession::walk_datagram`]).
+    pub fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        self.session
+            .walk_datagram(&mut self.transport, datagram, now_ms, on_event);
+    }
+
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
     pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
         self.session.due_ms(&mut self.transport, now_ms)
@@ -2171,6 +2184,11 @@ impl<
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
         self.session.owes_out_of_band()
+    }
+
+    /// Whether the session is established ([`LinkSession::is_established`]).
+    pub fn is_established(&self) -> bool {
+        self.session.is_established()
     }
 }
 
@@ -2232,7 +2250,7 @@ impl<
             // `pending_role`); every other profile activates here, as it always did.
             #[cfg(not(feature = "session-slot"))]
             for event in role.activation() {
-                engine.process_event(*event);
+                wz_session_core::drive::step_session(engine, *event);
             }
 
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
@@ -2363,6 +2381,24 @@ impl<
         turn.ready() && matches!(self.take_or_lose(turn, on_event), Some((_, true)))
     }
 
+    /// `datagram`, a unit of the link's input its owner read rather than the link lent inside a
+    /// call of its own, handed to the session at `now_ms` through `transport`, with none of the
+    /// bookkeeping of [`Self::service_due`]. Nothing is handed while the Router is not lent to the
+    /// receive. Its owner holds the datagram, so the walk keeps none of it when it stops.
+    pub fn walk_datagram<R: RxReassembly, F: EventSink>(
+        &mut self,
+        transport: &mut UnicastTransport<R>,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        let mut turn = transport.input_at(now_ms);
+        if turn.ready() {
+            let mut sink = wz_session_core::driver_loop::ReadSink::new(false, &mut *on_event);
+            turn.datagram_in(datagram, &mut self.engine, &self.actions, &mut sink);
+        }
+    }
+
     /// The first instant, in the session's monotonic milliseconds, at which this session's
     /// bookkeeping falls due ([`Self::service_due`]): its transport's ([`UnicastTransport::due_ms`]:
     /// the handshake's, the lease's, the keep-alive's and the application layer's) and the
@@ -2391,6 +2427,12 @@ impl<
         self.actions.out_of_band_owed()
     }
 
+    /// Whether the session is established, its handshake over and not yet closed: read off its
+    /// actions, the one record of it.
+    pub fn is_established(&self) -> bool {
+        self.actions.is_established()
+    }
+
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
     /// of a finished session or of the test iteration cap, a request from outside the loop, which
     /// ends the iteration once raised, and the link's own service.
@@ -2399,7 +2441,7 @@ impl<
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
             for event in role.activation() {
-                self.engine.process_event(*event);
+                wz_session_core::drive::step_session(&mut self.engine, *event);
             }
         }
         if self.engine.is_in_final_state() {
@@ -3824,7 +3866,7 @@ mod wake_budget_tests {
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let made = Rc::new(core::cell::Cell::new(0u32));
-        let before = crate::link_cells::CellRc::handles(&actions);
+        let before = crate::session_runtime::CoopActions::handles(&actions);
         let task = spawn_session_with_router(
             &local,
             PumpFields {
@@ -3856,13 +3898,13 @@ mod wake_budget_tests {
             !link.budgets.borrow().is_empty(),
             "the pump built in the task stepped its link"
         );
-        let running = crate::link_cells::CellRc::handles(&actions);
+        let running = crate::session_runtime::CoopActions::handles(&actions);
         assert!(running > before, "the pump holds the handle to its session");
         task.abort();
         local.run_until_idle();
         assert_eq!(made.get(), 1, "a dropped task makes nothing more");
         assert!(
-            crate::link_cells::CellRc::handles(&actions) < running,
+            crate::session_runtime::CoopActions::handles(&actions) < running,
             "the pump, and the handles it held, went with its task"
         );
     }
@@ -3882,7 +3924,7 @@ mod wake_budget_tests {
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let made = Rc::new(core::cell::Cell::new(0u32));
-        let before = crate::link_cells::CellRc::handles(&actions);
+        let before = crate::session_runtime::CoopActions::handles(&actions);
         let now_ms = clock.now_monotonic_ms();
         let mut place = alloc::boxed::Box::new(MaybeUninit::uninit());
         let pump = place_session_with_router(
@@ -3919,13 +3961,13 @@ mod wake_budget_tests {
             !pump.take_input_now(now_ms, &mut |_event: IterationEvent<'_, '_>| {}),
             "a link with nothing gave a unit"
         );
-        let running = crate::link_cells::CellRc::handles(&actions);
+        let running = crate::session_runtime::CoopActions::handles(&actions);
         assert!(running > before, "the pump holds the handle to its session");
         // SAFETY: the pump was written in the place by `place_session_with_router`, and the
         // borrow of it it handed back is not used again.
         unsafe { place.assume_init_drop() };
         assert!(
-            crate::link_cells::CellRc::handles(&actions) < running,
+            crate::session_runtime::CoopActions::handles(&actions) < running,
             "the pump, and the handle it held, went with its place"
         );
         assert_eq!(made.get(), 1, "a dropped pump makes nothing more");
@@ -4087,7 +4129,7 @@ mod wake_budget_tests {
             new_session_actions(sink, params(), clock.clone()).expect("the heap has room");
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let made = Rc::new(core::cell::Cell::new(0u32));
-        let before = crate::link_cells::CellRc::handles(&actions);
+        let before = crate::session_runtime::CoopActions::handles(&actions);
         let refused = spawn_session_with_router(
             &local,
             PumpFields {
@@ -4115,7 +4157,7 @@ mod wake_budget_tests {
             "the maker went with the refusal"
         );
         assert_eq!(
-            crate::link_cells::CellRc::handles(&actions),
+            crate::session_runtime::CoopActions::handles(&actions),
             before,
             "the fields, and the handle to the session they held, went with it"
         );

@@ -1,0 +1,767 @@
+# One session core: the cooperative engine collapsed into L3 (lane U1)
+
+Status: design, 2026-11-29, on the integration base `142c86b033` (int-1129b). Step U1 of the byte plan
+for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B: the structure no lane had designed,
+the critical path of the plan (its sections 5.2 and 7) and an estimated -85,000 B (sessions about
+-74,000, driver about -8,000). It applies `docs/c-abi-architecture.md` P1 (one fact, one owner), P2
+(sans-I/O core, drivers outside), P3 (region memory, slot maps), P5 (static composition), P7 (the C ABI a
+façade) and P11 (a callback's life a property of its row), and `twin-budget.md` section 3.0's L3 row
+("one session, every face a row; entities and gets are rows, the kind is data; one receive walk, one
+sink, one transmit walk"). Nothing here was built or measured by this lane; every figure is the
+explain run of the lane base `1a462b7ffa` (`plan.md` section 0) or an estimate named as one.
+
+## 1. Readings
+
+| holder | owner (explain, base `1a462b7ffa`, twin, bytes of the area) | what it holds of a face, an entity, a get |
+|---|---|---|
+| the port | `wz_capi_port` 6,071 over doors and sessions, `wz_capi_port::lodge` 2,558 | the engine re-described as a trait (`SessionEngine`, `SessionDrive`, `KeyHolds`, `Tickers`), the counted places objects are lodged in |
+| the cooperative engine | `wz_capi_coop::engine` 37,466, `::direct` 21,401, `::registry` 5,672 (7,662 whole), `wz_capi_coop::arena` 3,349, `told`/`replay`/`pinned` 5,821, `ticker` 1,958 | each face's read slot and send place (`DirectFace`, `DirectSlot`), each face's tables (`FaceTables`), the open's lend (`lend_session`, `assemble`, `Registry::init_at`), one body per door |
+| the session core's tables | `session_tables` 15,058, `slot_map` 12,717, `row_pool` 8,333, `key_arena` 4,293, `face` 5,605, `id_map` 595; `bounded` 14,732 in language | the entity and get rows, the peers' relations, the keys |
+| zenoh-pico | the whole session job 40,129 (`session.c`, `interest.c`, `primitives.c`, `utils.h`, `liveliness.c`) | one `_z_session_t`, its intmaps and lists |
+
+The bodies that are the three holders' seams, whole (every area): `CoopEngine::read_faces` 15,651,
+`declare_entity_on_wire` 9,645, the told closure 8,466, `drive_link` 7,901, `open_links` 5,650,
+`get_on_wire` 5,456, `assemble` 5,021, `Registry::init_at` 4,892, `hand_lent_reply` 4,780,
+`lend_session` 4,354, `<CoopEngine as SessionDrive>::close` 3,874, `face_turn` 3,862. zenoh-pico's
+`_zp_unicast_read`, `_z_unicast_process_messages`, `_z_open` and `_z_session_close` are 1,461 together.
+
+## 2. One fact, its holders today
+
+| fact | holders today (file @ item) | owner after U1 |
+|---|---|---|
+| a face's life (where its link stands: dialling, handshake, up, departing, backoff) | the face's record in L0's supervisor (`wz-runtime-coop/src/faces.rs` @ `pub struct LinkSupervisor`, its record's `life: UnicastLink`), reached by the engine through `core.transport.links.face_mut(at)` (`engine/direct.rs` @ `fn drive_link(`) | the face row's `life` column |
+| when a face is next due | `DirectSlot::life_due_us`, `pump_due_us`, `DirectFace::due_us` (`engine/direct.rs`), `Core::link_due_us` (`engine.rs`) | the face row's `due_us`; the core's `due_us()` reads the earliest |
+| whether a face rests, holds a face, holds a group | `DirectFace::rests`, `holds_face`, `holds_group` atomics | the face row's `kind` and `rests` |
+| what a face's peer declared | `FaceTables::peer` (`engine/registry.rs` @ `pub(super) struct FaceTables`), rows in the peers' pools on `slot_map::ChainSlots` (rowstore RS3) | chain heads in the face row; the rows stay the pools' |
+| the gets pending on a face | `FaceTables::gets` (`Requesters` or `Gets` per face), the get's own row in `SessionTables::pending_gets` | the get's row, its legs a relation chained by face |
+| a face's reassembly | `DirectSlot::router` (`SessionReassembly`), the chains in the session's `ChainSource` | the face row's chain head (L2's column) |
+| a face's link session (L2: sn, batches, its actions) | the pump in `DirectSlot::pump` and the dispatch `DirectSlot::records`, built by `place_link_session` in the slot's place | L2's per-face transport value, a column of the face row (TR6's form) |
+| a face's send place, its link driver, its dial | `DirectFace::site` (`FaceSite`), `FaceAt` in the supervisor's `Link::Wire`, `DirectSlot::opened` | L0's column of the same row (the pump's), no protocol fact |
+| an entity (subscriber, queryable, token, liveliness subscriber, write filter, matching listener) | `SessionTables`'s rows (H1 to H5, H9 of `arch-l3-rows.md` gone); the registry around them (`RegistryOf`, `App = SlotObserverOf<CoopSinks, ..>`, H6); the port's declare and undeclare per kind (`wz-capi-port/src/engine.rs` @ `fn declare_subscriber_on_wire(` and six more) | the entity row; one declare and one undeclare in the core |
+| a get | `SessionTables::pending_gets`, `FaceTables::gets` per face (H7's rest), `CoopEngine::get_on_wire` | the get row and its legs |
+| a key | `KeyexprRow` rows, their bytes in the key arena | unchanged: the key arena is the bytes column of the rows that name keys |
+| the open's plan | `ArenaPlan` and `OpenPlan` (`arena.rs`), `lend_session`, `assemble`, `Registry::init_at` and `lend_rows`, `adding::SpareSets`, `DirectFaces::lent_in`/`made_at` | one const region plan |
+| the session as an ABI sees it | `SessionEngine` (65 methods) and `SessionDrive` (11) implemented by `CoopEngine` (`engine.rs` @ `impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for CoopEngine<L, C> {`) | inherent methods of the core behind the session's one lock |
+
+A face therefore has four holders (the supervisor's record, the engine's face, the registry's set,
+the link session in the slot) where zenoh-pico has one `_z_transport_peer_unicast_t` in its session's
+transport.
+
+## 3. The target
+
+### 3.1 The layers after U1
+
+```
+L4  doors (wz-capi-pico)        validate, handle to row, one call of the core, one table of codes
+L3  the session core            face rows, entity rows, get rows, the peers' relations, keys;
+    (wz-session-core,           one step over the face rows; one declare, one undeclare, one put,
+     session_state)             one get; the deliveries' pins
+L2  per-face transport value    sn, batches, reassembly, the link's machine (TR6, ADR 0168 compiled)
+    (wz-session-core)
+L0  the pump (wz-runtime-coop)  per face row: the link driver, the receive buffer, the send place,
+                                the dial; one wait over every face; the read task
+```
+
+The cooperative engine crate keeps only what binds L0 to L3 for the C libraries: the session's one
+lock, the pump's wait set and read task (`threads`), the tickers' clock. `CoopEngine`, `Core`,
+`DirectFaces`, `Registry` and the arena's lend go. Each fact in the table of section 2 has one row.
+
+### 3.2 The rows
+
+Every table is a slot map on the one untyped core (`slot_map`: `Core`, `RawSlots`, `ChainSlots`), a row's
+shape a value (stride, drop) so take, find, remove, pin and walk are one body for every table
+(rowstore section 10); what is typed is a column's move in and out.
+
+**Face rows** (`FaceRow`, one table, its columns in the two halves of 3.3, `caps::MAX_FACES` rows: the dial role's face at place 0, accepted
+and attached faces, group rows; B2 adds members as peers of a group row):
+
+| column | type | replaces |
+|---|---|---|
+| `kind` | `FaceKind` (`Dial`, `Taken`, `Attached`, `Group`) | `holds_face`, `holds_group`, the supervisor's place kinds |
+| `id` | `FaceId` | `LinkSupervisor::next_face`'s record id, `HeldFace` |
+| `life` | `link_life::UnicastLink` | the supervisor record's `life` |
+| `due_us` | `u64` (life and pump folded: the earlier) | `life_due_us`, `pump_due_us`, `DirectFace::due_us` |
+| `rests` | `bool` (a quiet face the read passes over) | `DirectFace::rests` |
+| `walk` | the receive's cursor in the batch the pump lent (offset, the frame's place) | the stack frame of `step_pump` across `DirectSink::let_go`/`hold_again` |
+| `transport` | L2's per-face value (sn, batch slots, the link machine) | the pump and the dispatch in `DirectSlot` |
+| `chains` | the reassembly chain head | `DirectSlot::router` |
+| `peer` | chain heads into the peers' relations (RS3) | `FaceTables::peer` |
+| `legs` | chain head into the get legs | `FaceTables::gets` |
+| `told` | the face report's mark (`face_plane::Untold`) | the face plane's per-face place |
+
+The pump's column (L0, `wz-runtime-coop`) is a parallel table indexed by the same place
+(`FaceHandle::place`), laid in the same region by L0's part of the plan: the link driver (the closed
+link set, U3), the receive buffer, the send place (`FaceSite`, `FaceAt`), the dial under way, the end
+flags. It holds no protocol fact; the core names it by the handle.
+
+**Entity rows.** `SessionTables` keeps one slot map per kind today, already declared and undeclared by
+one body over the kind (twin-tables T2, T3b, T4: `SessionTables::declare_entity`, `undeclare_slot`).
+After U1 the kind is a column (`DeclKind`) of one entity relation whose payload column is per kind
+(entity-machine E3: "the entity tables merged into one store with the kind as data"); the
+registry around the tables (`RegistryOf`, `App`) goes and the core owns `SessionTables` directly.
+
+**Get rows.** `PendingGetRow` (request id, gate key, mode, deadline, legs owing a Final, callback). A
+leg is a row of a `legs` relation (the get's handle, the face's handle) chained by face, so the loss
+of a face walks its chain and ends each leg (`end_leg`), where today `Registry::end_legs_of` walks
+`FaceTables::gets`.
+
+**Peers' relations and keys** stay as rowstore left them (pools on `ChainSlots`, the key arena the
+bytes column); only their heads move into the face row.
+
+### 3.3 The one step
+
+The core is a value with no I/O and no task (P2). A face row has two halves by the lock that guards
+them, as a face has today (`engine/direct.rs`: the read slot is held by the read with the session's
+lock let go, the life is looked at under that lock):
+
+- the **session half** (`kind`, `id`, `life`, the life's due time, `told`, the heads `peer` and
+  `legs`), under the session's one lock, beside the entity and get rows it reaches;
+- the **read half** (`walk`, `transport`, `chains`, the pump's due time, `rests`), under the face's
+  own read slot, which the reader of that face holds with no session lock, so the receive of two
+  faces runs on two threads at once (`twin-budget.md` 3.0: "receive stays parallel across faces").
+
+The one step is the pair of bodies over one face row, each over its half, with the shared tables
+reached only through a hand the step is given:
+
+```rust
+impl<P: SessionParts> SessionState<P> {
+    /// Under the session's lock: the face's life told `input` and its effects carried out through
+    /// `io`, then the session's bookkeeping when due (the gets' deadlines, the ledger).
+    pub fn look<I: FaceIo>(
+        &mut self,
+        face: FaceHandle,
+        input: LinkInput,
+        now_us: u64,
+        io: &mut I,
+    ) -> Looked;
+
+    /// The earliest due time of every face's session half and of the session's bookkeeping.
+    pub fn due_us(&self) -> u64;
+
+    /// Close every face (a Close on each, through `io`), retire every row.
+    pub fn close<I: FaceIo>(&mut self, io: &mut I);
+}
+
+impl FaceRead {
+    /// Under the face's read slot alone: the batch the pump read into the face's buffer walked by
+    /// L2 (`UnicastRx`), each record handed to `hand`, which takes the session's lock for the
+    /// record and lets it go; stops after a record that pinned rows, the cursor kept in `walk`.
+    pub fn walk<H: RecordHand>(&mut self, input: ReadInput<'_>, now_ms: u64, hand: &mut H) -> Walked;
+}
+
+pub enum ReadInput<'b> {
+    Batch(&'b [u8]),          // a batch the pump read, lent for the walk
+    Resume,                   // go on in the batch after the callbacks owed were called
+    Due,                      // the pump's own time (lease, keep-alive) came
+}
+
+pub enum Walked {
+    Done,                     // the batch is walked
+    Owed,                     // a record pinned rows: call them with no lock, then Resume
+    Ended,                    // the link's session ended: the next look tells the life
+}
+```
+
+`FaceIo` is today's `link_life::LinkIo` (dial, begin the handshake, lose, take out, the departure)
+plus the write of a batch through the face's send place; `carry` stays the one carrier of the
+life's effects. `RecordHand` is where the receive's records reach the rows: the one sink keyed by
+kind (one-receive-walk S2, S3) and the one hand-off (entity-machine E4) are its body; it is the only
+way the read half reaches the session half.
+
+Invariants the step keeps, each a behaviour a test holds today:
+
+- **A record is handed before the next is read.** `Walked::Owed` returns with the cursor in the read
+  half and the batch still lent by the pump (whose read slot of the face stays held), so a callback
+  finds the session free and sees what the records before its own did, as `DirectSink::let_go` and
+  `hold_again` give now (`engine/direct.rs` module doc).
+- **A callback runs with no lock** (D8, P11): the pins `hand` takes are called by the pump with the
+  session's lock let go (`pinned::hand_row_by_row`), and `Resume` continues.
+- **A face's own send place.** The core never holds a send place. A put routes in the core (the face
+  set), then the pump sends each face's leg through that face's place, taken before the session's
+  lock as now (`wz_face_places`); with `wz_one_send_place` the session's lock is the one place.
+- **The lock order** stays: a face's read slot, then its send place, then the session's lock; the
+  look's change of a face's place is a try, owed to the read when held (`DirectSlot::pay_site`).
+
+### 3.4 Where each engine body goes
+
+| today (`wz-capi-coop/src/engine/direct.rs` unless named) | after |
+|---|---|
+| `read_faces`, `read_direct`, `read_on_task`, `held_elsewhere`, `read_nothing`, `try_read_slot`, `read_ends` | the pump's read: wait (`wait_on_faces`, `link_wait`), for each ready face read into its buffer, `walk` until `Done`, call what is owed, `look` where the face is due |
+| `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `take_held_input` | `look` (the life and the bookkeeping, session half) and `walk` (`Batch`, `Resume`, `Due`, read half) |
+| `drive_link`, `DirectLinkIo` | `look` over `FaceIo`, `carry` unchanged |
+| `open_links`, `open_turn`, `open_wait` | the pump's open: `look(dial, Open)` then the same loop as a read until the dial face is up |
+| `begin_handshake`, `place_link_session` | L2's per-face value written in the face row's column by the core; the pump places the link driver in its column |
+| `accept_links`, `take_link`, `drop_taken` | the pump takes the connection; `look(face, Taken)` |
+| `turn_replay`, `engine/replay.rs`, `engine/told.rs` | the core's tell over the entity rows (entity-machine E1's one tell) |
+| `DirectSink`, `RecordsLent`, `hand_lent_*` (`engine.rs`), `dispatch_records` | `RecordHand`: S2's sink and E4's hand-off |
+| `step_group_row`, `poll_groups`, `read_groups` (`engine/group.rs`) | B2: a group row stepped by the same `look` and `walk` |
+| `<CoopEngine as SessionDrive>::close` (`engine.rs`) | `SessionState::close` and the pump's let-go |
+| `SessionDrive::read`, `step_once`, `spin_once`, `send_keep_alive`, the read task (`ReaderBody`) | the pump |
+
+### 3.5 The door after the port trait (P7)
+
+The pico build reaches the cooperative engine as its own type already
+(`wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;`),
+so the trait costs no dispatch in the release image; it costs the per-door entry bodies that
+translate the port's vocabulary into the engine's (`arch-l4-facade.md` 3.2, 3.5). After U1:
+
+```
+z_declare_subscriber                    L4: arguments, the key's gate, the place
+  session.lock()                        the one session lock (the pump's)
+    core.declare_entity(request)        L3: key declaration, id, row, callback, announce
+                                        through each face's send place (FaceIo)
+  -> Declared { handle, key }           written into the object's place
+```
+
+`Engine` becomes the pump-and-core pair (`wz_capi_coop::Session<PicoLinks, SessionClockOf>`: the lock
+over `SessionState<CoopParts>` and the pump); the door calls the core's inherent methods, named as the
+port's are now so the doors' diff is the receiver alone. What leaves the pico image: the
+`impl SessionEngine for CoopEngine` and `impl SessionDrive for CoopEngine` blocks, `KeyHolds` and
+`Tickers` as traits of the engine (a key hold names the core's `KeyexprHandle` and the session by its
+place), the lodge once nothing lodges an object by counts. What stays, by `arch-l4-facade.md` 3.5 (c):
+the trait for the tokio engine and the Rust ABIs until phase P5 deletes that path, and as a generic
+bound where `wz-ext-pubsub`'s advanced host is instantiated (`EngineSubscriber<E: EngineHolder>`)
+until advanced is on the session's rows (B7, U4).
+
+### 3.6 The open as a const region plan
+
+The twin opens on the lent policy (`wz-capi-coop/build.rs` @ `fn table_policy()`: `listen` or `group`
+chooses `Lent`), so every open reserves an arena and lends each table from it at run time
+(`lend_session`, `assemble`, `Registry::init_at` and `lend_rows`, `adding::SpareSets`, `once_rows`), and
+each face's set is built at its place's first face. The region policy, which the client takes, already
+lays the registry and the key arena out at build time (`wz-capi-coop/src/region.rs` @
+`pub struct RegionBlock`), zeroed, every table empty (`ZeroEmpty`) and placed by one walk.
+
+After U1 the plan is one `const fn` of the limits, `RegionPlan::of(&SessionLimits) -> RegionPlan`:
+the bytes and offsets of the face rows (the core's columns and the pump's), the entity and get
+tables (`SlotRows::places`, a `const fn`), the peers' pools (`ChainSlots::bytes`, a `const fn`), the
+key arena, the L2 values, the reassembly chains. The preset evaluates it at compile time
+(`const PLAN`); `runtime-plan` evaluates the same function at run time from the config; both place
+the region by the same walk, so the lent policy and its lender go and the storage axis keeps two
+forms, region and on-use (the owner's ruling of 2026-11-27). A face's open takes a free face row of
+the slot core: its columns lie at their offsets, zero is empty, the L2 value is written in place
+(`UnicastLink::init_in` already writes the life in place); nothing is lent and no set is built.
+
+### 3.7 What the contract keeps
+
+| behaviour | where it lies after U1 | held by |
+|---|---|---|
+| a face's own send place (`face-send-places`, `threads`) | the pump's column of the face row; the core's lock never held across a send place's take | `tests/congestion.rs`, the `faces_reached_by_an_operation` and `places_held_by_an_operation` counts (`engine/direct.rs`) |
+| no heap after the open | the region; refusals are values at the call that asks | the heap-count tests of each preset, `tests/arena.rs` |
+| a callback outside the lock, its drop once after its last call | the row's latch (`RowCallback`), the pump calls | `closure_drops`, `tests/round.rs`, `tests/direct_receive.rs` |
+| a record handed before the next is read | `Walked::Owed` and `Resume` | `tests/direct_receive.rs` |
+| the dial role's face is never removed; a lost link is redialled under the same face | the face row at place 0, `kind: Dial` | `link_life` tests, `tests/listen.rs` |
+
+## 4. Callers to move
+
+| step | files |
+|---|---|
+| K (table core) | `wz-session-core`: `session_state.rs`, `session_tables.rs`, `pending_get.rs`, `slot_observer.rs`, `peer_tables.rs`; `wz-capi-coop`: `engine/registry.rs` and `registry/{adding,described,held,owed,counted,placed}.rs`, `engine.rs` (`CoopSession`'s `SessionParts`), `engine/get.rs`, `engine/liveliness.rs`, `engine/query.rs` |
+| R (region open) | `wz-capi-coop`: `arena.rs`, `region.rs`, `engine.rs` (`lend_session`, `LentHold`, `SessionLent`, `assemble`, `by_region`, `from_config`, `engine_of`), `engine/state_places.rs`, `engine/once_rows.rs`, `engine/direct.rs` (`DirectFaces::lent_in`, `counted`, `made_at`, `init_at`), `build.rs`; `wz-session-core`: `bounded.rs` (`TableLender`), `key_arena.rs` (`place_region`), `slot_map.rs`; `wz-capi-pico`: `session.rs` (the open), the region descriptions it hands (`RegionSet`) |
+| P (port trait) | `wz-capi-pico`: `keyexpr.rs`, `advanced_block.rs`, `query.rs`, `connectivity.rs`, `write_filter.rs`, `advanced.rs`, `session.rs`, `time_base.rs`, `session_ext.rs`, `pubsub.rs`, `liveliness.rs`, `get.rs`, `decl_watch.rs`, `querier.rs`, `object_slot.rs`, `snapshot.rs`, `sim_world.rs`, `redeclare.rs`, `coop_host.rs`, `admin_space.rs`; `wz-capi-port`: `peers.rs` (`each_peer` over the trait), `held_key.rs`, `cancellation.rs`, `entity_place.rs`, `ext_listeners.rs`, `decl_watch.rs`, `lodge.rs`; `wz-ext-pubsub`: `advanced_subscriber/host.rs` (`EngineHolder`); `wz-tls-mbedtls`'s tests (`CoopEngine` with `listen`, `runtime-plan`); `wz-capi-coop`'s tests (`SimEngine as SessionEngine` in `tests/entity_tables.rs` and the rest) |
+| S (one step) | `wz-capi-coop`: `engine/direct.rs`, `engine.rs` (`SessionDrive`, the read task), `engine/group.rs`, `engine/replay.rs`, `engine/told.rs`, `engine/pinned.rs`, `engine/transport.rs`; `wz-runtime-coop`: `faces.rs` (`LinkSupervisor`'s record loses `life`), `transport/state.rs` (`place_wire`), `session_drive.rs`; `wz-session-core`: `link_life.rs` (`LinkIo` grows the write), `unicast_rx.rs`, `driver_loop.rs` |
+
+## 5. Steps
+
+Each step lands on its own, deletes its old path in the same commit, keeps every test, and is
+read on both cases (twin and `pico-client-coop-nostd`) and the client's receive Ir. Estimates are this
+lane's from the bodies of section 1, each to be read by line before it is promised.
+
+| step | change | deletes | waits on | twin (est.) | client (est.) |
+|---|---|---|---|---:|---:|
+| **K1** | the session state owns its tables: `SessionParts::Registry` is the tables and the faces' heads, no registry type around them | `RegistryOf`'s wrapper (H6/D7 of `arch-l3-rows.md`), `App`'s per-kind registries as a second holder | one-receive-walk S3, entity-machine E4 (written on top of both, 5.1) | -4,000 to -8,000 | -300 to -800 |
+| **K2** | a get's legs a relation chained by face | `FaceTables::gets`, `Gets`, `Requesters` per face, `Registry::end_legs_of`, `all_gets` | K1; H7c2b/H7c2c of `arch-l3-rows.md` (the same seam: done as one) | -3,000 to -6,000 | 0 (no query) |
+| **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core (split K3a, K3b in 5.5) | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
+| **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into this lane when K4 is written) | to be read | to be read |
+| **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
+| **P1** | the core's inherent declare, undeclare, put, get and key holds; the pico doors call them | the engine's per-door bodies and the `impl SessionEngine for CoopEngine` in a build without `advanced` and `engine-tokio` | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | -4,000 to -7,000 | -300 to -800 |
+| **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
+| **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, K4, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
+| **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions | -4,000 to -7,000 | 0 (no group) |
+| **S3** | the close and the drive's calls of the C ABI on the pump | `<CoopEngine as SessionDrive>::close`, `CoopEngine`, `Core`, `CoreLock` | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
+
+### 5.1 K1 read to the line
+
+K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6 and 6.9,
+`peer-rows.md` 7.6):
+
+- **The faces' sets.** Most of the registry's bytes are its composition of a face's set: the
+  table of sets (`Registry::sets`, a `BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>`), the
+  marks of which face holds which place (`HeldPlaces`, `holders.split`), the spare sets built at a
+  place's first face (`adding::SpareSets`), and their three constructions, one per storage form
+  (`Registry::init_at` lent, `registry/counted.rs` on use, `registry/placed.rs` region). The face's
+  own record already has a row per place (`Face` in L0's `LinkSupervisor`, `engine.rs` @
+  `impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for Face<C, L> {`),
+  so the set becomes columns of that row (section 3.2's `peer`, `legs`), and the table of sets,
+  the marks and the spares go. This is `peer-rows.md`'s R3b, unblocked since heap-native's
+  `FaceToken` and `OwedTokens` landed (`declare/liveliness_subscriber.rs`).
+- **The application's half.** `Registry::app` (`App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>`,
+  whose `tables` are the `SessionTables`) is reached by every operation through the registry. It
+  becomes a field of the session state beside the faces, and `SessionParts::tables` reads it with no
+  registry between.
+
+The observer's dispatch takes one peer's tables by their type (`slot_observer.rs`'s entries over
+`&mut PeerTables<T>`) wherever they lie, so moving a set into the face's record changes where the
+dispatch is handed them from, not their type: no trait of the peer's side is needed for K1.
+
+The steps, each one commit that keeps every test:
+
+| step | change | deletes | twin (est.) |
+|---|---|---|---:|
+| K1b | the set of a face the columns of its record: `FaceTables` in `Face`; every registry dispatch is handed the face table beside the registry, which no longer splits a set off itself | `Registry::sets`, `HeldPlaces`, `holders.split`, `adding::SpareSets` and `lend_set`, `FaceTables::rowless_over_zero`, `give_back`, the sets' lines in `described.rs` | -4,000 to -7,000 |
+| K1c | the application's half a field of the session state | `Registry` as a type around `app`; `SessionParts::tables`'s reach through it | -500 to -1,500 |
+
+K1b changes the signature of every registry dispatch and its callers (`engine/direct.rs`,
+`engine/group.rs`, `engine/replay.rs`), the methods one-receive-walk S3 and entity-machine E4 edit, so
+it is written on top of both, not beside them. Where the groups' places hold a set but no record of
+L0's table, K1b gives each group's place a record (`FaceKind::Group`), as R5a gave it a read slot's row.
+
+### 5.2 R1 read to the line
+
+R1 waits on K1b, as section 5's table says (it waits on K3). The lent form's registry construction is
+the composition of the sets K1b removes: `Registry::init_at` lends the sets' table, the marks and the
+spares' span; `adding::SpareSets` builds a set at its place's first face from that span. Flipped to the
+region form before K1b, the region would lay out `MAX_FACE_SETS` sets and their marks as fields, a
+form K1b then deletes; read against the code, every slice of that flip short of the whole is either
+compiled by no build (`build.rs` @ `fn table_policy()` gives `listen` and `group` the lent form, and
+about 250 sites in `wz-capi-coop` read `wz_lent`) or builds every set at the open, which the lent form
+avoids on purpose (`registry/adding.rs` module doc: a set built for each place at the open writes
+pages for faces that may never come). After K1b the region lays out the face records and the peers'
+pools: the pools are lent from the arena the region form already reserves after its head
+(`SessionArena::reserve_after`), by the same `lend_peer_pools`, and the faces' records lie in L0's
+table, so R1 is the policy's choice in `build.rs`, the face table's region form and the open's walk.
+The region form writes each face record's non-zero empty parts at the open; what that costs a host's
+resident pages is read before R1 is kept.
+
+Sum of the ranges: -51,000 to -81,000 on the twin; the plan's -85,000 counts what the language area's
+`bounded` copies and the doors' marshal of the port's vocabulary lose with the holders, which no step
+here prices by line yet.
+
+Order: K1 is written on top of one-receive-walk S3 and entity-machine E4 (5.1), then K2, K3, K4 (5.3) and R1 (5.2). P1 lands on entity-machine E5's form or
+writes it. S1 waits on S2, S3 of one-receive-walk and E4 of entity-machine: it moves their landed
+bodies into the core, so it must not be written beside them; written before them it would make those
+lanes rewrite against the core. S2 waits on B2.
+
+### 5.3 K4, the send with no driver reached (the main session's decision for U3)
+
+The core reaches a link's driver today through `fn link_driver(sink: &Self::LinkSink) -> &Self::Driver`
+(`wz-session-core/src/link.rs`), which cannot answer that a face's link is gone. K4 makes the core
+sans-I/O on its send as well as on its receive (P2): the core never reaches a driver.
+
+- **A send is a write on the face row.** What the core sends is handed to the face row's L0 column;
+  the holder of that row's send place resolves the row's link by its handle
+  (`wz_runtime_coop::row_link::LinkRef`: the row and its generation) and hands the resolved link to
+  the send path as an argument, per send. A handle whose generation moved answers `WriterGone`,
+  the refusal of a send whose face went. `link_driver` goes; it does not become fallible.
+- **The 137 sites.** Each becomes a write intent on the face row, or a call that receives the link
+  from its caller: `reconnect.rs` (78), `session_actions.rs` (34), `transport_tx.rs` (17), the
+  rest in `drive.rs` and `session_actions/bundle_tests.rs`.
+- **Placement.** A group's driver lies in the group face's row (the group is a face of the one
+  session, `FaceKind::Group`); a stack link that wraps another (`PlacesLink`) lies in the row of
+  the face it serves.
+- **Where U3 lands.** U3's TL1b lands on top of K4: K4 is the step whose send path takes the link
+  from the place holder, so TL1b's link types meet no `link_driver` call. K4 waits on K3 (the face
+  row and its L0 column) and on TL1a (`row_link`), which this lane cherry-picks when K4 is written.
+
+### 5.4 Steps as built
+
+K1b (`6f380c33b7`) and K1c (`bd34abe598`) landed before this lane's code; R1's design is
+`docs/design/u1-r1-region-open.md`. Each step below records the bodies it removed; the bytes are
+the lane base's explain reading where it names the body, else "to be read" on main's explain at the
+step's SHA (the lane builds nothing).
+
+**K2, a get's legs one relation keyed by face.** The face's `Gets` (its two `GetLegs` tables, of
+queries and of snapshots) and the session's own `Registry::local` become one relation of the
+session's, `registry::Legs` (`GetLegs<FaceId, PendingGetHandle, RowPolicy, QUERY_LEGS>` and its
+snapshots' twin), each leg a row of (face, id, get, Finals owed). How a face reads its peer's
+Responses (`ReplyReceive`: the key gate, shared memory) stays the face's, as `FaceTables::replies`;
+the session's own queryables' read is `Registry::local_replies`. The plan keeps its count by holder
+(`GetTables`: a share for each face and the session's own), and the registry is lent the relation
+whole at the open (`GetTables::legs`), so a face's set is lent no row of gets.
+
+- Removed: `registry::Gets` with `forget`, `end_every_leg`, `clear`, `counted` and its
+  `RequesterTables` impl; `FaceTables::gets`; `Registry::each_gets`, `Registry::gets_mut`,
+  `Dispatch::end_legs_of`; `described::GetRows`, `Gets::places`, `FaceTables::counts`,
+  `FaceTables::arena_bytes`, `set_get_bytes`; the gets' lines of a set's description and of its
+  region rows; `GetLegs::receive`, `receive_mut`, `reply_to`, `next_row` and the carried-row look
+  of `row_of`; `FaceSets::each_mut` in a build without liveliness. Bytes: the lane base's explain
+  names none of these bodies apart (`wz_capi_coop::engine::registry` 5,672 B whole, section 1); to
+  be read at the step's SHA against the estimate of section 5 (-3,000 to -6,000 on the twin).
+- Added: `GetLegs`'s face column and its walks by face (`end_every_leg_of`, `forget_on`,
+  `let_go_of`); `Registry::asks` (whether a leg may be held on a face); `SnapshotAsks`, the fan's
+  read of one face's snapshots; `leg_bytes`.
+- Not yet: the chain by face of section 3.2. A face's walks (its loss, a Final's find) read the
+  relation's rows, at most the gets times the holders; the chain head is a column of the face row,
+  which K3 makes, so it lands with K3 rather than as a second table of heads here.
+
+### 5.5 K3 read to the line, and why it stops here
+
+K3's row of section 5 deletes two kinds of state the code keeps apart by lock:
+
+- **The session half**, under the session's lock: the engine's face record (`engine.rs` @
+  `struct Face<C: ClockSource + 'static, L: CoopLinks + 'static>`: `id`, `life`, `replay`,
+  `facts`, `departed`, `untold`, `set`), a row of L0's `LinkSupervisor`, which reads `id` and
+  `life` through `FaceRecord` (`wz-runtime-coop/src/faces.rs` @ `pub trait FaceRecord`); its
+  `set` is `FaceTables` (`peer`, `replies`, `retracting`), every field a session core type.
+- **The read half**, under the face's read slot or read with no lock at all:
+  `DirectFace::holds_face`, `holds_group`, `rests`, `due_us`, `quiet` (atomics the read's walk
+  loads with no session lock, `engine/direct.rs` @ `for face in self.direct.walked() {` and
+  `fn faces_all_quiet`) and `DirectSlot::life_due_us`, `pump_due_us` (under the read slot, which
+  the read holds while it waits, `fn due_us(&self) -> u64`).
+
+Section 3.3 puts `kind` and the life's due in the session half. Today's read skips a row by
+`holds_face` and `rests` and waits on `DirectSlot::due_us` without taking the session's lock;
+moving those into the session half before the read itself moves (S1's pump, which reads them
+from `FaceRead` and the row under the step's own lock order) either takes the session's lock in
+every walk of the read (a receive cost the plan does not price, and the lock order of 3.3 broken
+for the quiet read) or keeps the atomics as mirrors of the row, which is the second holder the
+rule forbids. The read half's columns are S1's to delete, with `DirectSlot` and `DirectFaces`.
+
+So K3 is two steps:
+
+| step | change | deletes | waits on |
+|---|---|---|---|
+| K3a | the session half one type of the session core, `face_row::FaceRow<P>` (`id`, `life`, the face's set columns `peer`, `replies`, `retracting`, the told mark); the engine's record holds it beside its link and replay, `FaceRecord::life` reads it, every registry dispatch takes it where it takes `FaceTables` | `FaceTables` as a type, the record's own `id` and `life` fields | K1, K2 |
+| K3b | the read half's columns (`kind`, `rests`, the pump's due, the quiet mark) the read half of the row, `FaceRead` of section 3.3 | `holds_face`, `holds_group`, `rests`, `quiet`, `due_us` of `DirectFace`; `life_due_us`, `pump_due_us` of `DirectSlot` | S1 (it is S1's read half; done as one with S1) |
+
+K4 needs the row's L0 column alone (the place holder that resolves `row_link::LinkRef`), which
+the face table's row already is (`DirectFace::site`, the record's `link`), so K4 waits on K3a,
+not on K3b. This lane stops at K3a for the main session's word on the split: it is the step whose
+lock question the design did not settle.
+
+**K3a as built.** The split was accepted, K3b merged into S1. The session half of a face is one
+type of the session core, `wz_session_core::face_row::FaceRow<P, R>` (`id`, `life`, `peer`,
+`replies`, `retracting`), with its methods and its description; the engine names it at its policy
+(`registry::FaceRow`), and its record holds it as `RowHold` (the row inline where the tables are
+lent or taken on use, a pointer to the region's row otherwise). A row is written where it lies in
+two parts: its set columns by the storage form (`write_set_over_zero` and `lend_set_at`, or
+`count_set_at`), then its number and life by the record as the face is made (`write_face`). The
+region's row has its set columns at the open and its face only when the dial role's record is
+built, so until then only its peer's tables are reached, through the row's place (`peer_at`). The
+told mark (`untold`, `departed`) stays in the record: the decision named the id, the life and the
+set's columns.
+
+- Removed: `registry::FaceTables` with `write_unpeered`, `rowless_in`, `rowless_over_zero`,
+  `give_back`, `answer_unresolved_with`, `read_shared_key_ids`, `hold_member_aliases`;
+  `described`'s `FaceTables::places`, `FaceTables::LINES`, `FaceTables::lend`,
+  `FACE_TABLE_LINES`; `sets`'s `FaceTables::count_rows`; `registry::Peer`; the record's own
+  `id` and `life` fields and their writes in `Face::build_in`. Bytes: to be read at the step's
+  SHA against section 5's -3,000 to -5,000, which counted K3b's atomics too.
+- Added: `face_row::FaceRow` (`write_face`, `write_set_over_zero`, `peer_at`, `lend_set_at`,
+  `count_set_at`, `give_back`, `answer_unresolved_with`, `read_shared_key_ids`,
+  `hold_aliases_for`, `places`, `FACE_ROW_LINES`); `described::row_places`, `ROW_LINES`;
+  `RowHold::row_at`. The life is dropped beside the peer's give-back where a lent face goes
+  (`let_go_set`), as the record's drop dropped it before.
+- Not yet: the chain of a face's legs (section 3.2), a column of this row; recorded with its own
+  step below.
+
+**K3a, the legs chained by face.** A leg's row never moves while it is held: a row a leg left goes
+on a list of free rows the next leg takes before the relation grows, and each leg names the row of
+the next leg of its face. The face's row holds the head of each chain (`FaceRow::legs`, the
+engine's `FaceLegs`: its queries' and, with `liveliness-get`, its snapshots'); the session's own
+queryables' chain is the legs' own (`Legs::local`). A Final, an answer and a face's loss walk that
+face's chain; a get retired walks every leg and takes each out of its face's chain, found by
+`LegChains`; a face that goes or departs lets its legs go by a walk of every leg, its chain going
+with its row or emptied by its give-back.
+
+- Removed: `GetLegs`'s walks by face over every row (`row_of` and the face column read by
+  `get_of`, `end_leg`, `forget_on`, `end_every_leg_of`), its removal and retain of rows;
+  `SnapshotAsks`'s face key; the engine's look up of a face's legs by its id
+  (`legs.queries.end_leg(face.id, ..)` and the six reads like it).
+- Added: `get_legs::LegChain`, `LegChains`; `GetLegs`'s free rows, `find`, `link`, `unlink`,
+  `release`; `Legs::hold_query`, `forget_query_on`, `hold_snapshot`, `forget_snapshot_on`,
+  `local_get_of`, `end_local_leg`; the engine's `FaceLegs`, `face_legs`, `ChainsOf`.
+- Bytes: to be read at the step's SHA; the walks read a face's legs alone, and the relation's code
+  gains the free list and the unlink.
+
+### 5.6 K4 read to the line, and why it stops here
+
+TL1a is in this lane (`2133bbbdec`, `9a5e2f5a92`: `feab3f3e1f` and `401914c6d8` of U3, taken by
+cherry-pick, the design note first because the TL1a record is written into it). K4 itself is not
+written: read against the code, it changes the session core's send seam for every runtime, and two
+of its parts need the main session's word before a line of it is kept.
+
+**What holds the link today.** Every `SessionLinkActions` owns its link's sink in its transmit half
+(`transport_tx.rs` @ `pub struct LinkTx<R: SessionRuntime> {`: `pub driver: R::LinkSink`), a
+counted handle (`CellRc<D, LinkCount>` in the cooperative runtime, `SlotSink<D>` under
+`session-slot`, `Arc<dyn BoxedLinkDriver + Send + Sync>` in the tokio one), and reaches the driver
+only through `SessionRuntime::link_driver`. The 137 calls, by what they do:
+
+| file | calls | what they are |
+|---|---:|---|
+| `reconnect.rs` | 78 | `SwappableLink`: a `BoxedLinkDriver` that forwards every method to the sink it holds under a mutex, so a reconnect swaps the link under the bundle (`swap`); 2 of them install the writer-only mark and the idle flush on the next link |
+| `session_actions.rs` | 34 | the bundle's reach: sends and their room (`tx_staged`, `tx_fence`, the lease's pick-up, `block_first_acquire_for`), the link's facts read under the session's lock (`link_mtu_for`, `link_rx_capacity`, `batch_length_prefixed_for`, `link_ends`, `link_subject`), and the statechart's two link actions (`link_driver_open` → `open_blocking`, the close → `close_blocking`) |
+| `transport_tx.rs` | 17 | the transmit half: a batch's send, its slots (`tx_slot_abort`, `tx_slot_spare`, the lease), `send_urgent`, `tx_fence` |
+| `drive.rs`, `link.rs`, `bundle_tests.rs` | 4 | the drive loop's reach, the trait item itself, the tests' runtime |
+| `wz-runtime-coop` (2), `wz-runtime-tokio` (1), `wz-session-mcu` (1) | 4 | the two implementations and a group's lent transmit |
+
+**Why it stops.** K4's two rules meet two seams the code has no place for yet:
+
+1. *"A call that receives the link from its caller."* The statechart calls the bundle's link actions
+   with the bundle alone (`link_driver_open(&mut self)` and the close, generated from the session's
+   SCXML), and the engine's turns call its sends the same way: no caller in that chain holds a
+   row's send place, so none has a resolved link to hand. Either the actions become intents the
+   step records and the holder of the send place carries out after it (as `link_life::carry` carries
+   a life's effects), or each public send of the bundle takes `link: &R::Driver` and every caller of
+   it, the tokio engine's and the tests' included, resolves first. The first is the sans-I/O form of
+   section 3.3; it changes what the generated actions do, which is SCE's document as well as ours.
+2. *"Not fallible."* A `LinkRef` resolves to nothing once its generation moved; with no sink in the
+   bundle, the facts the bundle reads under the session's lock (the MTU, the receive capacity, the
+   ends) are read off a link the session's lock does not hold. Either those facts are copied into the
+   face's row when the link is placed (the life's `up` input, as `UpFacts` copies the peer's), or
+   their reads become fallible, which the decision rules out.
+
+`SwappableLink` is what `RowLink` replaces (a swap is a retire and a place under the row's
+generation), but only where the link lies in a face's row: the tokio engine keeps no rows, so either
+it keeps its own swap seam (a second form of the send path, which P2 and the size plan resist) or
+its sessions hold their link in a row of the same shape.
+
+**The steps, once those are answered**, each compiling on its own:
+
+| step | change | removes |
+|---|---|---|
+| K4a | the link's facts the bundle reads copied into the row at the link's place (`LinkFacts` beside `UpFacts`) | the fact reads through `link_driver` in `session_actions.rs` (MTU, receive capacity, length prefix, ends, subject) |
+| K4b | the statechart's open and close of the link recorded as intents of the step and carried out by the holder of the send place | `link_driver_open`'s and the close's `link_driver` |
+| K4c | the transmit half handed the resolved link per send (`LinkTx` keeps no sink); the cooperative engine's send place resolves the row's `LinkRef`, a stale one answering `WriterGone` | `LinkTx::driver`, `LinkTx::link_driver` and its 17 calls, the sends and their room in `session_actions.rs` |
+| K4d | a reconnect swaps the row's link by retire and place | `SwappableLink` and its 78 forwards |
+| K4e | the trait item and its implementations | `SessionRuntime::link_driver`, `LinkSink` where nothing names it |
+
+
+**The main session's decisions on K4**, each by P2 (a sans-I/O core, one owner of each fact, one
+shape for every engine):
+
+1. *Intents.* The step's link actions (open, close, send) become intents the step hands out; the
+   holder of the send place carries them out with the row's `LinkRef` resolved, and a stale handle's
+   `WriterGone` is fed back to the core as an input. No SCE codegen feature is needed for this: the
+   bodies of the statechart's link actions are wz's own (`session_actions.rs` @
+   `fn link_driver_open(&mut self) {` and the close beside it, which today call
+   `a.link_driver().open_blocking()` and `.close_blocking()`); the generated machine only calls
+   them. They record the intent in the bundle's outbox, which the holder drains after the step.
+2. *Facts copied at placement.* The link's negotiated facts are the row's from the link's placement
+   on, written once where the link is placed and read under the session's lock with no fallible
+   path; the driver is not asked again. Two of them are borrowed from the driver today and need an
+   owned form in the row: `link_ends` (`LinkEnds<'_>`, whose `LinkEnd::Named` borrows the driver's
+   text) and, on the heap profile, `link_subject` (`Option<&LinkSubject>`); `peer_credential_zid`
+   is a value already and joins them. A reconnect is a placement, so it writes them again.
+3. *tokio on a one-row `RowLink`.* The tokio engine holds each session's link in a `RowLink` of the
+   same shape; `SwappableLink`'s forwarding is deleted, not kept as a second mechanism.
+
+The steps K4a to K4e above stand, in that order, one commit each, each deleting the `link_driver`
+calls it moves.
+
+**K4a as built**, in two commits. The link's facts are the transmit half's own from the link's
+placement on (`wz_session_core::link_facts`): `LinkFacts::of` copies them from the driver once,
+`PlacedFacts` holds them in `LinkTx`, `SessionLinkActions::place_link_facts` writes the next link's
+over them (the tokio reconnect calls it after its swap). The scalars (MTU and length prefix per
+class, receive capacity, wire reports, carriage apart per class, proven zid, the subject's kind)
+are words a send reads with a load; the ends (`HeldLinkEnds`, owned text) and, with `alloc`, the
+subject are under a lock of the runtime's and lent to a reader for the read.
+
+- Removed: the bundle's reads of `link_mtu_for`, `link_rx_capacity`, `batch_length_prefixed_for`,
+  `peer_credential_zid`, `link_subject`, `link_ends` through `link_driver`, and the wire-report
+  reads in `emit_on_link` and `keepalive_deadlines`; `SessionLinkActions::link_subject` and
+  `link_ends` (borrowed from the driver), `InterceptorContext::link_subject`.
+- Added: `link_facts` (`LinkFacts`, `FactWords`, `PlacedFacts`, `HeldLinkEnds`), `LinkTx::facts`,
+  `placed`, `place_facts`; `SessionLinkActions::place_link_facts`, `with_link_subject`,
+  `with_link_ends`, `link_kind`; `InterceptorContext::with_link_subject`.
+- Cost to read: every `LinkTx` (a group's too) holds seven words, the ends and the subject's lock;
+  a subject-narrowed rule takes that lock per message where it borrowed the driver's field before.
+
+**K4b as built.** The two link actions record an intent (`wz_session_core::link_intent`) in their
+link's `LinkState::intents` and do no I/O; `drive::step_session` raises the event and then carries
+the intents out (`SessionLinkActions::carry_link_intents`, the open before the close). Every step
+of a session's machine outside the tests goes through it: `drive.rs` (14), `transport_timers`,
+the tokio open loops and armed wake (8), the cooperative pump's activation (2). The carry still
+reaches the driver through the bundle's sink; K4c hands it the resolved link.
+
+**Where K4c stops.** K4c's two rules need two answers the decisions above do not give yet:
+
+1. *A send that is not a step's.* An application's put reaches the bundle from the caller's
+   thread, not from a step a holder drains after; as an intent it would wait for the next step of
+   the link's machine, and as a call that takes the link it needs the link from a caller that holds
+   no row. Which of the two each public send becomes (or a third: the bundle holds a handle that
+   resolves per send, `R::LinkPlace` beside `R::Driver`, and a stale one answers `WriterGone` to
+   the send's own disposal, which already closes the send gate) decides every send's signature.
+2. *Reclaiming a retired link under concurrent senders.* `RowLink::drop_retired` asks its caller
+   to exclude every resolve of the row. The cooperative engine's senders resolve under the face's
+   slot and the send place; the tokio engine's senders resolve from any task with no common hold,
+   so a one-row `RowLink` there needs a hold every resolve takes (the work `SwappableLink`'s mutex
+   and its clone of the sink per send do today), or a link kept until the session ends.
+
+**K4c as built** (the main session's word on both open seams: a send that is not a step's is
+not an intent; every resolve takes the row's send-place hold). `SessionRuntime` gains
+`LinkPlace`, `LinkHold<'a>` (derefs to the driver), `place_link` and `hold_link`; `LinkTx`
+keeps `place` and no sink, and every send, room question and lent slot of the transmit half and
+of the bundle resolves it per call (`LinkTx::hold`). A place that resolves to nothing answers
+`LinkSendOutcome::Dropped(WriterGone)` into the emit's disposal, which closes the send gate; a
+wait answers `LinkRoom::Gone`, a reservation a trivial permit, a lent slot of a retired link is
+counted lost. `row_link` moved to `wz-session-core` (one shape for every engine) with
+`HeldRow`: the place's hold is a count every resolve takes before it reads the generation and
+the reclaim of a retired link reads after its retire, so the drop waits for no hold and a resolve
+never waits (a flush its link runs on the sender's thread resolves again inside a send). The
+cooperative and the tokio profiles bind their counted sinks as places, which always resolve:
+TL1b turns the cooperative one into the row's `LinkRef`, K4d the tokio one into a row of its own.
+
+- Removed: `LinkTx::driver`, `LinkTx::link_driver` and its calls, `SessionLinkActions::link_driver`
+  and its calls (sends, room, lease pick-up, fences, staged notices, queue shape, writer-only,
+  the carry of the open and the close), the keepalive's wire-report read through the sink.
+- Added: `LinkTx::hold`, `LinkTx::place`, `LinkFacts::none`, `row_link::HeldRow`, `RowHold`.
+- Bytes per link: 0 (the place is the type the sink was, on both profiles).
+
+**K4d and K4e as read, not written.** K4d: the tokio place becomes a row its session owns by
+value (the generation its sends resolve kept as a word the placer moves), replaced by retire,
+reclaim at no hold and place; the session keeps its writer-only ask as a flag of its half and asks
+each link placed again; the idle flush is offered to each placed link by the supervisor, which
+sets the session's batching by the link's answer; `SwappableLink`, `LocalSwappableLink`,
+`LentSlots`, `IdleFlushHold` go with the swap-seam tests of `session_glue`, `lent_slot_send`
+and `session_close_ingress`, which move to the placement. K4e: `link_driver` goes from the trait
+and its three impls, `LinkSeed::open` reads the placed facts' ends, the group's lent transmit
+(`wz-session-mcu` `lent_tx`) reads its driver through its place, and the `LinkSink: Send + Sync`
+bounds of the tokio crate go (each is paired with the bundle's own `Send + Sync` bound).
+
+**K4d as built**, in three commits. `row_link` gains a resolve by the generation's word
+(`RowLink::place_word`, `HeldRow::hold_word`, which refuses a word that names no live link), for
+a holder that reaches the row through its owner and keeps no address. On it,
+`wz_session_core::owned_row::OwnedRow` is a link's row owned by value: the row, the word every
+send resolves, and a placing word that makes one retire or placement run at a time. The tokio
+profile binds it as its place (`LinkRow`), as the core's test runtime does. A reconnect places
+the next link with `session_glue::place_next_link`: the link is vacated
+(`SessionLinkActions::vacate_link`: the send gate closed, a frame open in a slot it lent moved to
+the heap stage, as off a link that leaves an aggregate), the next link is offered the idle flush
+(`offer_idle_flush`, which sets the session's batching from the link's answer), the row retires,
+reclaims once no send holds the link and places, and the placement is reported
+(`link_placed`: the facts written, the writer-only ask made again from `LinkTx`'s flag). A send
+that holds the link keeps it through the ask, which is refused and asked again.
+
+- Removed: `SwappableLink`, `LocalSwappableLink`, `LentSlots`, `IdleFlushHold`, `StagedPull`
+  and their tests; `SessionLinkActions::place_link_facts`; the supervisor's seam handle.
+- Added: `owned_row`, `RowLink::place_word`, `HeldRow::hold_word`, `LinkTx::ask_writer_only`,
+  `ask_placed`, `SessionLinkActions::vacate_link`, `link_placed`, tokio's `LinkRow`,
+  `LinkRowHold`, `offer_idle_flush`, `place_next_link`.
+- Changed: a frame open in a lent slot at a placement leaves on the next link from the heap stage
+  (the seam sent it on the old one); a link that refuses the idle flush runs the session unbatched
+  (the seam flushed on the sender's thread).
+- Bytes per link: the tokio place 16 B to 48 B; the writer-only flag on every profile.
+
+**K4e as built.** `SessionRuntime::link_driver` and its three implementations are gone. A
+bundle's link is placed first and its facts read through the place's hold
+(`LinkFacts::placed_in`), and `LinkSeed::open` writes the stats labels from those facts' ends;
+`LinkTx::over_place` makes the half over them. The group's lent transmit resolves its driver through
+its place (`hold_link`). The tokio crate's 57 `LinkSink: Send + Sync` bounds are dropped (each
+was paired with the bundle's own). `LinkSink` stays: it is the type a link is handed to a session
+in, which `place_link` places.
+
+
+### 5.7 S1 as built, and its remaining commits
+
+S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting what it replaces:
+
+- **S1a, K3b's columns** (`a72bc0eb78`). The read half's columns are one type of the session core,
+  `wz_session_core::face_read`: `FaceDue` (the life's and the pump's due, one word each, the
+  earlier read with `earliest_us`) and `FaceMarks` (the row's `RowKind`, `Free`, `Face` or
+  `Group`, and its rest in one word written under the session's lock; the quiet deadline in a word
+  of its own written by the slot's holder). Each is a `WordCell`: an atomic with `threads`, a
+  cell without. The engine's `ReadHalf` holds them in the face; a table of one face keeps the due
+  alone. Removed: `DirectFace::holds_face`, `holds_group`, `rests`, `quiet`, `quiet_until_us`,
+  `due_us`, `walked_to`, `note_due`, `mark_quiet`; `DirectSlot::life_due_us`, `pump_due_us`,
+  `noted_us`, `due_us`. No noted copy of a due is kept: a read of many faces loads the rows'.
+- **S1b, the faces' due has one holder** (`7665989d86`). `Core::link_due_us` goes; the read hands
+  `idle_wait` the rows' earliest due. The one face's due test reads the due its wait is given off
+  the row (the internal it read, `link_due_us`, is gone).
+- **S1c, the walk carries its frame** (`2a3314ef27`). `drive::LentDatagram` (a datagram's bytes
+  and `UnitFrame`, the `RxBytes` it lies in where the link lent one) is what a receive dispatches;
+  `LentWalk::with_frame` and `InPlaceRecord::frame` carry it to each record, and a lent Request's
+  value and attachment are handed on as ranges of it (`query/in_place.rs` @ `fn in_frame`), as the
+  owned projection hands them. Tokio's face pump dispatches its `RxFrame` so; the pin is
+  `wz-runtime-tokio` `files::query_reply_e2e::a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame`.
+- **S1d, the walk** (`1051427537`, on the merge of `l3-parity-1130`, `843c2c1965`). The walk is
+  `wz_session_core::face_read`'s: `ReadInput` (`Batch`, `Resume`, `Due`), `Walked` (`Done`,
+  `Owed`, `Ended`), `RecordHand` (`record`, `event`, `fragment`, `end_records`,
+  `takes_another`, `reads_on`, `owes`), `FaceRx` (the face's receive as the walk drives it) and
+  `FaceRead::walk`, whose body is the step the cooperative read made: the bookkeeping where the face
+  is due, the run of the units an established link holds, the bookkeeping again where the run took
+  none. A hand that owes stops the walk after its record (`Walked::Owed`), its sink refusing the
+  frame's next record (`HandSink::takes_another`). The cooperative pump is a `FaceRx` (`PumpRx`:
+  the slot's Router lent for each unit) and `DirectSink` the hand, H1's `entry_of` reached from
+  `RecordHand::record`; a group's step hands its records to the same hand through `HandSink`.
+  `SessionPump::walk_datagram` walks a datagram its owner read (`Batch`). Removed: `DirectSink`'s
+  `EventSink` impl, `step_pump`, `take_held_input`; the slot's lend of the pump's parts to the walk
+  is `CoopEngine::walk_pump` until S1e moves the parts into the row. No cooperative read hands a
+  `Batch` or owes yet: `Owed` and the `Resume` after it are D1's, at S1g. The table's "coop override
+  of `walk_lent`" does not exist on this base (`DirectSink` took the trait's default), so nothing of
+  it was removed. `FaceRead` borrows its receive here; S1e makes it own the row's `transport`
+  column, the receive written in place at placement.
+
+- **S1f-1, one carrier of a face's life.** `FaceLook { core, at, io }` (`wz-capi-coop/src/engine.rs`)
+  is the one `LinkIo` of both forms of the engine: the life, the clock, a dial given up, the
+  refusal a handshake's end or a loss leaves, and the departure are its own; `FaceIo` is the
+  form's I/O (`keep_refusal`, `end_link`, `lose`, `bring_up`, `take_out`, `begin_handshake`,
+  `dial`), `DirectIo` the read's (the engine, the face, its slot) and `RoundIo` the round's (the
+  face's id, the dial the step read, the refusal the pass ends with). `drive_link` and the round's
+  `give_face` look through `link_life::look`; the round's `carry_out`, handed effects its step
+  already read, carries them through `carry`. Removed: `DirectLinkIo`, `RoundLinkIo`, the round's
+  own tell of the life in `give_face`. No behaviour changes: each effect makes the calls it made, in
+  the order it made them, the refusal kept before the link goes. `SessionState::look` waits for the
+  face records to leave `LinkSupervisor` (S1h): the life is still the record's.
+- **The open's order, for S1g.** `open_turn`, `open_wait` and `life_turn` stay until S1g, whose
+  pump turn gives the open its order: the look first (`look(dial, Open)`), then the pump loop on the
+  dial row, each turn a walk and a look only where the walk moved the link or the life's time came,
+  until the dial face is up. That is the order `tests/open_turn.rs` pins (no face turned as a read
+  turns it, one look, after the step that established the link); deleting `open_turn` before the
+  read's turn takes the same order would only inline it.
+
+The commits still to write, in this order:
+
+| step | change | deletes | gives its place to |
+|---|---|---|---|
+| S1d | `face_read::{ReadInput, Walked, RecordHand}` and `FaceRead::walk<H: RecordHand>` over L2's receive, the batch a `LentDatagram`; the cooperative read hands records through it | `DirectSink` as an `EventSink`, `take_held_input`, `step_pump`, the coop override of `walk_lent` | L3P H1's `entry_of` (moved, not rewritten: S1d is written on H1 once the main session has merged `l3-parity-1130`); MP4's direct hand |
+| S1e | the row's `transport` column: the link session (pump and records) and its Router in `FaceRead`, written in place at placement | `DirectSlot::pump`, `records`, `router`, `lend`, `RouterCell`, `place_link_session`'s slot half | TL1d (1): a row word says whether the link's actions are placed; a placement that finds them still placed (`threads`: `site_owed` parts holding the old actions until `pay_site`) keeps the link opened with its handshake owed, and the next look begins it after its pay; `take_link` pays before it takes the session's lock, and `let_go` owes the emptying rather than forgetting it. TL1d (2): the pump's actions handle is a placed reference into the row, counting nothing, not a `CellRc` |
+| S1f | `FaceLook` over `FaceIo`, the one `LinkIo` of both forms (S1f-1, built); `SessionState::look` once the face records are the core's (S1h), `carry` unchanged | `DirectLinkIo`, `RoundLinkIo` | TL1d (3): at `take_out` the record is set `Link::Idle` before the slot is cleared |
+| S1g | the pump: one wait over the rows (`FaceDue`, `FaceMarks`), `walk` until `Done`, the owed calls made with no lock, `look` where due; the read task runs it; the open: `look(dial, Open)`, then the same loop on the dial row until it is up | `open_turn`, `open_wait`, `life_turn`, `read_faces`, `read_pass`, `face_turn`, `pump_turn`, `quiet_step`, `open_links`' loop, `DirectFaces`, `DirectSlot`; the supervisor's `Face` record keeps the link and the dial only | L3P D1's hand-out (after `Walked::Owed`); MP5's blocking read; W1's read-once and W7's dequeue timed by the rows' due |
+| S1h | tokio's face pump on `walk` | `EventSink` and `walk_lent` where no group reads through them (the group's arms go with S2) | |
+
+What changes for the lanes that wait on S1: L3P D1 writes its owed list against S1g's pump, and its
+`hand_out` is called where `Walked::Owed` returns; H1's `DirectSink::entry_of` is the body S1d
+moves into `RecordHand::record`, so `l3-parity-1130` merges before S1d is written. MP5 reads a
+group row's due and rest from `FaceDue` and `FaceMarks` (`RowKind::Group`), already built. W7's
+wait is timed by `CoopEngine::faces_due_us`, the rows' `FaceDue`, handed to `idle_wait` as a
+parameter (S1b).
+
+## 6. Interlocks with other lanes (what the main session plans the merges by)
+
+| lane, step | the seam | how U1 takes it |
+|---|---|---|
+| entity-machine E1 (one tell), E3 (one store with the kind as data), E4 (one hand-off), E5 (one `declare_entity` in the port) | `replay::told`, `SessionTables`'s per-kind tables, `hand_lent_*`, the port's per-kind methods | E3's store is the entity relation of 3.2; E4's body is `RecordHand`'s; E5's `declare_entity` is P1's inherent method. Conflict: `engine.rs` and `registry.rs` are edited by both; U1's K1 lands before E4 or after it, never beside it in one integration |
+| one-receive-walk S1 to S5 | `DirectSink::hand`, the registries' `dispatch_iteration_event_with_local` | S2's `match record.kind()` is `RecordHand::record`; S3's `Registry::dispatch_record(face, record)` becomes the core's after K1. Conflict: K1 deletes the registry type S3 adds a method to; land S3 first, K1 moves it |
+| twin-sessions B2 (MC5), B3 (MC7), B5 (MC8) | the group's walk, wait and open | a group is a face row (`FaceKind::Group`), its members the peers of 3.2; S2 is U1's half of B3 |
+| rowstore RS4, RS5 | the region form of the peers' relation, the heap form | R1 places the pools in the region by `ChainSlots::bytes`; RS4's "region form adds pool code the client links none of" stays true: the client has no listen and keeps no pool |
+| transport-l2 TR6 (one transport value per link), SCE ADR 0168 | the L2 value in the face row | the face row's `transport` column is TR6's value; S1 needs it to exist as a value, not as the pump |
+| twin-driver B13, TD4 | the read task's body, the lock at the doors | B13's one read body is S1's pump; TD4's one entry and exit per door is P1's `session.lock()` |
+| U3 (one closed set of link types) | the pump's link driver, the send's reach of it | the pump's column holds U3's enum; K4 takes TL1a's `row_link` and removes `link_driver`, and TL1b lands on K4 (5.3); S1 does not wait on U3 |
+| advanced-as-kind (B7, U4) | `EngineHolder`, the lodge | P2 waits on it |
+
+## 7. Tests the steps add
+
+- **Table core.** For K3's face table: a face row taken, found and removed by its handle; a handle kept
+  past its row names nothing; the dial role's row at place 0 refuses removal; a full table refuses a
+  face and hands its parts back; the earliest due time is the minimum of the rows' `due_us` and moves
+  when a row goes; a face's legs chain is walked and emptied at its loss with each get's leg ended once.
+- **Step.** Over a `FaceIo` double that records each effect: `look(dial, Open)` dials the first
+  endpoint and sets the life's due time to the dial's deadline; a look past the deadline dials the
+  next; on an up dial row `look(Ended)` loses the link and, after the departure, dials again under
+  the same row; on a taken row it takes the row out; `close` writes a Close through `io` once per
+  up face. Over a `RecordHand` double: `walk(Batch)` of two records whose first pins a row returns
+  `Owed` with the cursor after the first, and `Resume` hands the second; a walk takes the hand's lock
+  once per record and never across the batch.
+- **Region.** `RegionPlan::of` at compile time equals its run-time evaluation for the same limits; the
+  plan's bytes are the sum of its tables' (`SlotRows::places`, `ChainSlots::bytes`); a zeroed region
+  placed by the walk holds no row in any table.
+
+## 8. What this note does not claim
+
+- No figure here was built or measured by this lane; section 1's are the lane base's explain run, the
+  steps' are estimates from those bodies.
+- That each step moves its estimate: each is read on main's explain at its SHA and taken back if the
+  sessions area does not fall.
+- That U1 alone reaches the bar: the plan needs U2 (doors as data) after it and every lane of its
+  section 4.

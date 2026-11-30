@@ -415,10 +415,6 @@ pub fn new_session_actions<T: TimeSource>(
     // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),
     // so neither the `Arc<dyn _>` driver arg nor the declared return type can
     // back-infer `R` the way the former `Arc<Self>` return did.
-    #[cfg(feature = "transport-batching")]
-    let flushing_driver = driver.clone();
-    #[cfg(feature = "transport-batching")]
-    let batching = params.tx_queue.batching;
     let actions = SessionLinkActions::<TokioRuntime, T>::new_generic(driver, params, clock)?;
     // Declare this profile's reassembly budget to the TX side, so an
     // oversize send is refused where the caller can see it instead of being
@@ -429,26 +425,58 @@ pub fn new_session_actions<T: TimeSource>(
     // (`crate::reassembly::REASSEMBLY_CHAIN_CAP`), so nothing is refused here.
     #[cfg(feature = "transport-fragmentation")]
     actions.set_max_reassembly_bytes(crate::reassembly::REASSEMBLY_CHAIN_CAP);
-    // A link whose writer will pull what the session stages (a stream link's) gets the
-    // session's batch window open for good: the data plane stages into one open frame per
-    // priority and the writer flushes it when it has nothing else to write. The hook holds
-    // the session weakly, because the link outlives nothing it needs to keep alive and the
-    // session holds the link. A session configured without batching
-    // (`transport/link/tx/queue/batching/enabled`) leaves the window shut, and each message
-    // leaves as a frame of its own.
+    if let Some(link) = actions.link.tx.hold() {
+        offer_idle_flush(&actions, &*link);
+    }
+    Ok(actions)
+}
+
+/// Offer `link`, the link placed or about to be placed under `actions`, the session's idle flush,
+/// and open the session's batch window for good where the link takes it, shut it where it does
+/// not. Made of the first link where the bundle is made, and of each link a reconnect places.
+///
+/// A link whose writer pulls what the session stages (a stream link's) takes it: the data plane
+/// stages into one open frame per priority and the writer flushes it when it has nothing else to
+/// write. A link that refuses it writes on the sender's thread, and the session sends each
+/// message as a frame of its own there. The hook holds the session weakly, because the link
+/// outlives nothing it needs to keep alive and the session holds the link. A session configured
+/// without batching (`transport/link/tx/queue/batching/enabled`) offers nothing and leaves the
+/// window shut.
+pub fn offer_idle_flush<T: TimeSource>(
+    actions: &Arc<SessionLinkActions<TokioRuntime, T>>,
+    link: &dyn BoxedLinkDriver,
+) {
     #[cfg(feature = "transport-batching")]
-    if batching {
-        let staged = Arc::downgrade(&actions);
+    if actions.params.tx_queue.batching {
+        let staged = Arc::downgrade(actions);
         let flush: Arc<dyn Fn() -> wz_session_core::link::IdleFlush + Send + Sync> =
             Arc::new(move || match staged.upgrade() {
                 Some(actions) => actions.flush_staged(),
                 None => wz_session_core::link::IdleFlush::Drained,
             });
-        if flushing_driver.set_idle_flush(flush) {
-            actions.set_auto_batching(true);
-        }
+        actions.set_auto_batching(link.set_idle_flush(flush));
     }
-    Ok(actions)
+    #[cfg(not(feature = "transport-batching"))]
+    let _ = (actions, link);
+}
+
+/// Place `next`, a link a reconnect dialled, under `actions` in place of its link: the link is
+/// vacated (`SessionLinkActions::vacate_link`: the send gate closed, a frame open in a slot it
+/// lent moved off it), `next` is offered the idle flush ([`offer_idle_flush`]), the link is
+/// retired and, once no send holds it, dropped and `next` placed in its row, and the placement is
+/// reported with `next`'s facts (`SessionLinkActions::link_placed`). `Err` with `next` handed
+/// back while a send still holds the retired link: the caller asks again, and no send reaches
+/// either link meanwhile.
+pub fn place_next_link<T: TimeSource>(
+    actions: &Arc<SessionLinkActions<TokioRuntime, T>>,
+    next: Arc<dyn BoxedLinkDriver + Send + Sync>,
+) -> Result<(), Arc<dyn BoxedLinkDriver + Send + Sync>> {
+    let facts = wz_session_core::link_facts::LinkFacts::of(&*next);
+    actions.vacate_link();
+    offer_idle_flush(actions, &*next);
+    actions.link.tx.place().try_replace(next)?;
+    actions.link_placed(facts);
+    Ok(())
 }
 
 /// Build a production session engine: the compiled [`SessionFsmUnicastMachine`] over the
@@ -1769,7 +1797,7 @@ impl SessionDrive {
         self.armed_ms = None;
         match kind {
             Some(event) => {
-                engine.process_event(event);
+                wz_session_core::drive::step_session(engine, event);
                 false
             }
             None => ![liveness_deadline(actions), (hooks.next_extra_deadline)()]
@@ -6073,17 +6101,16 @@ mod batch_tx_tests {
         assert_eq!(frames, [1, 1, 1], "each message left as a frame of its own");
     }
 
-    /// A session over the reconnect swap seam batches as one over a plain link does, on every
-    /// link the seam installs: the seam takes the session's flush and offers it to each link
-    /// swapped in, so a burst staged on a link that pulls leaves as one frame, and on a link
-    /// that refuses the flush the seam runs it after each send, where such a link writes. Turned
-    /// red by a seam that keeps the trait's refusal of the flush (the session never batches and
-    /// the first link is handed each message at once), or by one that passes the staged notice
-    /// on to a link that refused the flush (that link is handed nothing).
+    /// A session batches as one over a plain link does on every link a reconnect places: each
+    /// link placed is offered the session's flush (`super::offer_idle_flush`), so a burst staged
+    /// on a link that pulls leaves as one frame, and over a link that refuses the flush the
+    /// session's window is shut and each message leaves as a frame of its own on the sender's
+    /// thread. Turned red by a placement that offers the next link no flush (the burst on the
+    /// second link is never pulled), or by one that leaves the window open over a link that
+    /// refused it (that link is handed nothing).
     #[test]
-    fn a_session_over_the_swap_seam_batches_on_every_link_it_is_swapped_to() {
-        use crate::runtime_impl::{TokioRuntime, TokioTime};
-        use wz_session_core::reconnect::SwappableLink;
+    fn a_session_batches_on_every_link_a_reconnect_places() {
+        use crate::runtime_impl::TokioTime;
 
         fn pulling_link() -> std::sync::Arc<IdleFlushLink> {
             std::sync::Arc::new(IdleFlushLink {
@@ -6099,7 +6126,7 @@ mod batch_tx_tests {
                 .lock()
                 .expect("flush")
                 .clone()
-                .expect("the seam offered the session's flush");
+                .expect("the placement offered the session's flush");
             let _ = flush();
             link.frames
                 .lock()
@@ -6110,9 +6137,8 @@ mod batch_tx_tests {
         }
 
         let first = pulling_link();
-        let seam = std::sync::Arc::new(SwappableLink::<TokioRuntime>::new(first.clone()));
         let actions = super::new_session_actions(
-            seam.clone(),
+            first.clone(),
             fixture_session_init_params(),
             TokioTime::new(),
         )
@@ -6138,16 +6164,24 @@ mod batch_tx_tests {
         );
 
         let second = pulling_link();
-        let _ = seam.swap(second.clone());
+        assert!(
+            super::place_next_link(&actions, second.clone()).is_ok(),
+            "no send holds the first link"
+        );
+        actions.enter_established();
         puts();
         assert_eq!(
             idle(&second),
             [3],
-            "the link swapped in pulls the burst as one frame"
+            "the link placed pulls the burst as one frame"
         );
 
         let refusing = crate::test_fixtures::recording_driver();
-        let _ = seam.swap(refusing.clone());
+        assert!(
+            super::place_next_link(&actions, refusing.clone()).is_ok(),
+            "no send holds the second link"
+        );
+        actions.enter_established();
         puts();
         let per_frame: Vec<usize> = (0..refusing.frame_count())
             .map(|i| decode_frame(&refusing.frame_bytes(i)).1.len())
@@ -6155,7 +6189,7 @@ mod batch_tx_tests {
         assert_eq!(
             per_frame,
             [1, 1, 1],
-            "the seam flushed each staged message on the sender's thread"
+            "over a link that refused the flush each message left on its own"
         );
         assert!(
             refusing.staged_requests().is_empty(),
@@ -6164,7 +6198,7 @@ mod batch_tx_tests {
         assert_eq!(
             first.frames.lock().expect("frames").len(),
             1,
-            "a link swapped out is handed nothing more"
+            "a link placed before is handed nothing more"
         );
     }
 
@@ -7666,7 +7700,7 @@ mod link_congestion_tests {
 mod reconnect_tx_tests {
     use std::sync::Arc;
 
-    use wz_session_core::reconnect::{CachedDeclaration, SwappableLink};
+    use wz_session_core::reconnect::CachedDeclaration;
 
     use crate::runtime_impl::TokioRuntime;
 
@@ -8692,453 +8726,43 @@ mod reconnect_tx_tests {
         );
     }
 
-    /// `SwappableLink` delegates to whatever sink `swap` installed last —
-    /// the transport-replacement seam the A4b supervisor swaps after
-    /// re-dial (pico replacing `_z_session_t._tp` under the transport
-    /// mutex). The supervisor's handle discipline is mirrored here: keep
-    /// the TYPED `Arc<SwappableLink<_>>` for swapping and hand a coerced
-    /// `Arc<dyn BoxedLinkDriver + Send + Sync>` clone to the actions
-    /// bundle as its driver.
+    /// A reconnect's placement moves every send to the link placed: a declaration made before it
+    /// lands on the first link, one made after on the next, and the first is let go of by the
+    /// session. Turned red by a send that resolves anything but the generation the placement
+    /// moved the session's row to.
     #[test]
-    fn swappable_link_redirects_sends_after_swap() {
+    fn a_placed_link_takes_every_send_after_a_reconnect() {
         let first = crate::test_fixtures::recording_driver();
         let second = crate::test_fixtures::recording_driver();
-        let link = Arc::new(SwappableLink::<TokioRuntime>::new(first.clone()));
-
-        let actions = crate::test_fixtures::recording_actions_with_driver(link.clone());
+        let actions = crate::test_fixtures::recording_actions_with_driver(first.clone());
         actions
             .send_declare_keyexpr(7, "home/base")
-            .expect("declare via swappable link");
-        assert_eq!(
-            first.frame_count(),
-            1,
-            "pre-swap emits land on the first sink"
+            .expect("declare over the first link");
+        assert_eq!(first.frame_count(), 1, "the first link takes the send");
+
+        actions.reset_for_reopen();
+        assert!(
+            super::place_next_link(&actions, second.clone()).is_ok(),
+            "no send holds the first link"
         );
-        assert_eq!(second.frame_count(), 0);
-
-        let old = link.swap(second.clone());
-        drop(old);
-
+        actions.enter_established();
         actions
             .send_declare_subscriber(
                 10,
                 wz_session_core::named_key::NamedKey::literal("home/sub").expect("a key"),
             )
-            .expect("declare after swap");
+            .expect("declare after the placement");
         assert_eq!(
             first.frame_count(),
             1,
-            "post-swap emits must not reach the replaced sink"
+            "the link placed before takes nothing more"
         );
+        assert_eq!(second.frame_count(), 1, "the link placed takes the send");
         assert_eq!(
-            second.frame_count(),
+            Arc::strong_count(&first),
             1,
-            "post-swap emits land on the new sink"
+            "the session let the first link go"
         );
-    }
-
-    /// R311ki — `LocalSwappableLink` (the single-task / MCU twin of
-    /// `SwappableLink`, RefCell-backed, no `Send` bound on the sink)
-    /// delegates and redirects exactly as the mutex-backed seam does.
-    /// `!Sync` by construction, so it CANNOT be the tokio actions
-    /// driver (that is the point — it is the lwIP `Rc`-sink seam);
-    /// the delegation contract is driven directly through the
-    /// `BoxedLinkDriver` trait on one task here, and the no-`Send`
-    /// composition with the lwIP profile is proved by the Layer G
-    /// session-core cross-compile.
-    #[test]
-    fn local_swappable_link_redirects_sends_after_swap() {
-        use wz_session_core::link::BoxedLinkDriver as _;
-        use wz_session_core::link::LinkSendOutcome;
-        use wz_session_core::reconnect::LocalSwappableLink;
-        use wz_session_core::reliability::Reliability;
-
-        let first = crate::test_fixtures::recording_driver();
-        let second = crate::test_fixtures::recording_driver();
-        let link = LocalSwappableLink::<TokioRuntime>::new(first.clone());
-
-        // R2371 — the SWAP SEAM forwards the inner driver's outcome, so these
-        // are also the assertion that the forwarding is not swallowing it.
-        assert_eq!(
-            link.send_blocking(b"frame-a", Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(first.frame_count(), 1, "pre-swap emit lands on first");
-        assert_eq!(second.frame_count(), 0);
-
-        let old = link.swap(second.clone());
-        drop(old);
-
-        assert_eq!(
-            link.send_blocking(b"frame-b", Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(
-            first.frame_count(),
-            1,
-            "post-swap emits must not reach the replaced sink"
-        );
-        assert_eq!(
-            second.frame_count(),
-            1,
-            "post-swap emits land on the new sink"
-        );
-        assert_eq!(second.frame_bytes(0), b"frame-b".to_vec());
-    }
-
-    /// R2923 — both swap seams forward every write-side question to the LIVE
-    /// link, not only its bytes: the priority a frame is queued at, the room
-    /// its lane has, and the link's MTU. They used to take the trait defaults
-    /// for all three, so a reconnecting session's frames reached its link at
-    /// `Priority::DEFAULT` and its link was never congested.
-    ///
-    /// R2926 — and the whole of the room answer (the time waited too, which a
-    /// fragment chain spends), and the queue shape an established session gives
-    /// its link (R2924 wired that forward; nothing exercised it).
-    #[test]
-    fn both_swap_seams_forward_priority_room_and_mtu_to_the_live_link() {
-        use std::sync::Mutex;
-        use wz_session_core::link::{
-            BoxedLinkDriver as _, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxQueueShape,
-        };
-        use wz_session_core::qos::Priority;
-        use wz_session_core::reconnect::LocalSwappableLink;
-        use wz_session_core::reliability::Reliability;
-
-        /// Answers every question differently from the trait's defaults.
-        #[derive(Default)]
-        struct Opinionated {
-            priorities: Mutex<Vec<Priority>>,
-            shapes: Mutex<Vec<TxQueueShape>>,
-        }
-        impl super::BoxedLinkDriver for Opinionated {
-            fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-                self.send_prioritized(bytes, reliability, Priority::DEFAULT)
-            }
-            fn send_prioritized(
-                &self,
-                _bytes: &[u8],
-                _reliability: Reliability,
-                priority: Priority,
-            ) -> LinkSendOutcome {
-                self.priorities.lock().expect("priorities").push(priority);
-                LinkSendOutcome::Sent
-            }
-            fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
-                RoomAnswer {
-                    room: LinkRoom::Congested,
-                    waited_us: 7,
-                }
-            }
-            fn shape_tx_queue(&self, shape: TxQueueShape) {
-                self.shapes.lock().expect("shapes").push(shape);
-            }
-            fn link_mtu(&self) -> usize {
-                1234
-            }
-            fn batch_length_prefixed(&self) -> bool {
-                true
-            }
-            fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
-        }
-        let congested = RoomAnswer {
-            room: LinkRoom::Congested,
-            waited_us: 7,
-        };
-        let shape = TxQueueShape {
-            sizes: [3; Priority::NUM],
-            qos: true,
-            batch_bytes: 512,
-            queue_unit_bytes: 512,
-            pipeline: wz_session_core::link::TxPipeline::DEFAULT,
-        };
-
-        let wait = RoomWait::Drop { wait_us: 0 };
-        let live = Arc::new(Opinionated::default());
-        let shared = SwappableLink::<TokioRuntime>::new(Arc::new(Opinionated::default()));
-        let _ = shared.swap(live.clone());
-        assert_eq!(
-            shared.send_prioritized(b"f", Reliability::Reliable, Priority::RealTime),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(shared.wait_for_room(Priority::RealTime, wait), congested);
-        assert_eq!(shared.link_mtu(), 1234);
-        assert!(shared.batch_length_prefixed());
-        shared.shape_tx_queue(shape);
-        assert_eq!(*live.shapes.lock().expect("shapes"), [shape]);
-        assert_eq!(
-            *live.priorities.lock().expect("priorities"),
-            [Priority::RealTime]
-        );
-
-        let local_live = Arc::new(Opinionated::default());
-        let local = LocalSwappableLink::<TokioRuntime>::new(Arc::new(Opinionated::default()));
-        let _ = local.swap(local_live.clone());
-        assert_eq!(
-            local.send_prioritized(b"f", Reliability::Reliable, Priority::Background),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(local.wait_for_room(Priority::Background, wait), congested);
-        assert_eq!(local.link_mtu(), 1234);
-        assert!(local.batch_length_prefixed());
-        local.shape_tx_queue(shape);
-        assert_eq!(*local_live.shapes.lock().expect("shapes"), [shape]);
-        assert_eq!(
-            *local_live.priorities.lock().expect("priorities"),
-            [Priority::Background]
-        );
-    }
-
-    /// Both swap seams leave the session's frames to the writer of the live link when asked, and
-    /// to the writer of every link swapped in after: a link a reconnect installs is not written
-    /// on a sender's thread either. A link swapped out before the ask is not asked.
-    #[test]
-    fn both_swap_seams_keep_a_link_writer_only_across_a_swap() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use wz_session_core::link::{BoxedLinkDriver as _, LinkSendOutcome};
-        use wz_session_core::reconnect::LocalSwappableLink;
-        use wz_session_core::reliability::Reliability;
-
-        /// Records whether it was asked to leave its frames to its writer.
-        #[derive(Default)]
-        struct Marked(AtomicBool);
-        impl Marked {
-            fn writer_only(&self) -> bool {
-                self.0.load(Ordering::SeqCst)
-            }
-        }
-        impl super::BoxedLinkDriver for Marked {
-            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-                LinkSendOutcome::Sent
-            }
-            fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
-            fn tx_writer_only(&self) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-
-        let (first, live, later) = (
-            Arc::new(Marked::default()),
-            Arc::new(Marked::default()),
-            Arc::new(Marked::default()),
-        );
-        let shared = SwappableLink::<TokioRuntime>::new(first.clone());
-        let _ = shared.swap(live.clone());
-        shared.tx_writer_only();
-        let _ = shared.swap(later.clone());
-        assert!(!first.writer_only(), "a link swapped out before the ask");
-        assert!(live.writer_only(), "the live link is asked");
-        assert!(later.writer_only(), "a link swapped in after is asked too");
-
-        let (first, live, later) = (
-            Arc::new(Marked::default()),
-            Arc::new(Marked::default()),
-            Arc::new(Marked::default()),
-        );
-        let local = LocalSwappableLink::<TokioRuntime>::new(first.clone());
-        let _ = local.swap(live.clone());
-        local.tx_writer_only();
-        let _ = local.swap(later.clone());
-        assert!(!first.writer_only(), "a link swapped out before the ask");
-        assert!(live.writer_only(), "the live link is asked");
-        assert!(later.writer_only(), "a link swapped in after is asked too");
-    }
-
-    /// Both swap seams own the session's idle flush: they take it whatever the live link
-    /// answers, offer it to the live link and to every link a later swap installs, and while the
-    /// live link refuses it they run it themselves when the session says it staged frames. A
-    /// seam no flush was handed to passes the notice on to the live link. Turned red by a seam
-    /// that offers the flush to the live link alone (the link swapped in is never offered it),
-    /// or by one that passes the notice on to a link that refused the flush (nothing pulls).
-    #[test]
-    fn both_swap_seams_keep_the_idle_flush_for_every_link_they_install() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::link::{BoxedLinkDriver, IdleFlush, LinkSendOutcome};
-        use wz_session_core::reconnect::LocalSwappableLink;
-        use wz_session_core::reliability::Reliability;
-
-        type Flush = Arc<dyn Fn() -> IdleFlush + Send + Sync>;
-
-        /// A link that takes the session's flush when `pulls`, and counts the flushes offered
-        /// to it and the notices that the session staged.
-        struct Writer {
-            pulls: bool,
-            offered: AtomicUsize,
-            woken: AtomicUsize,
-        }
-        impl Writer {
-            fn new(pulls: bool) -> Arc<Self> {
-                Arc::new(Self {
-                    pulls,
-                    offered: AtomicUsize::new(0),
-                    woken: AtomicUsize::new(0),
-                })
-            }
-            fn offered(&self) -> usize {
-                self.offered.load(Ordering::SeqCst)
-            }
-            fn woken(&self) -> usize {
-                self.woken.load(Ordering::SeqCst)
-            }
-        }
-        impl BoxedLinkDriver for Writer {
-            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-                LinkSendOutcome::Sent
-            }
-            fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
-            fn set_idle_flush(&self, _hook: Flush) -> bool {
-                self.offered.fetch_add(1, Ordering::SeqCst);
-                self.pulls
-            }
-            fn tx_staged(&self) {
-                self.woken.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
-        /// The same course through either seam, which `swap` installs a link behind.
-        fn course(seam: &dyn BoxedLinkDriver, first: &Writer, swap: impl Fn(Arc<Writer>)) {
-            seam.tx_staged();
-            assert_eq!(
-                first.woken(),
-                1,
-                "with no flush the notice reaches the live link"
-            );
-
-            let runs = Arc::new(AtomicUsize::new(0));
-            let counted = Arc::clone(&runs);
-            let flush: Flush = Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                IdleFlush::Drained
-            });
-            assert!(seam.set_idle_flush(flush), "the seam takes the flush");
-            assert_eq!(first.offered(), 1, "and offers it to the live link");
-
-            let refusing = Writer::new(false);
-            swap(refusing.clone());
-            assert_eq!(refusing.offered(), 1, "the link swapped in is offered it");
-            seam.tx_staged();
-            assert_eq!(
-                runs.load(Ordering::SeqCst),
-                1,
-                "the seam ran the flush the refusing link has no writer for"
-            );
-            assert_eq!(refusing.woken(), 0);
-
-            let pulling = Writer::new(true);
-            swap(pulling.clone());
-            assert_eq!(pulling.offered(), 1);
-            seam.tx_staged();
-            assert_eq!(pulling.woken(), 1, "a link that took the flush is woken");
-            assert_eq!(runs.load(Ordering::SeqCst), 1, "and the seam runs nothing");
-            assert_eq!(
-                first.offered(),
-                1,
-                "a link swapped out is offered nothing more"
-            );
-        }
-
-        let first = Writer::new(true);
-        let shared = SwappableLink::<TokioRuntime>::new(first.clone());
-        course(&shared, &first, |next| {
-            let _ = shared.swap(next);
-        });
-
-        let first = Writer::new(true);
-        let local = LocalSwappableLink::<TokioRuntime>::new(first.clone());
-        course(&local, &first, |next| {
-            let _ = local.swap(next);
-        });
-    }
-
-    /// A reservation is the live link's, through both swap seams: a link with room gives a permit
-    /// that holds its room until it drops, a link with none gives nothing, and the question is
-    /// asked of whichever link was swapped in last. Without the forward the seam would grant the
-    /// default's trivial permit for a link that is full.
-    #[test]
-    fn both_swap_seams_forward_a_reservation_to_the_live_link() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Mutex;
-        use wz_session_core::link::{BoxedLinkDriver as _, LinkSendOutcome, RoomPermit};
-        use wz_session_core::qos::Priority;
-        use wz_session_core::reconnect::LocalSwappableLink;
-        use wz_session_core::reliability::Reliability;
-
-        struct Promise(Arc<AtomicUsize>);
-        impl Drop for Promise {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
-        /// A link that promises room until `full`, and counts the promises given back.
-        struct Queue {
-            full: bool,
-            given_back: Arc<AtomicUsize>,
-            asked: Mutex<Vec<Priority>>,
-        }
-        impl Queue {
-            fn new(full: bool) -> Arc<Self> {
-                Arc::new(Self {
-                    full,
-                    given_back: Arc::new(AtomicUsize::new(0)),
-                    asked: Mutex::new(Vec::new()),
-                })
-            }
-        }
-        impl super::BoxedLinkDriver for Queue {
-            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-                LinkSendOutcome::Sent
-            }
-            fn try_reserve_room(&self, priority: Priority) -> Option<RoomPermit> {
-                self.asked.lock().expect("asked").push(priority);
-                if self.full {
-                    None
-                } else {
-                    Some(RoomPermit::held(Promise(Arc::clone(&self.given_back))))
-                }
-            }
-            fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
-        }
-
-        let roomy = Queue::new(false);
-        let full = Queue::new(true);
-
-        let shared = SwappableLink::<TokioRuntime>::new(Queue::new(true));
-        let _ = shared.swap(roomy.clone());
-        let permit = shared
-            .try_reserve_room(Priority::RealTime)
-            .expect("the live link has room");
-        assert!(
-            permit.is_held(),
-            "the live link's own permit, not a trivial one"
-        );
-        assert_eq!(
-            roomy.given_back.load(Ordering::SeqCst),
-            0,
-            "held while it lives"
-        );
-        drop(permit);
-        assert_eq!(roomy.given_back.load(Ordering::SeqCst), 1);
-        assert_eq!(*roomy.asked.lock().expect("asked"), [Priority::RealTime]);
-        let _ = shared.swap(full.clone());
-        assert!(shared.try_reserve_room(Priority::Data).is_none());
-        assert_eq!(*full.asked.lock().expect("asked"), [Priority::Data]);
-
-        let local_roomy = Queue::new(false);
-        let local = LocalSwappableLink::<TokioRuntime>::new(Queue::new(true));
-        let _ = local.swap(local_roomy.clone());
-        let permit = local
-            .try_reserve_room(Priority::Background)
-            .expect("the live link has room");
-        assert!(permit.is_held());
-        drop(permit);
-        assert_eq!(local_roomy.given_back.load(Ordering::SeqCst), 1);
-        let _ = local.swap(Queue::new(true));
-        assert!(local.try_reserve_room(Priority::Background).is_none());
     }
 }
 

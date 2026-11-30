@@ -410,10 +410,11 @@ fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
 }
 
 /// A run of gets, each answered and handed out before the next is asked, is each held in the one
-/// row the face's table of legs and the session's table of gets have: the leg of an answered get
-/// left its face's table as it ended, so the delivery that hands the get out forgets no leg of it.
-/// The CONTROL is the first get, held and answered. Turned red by a leg that outlives its Final in
-/// its face's table, which refuses the next get as one past a full table.
+/// row the session's table of gets has, its leg in the one share of the session's legs a holder
+/// has: the leg of an answered get left the legs as it ended, so the delivery that hands the get
+/// out forgets no leg of it. The CONTROL is the first get, held and answered. Turned red by a leg
+/// that outlives its Final in the session's legs, which refuses the next get as one past a full
+/// table where the face is the one holder of legs.
 #[test]
 fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
     each_seed(|seed| {
@@ -566,10 +567,10 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 }
 
 /// A run of gets the stand-in answers, each asked and read to its end, runs the session's
-/// bookkeeping at none of them: a leg held in a face's table of gets is the session's own ask, no
+/// bookkeeping at none of them: a leg held in the session's legs is the session's own ask, no
 /// write of what the face's peer declared, and its deadline is far off on a clock that stands
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
-/// left owed. Turned red by a leg held as a write of the face's tables (`Registry::gets_mut`),
+/// left owed. Turned red by a leg held as a write of the face's tables (`Registry::asks`),
 /// which owes the bookkeeping at the face's next look, once a get.
 #[cfg(not(wz_round))]
 #[test]
@@ -964,7 +965,7 @@ fn a_get_whose_fan_was_cancelled_asks_nobody() {
     });
 }
 
-/// The face's table of pending gets holds `MAX_PENDING_QUERIES` of them: a get past it is
+/// The session's table of pending gets holds `MAX_PENDING_QUERIES` of them: a get past it is
 /// refused whole, its callback dropped in the call and no query sent, and the row the first gives
 /// back at its deadline holds the next. The CONTROL is the first get, held and sent. What was sent
 /// is read once the session rests, and the deadline comes as the clock moves 10 ms a step.
@@ -1071,12 +1072,12 @@ fn a_get_whose_request_went_out_on_no_link_is_refused_with_why() {
 /// out before the get returns, its callback let go of with no reply, as zenoh-pico's get whose
 /// send failed unregisters its query. The link's writer is lost (`Sim::lose_writes_to`): the
 /// first get's write is dropped, which closes the session's gate, and the second get's leg is held
-/// and its request refused at it. The row and the face's leg go back with the end, so a third get
+/// and its request refused at it. The row and the get's leg go back with the end, so a third get
 /// past them is refused as the link's and not as one past a full table. The CONTROL is the first
 /// get, issued and open: the session learns of the lost writer only as that write drops. Turned
 /// red by an unsent last leg that ends no count (the get stands to its deadline: open at the
 /// return), by an end not noted for the delivery after the issue (open at the return), and by a
-/// leg left in its face's table (the third get refused as `TableFull`).
+/// leg left in the session's legs (the third get refused as `TableFull`).
 #[test]
 fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
     each_seed(|seed| {

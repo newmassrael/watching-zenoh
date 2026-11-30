@@ -3956,12 +3956,12 @@ impl QueryPeer {
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
-        if let Some(request) = record.request() {
+        if let Some(request) = record.request_read() {
             self.dispatch_request_in_place(
                 queryables,
                 cx,
                 in_place::LentRequest {
-                    view: request,
+                    read: request,
                     #[cfg(feature = "alloc")]
                     effective_qos: record.effective_qos(),
                     #[cfg(feature = "rx-shared-bytes")]

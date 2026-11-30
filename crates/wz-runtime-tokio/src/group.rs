@@ -330,7 +330,6 @@ impl<R, T> Group<R, T>
 where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Send + 'static,
 {
@@ -626,7 +625,6 @@ fn handle_net_event<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     // The table is applied to under its lock, and the lock is released before anything is told or
@@ -663,7 +661,6 @@ fn issue_member_query<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let keyexpr = member_keyexpr(&state.gid, &mid);

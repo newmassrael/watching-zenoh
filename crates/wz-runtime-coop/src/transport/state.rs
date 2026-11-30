@@ -57,7 +57,7 @@ use crate::session_drive::{
     PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
     SharedPump, WaitOn,
 };
-use crate::session_runtime::{EntropyCount, SessionEntropy, SessionHandle};
+use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::caps;
@@ -110,8 +110,9 @@ type LinkHandle<T> =
 /// The session's clock over the transport of `T`.
 type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
 
-/// What the cell of the actions of a link over the transport of `T` holds.
-type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
+/// What the cell of the actions of a link over the transport of `T` holds, and the place a face's
+/// row keeps for the actions of the link it places itself ([`PumpPlace::actions`]).
+pub type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
 
 /// What the cell of a link's actions holds: the actions, and beside them the two halves they hold,
 /// the link's own state and the session's kernel, which the actions reach by references that
@@ -362,6 +363,52 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     /// The word of the owner's row the link keeps its due in, where the owner reads its links'
     /// dues from its rows for its one wait (`wz_session_core::due_word`); `None`, the link's own.
     pub due: Option<DueLend<DueWordOf<T>>>,
+    /// The place in the owner's row the link's actions are written in, with the two halves they
+    /// hold ([`ActionsCell`]), holding nothing: every handle on the actions is a reference into
+    /// it that counts nothing ([`CoopActions::Row`]), and the owner drops the value there once it
+    /// let go of every holder of one, keeping the place unmoved until then.
+    pub actions: NonNull<ActionsCellOf<T>>,
+}
+
+/// What the owner's row lends a link it places itself ([`PumpPlace`]): the word the link keeps its
+/// due in and the place its actions are written in. A link spawned as a task is lent neither
+/// ([`TransportState::make_wire`]): its due is its own and its actions lie in a cell of the
+/// session's table.
+struct RowLend<T: TransportFaces> {
+    due: Option<DueLend<DueWordOf<T>>>,
+    actions: Option<NonNull<ActionsCellOf<T>>>,
+}
+
+impl<T: TransportFaces> RowLend<T> {
+    /// Nothing lent: a task's link.
+    fn none() -> Self {
+        Self {
+            due: None,
+            actions: None,
+        }
+    }
+}
+
+/// The actions a link's making wrote in its owner's row (`RowLend::actions`), dropped there if
+/// the making is refused after them, so the row's place holds nothing again. Declared before what
+/// the making builds, it goes after every handle on the actions made on the way.
+struct RowWritten<T: TransportFaces>(Option<NonNull<ActionsCellOf<T>>>);
+
+impl<T: TransportFaces> RowWritten<T> {
+    /// The making is whole: what it wrote stays, the owner's to drop.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl<T: TransportFaces> Drop for RowWritten<T> {
+    fn drop(&mut self) {
+        if let Some(at) = self.0.take() {
+            // SAFETY: the place holds the value the making wrote, which nothing else drops, and
+            // every handle on its actions made on the way is gone: they were declared after this.
+            unsafe { core::ptr::drop_in_place(at.as_ptr()) };
+        }
+    }
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): the
@@ -471,25 +518,27 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The actions of a link the session makes over `sink`, opened with `params` on `clock`, and
     /// the two halves they hold (its own state and the session's kernel), written together in their
-    /// cell of the session's table, where they stay ([`ActionsCell`]): the actions reach the halves
-    /// by references that count nothing, and neither half is a value of a frame on the way to the
-    /// cell. A link past the cells is refused as one past the stack's buffers is, nothing of it
-    /// made. With `link-admission`
+    /// cell of the session's table, or in the place the owner's row lends (`row`), where they stay
+    /// ([`ActionsCell`]): the actions reach the halves by references that count nothing, and
+    /// neither half is a value of a frame on the way to the cell. A link past the cells is refused
+    /// as one past the stack's buffers is, nothing of it made; a row's place refuses none. With
+    /// `link-admission`
     /// the link has its place in the session's admission before its handshake runs, which asks it
     /// once the remote's zid is known: a second link to a node the session holds is refused there,
     /// with nothing declared over it by either end, and not closed after it came up. Without it no
     /// link is asked about, and each that ends its handshake is a face of its own.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn place_actions(
+    fn place_actions(
         &self,
         sink: <LinkRuntime<T> as SessionRuntime>::LinkSink,
         params: SessionInitParams,
         clock: LinkTime<T>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
-        due: Option<DueLend<DueWordOf<T>>>,
+        row: RowLend<T>,
     ) -> Result<LinkHandle<T>, TransportRefusal> {
+        let RowLend { due, actions: at } = row;
         let write = |at: *mut ActionsCellOf<T>| {
             // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing, so
             // its three fields are places of their types, apart and holding nothing. The halves
@@ -521,14 +570,32 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // SAFETY: `write` leaves a whole cell's value at its place, and the part is the actions'
         // field of the value it is handed, which lives as long as the value does.
-        let actions: LinkHandle<T> = unsafe {
-            CellRc::<ActionsCellOf<T>, CountOf<T>>::part_in_of(
-                &self.actions_cells,
-                write,
-                |whole| NonNull::new_unchecked(core::ptr::addr_of_mut!((*whole.as_ptr()).actions)),
-            )
-        }
-        .ok_or_else(|| self.cells_exhausted(endpoint))?;
+        let actions: LinkHandle<T> = match at {
+            // SAFETY: the row's place is aligned for a whole cell's value and holds nothing
+            // (`PumpPlace::actions`), so `write` leaves the value there; the handle is a
+            // reference to its actions' field, which the owner keeps where it lies, and drops,
+            // only once every handle on the actions is let go of.
+            Some(at) => unsafe {
+                write(at.as_ptr());
+                CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(
+                    core::ptr::addr_of_mut!((*at.as_ptr()).actions),
+                )))
+            },
+            None => CoopActions::Cell(
+                unsafe {
+                    CellRc::<ActionsCellOf<T>, CountOf<T>>::part_in_of(
+                        &self.actions_cells,
+                        write,
+                        |whole| {
+                            NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                                (*whole.as_ptr()).actions
+                            ))
+                        },
+                    )
+                }
+                .ok_or_else(|| self.cells_exhausted(endpoint))?,
+            ),
+        };
         #[cfg(feature = "link-admission")]
         actions
             .install_placed_link_admission(self.admission, matches!(role, SessionRole::Initiator));
@@ -811,7 +878,14 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
         };
-        let built = self.build_wire(calls, opened, opened_as, making, None)?;
+        let built = self.build_wire(
+            calls,
+            opened,
+            opened_as,
+            making,
+            RowLend::none(),
+            &mut RowWritten(None),
+        )?;
         let task = self.spawn_link(local, built.fields, built.dispatch)?;
         Ok(Wire::new(
             built.session,
@@ -845,11 +919,18 @@ impl<T: TransportFaces> TransportState<T> {
             end,
             lend,
             due,
+            actions,
         } = place;
-        let built = self.build_wire(calls, opened, opened_as, making, due)?;
+        let row = RowLend {
+            due,
+            actions: Some(actions),
+        };
+        let mut written = RowWritten(None);
+        let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self
             .place_link(place, runtime, built.fields, lend)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
+        written.keep();
         Ok(PlacedWire {
             wire: Wire::new(
                 built.session,
@@ -873,7 +954,8 @@ impl<T: TransportFaces> TransportState<T> {
         opened: OpenedOf<T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        due: Option<DueLend<DueWordOf<T>>>,
+        row: RowLend<T>,
+        written: &mut RowWritten<T>,
     ) -> Result<WireBuilt<T, K>, TransportRefusal> {
         let OpenedAs {
             face,
@@ -888,9 +970,12 @@ impl<T: TransportFaces> TransportState<T> {
             clock,
             timeouts,
         } = making;
-        // The link's actions and their halves lie in one cell of the session's table: a link made
-        // after the open takes no memory of the heap for them.
-        let actions = self.place_actions(sink, params, clock.clone(), role, endpoint, due)?;
+        // The link's actions and their halves lie in one cell of the session's table, or in the
+        // place the owner's row lends: a link made after the open takes no memory of the heap for
+        // them. What is written in the row goes again if the making is refused after it.
+        let at = row.actions;
+        let actions = self.place_actions(sink, params, clock.clone(), role, endpoint, row)?;
+        written.0 = at;
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
         // session's source, and one whose source is dry refuses every handshake (fail closed): a
         // source that is dry now is not a link to accept. One that holds each accept itself

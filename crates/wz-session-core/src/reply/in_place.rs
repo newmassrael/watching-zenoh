@@ -50,13 +50,7 @@ use wz_codecs::timestamp::Timestamp;
 use super::{Reach, ReplyRegistry};
 use crate::bounded::Storage;
 use crate::driver_loop::OwedToProjection;
-use crate::ext_view::walked;
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-use crate::ext_view::ExtEntryBytes;
+use crate::network_message::ResponseRead;
 use crate::reply_sink::{ReplyKind, ReplySink, ReplyView};
 use crate::sample::SourceInfo;
 #[cfg(feature = "alloc")]
@@ -178,113 +172,6 @@ enum Fallback {
     Instrumented,
 }
 
-/// The source info of a reply body's chain, under the gate the owned path
-/// reads it under (`reply-source-info`).
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn lent_source_info<'c, T: ExtEntryBytes<'c>>(
-    exts: impl IntoIterator<Item = T>,
-) -> Option<SourceInfo> {
-    #[cfg(feature = "reply-source-info")]
-    {
-        crate::sample::extract_source_info_in(exts)
-    }
-    #[cfg(not(feature = "reply-source-info"))]
-    {
-        let _ = exts;
-        None
-    }
-}
-
-/// Which body an attachment is read off: each has its own extension id.
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-#[derive(Clone, Copy)]
-enum AttachmentOf {
-    #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-    Put,
-    #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-    Del,
-}
-
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-impl AttachmentOf {
-    /// The identity of the body's attachment extension.
-    const fn eid(self) -> u8 {
-        match self {
-            #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-            Self::Put => crate::ext_header::body_eid::PUT_ATTACHMENT,
-            #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            Self::Del => crate::ext_header::body_eid::DEL_ATTACHMENT,
-        }
-    }
-}
-
-/// The attachment and the source info of a reply body's chain, each under the gate the owned path
-/// reads it under, both read in ONE walk of the chain: a chain read where its frame lies decodes
-/// every entry again at every walk. A build that reads neither walks nothing.
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn lent_chain_fields<'c, T: ExtEntryBytes<'c>>(
-    exts: impl IntoIterator<Item = T>,
-    of: AttachmentOf,
-) -> (Option<&'c [u8]>, Option<SourceInfo>) {
-    let eids = [of.eid(), crate::ext_header::body_eid::SOURCE_INFO];
-    let [attachment, source_info] = if cfg!(any(
-        feature = "pubsub-attachment",
-        feature = "reply-source-info"
-    )) {
-        crate::ext_view::last_of_each_in(exts, eids)
-    } else {
-        [None, None]
-    };
-    (
-        lent_attachment(attachment, of),
-        lent_source_info(source_info),
-    )
-}
-
-/// The attachment of a reply body's chain, under the gate the owned path reads
-/// it under (`pubsub-attachment`), at that body's own id.
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn lent_attachment<'c, T: ExtEntryBytes<'c>>(
-    exts: impl IntoIterator<Item = T>,
-    of: AttachmentOf,
-) -> Option<&'c [u8]> {
-    #[cfg(feature = "pubsub-attachment")]
-    {
-        let ext_id = match of {
-            #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-            AttachmentOf::Put => crate::attachment::ATTACHMENT_EXT_ID_PUSH,
-            #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            AttachmentOf::Del => crate::attachment::ATTACHMENT_EXT_ID_DEL,
-        };
-        crate::attachment::decode_attachment_ext_in(exts, ext_id)
-    }
-    #[cfg(not(feature = "pubsub-attachment"))]
-    {
-        let _ = (exts, of);
-        None
-    }
-}
-
 /// The inline timestamp of a reply body, under the gate the owned path reads it
 /// under (`pubsub-timestamp`).
 #[cfg(any(
@@ -317,11 +204,11 @@ fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Opt
 /// the owned path drops too (an unknown body tag, or a kind this build does not
 /// deliver), and the fallback for a Put whose payload is sliced.
 ///
-/// The Response is read as its view, and the body's chain is walked where it lies, once for the
-/// attachment and the source info together, each read off the entry found as the held chain is
-/// read: the bytes they hand out stay in the frame.
-fn lent_body<'r, 'f>(response: &'r ResponseView<'f>) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
-    match &response.body {
+/// The Response is read as its view, and the attachment and the source info of its body's chain
+/// are the entries its reader kept as it decoded the chain (`ResponseExts`): no chain is walked
+/// again, and the bytes they hand out stay in the frame.
+fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
+    match &response.view.body {
         ResponseViewVariant::CodecZenohReply(reply) => match &reply.body {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             ReplyViewVariant::CodecZenohMsgPut(put) => {
@@ -330,14 +217,6 @@ fn lent_body<'r, 'f>(response: &'r ResponseView<'f>) -> Result<Option<LentBody<'
                 else {
                     return Err(Fallback::Sliced);
                 };
-                // The whole chain of an inline Put: it carries no shared-memory marker.
-                let (attachment, source_info) = lent_chain_fields(
-                    crate::ext_view::walked_from(
-                        crate::put_payload::view_chain(put)
-                            .map(|(rest, _)| sce_forge_runtime::codec::Entries::entries(rest)),
-                    ),
-                    AttachmentOf::Put,
-                );
                 Ok(Some(LentBody {
                     kind: ReplyKind::Put,
                     payload: payload.into_inner(),
@@ -346,25 +225,21 @@ fn lent_body<'r, 'f>(response: &'r ResponseView<'f>) -> Result<Option<LentBody<'
                     put_encoding: put.encoding.as_ref().map(encoding_parts),
                     #[cfg(not(feature = "pubsub-encoding"))]
                     put_encoding: None,
-                    attachment,
-                    source_info,
+                    attachment: kept_attachment(response, false),
+                    source_info: kept_source_info(response),
                     timestamp: lent_timestamp(put.timestamp.as_ref()),
                 }))
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            ReplyViewVariant::CodecZenohMsgDel(del) => {
-                let (attachment, source_info) =
-                    lent_chain_fields(walked(del.extensions.as_ref()), AttachmentOf::Del);
-                Ok(Some(LentBody {
-                    kind: ReplyKind::Del,
-                    payload: &[],
-                    err_encoding: None,
-                    put_encoding: None,
-                    attachment,
-                    source_info,
-                    timestamp: lent_timestamp(del.timestamp.as_ref()),
-                }))
-            }
+            ReplyViewVariant::CodecZenohMsgDel(del) => Ok(Some(LentBody {
+                kind: ReplyKind::Del,
+                payload: &[],
+                err_encoding: None,
+                put_encoding: None,
+                attachment: kept_attachment(response, true),
+                source_info: kept_source_info(response),
+                timestamp: lent_timestamp(del.timestamp.as_ref()),
+            })),
             // An unknown inner body tag, or a kind this build does not deliver:
             // dropped, as the owned path drops it.
             _ => Ok(None),
@@ -382,6 +257,50 @@ fn lent_body<'r, 'f>(response: &'r ResponseView<'f>) -> Result<Option<LentBody<'
     }
 }
 
+/// The attachment of a reply body's chain, under the gate the owned path reads it under
+/// (`pubsub-attachment`), off the entry its reader kept: of a Del's identity where `del`, else
+/// of a Put's.
+#[cfg(any(
+    feature = "pubsub-put",
+    feature = "pubsub-delete",
+    feature = "query-reply"
+))]
+fn kept_attachment<'r>(response: &'r ResponseRead<'_>, del: bool) -> Option<&'r [u8]> {
+    #[cfg(feature = "pubsub-attachment")]
+    {
+        let ext_id = if del {
+            crate::attachment::ATTACHMENT_EXT_ID_DEL
+        } else {
+            crate::attachment::ATTACHMENT_EXT_ID_PUSH
+        };
+        crate::attachment::decode_attachment_ext_in(response.exts.attachment.as_ref(), ext_id)
+    }
+    #[cfg(not(feature = "pubsub-attachment"))]
+    {
+        let _ = (response, del);
+        None
+    }
+}
+
+/// The source info of a reply body's chain, under the gate the owned path reads it under
+/// (`reply-source-info`), off the entry its reader kept.
+#[cfg(any(
+    feature = "pubsub-put",
+    feature = "pubsub-delete",
+    feature = "query-reply"
+))]
+fn kept_source_info(response: &ResponseRead<'_>) -> Option<SourceInfo> {
+    #[cfg(feature = "reply-source-info")]
+    {
+        crate::sample::extract_source_info_in(response.exts.source_info.as_ref())
+    }
+    #[cfg(not(feature = "reply-source-info"))]
+    {
+        let _ = response;
+        None
+    }
+}
+
 impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// Deliver a Response the in-place receive path lent: the pending-get side
     /// of [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace).
@@ -389,7 +308,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// projection.
     pub(super) fn dispatch_response_in_place<PS: Storage, OS: Storage>(
         &mut self,
-        response: &ResponseView<'_>,
+        response: &ResponseRead<'_>,
         spaces: MappingSpaces<'_, PS, OS>,
         reach: Reach,
     ) {
@@ -422,7 +341,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// fits, short of a timestamp hint a sink asks for.
     fn deliver_lent<PS: Storage, OS: Storage>(
         &mut self,
-        response: &ResponseView<'_>,
+        response: &ResponseRead<'_>,
         spaces: MappingSpaces<'_, PS, OS>,
         reach: Reach,
     ) -> Result<(), Fallback> {
@@ -440,11 +359,11 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     fn dispatch_owned_projection<PS: Storage, OS: Storage>(
         &mut self,
-        response: &ResponseView<'_>,
+        response: &ResponseRead<'_>,
         spaces: MappingSpaces<'_, PS, OS>,
         reach: Reach,
     ) {
-        if let Some(inbound) = self.receive.project_response(response, spaces) {
+        if let Some(inbound) = self.receive.project_response(&response.view, spaces) {
             self.fire_to(&inbound, reach);
         }
     }
@@ -510,7 +429,7 @@ pub type LentResponse<'r, 'f> = Result<Option<LentReply<'r, 'f>>, OwedToProjecti
 /// [`ReplyRegistry::dispatch_borrowed`] is then handed is what the registry's own dispatch of the
 /// same record hands its sinks, field for field.
 pub fn lend_response<'r, 'f, PS: Storage, OS: Storage>(
-    response: &'r ResponseView<'f>,
+    response: &'r ResponseRead<'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
 ) -> LentResponse<'r, 'f> {
@@ -529,34 +448,23 @@ pub fn lend_response<'r, 'f, PS: Storage, OS: Storage>(
 /// tables; `Ok(None)` for one the owned path drops too, and the fallback for one the lent form
 /// does not represent.
 fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
-    response: &'r ResponseView<'f>,
+    response: &'r ResponseRead<'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
 ) -> Result<Option<LentReply<'r, 'f>>, Fallback> {
     let Some(body) = lent_body(response)? else {
         return Ok(None);
     };
-    // The Response's own chain is walked where it lies, once for every field that reads it.
-    use crate::ext_header::network_eid::{QOS, RESPONDER};
-    #[cfg(feature = "pubsub-ts-stack")]
-    let [responder, qos, stack] = crate::ext_view::last_of_each_in(
-        walked(response.extensions.as_ref()),
-        [
-            RESPONDER,
-            QOS,
-            crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER),
-        ],
-    );
-    #[cfg(not(feature = "pubsub-ts-stack"))]
-    let [responder, qos] =
-        crate::ext_view::last_of_each_in(walked(response.extensions.as_ref()), [RESPONDER, QOS]);
+    // The Response's own chain is read off the entries its reader kept as it decoded it.
+    let exts = &response.exts;
     // A Response the nodes record on is delivered with a stack of its own to add to.
     #[cfg(feature = "pubsub-ts-stack")]
-    if stack.is_some() {
+    if exts.ts_stack {
         return Err(Fallback::Instrumented);
     }
+    let view = &response.view;
     let (keyexpr, held) =
-        match resolve_wireexpr_viewed_held(&response.keyexpr.body, spaces, &mut room.composed) {
+        match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, &mut room.composed) {
             Ok(Some(resolved)) => resolved,
             // An error reply is not about a key: a node that expires a query it forwarded
             // (upstream's routing does) sends its `Timeout` with no key expression at all, and
@@ -570,7 +478,7 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
     Ok(Some(LentReply {
-        rid: response.request_id,
+        rid: view.request_id,
         keyexpr,
         held,
         kind: body.kind,
@@ -580,8 +488,8 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
         attachment: body.attachment,
         source_info: body.source_info,
         timestamp: body.timestamp,
-        responder: super::response_responder(responder),
-        qos: crate::sample::extract_qos_in(qos),
+        responder: super::response_responder(exts.responder.as_ref()),
+        qos: crate::sample::extract_qos_in(exts.qos.as_ref()),
         #[cfg(feature = "alloc")]
         timestamp_hint: OnceCell::new(),
     }))
@@ -591,8 +499,8 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
 // a sink can read through `ReplyView` must be the same, for every body kind, a
 // keyexpr through either id space, one routing cannot place, and one past the
 // bounded buffer (the fallback). The allocation count of the path is the lwIP
-// harness's (`wz-session-lwip/tests/rx_frame_allocations.rs`). A Response is lent only by a
-// build that reads one off the wire (`rx-response`).
+// harness's (`wz-session-lwip/tests/rx_frame_allocations.rs`). The lent record is read off
+// the wire only where Responses are (`rx-response`), so the tests are built there.
 #[cfg(all(test, feature = "query-reply", feature = "rx-response"))]
 mod tests {
     use super::*;
@@ -607,6 +515,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     const RID: crate::wire_id::RequestId = 9;
+
+    /// The Response `wire` holds, decoded by the codec with the entries its delivery reads found
+    /// by walks of its chains, as the reader keeps them (`ResponseExts::walked`, held to the
+    /// reader by its own tests).
+    fn read_of(wire: &[u8]) -> ResponseRead<'_> {
+        let view = ResponseView::decode(&mut SceCursor::new(wire)).expect("the record decodes");
+        let exts = crate::network_message::ResponseExts::walked(&view);
+        ResponseRead { view, exts }
+    }
 
     /// Everything a sink can read through the view, as owned values.
     #[derive(Debug, Clone, PartialEq)]
@@ -696,7 +613,7 @@ mod tests {
         assert!(matches!(messages.as_slice(), [NetworkMessage::Response(_)]));
         owned.dispatch_messages(&messages, &peer);
         let (mut lent, lent_log) = recording();
-        let decoded = ResponseView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
+        let decoded = read_of(&wire);
         lent.dispatch_iteration_event(
             IterationEvent::InPlace(InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Response(&decoded),
@@ -737,7 +654,7 @@ mod tests {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let decoded = ResponseView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
+        let decoded = read_of(&wire);
         let mut room = ReplyRoom::default();
         let Ok(Some(reply)) = lend_response(&decoded, MappingSpaces::from(&peer), &mut room) else {
             panic!("a reply lent where it lies");
@@ -749,7 +666,7 @@ mod tests {
             .try_as_borrowed()
             .expect("a borrowed view")
             .encode_to_vec();
-        let decoded = ResponseView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
+        let decoded = read_of(&wire);
         let mut room = ReplyRoom::default();
         assert!(matches!(
             lend_response(&decoded, MappingSpaces::from(&peer), &mut room),

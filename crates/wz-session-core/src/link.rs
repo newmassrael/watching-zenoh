@@ -794,8 +794,9 @@ pub fn lane_room_at_once(congested: &mut bool, has_room: bool, wait: RoomWait) -
 }
 
 /// Synchronous outbound link-write seam the session FSM action layer
-/// drives. The FSM's link sink (`R::LinkSink`, resolved through
-/// [`SessionRuntime::link_driver`]) decouples the runtime-agnostic
+/// drives. The link a session's half is made over (`R::LinkSink`, placed as
+/// [`SessionRuntime::LinkPlace`] and resolved by each send through
+/// [`SessionRuntime::hold_link`]) decouples the runtime-agnostic
 /// `SessionLinkActions` from the concrete transport: the tokio AP
 /// profile wraps an async `LinkDriver` behind a blocking-enqueue
 /// adapter (`TokioLinkDriverAdapter` / `UdpWriteDriver` /
@@ -1930,12 +1931,12 @@ pub struct HeapRefused;
 /// piece of storage, exposing only the operations generic-`R` code
 /// needs.
 ///
-/// `SessionLinkActions<R: SessionRuntime, T>` stores its driver as one
-/// `R::LinkSink` field and reaches the write seam through
-/// [`Self::link_driver`]; no third generic `D: BoxedLinkDriver` is
+/// `SessionLinkActions<R: SessionRuntime, T>` is made over one `R::LinkSink`,
+/// which its transmit half places ([`Self::place_link`]) and every send
+/// resolves ([`Self::hold_link`]); no third generic `D: BoxedLinkDriver` is
 /// introduced, so the `<R, T>` arity the rest of the session API uses
-/// stays stable. The `LinkSink: Clone` bound lets both profiles share
-/// the driver by refcount clone (tokio `Arc`, MCU `Rc`).
+/// stays stable. The `LinkSink: Clone` bound lets a profile share the
+/// driver it hands a session by refcount clone (tokio `Arc`, MCU `Rc`).
 // `Sized` supertrait: the `ActionsHandle` GAT names `SessionLinkActions<Self,
 // T>`, whose `R` parameter is `Sized` by the struct's implicit bound, so
 // `Self` must be `Sized` here. Every runtime is a concrete `Send + Sync +
@@ -2121,10 +2122,26 @@ pub trait SessionRuntime: Runtime + Sized {
     /// analysis can follow; a profile that picks it at run time says a trait object.
     type Driver: BoxedLinkDriver + ?Sized;
 
-    /// Erase the per-profile refcount wrapper to the driver the action methods send through.
-    /// The tokio impl is `&**sink` (dropping the `+ Send + Sync` auto traits is an allowed
-    /// reference coercion); the MCU impl is the analogous `&**sink` over `Rc`.
-    fn link_driver(sink: &Self::LinkSink) -> &Self::Driver;
+    /// The transmit half's handle on the link it sends by (`LinkTx`): what each send resolves,
+    /// under the hold the profile's place is reached by, to the link it writes on. A profile that
+    /// keeps its link in a row binds the row's handle ([`crate::row_link::LinkRef`]), which
+    /// resolves to nothing once the row's link was retired; one whose link lives as long as any
+    /// handle on it binds that handle, which always resolves.
+    type LinkPlace;
+
+    /// What a resolve of a [`Self::LinkPlace`] lends a sender: the link, for as long as the hold
+    /// the resolve took is kept, which is let go of when this is dropped.
+    type LinkHold<'a>: core::ops::Deref<Target = Self::Driver>
+    where
+        Self: 'a;
+
+    /// `sink`, the link a session's half is made over, placed: the handle that half keeps on it.
+    /// A link just placed resolves until it is retired.
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace;
+
+    /// Take the hold of `place` and resolve the link it names; `None` once that link was retired,
+    /// which a send answers as a link whose writer is gone ([`LinkDropCause::WriterGone`]).
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>>;
 }
 
 /// Outbound payload to send over a link. The R51 baseline carries

@@ -110,7 +110,7 @@ impl TransportTimers {
         if let Some((deadline_ms, event)) = self.handshake.poll(engine.get_current_state(), now_ms)
         {
             if now_ms >= deadline_ms {
-                engine.process_event(event);
+                crate::drive::step_session(engine, event);
             }
             let _ = check_link_deadlines(engine, actions, now_ms, true, on_event);
             return;

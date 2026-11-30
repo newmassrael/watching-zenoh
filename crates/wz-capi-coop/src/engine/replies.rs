@@ -5,11 +5,11 @@
 //! link itself (`direct`).
 //!
 //! The Response is read into its reply under the session's lock, where its frame lies (or into its
-//! owned projection, for one the lent form does not represent); the face's legs find the get its
-//! id names in one look, and the tables admit it to that get's row (its standing, its gate, its
-//! consolidation), beginning a call of the get's callback for a reply they let through. The lock
-//! is let go of, the call is made, and ended with no lock held. A leg's request id names one leg
-//! of one face, so a reply reaches one get at most.
+//! owned projection, for one the lent form does not represent); the face's key gate admits it, the
+//! get its id names is read off the id in one look, and the tables admit it to that get's row (its
+//! standing, its gate, its consolidation), beginning a call of the get's callback for a reply they
+//! let through. The lock is let go of, the call is made, and ended with no lock held. A request id
+//! names one get's row, so a reply reaches one get at most.
 //!
 //! The reply's key is the frame's, a text of the face's peer, or this walk's own room's. The peer
 //! is written only by the dispatch of the face's records, which the read makes one at a time and

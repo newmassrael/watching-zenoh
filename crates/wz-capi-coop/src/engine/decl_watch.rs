@@ -60,7 +60,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 use super::lock;
-use super::registry::FaceTables;
+use super::registry::FaceRow;
 #[cfg(wz_round)]
 use crate::form::CoopForm;
 #[cfg(wz_round)]
@@ -383,11 +383,7 @@ fn rows_under<const CEILING: usize>(value: Quota) -> Result<usize, LendRefused> 
 /// What the peer of `tables` holds of `plane` now, each declaration handed to `each` with its id,
 /// its key and the block of the session's key arena its row keeps the key in. Tokens hold none, as
 /// the port says.
-fn held_of(
-    plane: DeclPlane,
-    tables: &FaceTables,
-    mut each: impl FnMut(u64, &str, Option<&KeyRef>),
-) {
+fn held_of(plane: DeclPlane, tables: &FaceRow, mut each: impl FnMut(u64, &str, Option<&KeyRef>)) {
     match plane {
         DeclPlane::Subscribers => {
             for (declared, keyexpr, held) in tables.peer.remote_subscribers.iter_declared_held() {
@@ -409,7 +405,7 @@ fn held_of(
 
 /// How many declarations of `plane` the peer of `tables` holds now.
 #[cfg(wz_round)]
-fn held(plane: DeclPlane, tables: &FaceTables) -> usize {
+fn held(plane: DeclPlane, tables: &FaceRow) -> usize {
     let mut count: usize = 0;
     held_of(plane, tables, |_, _, _| count = count.saturating_add(1));
     count
@@ -446,7 +442,7 @@ unsafe fn tell_held<'f, I>(
     most: usize,
 ) -> bool
 where
-    I: Iterator<Item = (&'f FaceTables, Option<SessionZid>)>,
+    I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
 {
     let from = watch.told;
     let mut at: usize = 0;
@@ -699,7 +695,7 @@ fn nth_held<'f, I>(
     told: &mut Told,
 ) -> Option<bool>
 where
-    I: Iterator<Item = (&'f FaceTables, Option<SessionZid>)>,
+    I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
 {
     let mut seen: usize = 0;
     let mut found = None;
@@ -889,7 +885,7 @@ impl DeclWatches {
         told: &mut Told,
     ) -> Option<WatchCall>
     where
-        I: Iterator<Item = (&'f FaceTables, Option<SessionZid>)>,
+        I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
     {
         let mut table = lock(&self.shared.table);
         let Table { rows, room, .. } = &mut *table;
@@ -953,7 +949,7 @@ impl DeclWatches {
     #[cfg(wz_round)]
     pub(super) unsafe fn tell_owed<'f, I>(&self, faces: impl Fn() -> I)
     where
-        I: Iterator<Item = (&'f FaceTables, Option<SessionZid>)>,
+        I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
     {
         let round = &self.shared.round;
         let mut table = lock(&self.shared.table);
@@ -1368,7 +1364,7 @@ mod tests {
     }
 
     /// No face: a session whose link is not up yet.
-    fn no_faces() -> core::iter::Empty<(&'static FaceTables, Option<SessionZid>)> {
+    fn no_faces() -> core::iter::Empty<(&'static FaceRow, Option<SessionZid>)> {
         core::iter::empty()
     }
 

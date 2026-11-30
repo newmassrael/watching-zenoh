@@ -243,7 +243,7 @@ impl AdminSession {
 ///
 /// An extension trait on `SessionLinkActions`, not methods of it, so the session
 /// engine names nothing of the admin space: the row is built from the session's
-/// public accessors (`link_endpoints_all`, `link_ends`, `with_peer_zid`,
+/// public accessors (`link_endpoints_all`, `with_link_ends`, `with_peer_zid`,
 /// `shm_negotiated`, `admin_region`), and a host brings the trait into scope.
 #[cfg(feature = "session-unicast")]
 pub trait SessionAdminRow {
@@ -393,7 +393,8 @@ where
             self.peer_remote_bound(),
         );
         // The locators are written here, for the row, from the ends the link lends.
-        let links = OneLink(self.link_ends().and_then(|ends| ends.endpoints().ok()));
+        let links =
+            OneLink(self.with_link_ends(|ends| ends.and_then(|ends| ends.endpoints().ok())));
         Some(f(AdminSessionRef {
             peer_zid_hex: zid_hex.prefix(),
             whatami: role.map(|role| role.to_str()),

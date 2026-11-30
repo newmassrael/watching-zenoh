@@ -15,13 +15,12 @@
 //! The wz mirror maps each half onto the existing seams:
 //!
 //! - the surviving `_z_session_t` = the [`SessionLinkActions`] bundle (and
-//!   every `Session` / handle clone over it), wired at first open over a
-//!   [`SwappableLink`] so the supervisor can re-point it at the re-dialed
-//!   link ([`SwappableLink::swap`] = pico replacing `_z_session_t._tp`
-//!   under the transport mutex);
+//!   every `Session` / handle clone over it), whose link lies in a row it owns,
+//!   so the supervisor places the re-dialed link there ([`place_next_link`] =
+//!   pico replacing `_z_session_t._tp` under the transport mutex);
 //! - the reopen task = [`ReconnectingSession::drive`]'s reconnect loop:
 //!   `reset_for_reopen` (pico's fresh `_z_transport_t`) → re-dial the
-//!   retained [`ReconnectLocator`] → swap → the same `initiator_open`
+//!   retained [`ReconnectLocator`] → placement → the same `initiator_open`
 //!   bring-up the first open used (fresh engine over the same actions) →
 //!   [`SessionLinkActions::replay_declarations`] (pico's declaration-cache
 //!   walk) → resume the steady-state loop;
@@ -42,6 +41,7 @@ use std::sync::Arc;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::reconnect::ReplayDeclarationsError;
 // R311pw — the retained re-dial target is a [`ReconnectLocator`] (the
 // reconnectable subset: numeric `Ip` | DNS `Named`, both IP-family
 // connection-oriented). pico's `Z_FEATURE_AUTO_RECONNECT` is a client
@@ -57,16 +57,15 @@ use wz_session_core::driver_loop::IterationEvent;
 // rejection) so a caller gets `open_session_with_reconnect` and its parameter
 // type from one path; the supervisor module is where the reconnect API lives.
 pub use wz_session_core::reconnect::{NotReconnectable, ReconnectLocator};
-use wz_session_core::reconnect::{ReplayDeclarationsError, SwappableLink};
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 use crate::retry_period::{RetryPeriod, RetryPolicy};
-use crate::runtime_impl::{TokioRuntime, TokioTime};
+use crate::runtime_impl::TokioTime;
 use crate::session::TokioSession;
 use crate::session_glue::{
-    drive_session_until_terminal, new_session_actions, BoxedLinkDriver, DriverOutcome,
-    SessionLinkActions,
+    drive_session_until_terminal, new_session_actions, place_next_link, BoxedLinkDriver,
+    DriverOutcome, SessionLinkActions,
 };
 use crate::session_open::{
     dial_locator, initiator_open, open_within_on, plan_endpoint, wire_dialed_link_with_rx,
@@ -243,12 +242,11 @@ pub enum ReconnectDriveOutcome {
 }
 
 /// A unicast Initiator session whose link is supervised for reconnect: the
-/// actions bundle emits through a [`SwappableLink`], and [`Self::drive`]
-/// re-dials + re-handshakes + replays declarations whenever the steady-state
-/// loop terminates without the caller's stop signal.
+/// actions bundle sends by the link placed in its row, and [`Self::drive`]
+/// re-dials, places the new link, re-handshakes and replays declarations
+/// whenever the steady-state loop terminates without the caller's stop signal.
 pub struct ReconnectingSession {
     actions: Arc<SessionLinkActions>,
-    swappable: Arc<SwappableLink<TokioRuntime>>,
     /// R2376 — the retained reopen PLAN, not a retained address. Defaults to
     /// [`ConfiguredEndpoint`] over the locator the session was opened with, so
     /// every pre-existing caller keeps its exact behaviour; a caller that has
@@ -462,16 +460,15 @@ impl ReconnectingSession {
     /// reads self-documenting.)
     ///
     /// Dropping the supervisor here releases the dead connection's engine +
-    /// inbound half and the supervisor's own [`SwappableLink`] handle; the
-    /// returned `actions` still holds the last sink clone (the writer task's
+    /// inbound half; the returned `actions` still holds the last link placed (the writer task's
     /// `mpsc` sender lives behind it), so the caller's `drop(actions)` remains
     /// "the last sender by construction" and the writer drains to exit exactly
     /// as the non-supervised path's teardown does.
     ///
     /// CONTRACT on a [`GaveUp`](ReconnectDriveOutcome::GaveUp) outcome (R311py,
     /// review finding): `writer_handle` is the writer of the last connection
-    /// that reached Established — NOT the half-open link a failed reopen left in
-    /// the [`SwappableLink`]. That is correct, not a mismatch: a reopen that
+    /// that reached Established — NOT the half-open link a failed reopen left
+    /// placed in the session's row. That is correct, not a mismatch: a reopen that
     /// dialed but failed the handshake never reached Established, so it carries
     /// no session and has no graceful `Close` to drain — its orphaned writer
     /// task exits when the final `actions` drop releases the swapped-in sink.
@@ -481,7 +478,7 @@ impl ReconnectingSession {
     ///
     /// [`connect_and_open_session`]: crate::session_open::connect_and_open_session
     pub fn into_teardown(self) -> ReconnectTeardown {
-        // Destructure so the engine + inbound half + swappable drop here; keep
+        // Destructure so the engine + inbound half drop here; keep
         // the surviving actions bundle + the last-established writer-task handle.
         let ReconnectingSession {
             actions, opened, ..
@@ -511,10 +508,10 @@ impl ReconnectingSession {
     }
 
     /// One reopen attempt: ask the retained PLAN for candidates, dial them in
-    /// order until one comes up, swap the fresh outbound into the
-    /// [`SwappableLink`] (dropping the dead sink closes the old writer channel,
-    /// so the orphaned writer task exits on its own — there is no tail worth
-    /// draining to a dead link), build a fresh engine over the SAME actions
+    /// order until one comes up, place the fresh outbound in the session's
+    /// row ([`place_next_link`]; dropping the dead link closes the old writer
+    /// channel, so the orphaned writer task exits on its own — there is no tail
+    /// worth draining to a dead link), build a fresh engine over the SAME actions
     /// bundle, and re-run the shared open handshake loop. The wz body of pico's
     /// `_z_open` re-run inside `_z_client_reopen_task_fn`.
     ///
@@ -557,8 +554,10 @@ impl ReconnectingSession {
                     &self.actions.params.policy,
                     &self.actions.params.limits,
                 );
-                let old = self.swappable.swap(outbound);
-                drop(old);
+                // A reconnect is a placement: the session sends by the new link and reads its
+                // facts from here on, copied once, as the first link's were where the bundle was
+                // made.
+                place_link_when_free(&self.actions, outbound, clock).await;
                 // R311ju — engine build + Initiator activation + open loop live
                 // once in `initiator_open` (shared with the first open), so the
                 // protocol-critical activation order cannot drift between the dial
@@ -878,11 +877,24 @@ impl ReconnectingSession {
     }
 }
 
+/// [`place_next_link`] asked again until no send holds the link it retires: a send holds it for
+/// one write or one wait for room, and a send that resolves meanwhile answers that its writer went.
+async fn place_link_when_free(
+    actions: &Arc<SessionLinkActions>,
+    next: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    clock: TokioTime,
+) {
+    let mut next = next;
+    while let Err(back) = place_next_link(actions, next) {
+        next = back;
+        clock.sleep(1).await;
+    }
+}
+
 /// Dial `locator` and bring up a unicast Initiator session whose link is
-/// reconnect-supervised: the actions bundle is wired over a
-/// [`SwappableLink`] from the start, so a later
-/// [`ReconnectingSession::drive`] can replace the transport without
-/// touching the bundle (or any `Session` / handle clone over it).
+/// reconnect-supervised: a later [`ReconnectingSession::drive`] places the
+/// re-dialed link in the bundle's row, without touching the bundle (or any
+/// `Session` / handle clone over it).
 ///
 /// `locator` is a [`ReconnectLocator`] — the reconnectable subset (numeric
 /// `Ip` | DNS `Named`). A caller with an [`AnyLocator`] from the parse seam
@@ -923,18 +935,16 @@ pub async fn open_session_with_reconnect(
     // The replay pace is the session's `declaration-sync-pacing` and its pace limits, from the
     // snapshots its creator handed it in `params`.
     let replay_pacing = ReplayPacing::of_snapshot(&params.policy, &params.limits);
-    let (swappable, opened) = open_within_on(&clock, dial_config.open_timeout, async {
+    let opened = open_within_on(&clock, dial_config.open_timeout, async {
         let dialed = dial_locator(locator.clone().into(), &dial_config)
             .await
             .map_err(OpenError::Dial)?;
         let (inbound, outbound, writer_handle) =
             wire_dialed_link_with_rx(dialed, link_rx, &params.policy, &params.limits);
-        let swappable = Arc::new(SwappableLink::<TokioRuntime>::new(outbound));
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = swappable.clone();
-        let actions = new_session_actions(sink, params, clock)?;
+        let actions = new_session_actions(outbound, params, clock)?;
         // R311ju — first open routes through the same shared `initiator_open`
         // body every reopen attempt uses (engine build + activation + open loop).
-        let opened = initiator_open(
+        initiator_open(
             inbound,
             actions,
             writer_handle,
@@ -943,13 +953,11 @@ pub async fn open_session_with_reconnect(
             tick_interval_ms,
             dial_config.handshake_timeouts(),
         )
-        .await?;
-        Ok((swappable, opened))
+        .await
     })
     .await?;
     Ok(ReconnectingSession {
         actions: opened.actions.clone(),
-        swappable,
         // R2376 — the default plan is the endpoint this open was given, which
         // is what the supervisor re-dialed unconditionally before this round.
         // `--scout` overrides it with `set_targets`.

@@ -189,7 +189,6 @@ impl DigestPublisher {
         R: SessionRuntime + 'static,
         T: TimeSource + Send + Sync + 'static,
         B: StorageBackend + Send + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Clone + Send + 'static,
     {
@@ -221,7 +220,6 @@ impl DigestPublisher {
         R: SessionRuntime + 'static,
         T: TimeSource + Send + Sync + 'static,
         B: StorageBackend + Send + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Clone + Send + 'static,
     {
@@ -257,7 +255,6 @@ impl DigestPublisher {
         R: SessionRuntime + 'static,
         T: TimeSource + Send + Sync + 'static,
         B: StorageBackend + Send + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Clone + Send + 'static,
         W: FnOnce() -> u64 + Send + 'static,
@@ -410,7 +407,6 @@ impl<R: SessionRuntime> DigestSubscriber<R> {
     where
         T: TimeSource + 'static,
         B: StorageBackend + Send + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
         let subscriber = session.declare_subscriber(

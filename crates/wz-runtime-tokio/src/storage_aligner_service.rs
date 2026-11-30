@@ -290,7 +290,6 @@ impl<R, T> AlignerService<R, T>
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     /// Declare the aligner answer queryable. `state` is shared with the
@@ -441,7 +440,6 @@ async fn issue_and_collect<R, T>(
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let replies: Arc<Mutex<Vec<DecodedReply>>> = Arc::new(Mutex::new(Vec::new()));
@@ -515,7 +513,6 @@ async fn run_alignment<R, T, B>(
     R: SessionRuntime,
     T: TimeSource + 'static,
     B: StorageBackend,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let mut pending = vec![(peer_aligner_ke, initial_query)];
@@ -579,7 +576,6 @@ where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
     B: StorageBackend + Send + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Clone + Send + 'static,
 {
@@ -615,7 +611,6 @@ where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
     B: StorageBackend + Send + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Clone + Send + 'static,
 {

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What builds the set of tables each face's record holds ([`FaceSet`]) where that record lies,
-//! as the face is made, in the two forms whose tables the session makes at run time. A set goes
-//! with its face's record; a face that takes the place after it is built a set of its own there.
+//! What builds the set columns of the row each face's record holds ([`RowHold`]) where that record
+//! lies, as the face is made, in the two forms whose tables the session makes at run time. A set
+//! goes with its face's record; a face that takes the place after it is built a set of its own
+//! there.
 //!
 //! - Lent from the session's arena (`wz_lent`): the open reserves one span of rows for each place
 //!   a face that has a peer may take, written by nothing until a face takes the place, so on a host
@@ -21,9 +22,7 @@ use core::mem::MaybeUninit;
 #[cfg(wz_lent)]
 use core::ptr::NonNull;
 
-#[cfg(wz_on_use)]
-use super::Gets;
-use super::{FaceSet, FaceTables};
+use super::{FaceRow, RowHold};
 use crate::arena::FacePeers;
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{Arena, LendRefused};
@@ -33,7 +32,6 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::peer_tables::PeerRows;
-use wz_session_core::slot_observer::RequesterRows;
 
 /// What builds the set of each face of the session as its record is made: see the module
 /// documentation.
@@ -52,8 +50,6 @@ pub(in crate::engine) struct SetSource {
     /// The session's key budget, which a set's tables count their keys against.
     #[cfg(wz_on_use)]
     keys: BudgetKeys,
-    /// The rows of each set's gets.
-    gets: RequesterRows,
     /// The rows of each set's peer tables.
     peer: PeerRows,
     /// The session limits a set's tables are held to.
@@ -68,18 +64,17 @@ impl SetSource {
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
     /// first the dial role's: the span of every place a face with a peer may take lent from `arena`
     /// whole now and written by none of this, each set's keys kept in `keys`, whose directory names
-    /// the session's pools what its peer writes lies in, its gets of `gets` rows and its peer's
-    /// tables of `peers`' rows, held to `limits`. Refused when the arena has not the spans, which one reserved by the plan that
+    /// the session's pools what its peer writes lies in, its peer's tables of `peers`' rows, held
+    /// to `limits`. Refused when the arena has not the spans, which one reserved by the plan that
     /// counts the sets always has.
     #[cfg(wz_lent)]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
-        gets: RequesterRows,
         peers: &FacePeers,
         limits: SessionLimits,
     ) -> Result<Self, LendRefused> {
-        let span = FaceTables::arena_bytes(gets, peers.rows).and_then(Arena::span);
+        let span = super::set_peer_bytes(peers.rows).and_then(Arena::span);
         let places = peers.sets();
         let peered = places.saturating_sub(usize::from(!peers.dial));
         let spans = arena.lend_span(span.and_then(|span| span.checked_mul(peered)))?;
@@ -87,7 +82,6 @@ impl SetSource {
             spans,
             span: span.unwrap_or(0),
             keys,
-            gets,
             peer: peers.rows,
             limits,
             dial: peers.dial,
@@ -96,19 +90,13 @@ impl SetSource {
     }
 
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
-    /// first the dial role's: each table of a set counted from `gets` rows of its gets and `peers`'
-    /// rows of its peer's tables and taking its memory at its first row, every key counted against
-    /// `keys`, held to `limits`. Takes nothing.
+    /// first the dial role's: each table of a set counted from `peers`' rows of its peer's tables
+    /// and taking its memory at its first row, every key counted against `keys`, held to
+    /// `limits`. Takes nothing.
     #[cfg(wz_on_use)]
-    pub(super) fn counted(
-        keys: BudgetKeys,
-        gets: RequesterRows,
-        peers: &FacePeers,
-        limits: SessionLimits,
-    ) -> Self {
+    pub(super) fn counted(keys: BudgetKeys, peers: &FacePeers, limits: SessionLimits) -> Self {
         Self {
             keys,
-            gets,
             peer: peers.rows,
             limits,
             dial: peers.dial,
@@ -141,24 +129,26 @@ impl SetSource {
         at != 0 || self.dial
     }
 
-    /// Build in `place`, which is overwritten without dropping what it held, the set of the face
-    /// that takes place `at`: tables held to the session's limits, their keys in the session's
-    /// key arena, whose directory names the session's pools what the face's peer writes lies in,
-    /// lent their rows from the place's span; a set of no rows for a face with no peer. Never moved after: the set
-    /// lies where its face's record does.
+    /// Build in `place`, which is overwritten without dropping what it held, the set columns of
+    /// the row of the face that takes place `at`: tables held to the session's limits, their keys
+    /// in the session's key arena, whose directory names the session's pools what the face's peer
+    /// writes lies in, lent their rows from the place's span; a set of no rows for a face with no
+    /// peer. Never moved after: the row lies where its face's record does, which writes the face's
+    /// number and life into it.
     #[cfg(wz_lent)]
     #[inline(never)]
-    pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<FaceSet>) {
-        let set = place.as_mut_ptr().cast::<MaybeUninit<FaceTables>>();
-        // SAFETY: a `FaceSet` is its set (`repr(transparent)` over `ManuallyDrop`, itself
-        // transparent), so `set` is the place of a whole set, reached by nothing else; it is written
-        // zero and then made a whole set by `rowless_over_zero`, whose peer's tables are those
-        // bytes (`ZeroEmpty`), and neither unwinds.
-        let set = unsafe {
-            core::ptr::write_bytes(set, 0, 1);
-            FaceTables::rowless_over_zero(&mut *set, &self.limits)
+    pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
+        // SAFETY: a `RowHold` of this form is its row, so this is the place of a row, reached by
+        // nothing else. Its peer's tables are written zero and its other set columns by
+        // `write_set_over_zero`, whose peer's tables are those bytes (`ZeroEmpty`); the row's
+        // number and life are the record's to write, so only the peer's tables are referenced.
+        let row = unsafe {
+            let row = RowHold::row_at(place.as_mut_ptr());
+            core::ptr::write_bytes(core::ptr::addr_of_mut!((*row).peer), 0, 1);
+            FaceRow::write_set_over_zero(row, &self.limits);
+            FaceRow::peer_at(row).keep_keys_in(LentKeys::from(self.keys));
+            row
         };
-        set.peer.keep_keys_in(LentKeys::from(self.keys));
         if !self.peered(at) {
             return;
         }
@@ -176,43 +166,43 @@ impl SetSource {
                 self.span,
             )
         };
-        let lent = set.lend(&mut arena, self.keys, self.gets, self.peer);
+        // SAFETY: the row's peer's tables were written above and hold no row, reached by this
+        // alone; `ROW_LINES` is the row's description from its start, and the key arena is the
+        // session's, which outlives every row.
+        let lent = unsafe {
+            FaceRow::lend_set_at(
+                NonNull::new_unchecked(row),
+                &super::described::ROW_LINES,
+                &mut arena,
+                self.keys,
+                self.peer,
+            )
+        };
         debug_assert!(lent.is_ok(), "a place's span holds its set's rows");
     }
 
-    /// Build in `place`, which is overwritten without dropping what it held, the set of the face
-    /// that takes place `at`: tables counted and taking their memory at their first row, held to
-    /// the session's limits, every key counted against the session's key budget; tables counted to
-    /// no row for a face with no peer.
+    /// Build in `place`, which is overwritten without dropping what it held, the set columns of
+    /// the row of the face that takes place `at`: tables counted and taking their memory at their
+    /// first row, held to the session's limits, every key counted against the session's key
+    /// budget; tables counted to no row for a face with no peer. The record that holds the row
+    /// writes the face's number and life into it.
     #[cfg(wz_on_use)]
     #[inline(never)]
-    pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<FaceSet>) {
-        // SAFETY: a `FaceSet` is its set (`repr(transparent)` over `ManuallyDrop`, itself
-        // transparent), so this is the place of a whole set, reached by nothing else.
-        let set = unsafe { &mut *place.as_mut_ptr().cast::<MaybeUninit<FaceTables>>() };
-        let set = FaceTables::rowless_in(set, &self.limits);
-        let (gets, peer) = if self.peered(at) {
-            (self.gets, self.peer)
+    pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
+        let peer = if self.peered(at) {
+            self.peer
         } else {
-            (RequesterRows::default(), PeerRows::default())
+            PeerRows::default()
         };
-        set.count_rows(self.keys, gets, peer, &self.limits);
-    }
-}
-
-#[cfg(wz_on_use)]
-impl FaceTables {
-    /// Count a set of no rows where it lies: its gets of `gets` rows and its peer's tables of
-    /// `peer`, each taking its memory at its first row, every key counted against `keys`, the
-    /// session's key budget, and held to `limits`.
-    fn count_rows(
-        &mut self,
-        keys: BudgetKeys,
-        gets: RequesterRows,
-        peer: PeerRows,
-        limits: &SessionLimits,
-    ) {
-        self.gets = Gets::counted(keys, gets, limits);
-        self.peer.count_rows(keys, peer, limits);
+        // SAFETY: a `RowHold` of this form is its row, so this is the place of a row, reached by
+        // nothing else, whose set columns `count_set_at` writes whole.
+        unsafe {
+            FaceRow::count_set_at(
+                RowHold::row_at(place.as_mut_ptr()),
+                self.keys,
+                peer,
+                &self.limits,
+            );
+        }
     }
 }

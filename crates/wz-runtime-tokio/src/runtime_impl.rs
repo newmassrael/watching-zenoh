@@ -51,10 +51,13 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 use core::time::Duration;
 
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 use wz_session_core::link::{BoxedLinkDriver, HeapRefused, LocalHeld, SessionRuntime, ShareValues};
+use wz_session_core::owned_row::OwnedRow;
+use wz_session_core::row_link::RowHold;
 // The session core declares the unicast items of `SessionRuntime` (and `SessionLinkActions`)
 // on features of its own that any crate of the graph may turn on, `transport-unicast` or not;
 // the build script relays what it declares as the cfgs `wz_unicast_runtime_items` and
@@ -305,13 +308,35 @@ impl SessionRuntime for TokioRuntime {
         Ok(actions)
     }
 
-    fn link_driver(sink: &Self::LinkSink) -> &Self::Driver {
-        // `&**sink` drops the `+ Send + Sync` auto traits from the
-        // reference target — an allowed `&(dyn T + Send + Sync) ->
-        // &dyn T` coercion at this return position. (`AsRef` does NOT
-        // work here: `Arc<dyn _ + Send + Sync>::AsRef` targets the
-        // `+ Send + Sync` form, never the pure `dyn _`.)
-        &**sink
+    // The transmit half owns its link's row by value: the senders of the worker threads share no
+    // lock of the session's, so each resolves the generation the row's placer moved under the
+    // row's counted hold, and a reconnect replaces the link by a retire, a reclaim once no send
+    // holds it and a placement (`OwnedRow::try_replace`).
+    type LinkPlace = LinkRow;
+
+    type LinkHold<'a> = LinkRowHold<'a>;
+
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        OwnedRow::of(sink)
+    }
+
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
+        place.hold().map(LinkRowHold)
+    }
+}
+
+/// The row a tokio session's transmit half owns its link in ([`SessionRuntime::LinkPlace`]).
+pub type LinkRow = OwnedRow<Arc<dyn BoxedLinkDriver + Send + Sync>, AtomicU64>;
+
+/// A send's hold of a [`LinkRow`], lending the link's driver until it is dropped.
+pub struct LinkRowHold<'a>(RowHold<'a, Arc<dyn BoxedLinkDriver + Send + Sync>, AtomicU64>);
+
+impl core::ops::Deref for LinkRowHold<'_> {
+    type Target = dyn BoxedLinkDriver;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &**self.0
     }
 }
 

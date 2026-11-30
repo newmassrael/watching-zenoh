@@ -160,13 +160,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
-            let link =
-                match face.link.wire().map(|wire| {
-                    wire.try_session(|session| LinkFacts::of_actions(&*session.actions))
-                }) {
-                    Some(Lend::Lent(link)) => link,
-                    _ => LinkFacts::default(),
-                };
+            let link = match face.link.wire().map(|wire| {
+                wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
+            }) {
+                Some(Lend::Lent(link)) => link,
+                _ => SnapshotFacts::default(),
+            };
             face.facts()?.snapshot(&link)
         });
         #[cfg(feature = "group")]
@@ -187,10 +186,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Some(face) = self.transport.links.face_mut(at) else {
             return false;
         };
-        if face.id == DIAL_FACE || !face.untold.owes_departure() {
+        if face.row.id == DIAL_FACE || !face.untold.owes_departure() {
             return false;
         }
-        let id = face.id;
+        let id = face.row.id;
         // The face is not dialled again: its life, closed with its link, moves no more. Let go of
         // through the faces, which keep what the link counted.
         self.transport.links.put_link(at, Link::Idle);
@@ -221,7 +220,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.transport
                 .links
                 .faces()
-                .filter(|face| face.id != DIAL_FACE && face.untold.owes_departure())
+                .filter(|face| face.row.id != DIAL_FACE && face.untold.owes_departure())
                 .count()
         };
         full_for_untold(self.transport.links.held(), untold, self.config.max_faces)
