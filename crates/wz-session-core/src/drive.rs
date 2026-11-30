@@ -1501,6 +1501,8 @@ pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
 pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// A datagram a link lends the receive: its bytes, and the frame they lie in ([`UnitFrame`]).
+/// The face's walk carries one in every build of the session (`face_read`); what reads it is the
+/// dispatch of a build that decodes frames, through [`LentDatagram::parts`].
 #[derive(Clone, Copy)]
 pub struct LentDatagram<'u> {
     bytes: &'u [u8],
@@ -1524,6 +1526,11 @@ impl<'u> LentDatagram<'u> {
             frame: Some(frame),
         }
     }
+
+    /// The datagram's bytes and the frame they lie in.
+    pub fn parts(self) -> (&'u [u8], UnitFrame<'u>) {
+        (self.bytes, self.frame)
+    }
 }
 
 /// [`dispatch_datagram`] of `datagram`, its records carrying the frame it lies in.
@@ -1540,7 +1547,7 @@ pub fn dispatch_datagram_in<
     now_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
-    let LentDatagram { bytes: unit, frame } = datagram;
+    let (unit, frame) = datagram.parts();
     // A link that keeps its datagram is read where it lies and stopped where the host has no
     // room, to go on from there when the link lends it again; with no allocator, none keeps it.
     #[cfg(feature = "alloc")]
@@ -1879,7 +1886,7 @@ where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers,
 {
-    let LentDatagram { bytes: unit, frame } = datagram;
+    let (unit, frame) = datagram.parts();
     // A link that keeps its datagram, as [`dispatch_datagram`] reads it.
     #[cfg(feature = "alloc")]
     let kept = on_event.holds_datagram();
