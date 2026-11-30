@@ -308,7 +308,8 @@ impl SessionEngine for Script {
                     .push((id, key, history, Arc::new(sink)));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
-            EntityOrder::Queryable { .. } => Err(Refusal::NotBuilt),
+            // The script hosts no queryable, nor any kind another crate of the build adds.
+            _ => Err(Refusal::NotBuilt),
         }
     }
     fn undeclare_entity(&self, row: EntityRow) {

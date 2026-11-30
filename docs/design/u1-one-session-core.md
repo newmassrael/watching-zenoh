@@ -890,7 +890,9 @@ Read on main's explain at `f9c1237d46`, on the twin (`pico-api-coop-nostd`) and 
   port's order carries both kinds' sinks, and the engine's `NotBuilt` arm drops them: the drop
   glue of `EntityOrder` is 284 on the client (135 out of line, the rest inlined at three callers).
   It goes when the port's vocabulary is the build's (the capability features of `wz-capi-port`),
-  not by a step of P1.
+  not by a step of P1: the order states a queryable only with `queryable` and a token or a
+  liveliness subscriber only with `liveliness`, each turned on by the crates that compile that
+  kind, and an engine's one arm for any other kind compiles to nothing where the order has none.
 
 The estimate of section 5 (-4,000 to -7,000 twin, -300 to -800 client) was read before E5 merged the
 per-kind doors into one declaration, and counted the lodge (twin 2,278, client none), which goes with

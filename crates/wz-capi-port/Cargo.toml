@@ -102,6 +102,14 @@ ext-listeners = []
 # never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
 # it, as the ABI's calls of `retract` are spelled for the build its feature says.
 ext-listeners-reentrant = []
+# The kinds of entity a declaration orders beside the subscriber (`EntityOrder`), each named for
+# the capability that serves it: the queryable (`queryable`), and the liveliness token and
+# subscriber (`liveliness`). The crates that compile a door or an engine of the kind turn it on,
+# so a build without it cannot state such an order, and no engine of it carries the refusal of one
+# or the drop of its callback. Features add up across a build, so one crate may turn on a kind that
+# another, matching an order, is not built with: that crate's match keeps an arm for the rest.
+queryable = []
+liveliness = []
 
 [dependencies]
 # The lock of a build without `std` (src/sync.rs): the image links the implementation, as it does

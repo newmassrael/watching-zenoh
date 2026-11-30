@@ -15068,8 +15068,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             Order::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscriber(keyexpr, wire, history, sink)
             }
-            // A kind this build keeps no row of: what the order handed goes with the refusal.
-            #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+            // A kind this build keeps no row of, which another crate of the build turned on in the
+            // port: what the order handed goes with the refusal. Without that crate the kind is
+            // no variant of the order, and this arm is compiled to nothing.
             _ => Err(Declined::NotBuilt),
         }
     }

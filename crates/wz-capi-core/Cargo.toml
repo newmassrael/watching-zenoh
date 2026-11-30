@@ -163,8 +163,10 @@ peer = [
 # forwards (upstream's router does; a router without it would drop what its peers declare).
 # `routing-interest-pending-gc` is the interest broker of a node that holds a south: it propagates
 # the CURRENT interest of a south peer to the faces north of it and withholds the final until they
-# answer, so a gateway's publisher filter is not finalized empty.
-router-node = ["peer", "query", "routing-namespace", "multicast-transport", "wz-runtime-tokio/routing-router-hat", "wz-runtime-tokio/routing-token-tables", "wz-runtime-tokio/router-connect-reconcile", "wz-runtime-tokio/router-multicast-faces", "wz-runtime-tokio/routing-interest-pending-gc"]
+# answer, so a gateway's publisher filter is not finalized empty. The node hosts every kind of
+# entity a program declares on its own plane, whatever this crate's capabilities, so it states each
+# kind in the port's order (`wz-capi-port`'s `queryable`, `liveliness`).
+router-node = ["peer", "query", "routing-namespace", "multicast-transport", "wz-capi-port/queryable", "wz-capi-port/liveliness", "wz-runtime-tokio/routing-router-hat", "wz-runtime-tokio/routing-token-tables", "wz-runtime-tokio/router-connect-reconcile", "wz-runtime-tokio/router-multicast-faces", "wz-runtime-tokio/routing-interest-pending-gc"]
 # Scouting: the one-shot survey of the group that `z_scout` makes, and a session's own looking
 # for the nodes it should connect to (a client with nothing to dial scouts for its router): the
 # scout, its fan-out over the interfaces, the reading of the answers, the plan the config
@@ -533,6 +535,7 @@ liveliness-get = ["liveliness", "query", "wz-runtime-tokio/liveliness-get"]
 # The liveliness token and subscriber of the runtime: the declarations a token and a presence
 # subscription are made of, and the history replay a subscriber can ask for.
 liveliness = [
+    "wz-capi-port/liveliness",
     "wz-runtime-tokio/liveliness-token",
     "wz-runtime-tokio/liveliness-subscriber",
     "wz-runtime-tokio/liveliness-history",
@@ -561,6 +564,7 @@ query = [
 ]
 # The answering end of a query: the queryable and its replies.
 queryable = [
+    "wz-capi-port/queryable",
     "wz-runtime-tokio/query-queryable",
     "wz-runtime-tokio/declare-queryable",
     # The reply-side source-info EMIT gate: `z_query_reply_options_t` declares a

@@ -327,11 +327,12 @@ scout-mcu = [
 # `cancellation` over its `os`), which every build has, so it selects no `std`.
 query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
 # `queryable`: `z_declare_queryable` and the replies, the answering end of a query. Both engines
-# answer queries, so it selects neither: it turns the queryable on in the one the build has.
-queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
+# answer queries, so it selects neither: it turns the queryable on in the one the build has, and
+# in the port's order of an entity (`wz-capi-port`'s `queryable`).
+queryable = ["wz-capi-port/queryable", "wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # `liveliness`: the token and the subscriber. Both engines hold tokens and hear them, so it
-# selects neither.
-liveliness = ["wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
+# selects neither; it turns both kinds on in the port's order (`wz-capi-port`'s `liveliness`).
+liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
 # `liveliness-get`: the snapshot get of the liveliness plane. It is a query, so it needs the
 # requesting end of one; both engines ask it (the tokio engine's drive loop sweeps the get
 # deadlines, the cooperative engine's every step does), so it selects neither. It holds the

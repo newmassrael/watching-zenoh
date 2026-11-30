@@ -435,6 +435,9 @@ impl SessionEngine for RouterState {
             EntityOrder::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscription(keyexpr, history, sink)
             }
+            // The node states every kind the port has (`router-node`); one the port gains later is
+            // refused until the node hosts it, its callback let go of with the refusal.
+            _ => Err(Refusal::NotBuilt),
         }
     }
 

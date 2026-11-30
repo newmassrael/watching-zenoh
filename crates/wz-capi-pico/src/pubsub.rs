@@ -3998,6 +3998,17 @@ unsafe fn declare_subscriber_in(
     })
 }
 
+// A build without the queryable and the liveliness planes orders a subscriber alone: the port's
+// `EntityOrder::into_subscriber` is there only while no other kind is, so no engine of this library
+// links the refusal of another kind or the drop of its callback. A crate of the build that turned
+// another kind on in the port fails the build here.
+#[cfg(not(any(
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "local-queryable"
+)))]
+const _: fn(wz_capi_port::EntityOrder) = |order| drop(order.into_subscriber());
+
 /// Undeclare a subscriber (pico `z_undeclare_subscriber`): drops the wz
 /// subscriber (undeclare on the wire) and the callback (→ C `drop(context)`).
 #[no_mangle]

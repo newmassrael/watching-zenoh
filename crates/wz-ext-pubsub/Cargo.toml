@@ -88,6 +88,8 @@ advanced-retention = ["advanced-recovery"]
 engine-host = [
     "advanced-history",
     "dep:wz-capi-port",
+    # The late publishers' liveliness subscriber and the detection token, which the host orders.
+    "wz-capi-port/liveliness",
     "wz-capi-port/key-anchors",
     "wz-capi-port/owned-key-rests",
     "wz-session-core/query-get",

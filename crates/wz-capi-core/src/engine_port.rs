@@ -778,8 +778,8 @@ impl SessionEngine for SharedSession {
                 self.keep_sink_release(declared.id, release);
                 Ok(declared.by_id())
             }
-            // A kind this build keeps no entry of: what the order handed goes with the refusal.
-            #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+            // A kind this build keeps no entry of, which another crate of the build turned on in the
+            // port (a router node hosts every kind): what the order handed goes with the refusal.
             _ => Err(Refusal::NotBuilt),
         }
     }
