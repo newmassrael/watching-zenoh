@@ -171,9 +171,13 @@ pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     members: MemberPlace,
     /// The send place of the group's row in the face table, which the read's turn that seats a
     /// join names (`CoopEngine::group_turn`): what the group's replies are tried through before
-    /// they are queued (`RowReplies`). `None` before the group's first join is seated.
+    /// they are queued (`RowReplies`). `None` before the group's first join is seated. Held as
+    /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
+    /// and a row of groups is of the stack's sink, clock and group transport alone (`K`, `C`,
+    /// `G`), from which `L` is not found (`K` and `G` are its associated types), so the
+    /// row's type cannot be named here without every type of this module taking `L`.
     #[cfg(not(wz_round))]
-    row_place: Cell<Option<core::ptr::NonNull<dyn GroupRowPlace<K, C, G>>>>,
+    row_place: Cell<Option<RowPlaceRef<K, C, G>>>,
     /// The group's share of the replies its session queues while another holder has its row's
     /// send place (`ReplySlots`).
     #[cfg(not(wz_round))]
@@ -212,6 +216,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         unsafe { &*self.held.get() }.as_ref()
     }
 }
+
+/// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
+#[cfg(not(wz_round))]
+type RowPlaceRef<K, C, G> = core::ptr::NonNull<dyn GroupRowPlace<K, C, G>>;
 
 /// A handle on a group's row of the session's table of groups ([`GroupSlot`]), which the row's
 /// joins, the read slot that steps the group and the group's session task hold: the row lies where

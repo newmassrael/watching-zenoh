@@ -971,6 +971,50 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// The Final a member owes a get it has no queryable for, made by its read while another
+    /// thread holds its group's row's send place, is queued and neither sent nor dropped while
+    /// the place is held, and leaves once that thread lets go of it: the get ends with it, long
+    /// before its deadline would end it. Turned red by a reply sent past the held place, or one
+    /// dropped or left queued once the place is free (`RowReplies`,
+    /// `CoopEngine::drain_group_replies`).
+    #[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+    #[test]
+    fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+        use std::time::{Duration, Instant};
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        let seen = second
+            .holding_the_group_place(|| {
+                let (issued, seen) = ask(&first, "demo/group/unserved");
+                assert_eq!(issued, Ok(1), "one leg: the group");
+                // The second reads the query and owes its Final while this thread holds the place.
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(
+                    !seen.lock().unwrap().ended,
+                    "no Final leaves while the group's place is held"
+                );
+                seen
+            })
+            .expect("the second's group row holds its send part");
+        let let_go = Instant::now();
+        eventually("the leg to end once the place is let go of", || {
+            seen.lock().unwrap().ended
+        });
+        assert!(
+            let_go.elapsed() < Duration::from_millis(2_000),
+            "the Final ended the leg, not the get's deadline"
+        );
+        assert!(seen.lock().unwrap().replies.is_empty(), "a Final alone");
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// Whether `datagram` carries `payload` anywhere in it.
     fn carries(datagram: &[u8], payload: &[u8]) -> bool {
         datagram
