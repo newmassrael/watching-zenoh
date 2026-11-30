@@ -554,6 +554,9 @@ const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+/// The session's table of its faces, a place's row and told column for each set of face tables,
+/// where the arena lends them (`wz_lent`; `ArenaPart::FaceRows`).
+const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -609,6 +612,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GET_ROWS
     + ROOM_ROWS
     + PEER_ROWS
+    + FACE_TABLE_ROWS
     + OWED_ROWS
     + ENTITY_ROWS
     + CELL_ROWS
