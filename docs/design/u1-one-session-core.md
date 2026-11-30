@@ -660,6 +660,25 @@ between the driver and the words, is gone, and a reconnect's `link_placed` write
 the link its place holds (`PlacedFacts::place_in`). Read on the client form's explain: the copy of
 the ends was some 565 B of `place_link_session`, the subject's clone 345 B.
 
+**What the explain taught about bodies in and out of line.** Each step below was read on the
+client form's explain against the commit before it.
+
+- A body moves out of line when it is several times the cost of the call it leaves at each site:
+  the intents a step carries (some 100 B, inlined at nine sites, called after the step returns,
+  so the step's stack is unchanged) and the drop of a link's parts, which a read's let-go copied
+  beside `drop_link`'s own, came out smaller (-1,149 B the two).
+- A small body called from many sites stays inline. `hold_link` (the place's match and the row's
+  generation check, some 43 B a site at sixteen sites) out of line grew the client by 35 B and the
+  api by 167 B: the body is 30 B, so each site saved little, and each caller that made no call
+  before now saves registers and spills what lives across the call, and loses the fold of the
+  match into its own `if let`. It also adds a call to every send; reverted.
+- A body with one caller gains nothing out of line; its growth is read in what it does, not in
+  where it lies.
+- A value moved through an `Option` costs a copy at each `?` and each return: a look written
+  into the turn its caller holds (`CoopEngine::look`), rather than returned, and a link's parts
+  made in the face's place (`FaceSite::hold_made`) and dropped there (`FaceSite::drop_parts`),
+  rather than moved in and out, removed those copies (-392 B the look).
+
 
 ### 5.7 S1 as built, and its remaining commits
 
