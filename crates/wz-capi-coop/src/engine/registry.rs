@@ -370,9 +370,10 @@ impl Legs {
 /// its departed part (`SessionParts::Departed`). A session of no face besides the dial role's (a
 /// build without `listen` and `group`) removes none, and holds nothing here.
 pub(super) struct Departed {
-    /// The tokens of the faces that went before each was retracted.
+    /// The tokens of the faces that went before each was retracted, reached through the methods
+    /// below and by the registry, whose module the table's type is private to.
     #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-    pub(super) owed: owed::Owed,
+    owed: owed::Owed,
     /// The changes of what the lost links' tokens still owe the liveliness subscribers
     /// (`Self::retracting`) that move no other count: a link's loss and each retraction taken.
     /// What the session's due is read off (`Core::due_inputs`).
