@@ -67,6 +67,10 @@ const R_TS_ZID_LEN: usize = 80;
 const R_SI_ZID_LEN: usize = 81;
 #[cfg(feature = "advanced-recovery")]
 const R_QOS: usize = 82;
+/// The record after this one in its source's chain ([`Chain`]), as its offset plus one: 0 at the
+/// chain's end.
+#[cfg(feature = "advanced-recovery")]
+const R_NEXT: usize = 84;
 
 // What a record's flags say it holds.
 const F_DEL: u32 = 1;
@@ -435,8 +439,7 @@ impl<'a> RecordRing<'a> {
     /// oldest of any owner while the ring has no room; the spare room takes back the dead records at
     /// the ring's tail and lets nothing live go. `false` when the sample is not kept: longer than
     /// the ring, or with no room `room` may take.
-    // Out of line: the cache's put and the subscriber's hold-back keep through this one body.
-    #[inline(never)]
+    #[inline]
     pub(super) fn keep(
         &mut self,
         owner: u32,
@@ -444,9 +447,20 @@ impl<'a> RecordRing<'a> {
         body: SampleBody<'_>,
         stamps: &Stamps<'_>,
     ) -> bool {
-        let Some(need) = record_bytes(&body).filter(|need| *need <= self.capacity()) else {
-            return false;
-        };
+        self.keep_at(owner, room, body, stamps).is_some()
+    }
+
+    /// [`Self::keep`], answering where the record lies.
+    // Out of line: the cache's put and the subscriber's hold-back keep through this one body.
+    #[inline(never)]
+    fn keep_at(
+        &mut self,
+        owner: u32,
+        room: Room,
+        body: SampleBody<'_>,
+        stamps: &Stamps<'_>,
+    ) -> Option<usize> {
+        let need = record_bytes(&body).filter(|need| *need <= self.capacity())?;
         let lets_live_go = match room {
             Room::Bounded(max_samples) => {
                 self.bound(owner, max_samples);
@@ -458,11 +472,11 @@ impl<'a> RecordRing<'a> {
         loop {
             if let Some(at) = self.take_room(need) {
                 self.write(at, need, owner, body, stamps);
-                return true;
+                return Some(at);
             }
             let tail_dead = record_u32(self.data, self.state(TAIL), R_OWNER) == DEAD;
             if self.state(COUNT) == 0 || !(lets_live_go || tail_dead) {
-                return false;
+                return None;
             }
             self.pop_tail();
         }
@@ -554,6 +568,7 @@ impl<'a> RecordRing<'a> {
         #[cfg(feature = "advanced-recovery")]
         {
             head[R_QOS] = stamps.qos.map_or(0, |qos| qos.raw);
+            set_head_u32(head, R_NEXT, 0);
         }
         let mut off = at + RECORD_HEAD_BYTES;
         #[cfg(feature = "transport-shm")]
@@ -600,38 +615,131 @@ impl<'a> RecordRing<'a> {
         }
     }
 
-    /// The record of `owner` held under `key`, read in `order`.
+    /// The record after the one at `at` in its chain.
     #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn find(&self, owner: u32, order: Order, key: u64) -> Option<usize> {
-        let mut found = None;
-        self.each_record(&mut |at| {
-            if found.is_none() && self.owner_at(at) == owner && self.key_at(at, order) == key {
-                found = Some(at);
-            }
-        });
-        found
+    fn next_at(&self, at: usize) -> Option<usize> {
+        at_of(record_u32(self.data, at, R_NEXT))
     }
 
-    /// The record of `owner` held under the least key read in `order`, with its key.
+    /// Make `next` the record after the one at `at` in its chain.
     #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn first(&self, owner: u32, order: Order) -> Option<(u64, usize)> {
-        let mut first: Option<(u64, usize)> = None;
-        self.each_record(&mut |at| {
-            if self.owner_at(at) == owner {
-                let key = self.key_at(at, order);
-                if first.is_none_or(|(least, _)| key < least) {
-                    first = Some((key, at));
+    fn set_next(&mut self, at: usize, next: Option<usize>) {
+        if let Some(head) = record_head_mut(self.data, at) {
+            set_head_u32(head, R_NEXT, link_of(next));
+        }
+    }
+
+    /// The first record of `chain`, the one under its least key read in `order`, with its key.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn chain_first(&self, chain: &Chain, order: Order) -> Option<(u64, usize)> {
+        let at = at_of(chain.first)?;
+        Some((self.key_at(at, order), at))
+    }
+
+    /// The record of `chain` held under `key`, read in `order`: a walk of the chain alone, which
+    /// stops at the first key past it.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn chain_find(&self, chain: &Chain, order: Order, key: u64) -> Option<usize> {
+        let mut next = at_of(chain.first);
+        for _ in 0..chain.len {
+            let at = next?;
+            let held = self.key_at(at, order);
+            if held == key {
+                return Some(at);
+            }
+            if held > key {
+                return None;
+            }
+            next = self.next_at(at);
+        }
+        None
+    }
+
+    /// Hold the sample `view` reads back as a record of `owner` in `chain`, after every record of
+    /// the chain whose key read in `order` is at most its own, with every stamp a subscriber hands
+    /// on with it, in the spare room alone ([`Room::Spare`]): `false` when it finds no room after
+    /// the dead records at the ring's tail.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn hold_in(
+        &mut self,
+        chain: &mut Chain,
+        owner: u32,
+        order: Order,
+        view: &dyn SampleView,
+    ) -> bool {
+        let Some(at) = self.place(owner, view) else {
+            return false;
+        };
+        let key = self.key_at(at, order);
+        let (mut before, mut next) = (None, at_of(chain.first));
+        for _ in 0..chain.len {
+            let Some(held) = next else {
+                break;
+            };
+            if self.key_at(held, order) > key {
+                break;
+            }
+            before = Some(held);
+            next = self.next_at(held);
+        }
+        self.set_next(at, next);
+        match before {
+            Some(before) => self.set_next(before, Some(at)),
+            None => chain.first = link_of(Some(at)),
+        }
+        chain.len = chain.len.saturating_add(1);
+        true
+    }
+
+    /// Let the record at `at` of `chain` go, taken out of the chain, and take back the bytes of the
+    /// dead records at the ring's tail.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn chain_let_go(&mut self, chain: &mut Chain, at: usize) {
+        let after = self.next_at(at);
+        let mut unlinked = at_of(chain.first) == Some(at);
+        if unlinked {
+            chain.first = link_of(after);
+        } else {
+            let mut next = at_of(chain.first);
+            for _ in 0..chain.len {
+                let Some(held) = next else {
+                    break;
+                };
+                next = self.next_at(held);
+                if next == Some(at) {
+                    self.set_next(held, after);
+                    unlinked = true;
+                    break;
                 }
             }
-        });
-        first
+        }
+        if unlinked {
+            chain.len = chain.len.saturating_sub(1);
+        }
+        self.let_go(at);
+    }
+
+    /// Let every record of `chain` go, and take back what the ring's tail then holds dead: the
+    /// source that held them goes.
+    #[cfg(feature = "advanced-retention")]
+    pub(crate) fn chain_let_go_all(&mut self, chain: &mut Chain) {
+        let mut next = at_of(chain.first);
+        for _ in 0..chain.len {
+            let Some(at) = next else {
+                break;
+            };
+            next = self.next_at(at);
+            self.kill(at);
+        }
+        *chain = Chain::default();
+        self.take_back();
     }
 
     /// Keep the sample `view` reads as a record of `owner`, with every stamp a subscriber hands
-    /// on with it, in the spare room alone ([`Room::Spare`]): a sample that finds no room after the
-    /// dead records at the ring's tail is not kept, which the answer says.
+    /// on with it, in the spare room alone ([`Room::Spare`]), answering where it lies: `None` for a
+    /// sample that finds no room after the dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn place(&mut self, owner: u32, view: &dyn SampleView) -> bool {
+    fn place(&mut self, owner: u32, view: &dyn SampleView) -> Option<usize> {
         let body = SampleBody {
             keyexpr: view.keyexpr(),
             payload: view.payload(),
@@ -656,7 +764,7 @@ impl<'a> RecordRing<'a> {
             qos: view.qos(),
             reliability: view.reliability(),
         };
-        self.keep(owner, Room::Spare, body, &stamps)
+        self.keep_at(owner, Room::Spare, body, &stamps)
     }
 
     /// The sample of the record at `at`, read where it lies, as a subscriber hands it on.
@@ -680,13 +788,6 @@ impl<'a> RecordRing<'a> {
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn let_go(&mut self, at: usize) {
         self.kill(at);
-        self.take_back();
-    }
-
-    /// Let every record of `owner` go, and take back what the ring's tail then holds dead.
-    #[cfg(feature = "advanced-retention")]
-    pub(crate) fn let_go_all(&mut self, owner: u32) {
-        self.forget(owner);
         self.take_back();
     }
 
@@ -801,6 +902,39 @@ pub(crate) enum Order {
     Sn,
     #[cfg(feature = "advanced-history")]
     Time,
+}
+
+/// The records one source holds back, in key order: its first record and how many it holds,
+/// each record naming the next (`R_NEXT`), as zenoh-pico's per-source sorted map heads its
+/// samples. The source's row keeps it, so its held samples are found by its own chain and not by a
+/// walk of the ring past every other source's records.
+#[cfg(feature = "advanced-recovery")]
+#[derive(Default)]
+pub(crate) struct Chain {
+    /// The first record's offset plus one; 0 for none.
+    first: u32,
+    /// How many records the chain holds.
+    len: u32,
+}
+
+#[cfg(feature = "advanced-recovery")]
+impl Chain {
+    /// How many samples the source holds back.
+    pub(crate) fn held(&self) -> usize {
+        self.len as usize
+    }
+}
+
+/// A record's offset as a link of a chain holds it: plus one, so 0 says none.
+#[cfg(feature = "advanced-recovery")]
+fn link_of(at: Option<usize>) -> u32 {
+    at.map_or(0, |at| word(at).saturating_add(1))
+}
+
+/// The offset a link of a chain names, `None` for none ([`link_of`]).
+#[cfg(feature = "advanced-recovery")]
+fn at_of(link: u32) -> Option<usize> {
+    link.checked_sub(1).map(|at| at as usize)
 }
 
 /// A held sample as a subscriber hands it on, read where its record lies.
@@ -1034,6 +1168,7 @@ mod tests {
         let mut span = words(RING_HEAD_BYTES + 3 * 96);
         let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
         let held = ring.register();
+        let mut chain = Chain::default();
         fn sample(payload: &'static [u8]) -> BorrowedSample<'static> {
             BorrowedSample {
                 keyexpr: "k/a",
@@ -1043,28 +1178,103 @@ mod tests {
             }
         }
         for payload in [b"h-one", b"h-two", b"h-thr"] {
-            assert!(ring.place(held, &sample(payload)));
+            assert!(ring.hold_in(&mut chain, held, Order::Sn, &sample(payload)));
         }
         assert!(
-            !ring.place(held, &sample(b"h-fou")),
+            !ring.hold_in(&mut chain, held, Order::Sn, &sample(b"h-fou")),
             "no live record goes for room"
         );
         assert_eq!(ring.live(held), 3);
-        let (_, oldest) = ring.first(held, Order::Sn).expect("a held record");
-        ring.let_go(oldest);
+        let (_, oldest) = ring.chain_first(&chain, Order::Sn).expect("a held record");
+        ring.chain_let_go(&mut chain, oldest);
         assert!(
-            ring.place(held, &sample(b"h-fou")),
+            ring.hold_in(&mut chain, held, Order::Sn, &sample(b"h-fou")),
             "the dead tail's room is taken"
         );
         assert_eq!(
             payloads(&ring, held),
             vec![b"h-two".to_vec(), b"h-thr".to_vec(), b"h-fou".to_vec()]
         );
-        let (_, at) = ring.first(held, Order::Sn).expect("a held record");
+        let (_, at) = ring.chain_first(&chain, Order::Sn).expect("a held record");
         let view = ring.view_at(at).expect("a record read where it lies");
         assert!(
             matches!(view.reliability(), Reliability::BestEffort),
             "the view's reliability is kept with it"
         );
+    }
+
+    /// A sample on `k/a` numbered `sn` by one publisher, one byte of payload.
+    #[cfg(feature = "advanced-recovery")]
+    fn numbered(sn: u32) -> wz_session_core::sample::Sample {
+        let mut sample = wz_session_core::sample::Sample::new_put("k/a", vec![sn as u8]);
+        sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+        sample
+    }
+
+    /// The sequence numbers `chain` hands on, first to last, each record let go as it goes.
+    #[cfg(feature = "advanced-recovery")]
+    fn handed(ring: &mut RecordRing<'_>, chain: &mut Chain) -> Vec<u64> {
+        let mut sns = Vec::new();
+        while let Some((sn, at)) = ring.chain_first(chain, Order::Sn) {
+            sns.push(sn);
+            ring.chain_let_go(chain, at);
+        }
+        sns
+    }
+
+    /// Two sources' held samples, interleaved in the ring as they arrived, are handed per source in
+    /// sequence order: each source's chain holds its own records alone, whatever owner they carry.
+    /// Turned red by a chain linked out of key order, or one walked past another source's record.
+    #[cfg(feature = "advanced-recovery")]
+    #[test]
+    fn two_sources_interleaved_in_the_ring_are_handed_each_in_its_order() {
+        let mut span = words(RING_HEAD_BYTES + 8 * 96);
+        let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
+        let owner = ring.register();
+        let (mut a, mut b) = (Chain::default(), Chain::default());
+        for (in_a, sn) in [
+            (true, 5),
+            (false, 2),
+            (true, 3),
+            (false, 9),
+            (true, 4),
+            (false, 1),
+        ] {
+            let chain = if in_a { &mut a } else { &mut b };
+            assert!(ring.hold_in(chain, owner, Order::Sn, &numbered(sn)));
+        }
+        assert_eq!((a.held(), b.held()), (3, 3));
+        assert!(
+            ring.chain_find(&b, Order::Sn, 9).is_some(),
+            "found in its own chain"
+        );
+        assert!(
+            ring.chain_find(&a, Order::Sn, 9).is_none(),
+            "and not in the other's"
+        );
+        assert_eq!(handed(&mut ring, &mut a), [3, 4, 5]);
+        assert_eq!(a.held(), 0);
+        assert_eq!(handed(&mut ring, &mut b), [1, 2, 9]);
+        assert_eq!(ring.live(owner), 0, "every record was let go");
+    }
+
+    /// A source let go of frees its chain's records once, and the other source's chain stands.
+    /// Turned red by a record of the chain left held, or one of another chain let go with it.
+    #[cfg(feature = "advanced-retention")]
+    #[test]
+    fn a_source_let_go_of_frees_its_chains_records_once() {
+        let mut span = words(RING_HEAD_BYTES + 8 * 96);
+        let mut ring = RecordRing::over(bytes(&mut span)).expect("a span of whole records");
+        let owner = ring.register();
+        let (mut gone, mut stays) = (Chain::default(), Chain::default());
+        for sn in [3, 1, 2] {
+            assert!(ring.hold_in(&mut gone, owner, Order::Sn, &numbered(sn)));
+        }
+        assert!(ring.hold_in(&mut stays, owner, Order::Sn, &numbered(7)));
+        ring.chain_let_go_all(&mut gone);
+        assert_eq!(gone.held(), 0);
+        assert!(ring.chain_first(&gone, Order::Sn).is_none());
+        assert_eq!(ring.live(owner), 1, "only the other source's record stands");
+        assert_eq!(handed(&mut ring, &mut stays), [7]);
     }
 }

@@ -15,7 +15,7 @@
 //! (the publisher without the subscriber, say) links only the ones it calls, and the grammar
 //! stays one text for every host.
 
-use wz_session_core::text_out::TextOut;
+use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::zid_hex::write_zenoh_hex;
 
 use crate::prelude::*;
@@ -228,6 +228,20 @@ pub fn write_publisher_detection_ke(out: &mut dyn TextOut, base: &str) {
     out.push_str("/**");
 }
 
+/// An `@adv` key written in place, with no memory of its own: as long as the longest key a
+/// session stores.
+pub type AdvKey = FixedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>;
+
+/// The key every publisher of `base` is detected on, `<base>/@adv/pub/**`
+/// ([`write_publisher_detection_ke`]), written where its caller keeps it: the one writer of it for
+/// the subscriber's heartbeat and late-publisher subscriptions and for the C ABIs' detection
+/// doors. `None` for a key longer than a session stores, which no session would declare.
+pub fn publisher_detection_key(base: &str) -> Option<AdvKey> {
+    let mut key = AdvKey::new();
+    write_publisher_detection_ke(&mut key, base);
+    (!key.overflowed()).then_some(key)
+}
+
 /// `true` when a DERIVED `@adv` keyexpr may go on the wire.
 ///
 /// R311y543 added this predicate because a base wz accepts could derive an
@@ -343,6 +357,18 @@ mod tests {
         assert_eq!(
             written.finish(),
             Ok(publisher_detection_ke("demo/**").as_str())
+        );
+
+        assert_eq!(
+            super::publisher_detection_key("demo/**")
+                .map(|key| key.prefix() == publisher_detection_ke("demo/**")),
+            Some(true),
+            "the detection key is the grammar's, written in place"
+        );
+        let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
+        assert!(
+            super::publisher_detection_key(&long).is_none(),
+            "a detection key longer than a session stores is none"
         );
 
         let mut short: FixedText<12> = FixedText::new();

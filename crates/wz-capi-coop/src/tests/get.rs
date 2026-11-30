@@ -570,7 +570,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// bookkeeping at none of them: a leg held in the session's legs is the session's own ask, no
 /// write of what the face's peer declared, and its deadline is far off on a clock that stands
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
-/// left owed. Turned red by a leg held as a write of the face's tables (`Registry::asks`),
+/// left owed. Turned red by a leg held as a write of the face's tables (`registry::asks`),
 /// which owes the bookkeeping at the face's next look, once a get.
 #[cfg(not(wz_round))]
 #[test]
@@ -707,6 +707,45 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
             "the later get is handed its own answer alone"
         );
         assert_eq!(token.active(), 0);
+    });
+}
+
+/// One token cancels each get registered on it, each fan naming its own get's row, and no get of
+/// another token: two gets under one token both end with its cancel, and a third under another
+/// token stands until that token's. The CONTROL is the third get, open after the first cancel.
+/// Turned red by a fan that names a row other than its own get's
+/// (`CoopEngine::attach_after_issue`), which leaves one of the token's gets open or ends the other
+/// token's.
+#[test]
+fn a_token_ends_each_get_its_fans_name_and_no_other() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let other = CancellationToken::new().expect("a token place is free");
+        let mut asked = Vec::new();
+        for (key, on) in [
+            ("demo/g/a", &token),
+            ("demo/g/b", &token),
+            ("demo/g/c", &other),
+        ] {
+            let fan = register_fan(on)
+                .expect("the test's heap")
+                .expect("a fresh token registers");
+            let (issued, leg) = ask(&engine, key, &remote_get(), Some(&fan), Some(fan.clone()));
+            drop(fan);
+            assert_eq!(issued, Ok(1));
+            asked.push(leg);
+        }
+        token.cancel();
+        assert!(
+            ended(&asked[0]) && ended(&asked[1]),
+            "both gets of the token ended with its cancel"
+        );
+        assert!(!ended(&asked[2]), "CONTROL: the other token's get stands");
+        assert_eq!(token.active(), 0);
+        other.cancel();
+        assert!(ended(&asked[2]), "its own token ends it");
     });
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The registry of a session whose tables take their memory at their first row
+//! The parts of the state of a session whose tables take their memory at their first row
 //! (`tables-on-use`): made by value at the open, each table counted from the limits the open
 //! resolved and holding no row, every key counted against the session's key budget. It keeps no
 //! table of sets: each face's set is built where the face's record lies as the face is made,
@@ -12,7 +12,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
 
-use super::{App, AppHold, Registry};
+use super::{App, AppHold};
 use crate::arena::{ArenaRefused, FacePeers};
 
 impl AppHold {
@@ -41,26 +41,6 @@ impl super::Sets {
         limits: &SessionLimits,
     ) -> Self {
         Self::of(super::sets::SetSource::counted(keys, peers, *limits))
-    }
-}
-
-impl Registry {
-    /// A session's registry that holds nothing and has been told nothing, made by value.
-    pub(in crate::engine) fn counted() -> Self {
-        Self {
-            #[cfg(all(test, feature = "std"))]
-            face_lookups: 0,
-            #[cfg(test)]
-            peer_looks: core::cell::Cell::new(0),
-            #[cfg(all(test, feature = "std"))]
-            pushes: (0, 0, 0),
-            #[cfg(all(test, feature = "std", feature = "query"))]
-            replies_alone: 0,
-            #[cfg(all(test, feature = "std", feature = "queryable"))]
-            drains_within_frames: 0,
-            #[cfg(all(test, feature = "std", feature = "query"))]
-            settles: 0,
-        }
     }
 }
 
@@ -99,7 +79,8 @@ mod tests {
         let shape = PlanShape::dial_only(0, 1024, &SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
         let budget = KeyBudget::new(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held());
-        // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
+        // SAFETY: the budget outlives the session's parts, which are dropped first, and every
+        // key of them.
         let keys = unsafe { budget.keys() };
         let rows = plan.tables();
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
@@ -140,8 +121,8 @@ mod tests {
         drop(app);
     }
 
-    /// The application's half, the registry, what the faces that went owe and what builds each
-    /// face's set of a session that adds faces beside its dial role's, its faces' sets counted for
+    /// The application's half, what the faces that went owe and what builds each face's set of a
+    /// session that adds faces beside its dial role's, its faces' sets counted for
     /// `faces` faces, the first the dial face's when `dial`, every table of one row, and a row for
     /// a liveliness subscriber, which the tests of retractions declare.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -150,12 +131,7 @@ mod tests {
         keys: BudgetKeys,
         faces: usize,
         dial: bool,
-    ) -> (
-        AppHold,
-        Registry,
-        super::super::Departed,
-        super::super::Sets,
-    ) {
+    ) -> (AppHold, super::super::Departed, super::super::Sets) {
         let peers = FacePeers {
             rows: PeerRows {
                 pending_declares: 1,
@@ -178,7 +154,7 @@ mod tests {
         .expect("the limits admit the build's watchers");
         let departed = super::super::Departed::counted(&peers, limits);
         let sets = super::super::Sets::counted(keys, &peers, limits);
-        (app, Registry::counted(), departed, sets)
+        (app, departed, sets)
     }
 
     /// Whether a subscriber the peer declares on `key` is held in `set`, a face's set, once its
@@ -209,9 +185,10 @@ mod tests {
 
         let limits = SessionLimits::defaults();
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
-        // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
+        // SAFETY: the budget outlives the session's parts, which are dropped first, and every
+        // key of them.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut registry, mut departed, mut sets) = many(&limits, keys, 3, true);
+        let (mut app, mut departed, mut sets) = many(&limits, keys, 3, true);
         assert_eq!(sets.face_places(), 3);
         let mut faces = TestFaces::with_dial(&mut sets);
         let face = faces.add(&mut sets, 5).expect("a place is free");
@@ -226,7 +203,7 @@ mod tests {
             block_bytes(key.len()).expect("a short key"),
             "its peer's key counted against the session's budget"
         );
-        faces.remove(&mut registry, &mut departed, face);
+        faces.remove(&mut departed, face);
         assert_eq!(budget.counts().used, 0, "its key went with its record");
         let next = faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(next.at(), 1);
@@ -255,9 +232,10 @@ mod tests {
 
         let limits = SessionLimits::defaults();
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
-        // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
+        // SAFETY: the budget outlives the session's parts, which are dropped first, and every
+        // key of them.
         let keys = unsafe { budget.keys() };
-        let (app, mut registry, mut departed, mut sets) = many(&limits, keys, 2, true);
+        let (app, mut departed, mut sets) = many(&limits, keys, 2, true);
         let mut faces = TestFaces::with_dial(&mut sets);
         let face = faces.add(&mut sets, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers.alias_rows();
@@ -272,7 +250,7 @@ mod tests {
             held >= GROUP_FACE_ALIASES,
             "the group's face has a row for every member's aliases"
         );
-        faces.remove(&mut registry, &mut departed, face);
+        faces.remove(&mut departed, face);
         faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(
             faces.of(6).peer.subscribers.alias_rows(),
@@ -292,9 +270,10 @@ mod tests {
     fn an_on_use_session_that_dials_nothing_builds_a_rowless_set_for_its_dial_face() {
         let limits = SessionLimits::defaults();
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
-        // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
+        // SAFETY: the budget outlives the session's parts, which are dropped first, and every
+        // key of them.
         let keys = unsafe { budget.keys() };
-        let (mut app, _registry, _departed, mut sets) = many(&limits, keys, 1, false);
+        let (mut app, _departed, mut sets) = many(&limits, keys, 1, false);
         assert_eq!(
             sets.face_places(),
             2,
@@ -321,7 +300,7 @@ mod tests {
     /// counted, and retracted in the order the faces went, each face's in ascending id; while they
     /// hold the rows a new face would need, the face is refused as one past the session's faces is,
     /// and admitted again once they are retracted. With nothing owed two faces are admitted (the
-    /// CONTROL). Turned red by an admission that counts no face held (`Registry::admits_face`), by
+    /// CONTROL). Turned red by an admission that counts no face held (`Departed::admits_face`), by
     /// tokens dropped as their face goes rather than owed, or by a retraction in another order.
     #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
     #[test]
@@ -340,19 +319,20 @@ mod tests {
             return;
         }
         let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
-        // SAFETY: the budget outlives the registry, which is dropped first, and every key of it.
+        // SAFETY: the budget outlives the session's parts, which are dropped first, and every
+        // key of them.
         let keys = unsafe { budget.keys() };
-        let (app, registry, departed, sets) = many(&limits, keys, 3, true);
-        // The legs of the session's gets, counted apart from the registry, as the open counts them.
+        let (app, departed, sets) = many(&limits, keys, 3, true);
+        // The legs of the session's gets, counted apart from the other parts, as the open counts
+        // them.
         #[cfg(feature = "query")]
-        let gets = super::super::Legs::counted(RequesterRows {
+        let gets = super::super::counted_legs(RequesterRows {
             queries: 3,
             liveliness_gets: 0,
         });
         #[cfg(not(feature = "query"))]
         let gets = crate::engine::NoGets;
-        let mut state =
-            super::super::test_faces::state_of(app, registry, departed, sets, keys, gets);
+        let mut state = super::super::test_faces::state_of(app, departed, sets, keys, gets);
         let mut faces = TestFaces::with_dial(&mut state.sets);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
@@ -411,7 +391,7 @@ mod tests {
         for id in [5, 6] {
             state.departed.lose_tokens(&mut faces, id);
             let face = faces.held(id);
-            faces.remove(&mut state.registry, &mut state.departed, face);
+            faces.remove(&mut state.departed, face);
         }
         assert_eq!(
             state.departed.owed.len(),

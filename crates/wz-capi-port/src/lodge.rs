@@ -1134,7 +1134,7 @@ mod tests {
         drop(upgraded);
         count
             .lodging()
-            .own
+            .counts
             .strong
             .store(usize::MAX, Ordering::Relaxed);
         assert!(weak.upgrade().is_none(), "no room for one more count");

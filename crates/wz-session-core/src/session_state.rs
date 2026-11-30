@@ -6,8 +6,8 @@
 //! deliveries go through.
 //!
 //! The state is a value with no I/O of its own. An engine names the parts it keeps of an engine of
-//! its own kind through [`SessionParts`]: the application's half that holds its tables, the
-//! registry of its faces, the plane its queryables answer through and the like, each the engine's
+//! its own kind through [`SessionParts`]: the application's half that holds its tables, what
+//! builds each face's set, the plane its queryables answer through and the like, each the engine's
 //! own type, and `()` for a part its build leaves out, so a build without a plane keeps no field
 //! of it and no `cfg` of a feature reaches the struct: this crate's features are unified across
 //! the workspace and the engine's are not, so a field that followed either could be there for one
@@ -36,9 +36,6 @@ pub trait SessionParts {
     /// it holds. Dropped first of the state's parts, after the faces' records the engine drops
     /// before the state, whose sets read the keys it holds.
     type App;
-    /// What the session keeps of its faces beside their records and its other parts. It is the
-    /// session's, so it outlives each link: a new link is dispatched to the same registry.
-    type Registry;
     /// What the faces that went still owe the program, kept apart from the faces' records: the
     /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
     /// faces went.
@@ -120,8 +117,6 @@ impl<P: SessionParts> SessionState<P> {
 pub struct SessionState<P: SessionParts> {
     /// What the application holds: the session's tables.
     pub app: P::App,
-    /// What the session keeps of its faces beside their records.
-    pub registry: P::Registry,
     /// What the faces that went still owe the program ([`SessionParts::Departed`]).
     pub departed: P::Departed,
     /// What builds each face's set ([`SessionParts::Sets`]).
@@ -275,8 +270,8 @@ mod tests {
 
     type Tables = SessionTables<NoCallbacks, Profile>;
 
-    /// The parts of an engine whose application's half is its tables alone, which keeps no
-    /// registry of its faces, reports its faces to `$watchers`, delivers through `$lane` and
+    /// The parts of an engine whose application's half is its tables alone, which builds no
+    /// face's set, reports its faces to `$watchers`, delivers through `$lane` and
     /// keeps no other part.
     macro_rules! tables_only {
         ($name:ident, $watchers:ty, $lane:ty) => {
@@ -284,7 +279,6 @@ mod tests {
 
             impl SessionParts for $name {
                 type App = Tables;
-                type Registry = ();
                 type Callbacks = NoCallbacks;
                 type Storage = Profile;
                 type Keys = KeySpace;
@@ -385,7 +379,6 @@ mod tests {
     where
         P: SessionParts<
             App = Tables,
-            Registry = (),
             Departed = (),
             Sets = (),
             DeclWatches = (),
@@ -408,7 +401,6 @@ mod tests {
     where
         P: SessionParts<
             App = Tables,
-            Registry = (),
             Departed = (),
             Sets = (),
             DeclWatches = (),
@@ -424,7 +416,6 @@ mod tests {
     {
         SessionState {
             app: Tables::default(),
-            registry: (),
             departed: (),
             sets: (),
             watchers: Default::default(),

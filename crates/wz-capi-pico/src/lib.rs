@@ -500,6 +500,7 @@ pub mod encoding;
 #[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
 mod endpoint;
 pub mod entity;
+mod entity_handle;
 #[cfg(feature = "event-ring")]
 pub mod event_log;
 // What the doors of the additional features (end-to-end protection, reception supervision, instance

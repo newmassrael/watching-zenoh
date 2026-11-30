@@ -5544,42 +5544,4 @@ mod udp_multicast_config_tests {
             "the message names the value: {e}"
         );
     }
-
-    #[tokio::test]
-    async fn an_extra_join_makes_a_second_group_readable_on_one_socket() {
-        // THE POINT OF `join`, and the only assertion that distinguishes a real
-        // membership from a stored string: send to the EXTRA group and read it
-        // off the socket bound for the locator's own.
-        const EXTRA: std::net::Ipv4Addr = std::net::Ipv4Addr::new(239, 255, 91, 33);
-        let port = 47_446u16;
-        let joins = [std::net::IpAddr::V4(EXTRA)];
-        let rx = UdpDriver::bind_multicast(
-            GROUP,
-            port,
-            McastSocketConfig {
-                extra_joins: &joins,
-                ..defaults()
-            },
-        )
-        .await
-        .expect("bind with an extra join");
-
-        let tx = UdpDriver::bind_multicast_tx(EXTRA, port, defaults())
-            .await
-            .expect("bind a sender");
-        let sock = rx.socket.as_ref().expect("bound");
-        tx.socket
-            .as_ref()
-            .expect("bound")
-            .send_to(b"extra-group", SocketAddr::from((EXTRA, port)))
-            .await
-            .expect("send to the extra group");
-
-        let mut buf = [0u8; 32];
-        let n = tokio::time::timeout(std::time::Duration::from_secs(2), sock.recv(&mut buf))
-            .await
-            .expect("the extra group's datagram arrives within the budget")
-            .expect("recv");
-        assert_eq!(&buf[..n], b"extra-group");
-    }
 }

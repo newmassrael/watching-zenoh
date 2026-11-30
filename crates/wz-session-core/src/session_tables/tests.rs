@@ -2133,6 +2133,66 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     assert!(held.release_drained_get(&mut 0).is_some());
 }
 
+/// One get is cancelled by its handle alone, with no walk: marked, then retired, the other gets
+/// left standing; a handle of a get already gone, whose row a later get took, retires nothing and
+/// marks nothing. The CONTROL is the other get, which still stands. Turned red by a cancel that
+/// retires a get it does not mark, or one that reaches a later get through a stale handle.
+#[test]
+fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
+    fn begin(tables: &mut Tables, callback: u32) -> PendingGetHandle {
+        tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
+                callback,
+            )
+            .unwrap()
+            .handle
+    }
+    let mut tables = Tables::new();
+    let cancelled = begin(&mut tables, 7);
+    let other = begin(&mut tables, 8);
+    let marked = core::cell::Cell::new(0);
+    let removal = tables
+        .cancel_get(cancelled, |callback| {
+            assert_eq!(*callback, 7, "the get its handle names");
+            marked.set(marked.get() + 1);
+        })
+        .expect("a standing get is retired");
+    assert!(matches!(removal, Removal::Taken(_)), "no call runs");
+    assert_eq!(marked.get(), 1, "marked before it left");
+    assert!(
+        tables
+            .cancel_get(cancelled, |_| marked.set(marked.get() + 1))
+            .is_none(),
+        "a get gone is not retired again"
+    );
+    assert_eq!(marked.get(), 1, "nor marked");
+    let later = begin(&mut tables, 9);
+    assert!(
+        tables
+            .cancel_get(cancelled, |_| marked.set(marked.get() + 1))
+            .is_none(),
+        "the stale handle reaches no later get"
+    );
+    assert_eq!(
+        tables.next_get_of(&mut 0, |callback| *callback == 9),
+        Some(later),
+        "the later get stands"
+    );
+    assert_eq!(
+        tables.next_get_of(&mut 0, |callback| *callback == 8),
+        Some(other),
+        "CONTROL: the other get stands"
+    );
+}
+
 /// A `Latest` get holds its replies in the tables until its caller takes them out, and a get
 /// retired with replies still held lets them go with it.
 #[cfg(feature = "storage-profile")]
@@ -2661,6 +2721,95 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
+}
+
+/// An entity's row keeps the words the ABI that declared it writes beside it (`KeyLoan`): zero
+/// when the row is put, at one address while the row stands, written there and read back, each row
+/// its own; none once the row is undeclared, and a row put in the slot it freed starts zero again.
+/// The CONTROL is the entity read through the same word. Turned red by a row put with the words its
+/// slot's last row left, by words answered from a place other than the row's, or by words answered
+/// for a row undeclared.
+#[test]
+fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let first = tables
+        .declare_subscriber("k/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound")
+        .handle;
+    let second = tables
+        .declare_subscriber("k/b", Locality::Any, KeyForm::default(), 2)
+        .expect("under the subscribers' bound")
+        .handle;
+    let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
+    assert_eq!(
+        KEY_LOAN_WORDS, 6,
+        "the loan's four words and the engine's two: the rest is the row's own"
+    );
+    assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
+    let at = tables
+        .entity_key_loan(a)
+        .expect("a standing row keeps its words");
+    // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
+    unsafe {
+        assert_eq!(
+            *at.as_ptr(),
+            [0; KEY_LOAN_WORDS],
+            "zero when the row is put"
+        );
+        (*at.as_ptr())[0] = 0xA1;
+        (*at.as_ptr())[KEY_LOAN_WORDS - 1] = 0xA9;
+    }
+    assert_eq!(
+        tables.entity_key_loan(a),
+        Some(at),
+        "at one address while the row stands"
+    );
+    assert_eq!(
+        tables.entity_of_key_loan(at),
+        Some(a),
+        "the words' address names their row"
+    );
+    assert_eq!(
+        tables.entity_of_key_loan(tables.entity_key_loan(b).expect("the second row's words")),
+        Some(b),
+        "each row by its own words"
+    );
+    let other = tables.entity_key_loan(b).expect("the second row's words");
+    assert_ne!(other, at, "each row its own");
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            *other.as_ptr(),
+            [0; KEY_LOAN_WORDS],
+            "the other row's untouched"
+        );
+        assert_eq!((*at.as_ptr())[0], 0xA1);
+        assert_eq!((*at.as_ptr())[KEY_LOAN_WORDS - 1], 0xA9);
+    }
+    assert!(tables.undeclare_subscriber(first).is_some());
+    assert_eq!(tables.entity_key_loan(a), None, "none once undeclared");
+    assert_eq!(
+        tables.entity_of_key_loan(at),
+        None,
+        "words of a row undeclared name nothing"
+    );
+    let again = tables
+        .declare_subscriber("k/c", Locality::Any, KeyForm::default(), 3)
+        .expect("the freed slot takes it")
+        .handle;
+    let words = tables
+        .entity_key_loan(DeclaredRow::of(again))
+        .expect("the new row's words");
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            *words.as_ptr(),
+            [0; KEY_LOAN_WORDS],
+            "a new row starts zero"
+        );
+    }
 }
 
 /// The session's own queryables are rows of the one table of entities, of a kind of their own:

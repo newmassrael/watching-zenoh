@@ -449,10 +449,10 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 
     /// Owe the `Final`s the dispatch of the face's records staged
-    /// (`Registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
+    /// (`registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
     #[cfg(feature = "queryable")]
     pub(super) fn owe_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
-        for (rid, qos) in Registry::take_pending_final_rids(matching, faces, self.face) {
+        for (rid, qos) in super::registry::take_pending_final_rids(matching, faces, self.face) {
             self.owe_final(rid, qos);
         }
     }
@@ -603,7 +603,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 .lock()
                 .0
                 .session
-                .registry
+                .delivery
+                .counts
                 .count_drain_within_frame();
         }
         #[cfg(not(all(test, feature = "std", feature = "queryable")))]
@@ -637,7 +638,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
         // A verdict of the link's own timers (its lease, its keep-alive) and a unit that only
         // stamped the lease (a peer's keep-alive) carry no record, and no plane reads one:
-        // dispatched, each would count as a write of the peers' tables (`Registry::split`) and
+        // dispatched, each would count as a write of the peers' tables (`MatchingRead::wrote`) and
         // owe the session's bookkeeping at the face's next look.
         if matches!(
             event,
@@ -2095,7 +2096,7 @@ pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> 
 pub(super) type GroupTxOf<L, C> = super::group::GroupTx<SinkOf<L>, C, GroupOf<L>>;
 
 /// A hold of a group's row's send place, as a get's leg to the group holds it before the
-/// session's lock (`CoopEngine::ask_get_legs`): the group's send part, held until the hold drops.
+/// session's lock (`CoopEngine::ask_legs`): the group's send part, held until the hold drops.
 #[cfg(feature = "group")]
 pub(super) struct GroupRowHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     send: SiteSend<'a, DirectLock, DirectParts<L, C>>,

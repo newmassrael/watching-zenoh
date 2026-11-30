@@ -974,7 +974,7 @@ mod asked {
     /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
     /// takes the session and writes the query, and the get is answered as before. Turned red by a
     /// leg written through the join's stage with the row's place not held
-    /// (`CoopEngine::ask_get_legs`).
+    /// (`CoopEngine::ask_legs`).
     #[cfg(not(wz_round))]
     #[test]
     fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {

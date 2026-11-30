@@ -13,6 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey, TokenRef};
+use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionEngine, SubId,
@@ -27,6 +28,7 @@ use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
+use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -52,11 +54,23 @@ type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
 type Recorded = (EngineSubscriber, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<u32>>>);
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
-type SubscriptionRecord = (SubId, String, WireKey, Arc<SubscriberSink>);
+type SubscriptionRecord = (
+    SubId,
+    String,
+    WireKey,
+    Arc<SubscriberSink>,
+    Box<IdentifiedLoan>,
+);
 
 /// One liveliness subscription the engine declared: its id, its keyexpr, whether it asked for the
 /// tokens already alive, and its sink.
-type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>);
+type LivelinessRecord = (
+    SubId,
+    String,
+    bool,
+    Arc<LivelinessSink>,
+    Box<IdentifiedLoan>,
+);
 
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
 /// of the get's one callback, as an engine whose legs are queries of their own counts them.
@@ -282,10 +296,13 @@ impl SessionEngine for Script {
                 // is when the records move.
                 let key = keyexpr.to_owned();
                 let lent = wz_capi_port::KeyView::literal(&key);
-                self.subscriptions
-                    .lock()
-                    .unwrap()
-                    .push((id, key, wire, Arc::new(sink)));
+                self.subscriptions.lock().unwrap().push((
+                    id,
+                    key,
+                    wire,
+                    Arc::new(sink),
+                    Box::new(IdentifiedLoan::new(id)),
+                ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
             EntityOrder::Token => {
@@ -302,10 +319,13 @@ impl SessionEngine for Script {
                 self.event(format!("declare liveliness {keyexpr}"));
                 let key = keyexpr.to_owned();
                 let lent = wz_capi_port::KeyView::literal(&key);
-                self.liveliness
-                    .lock()
-                    .unwrap()
-                    .push((id, key, history, Arc::new(sink)));
+                self.liveliness.lock().unwrap().push((
+                    id,
+                    key,
+                    history,
+                    Arc::new(sink),
+                    Box::new(IdentifiedLoan::new(id)),
+                ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
             // The script hosts no queryable, nor any kind another crate of the build adds.
@@ -335,6 +355,57 @@ impl SessionEngine for Script {
                     .map(|s| s.1.clone())
             });
         self.event(format!("retract {}", known.unwrap_or_default()));
+    }
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        let Some(id) = row.as_id() else {
+            return wz_capi_port::KeyView::ABSENT;
+        };
+        let found = self
+            .subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.0 == id)
+            .map(|s| wz_capi_port::KeyView::literal(&s.1));
+        found
+            .or_else(|| {
+                self.liveliness
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s.0 == id)
+                    .map(|s| wz_capi_port::KeyView::literal(&s.1))
+            })
+            .unwrap_or(wz_capi_port::KeyView::ABSENT)
+    }
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's: the words are a standing record's box's.
+        let id = unsafe { IdentifiedLoan::id_of(words) };
+        self.entity_key(EntityRow::by_id(id))
+    }
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let id = row.as_id()?;
+        let found = self
+            .subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.0 == id)
+            .map(|s| s.4.words());
+        found.or_else(|| {
+            self.liveliness
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|s| s.0 == id)
+                .map(|s| s.4.words())
+        })
     }
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
@@ -421,10 +492,11 @@ impl SessionEngine for Script {
         let tag = match fan {
             Some(fan) => {
                 let canceller = self.canceller.expect("made by `Script::new`");
-                if !fan.attach(Canceller::Static(canceller)) {
+                let key = FanKey::serial();
+                if !fan.attach(Canceller::Static(canceller), key) {
                     return Ok(0);
                 }
-                Some(fan.key())
+                Some(key)
             }
             None => None,
         };
@@ -1160,6 +1232,58 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
+/// The one reader of the `@adv` key refuses a key whose id part is missing or is not a number, and
+/// neither the heartbeat arm nor the late-publisher arm asks anything for one; a numbered key asks
+/// in each. Turned red by an arm that reads the key apart from the reader and accepts what it
+/// refuses.
+#[test]
+fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    // The startup get ends with nothing.
+    script.end_leg(0, 0);
+    let asked = script.get_count();
+    let refused = [
+        format!("demo/data/@adv/pub/{}", publisher_hex()),
+        format!("demo/data/@adv/pub/{}/seven/_", publisher_hex()),
+    ];
+    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
+    let mut heartbeat = script.callback(1);
+    for keyexpr in &refused {
+        tokens.call(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: keyexpr.as_str(),
+            token_id: 1,
+        });
+        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        beacon.source_info = None;
+        heartbeat(&beacon);
+        assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
+    }
+    // CONTROL: a key with a numbered id asks in each arm, each for a publisher of its own.
+    let mut beacon = Sample::new_put(
+        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        z_serialize::<u32>(&4),
+    );
+    beacon.source_info = None;
+    heartbeat(&beacon);
+    assert_eq!(
+        script.get_count(),
+        asked + 1,
+        "the beacon asks for its range"
+    );
+    let numbered = format!("demo/data/@adv/pub/{}/8/_", publisher_hex());
+    tokens.call(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &numbered,
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), asked + 2, "the token asks its cache");
+}
+
 /// A subscriber of every entity holds one count of its engine, which it retracts all of them on,
 /// and gives it back when it goes: its entities and its jobs are rows of the engine's tables, which
 /// hold no count of their own.
@@ -1300,7 +1424,7 @@ fn a_background_subscriber_retracts_nothing() {
     let subscriber = unsafe { place.assume_init_read() };
     {
         let subscriptions = script.subscriptions.lock().unwrap();
-        let (_, keyexpr, wire, _) = &subscriptions[0];
+        let (_, keyexpr, wire, _, _) = &subscriptions[0];
         assert_eq!(
             wire.names_in(keyexpr),
             (5, Some("/data")),
@@ -1394,6 +1518,96 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
             ("token", token),
         ]
     );
+}
+
+/// A declaration refused at its third entity retracts the two that stood before it, through the
+/// one refusal path its sequence has, and declares nothing after: the subscription, then the
+/// heartbeat subscription, then the token, which is refused. Turned red by an entity left declared
+/// (a step that writes its row after a step that can still refuse, or a refusal that returns past
+/// the rows), or one declared after the refusal.
+#[test]
+fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
+    /// Declares each entity on its literal key until its third, which it refuses.
+    #[derive(Default)]
+    struct ThirdRefused(AtomicU64);
+    impl Declarer<Arc<dyn SessionEngine>> for ThirdRefused {
+        fn entity(
+            &self,
+            engine: &Arc<dyn SessionEngine>,
+            keyexpr: &str,
+            role: EntityRole,
+            order: EntityOrder,
+        ) -> Result<EntityRow, HostError> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 2 {
+                return Err(HostError::Refused("the third entity is refused"));
+            }
+            Declarer::entity(&Literal, engine, keyexpr, role, order)
+        }
+    }
+    let declarer = ThirdRefused::default();
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let script = Script::new(1);
+    // SAFETY: `core` is free and outlives the declaration and every holder of its part; `given`
+    // outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    };
+    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
+    let refused = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new().with_heartbeat())
+            .with_subscriber_detection(SubscriberDetection::new()),
+        &declarer,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
+            misses: MissHandlers::default(),
+        },
+        lent,
+    )
+    .map(|_| ());
+    assert!(matches!(refused, Err(HostError::Refused(_))));
+    assert_eq!(
+        declarer.0.load(Ordering::SeqCst),
+        3,
+        "the sequence stops at its refusal"
+    );
+    let entities: Vec<String> = script
+        .events()
+        .into_iter()
+        .filter(|event| event.starts_with("declare") || event.starts_with("retract"))
+        .collect();
+    assert_eq!(
+        entities,
+        [
+            "declare subscriber demo/data",
+            "declare subscriber demo/data/@adv/pub/**",
+            "retract demo/data",
+            "retract demo/data/@adv/pub/**",
+        ],
+        "the two that stood are retracted, the subscription first"
+    );
+    let jobs = |what: &str| {
+        script
+            .events()
+            .iter()
+            .filter(|e| e.starts_with(what))
+            .count()
+    };
+    assert_eq!(
+        jobs("start ticker"),
+        jobs("stop ticker"),
+        "every job stopped"
+    );
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
 /// What is refused before anything is declared.
