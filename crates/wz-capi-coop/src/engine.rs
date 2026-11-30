@@ -962,8 +962,11 @@ struct AbiValue {
     #[cfg(wz_on_use)]
     _block: Option<OwnHandle>,
     /// The value's drop, once the ABI kept one.
-    drop: wz_capi_port::sync::Lock<Option<unsafe fn(NonNull<u8>)>>,
+    drop: wz_capi_port::sync::Lock<Option<AbiValueDrop>>,
 }
+
+/// The drop of the value an ABI keeps in the engine's place for it ([`AbiValue`]).
+type AbiValueDrop = unsafe fn(NonNull<u8>);
 
 impl AbiValue {
     /// The value's place in the session's arena, none kept yet.
