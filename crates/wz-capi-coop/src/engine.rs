@@ -1916,12 +1916,12 @@ pub(crate) struct Takes {
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `read_pass`, `HandBack`).
-    #[cfg(feature = "threads")]
+    /// (`direct`'s `read_pass`, `HandBack`): a form that keeps the round has no such read.
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
     /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
     /// bound.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
