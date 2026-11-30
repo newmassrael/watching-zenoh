@@ -62,7 +62,6 @@ impl MemberTags {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             keyexprs: MemberKeyexprs::new(),
         }
@@ -82,7 +81,6 @@ pub(crate) struct MemberDeclarations {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     keyexprs: MemberKeyexprs,
 }
@@ -92,7 +90,6 @@ pub(crate) struct MemberDeclarations {
     feature = "session-unicast",
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
 ))]
 #[derive(Debug)]
 struct MemberKeyexprs {
@@ -104,7 +101,6 @@ struct MemberKeyexprs {
     feature = "session-unicast",
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
 ))]
 impl MemberKeyexprs {
     const fn new() -> Self {
@@ -162,7 +158,6 @@ impl MemberKeyexprs {
     feature = "session-unicast",
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate"),
     feature = "codec-frame",
     feature = "codec-join",
     feature = "codec-close",
@@ -177,7 +172,6 @@ impl MemberDeclarations {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -226,7 +220,6 @@ impl MemberDeclarations {
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         ))]
         if !self.keyexprs.held().is_empty() {
             return true;
@@ -274,7 +267,6 @@ impl MemberDeclarations {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -333,7 +325,6 @@ impl MemberDeclarations {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             sender: self.tag,
         };
@@ -345,7 +336,6 @@ impl MemberDeclarations {
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         ))]
         {
             entities.chain(self.keyexprs.held().iter().map(move |&id| Retraction {
@@ -358,7 +348,6 @@ impl MemberDeclarations {
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )))]
         {
             entities
@@ -380,7 +369,6 @@ pub(crate) enum DeclKind {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     Keyexpr,
 }
@@ -397,7 +385,6 @@ impl DeclKind {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             Self::Keyexpr => None,
         }
@@ -426,7 +413,6 @@ pub(crate) struct Retraction {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     sender: u64,
 }
@@ -445,7 +431,6 @@ impl Retraction {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             DeclKind::Keyexpr => crate::declare_build::build_undeclare_kexpr(
                 crate::wire_id::declared_expr_id(self.id),
@@ -460,7 +445,6 @@ impl Retraction {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -508,7 +492,6 @@ impl Retraction {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -631,7 +614,6 @@ mod tests {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -649,7 +631,6 @@ mod tests {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -682,7 +663,6 @@ mod tests {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -722,7 +702,6 @@ mod tests {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -774,7 +753,6 @@ mod tests {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     #[test]
     fn a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag() {
@@ -836,7 +814,6 @@ mod tests {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     #[test]
     fn a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says() {
@@ -912,7 +889,6 @@ mod tests {
         feature = "reassembly",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     #[test]
     fn a_step_that_reads_nothing_lends_no_record_of_a_payload() {
@@ -969,7 +945,6 @@ mod tests {
         feature = "reassembly",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     #[test]
     fn one_stage_rejoins_a_members_chain_and_a_links_by_the_face_it_is_handed() {

@@ -628,14 +628,13 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 
 /// Whether a record decoded into its owned message can reach the session's tables in this build.
 /// `false` in a build that lends only (`rx-lent-only`), whose tables read no owned message for an
-/// instrument of their own (a group's `multicast-declarations` and `multicast-ingress-gate`), and
+/// instrument of their own (a group's `multicast-declarations`), and
 /// whose group, if it joins one, lends its records as a link's are lent. That build is the cooperative C library's, whose receive is in place: a
 /// `Poll(FramePayload)` it raises carries no message, and each table reads a batch through
 /// `owned_records`, so the tables' readers of owned messages are left out of its text.
 pub const OWNED_RECORDS: bool = !cfg!(all(
     feature = "rx-lent-only",
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate"),
     any(
         feature = "session-unicast",
         not(feature = "session-multicast")
@@ -709,7 +708,6 @@ pub(crate) fn deliver_frame(
         feature = "session-unicast",
         feature = "rx-lent-only",
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     if lent_delivery::deliver(outcome, &mut on_event) {
         return;
@@ -726,7 +724,6 @@ pub(crate) fn deliver_frame(
     feature = "session-unicast",
     feature = "rx-lent-only",
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
 ))]
 mod lent_delivery {
     use super::{
@@ -784,7 +781,6 @@ mod lent_delivery {
                     feature = "session-unicast",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate"),
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -862,7 +858,6 @@ mod lent_delivery {
         test,
         not(feature = "rx-lent-only"),
         feature = "multicast-declarations",
-        feature = "multicast-ingress-gate",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     )
 ))]
@@ -874,7 +869,6 @@ pub type FrameRecords = Vec<crate::network_message::NetworkMessage>;
         test,
         not(feature = "rx-lent-only"),
         feature = "multicast-declarations",
-        feature = "multicast-ingress-gate",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     ))
 ))]
@@ -888,7 +882,6 @@ pub use no_records::{frame_records, FrameRecords};
         test,
         not(feature = "rx-lent-only"),
         feature = "multicast-declarations",
-        feature = "multicast-ingress-gate",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     )
 ))]
@@ -903,7 +896,6 @@ pub fn frame_records(messages: Vec<crate::network_message::NetworkMessage>) -> F
         test,
         not(feature = "rx-lent-only"),
         feature = "multicast-declarations",
-        feature = "multicast-ingress-gate",
         all(feature = "session-multicast", not(feature = "session-unicast"))
     ))
 ))]
@@ -1041,7 +1033,6 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     sender: u64,
     #[cfg(all(
@@ -1051,7 +1042,6 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     past_sender_bound: bool,
     // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
@@ -1195,7 +1185,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate"),
                 feature = "codec-join",
                 feature = "codec-close"
             ),
@@ -1205,7 +1194,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate"),
                 feature = "codec-frame",
                 feature = "codec-join",
                 feature = "codec-close"
@@ -1267,7 +1255,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             sender: 0,
             #[cfg(all(
@@ -1277,7 +1264,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))]
             past_sender_bound: false,
             #[cfg(feature = "alloc")]
@@ -1352,7 +1338,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         ))]
         {
             self.sender
@@ -1364,7 +1349,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )))]
         {
             0
@@ -1379,7 +1363,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1400,7 +1383,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1420,7 +1402,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     pub(crate) fn is_past_sender_bound(&self) -> bool {
         self.past_sender_bound
@@ -1785,7 +1766,6 @@ pub trait EventSink {
                     feature = "alloc",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 )
             )
         ),
@@ -1835,7 +1815,6 @@ impl EventSink for Unread {
                     feature = "alloc",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 )
             )
         ),
@@ -1929,7 +1908,6 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
                     feature = "alloc",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 )
             )
         ),
@@ -1981,7 +1959,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2000,7 +1977,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate"),
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2014,7 +1990,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate"),
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2154,7 +2129,6 @@ pub(crate) fn lent_in_place<'r, 'f>(
                 feature = "alloc",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     ),
@@ -2184,7 +2158,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2220,7 +2193,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                     feature = "session-unicast",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate"),
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -2279,7 +2251,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                 feature = "alloc",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     ),
@@ -2305,7 +2276,6 @@ pub struct LentWalk<'a> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2337,7 +2307,6 @@ pub struct LentWalk<'a> {
                 feature = "alloc",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     ),
@@ -2377,7 +2346,6 @@ impl<'a> LentWalk<'a> {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate"),
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2424,7 +2392,6 @@ impl<'a> LentWalk<'a> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2449,7 +2416,6 @@ impl<'a> LentWalk<'a> {
     feature = "session-unicast",
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate"),
     feature = "codec-join",
     feature = "codec-close",
     feature = "storage-profile"
@@ -2588,7 +2554,6 @@ pub(crate) struct ChainFace<'a> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2637,7 +2602,6 @@ impl<'a> ChainFace<'a> {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate"),
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2670,7 +2634,6 @@ impl<'a> ChainFace<'a> {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2717,7 +2680,6 @@ impl<'a> ChainFace<'a> {
             all(
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     ),
@@ -2734,7 +2696,6 @@ impl<'a> ChainFace<'a> {
             all(
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     )),
@@ -2765,7 +2726,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate"),
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2809,7 +2769,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                         feature = "alloc",
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
-                        not(feature = "multicast-ingress-gate")
                     )
                 )
             ),
@@ -2837,7 +2796,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate"),
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2862,7 +2820,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                         feature = "alloc",
                         not(feature = "routing-namespace"),
                         not(feature = "multicast-declarations"),
-                        not(feature = "multicast-ingress-gate")
                     )
                 )
             ),
@@ -3346,7 +3303,6 @@ mod admission_tests {
                     feature = "session-unicast",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate"),
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -3418,7 +3374,6 @@ mod admission_tests {
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate"),
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"

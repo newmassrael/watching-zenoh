@@ -1371,11 +1371,109 @@ enum Admission {
 }
 
 /// The predicate a host installs on a [`MulticastDispatcher`] to admit or drop each inbound
-/// message of the group: `true` keeps the message. `Send + Sync` because the dispatcher moves into
-/// the drive task and the host keeps the state the predicate reads (its policy) on another thread.
+/// message of the group, asked of the message's facts (`crate::judged::JudgedFacts`), whether the
+/// walk lent it or a batch held it whole: `true` keeps the message. `Send + Sync` because the
+/// dispatcher moves into the drive task and the host keeps the state the predicate reads (its
+/// policy) on another thread.
 #[cfg(feature = "multicast-ingress-gate")]
 pub type MulticastIngressGate =
-    alloc::boxed::Box<dyn Fn(&crate::network_message::NetworkMessage) -> bool + Send + Sync>;
+    alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
+
+/// A group's sink with the dispatcher's ingress gate asked first of each record the walk reads:
+/// a record the gate refuses is handed nowhere, and one it keeps is asked of the host's own
+/// ingress as any record is. Every other question goes to the host's sink as it is. Built where a
+/// group's records are lent (`multicast_rx`'s `Frame` arm and the chain's walk).
+#[cfg(all(
+    feature = "multicast-ingress-gate",
+    feature = "session-unicast",
+    not(feature = "routing-namespace"),
+    not(feature = "multicast-declarations"),
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) struct GatedSink<'a, F: ?Sized> {
+    gate: Option<&'a MulticastIngressGate>,
+    sink: &'a mut F,
+}
+
+#[cfg(all(
+    feature = "multicast-ingress-gate",
+    feature = "session-unicast",
+    not(feature = "routing-namespace"),
+    not(feature = "multicast-declarations"),
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+impl<'a, F: crate::driver_loop::EventSink + ?Sized> GatedSink<'a, F> {
+    /// `sink`, with `gate` asked first; no gate is `sink` as it is.
+    pub(crate) fn new(gate: Option<&'a MulticastIngressGate>, sink: &'a mut F) -> Self {
+        Self { gate, sink }
+    }
+}
+
+// The walk of a payload is the default one, over this sink, so it asks this sink's `admit`.
+#[cfg(all(
+    feature = "multicast-ingress-gate",
+    feature = "session-unicast",
+    not(feature = "routing-namespace"),
+    not(feature = "multicast-declarations"),
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink for GatedSink<'_, F> {
+    fn event(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.sink.event(event)
+    }
+
+    fn judges(&self) -> bool {
+        self.gate.is_some() || self.sink.judges()
+    }
+
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        if self.gate.is_some_and(|gate| !gate(facts)) {
+            return crate::driver_loop::Admission::Drop;
+        }
+        if self.sink.judges() {
+            self.sink.admit(facts)
+        } else {
+            crate::driver_loop::Admission::Deliver
+        }
+    }
+
+    fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        self.sink.record(record)
+    }
+
+    fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
+        self.sink.fragment(fragment)
+    }
+
+    fn takes_another(&mut self) -> bool {
+        self.sink.takes_another()
+    }
+
+    fn end_records(&mut self) {
+        self.sink.end_records()
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.sink.holds_datagram()
+    }
+
+    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
+        self.sink.lend_rejoined(message)
+    }
+
+    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
+        self.sink.end_rejoined(message)
+    }
+}
 
 // A table that does not grow holds no grown row and no index: both are empty types, so nothing a
 // table that grows keeps (a vector, a hash map, its hasher's seed) is reachable from it.
@@ -1595,7 +1693,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1620,7 +1717,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate"),
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1645,6 +1741,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(feature = "multicast-ingress-gate")]
     pub fn set_ingress_gate(&mut self, gate: Option<MulticastIngressGate>) {
         self.ingress_gate = gate;
+    }
+
+    /// The admission gate installed ([`Self::set_ingress_gate`]), which the walk of a group's
+    /// records asks of each one it lends.
+    #[cfg(all(
+        feature = "multicast-ingress-gate",
+        feature = "session-unicast",
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn ingress_gate(&self) -> Option<&MulticastIngressGate> {
+        self.ingress_gate.as_ref()
     }
 
     /// Tell the watchers of the session's faces of the members through `watch`: each member
@@ -1791,8 +1903,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         let Some(gate) = self.ingress_gate.as_ref() else {
             return;
         };
-        if let crate::driver_loop::DriverLoopOutcome::FramePayload { messages, .. } = outcome {
-            messages.retain(|message| gate(message));
+        if let crate::driver_loop::DriverLoopOutcome::FramePayload {
+            messages, reliable, ..
+        } = outcome
+        {
+            let reliable = *reliable;
+            messages
+                .retain(|message| gate(&crate::judged::JudgedFacts::of_message(message, reliable)));
         }
     }
 
@@ -3424,7 +3541,6 @@ pub(crate) fn ingest_multicast_fragment_counted<
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )
     )
 ))]
@@ -3487,7 +3603,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     let mut scope = dispatcher.get().member_scope(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
@@ -3511,9 +3626,13 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     let face = face.with_member(scope.as_deref_mut());
+    // The records of a completed chain are asked of the gate as a `Frame`'s are.
+    #[cfg(feature = "multicast-ingress-gate")]
+    let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
+    #[cfg(feature = "multicast-ingress-gate")]
+    let on_event = &mut gated;
     crate::driver_loop::rejoin_fragment(
         reasm,
         ReassemblyFragment {
@@ -3560,7 +3679,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))
         )
     )
@@ -4075,8 +4193,12 @@ mod tests {
         assert_eq!(keys(&open), ["a/1", "secret/2", "a/3"]);
 
         // A gate that refuses `secret/**` removes that one and keeps the order of the others.
-        d.set_ingress_gate(Some(Box::new(|m: &NetworkMessage| {
-            !key_of(m).starts_with("secret/")
+        d.set_ingress_gate(Some(Box::new(|facts: &crate::judged::JudgedFacts<'_>| {
+            !matches!(
+                facts.key(),
+                Some(crate::judged::JudgedKey::Wire { suffix: Some(key), .. })
+                    if key.starts_with("secret/")
+            )
         })));
         let mut gated = frame(vec![push("a/1"), push("secret/2"), push("a/3")]);
         d.apply_ingress_gate(&mut gated);

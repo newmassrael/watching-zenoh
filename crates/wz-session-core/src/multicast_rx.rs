@@ -33,9 +33,10 @@
 //! completed chain where they lie and lend each record, as the unicast receive does: nothing of
 //! the batch is decoded into an owned message. The counters of `transport-stats` read each record
 //! lent by the class read off it, as they read an owned message by its own, so they keep a build in
-//! that form. A heap build that strips a namespace (`routing-namespace`), resolves a member's
-//! aliases (`multicast-declarations`) or gates what a member sends (`multicast-ingress-gate`)
-//! reads owned messages, and decodes the batch owned. A datagram whose transport keeps it is read
+//! that form, and so does the host's admission gate (`multicast-ingress-gate`), asked of each
+//! record's facts before it is handed. A heap build that strips a namespace (`routing-namespace`)
+//! or resolves a member's aliases (`multicast-declarations`) reads owned messages, and decodes the
+//! batch owned. A datagram whose transport keeps it is read
 //! by `dispatch_multicast_inbound_kept` (`reassembly`), which stops before a record the host has
 //! no room for, and lends its records in every build that has it.
 
@@ -49,7 +50,6 @@ use core::net::SocketAddr;
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 use crate::driver_loop::DriverLoopOutcome;
@@ -60,7 +60,6 @@ use crate::driver_loop::IterationEvent;
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 use crate::inbound::{parse_inbound, parse_inbound_consuming_in, InboundFrame};
@@ -81,7 +80,6 @@ use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 use crate::network_message::admit_frame_payload_in;
@@ -96,7 +94,6 @@ use wz_codecs::whatami::WhatAmI;
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 use crate::multicast_dispatch::count_received_network_messages;
@@ -107,7 +104,6 @@ use crate::multicast_dispatch::count_received_network_messages;
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 use crate::multicast_dispatch::ingest_multicast_fragment_counted;
@@ -119,7 +115,6 @@ use crate::multicast_dispatch::ingest_multicast_fragment_counted;
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )
     )
 ))]
@@ -133,7 +128,6 @@ use crate::multicast_stats::MulticastStatsRecorder;
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 use crate::network_message::NetworkMessage;
@@ -149,7 +143,6 @@ const WHOLE_WALK_LENDS: bool = cfg!(any(
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     )
 ));
 
@@ -557,7 +550,6 @@ where
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     let _ = origin;
     match bytes.first().map(|h| h & 0x1f) {
@@ -712,7 +704,6 @@ where
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         ))]
         Some(wire_const::T_MID_FRAME) => {
@@ -732,7 +723,6 @@ where
                 feature = "session-unicast",
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             ))
         ))]
         Some(wire_const::T_MID_FRAME) => {
@@ -902,7 +892,6 @@ where
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     )
 ))]
 struct FrameRead {
@@ -936,7 +925,6 @@ struct FrameRead {
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     )
 ))]
 fn dispatch_multicast_frame_in_place<
@@ -981,6 +969,13 @@ where
             _ => return done(MulticastRxNext::Done),
         }
     }
+    // Each record is asked of the host's admission gate before it is handed, after the member's
+    // scope, as the owned batch is gated after it is scoped.
+    #[cfg(feature = "multicast-ingress-gate")]
+    let mut gated =
+        crate::multicast_dispatch::GatedSink::new(dispatcher.get().ingress_gate(), on_event);
+    #[cfg(feature = "multicast-ingress-gate")]
+    let on_event = &mut gated;
     let member = dispatcher
         .get()
         .peer_zid_by_src(src)
@@ -1010,7 +1005,6 @@ where
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     let mut scope = dispatcher.get().member_scope(src);
     #[cfg(all(
@@ -1019,7 +1013,6 @@ where
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     let walk = walk.with_member(scope.as_deref_mut());
     let walked = on_event.walk_lent(walk);
@@ -1321,7 +1314,6 @@ fn reassembling_tail<
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )
     ))]
     let _ = stats;
@@ -1347,7 +1339,6 @@ fn reassembling_tail<
                     feature = "session-unicast",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 )
             ))]
             if LENT {
@@ -1379,7 +1370,6 @@ fn reassembling_tail<
                     feature = "session-unicast",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 ))
             ))]
             if !LENT {
@@ -1472,7 +1462,6 @@ fn retract_departed<
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))]
     if LENT {
         // Each departed member's declarations are taken out of the table, and only then handed:
@@ -1496,7 +1485,6 @@ fn retract_departed<
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     )))]
     if !LENT {
         // SAFETY: the batch is taken out of the table before it is handed.
@@ -1594,7 +1582,6 @@ where
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         ))
     ))]
     {
@@ -1616,7 +1603,6 @@ where
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )
     ))]
     {
@@ -1663,7 +1649,6 @@ where
             feature = "session-unicast",
             not(feature = "routing-namespace"),
             not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
         )
     )
 ))]
@@ -1889,7 +1874,6 @@ where
         feature = "session-unicast",
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
     ))
 ))]
 mod batch_walk_tests {
@@ -3137,7 +3121,6 @@ mod control_extent_tests {
     feature = "session-unicast",
     not(feature = "routing-namespace"),
     not(feature = "multicast-declarations"),
-    not(feature = "multicast-ingress-gate")
 ))]
 mod counted_lent_tests {
     use super::*;
@@ -3249,5 +3232,117 @@ mod counted_lent_tests {
             (1, 0),
             "counted once, off the record"
         );
+    }
+}
+
+/// A group's records asked of the host's admission gate where the walk lends them.
+#[cfg(all(
+    test,
+    feature = "multicast-ingress-gate",
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-push",
+    feature = "alloc",
+    feature = "session-unicast",
+    not(feature = "routing-namespace"),
+    not(feature = "multicast-declarations")
+))]
+mod gated_lent_tests {
+    use super::*;
+    use crate::multicast_dispatch::MulticastConfig;
+    use crate::multicast_join::encode_join;
+    use crate::sn::{self, MulticastTxConduits};
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_codecs::whatami::WhatAmI;
+    use wz_codecs_test_support::TestWire as _;
+
+    const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7447);
+
+    fn params(zid: &[u8]) -> MulticastParams {
+        MulticastParams {
+            whatami: WhatAmI::Peer,
+            zid: crate::session_zid::SessionZid::new(zid)
+                .expect("a 1 to 16 byte zid, not all zero"),
+            lease_ms: 5_000,
+            join_interval_ms: 1,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos: false,
+            compression: false,
+            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+            link_rx: crate::session_init_params::LinkRxConf::default(),
+            join_rule: GroupJoinRule::Pico,
+            max_sessions: None,
+            policy: crate::policy::SessionPolicy::defaults(),
+            limits: crate::limits::SessionLimits::BUILD,
+        }
+    }
+
+    /// A member's beacon, then a frame of two Pushes, `a/1` and `secret/2`, in one datagram.
+    fn join_then_two_pushes() -> Vec<u8> {
+        let member = params(&[0x22; 4]);
+        let mut unit = encode_join(
+            &member,
+            &MulticastTxConduits::new(sn::mask_from_res(member.seq_num_res)),
+        );
+        unit.extend_from_slice(&[
+            wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
+            0x00,
+        ]);
+        for key in ["a/1", "secret/2"] {
+            unit.extend(
+                crate::push_build::build_push_literal(key, b"v")
+                    .expect("a literal put")
+                    .encode_to_vec(),
+            );
+        }
+        unit
+    }
+
+    /// The records the walk hands lent, with or without a gate that refuses `secret/**`.
+    fn lent_with(gated: bool) -> (usize, usize) {
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        if gated {
+            d.set_ingress_gate(Some(Box::new(|facts: &crate::judged::JudgedFacts<'_>| {
+                !matches!(
+                    facts.key(),
+                    Some(crate::judged::JudgedKey::Wire { suffix: Some(key), .. })
+                        if key.starts_with("secret/")
+                )
+            })));
+        }
+        let (mut lent, mut owned) = (0usize, 0usize);
+        dispatch_multicast_inbound(
+            &mut d,
+            &params(&[0x11; 4]),
+            &join_then_two_pushes(),
+            PEER,
+            1_000,
+            &mut |event| match event {
+                IterationEvent::InPlace(_) => lent += 1,
+                IterationEvent::Poll(_) => owned += 1,
+                _ => {}
+            },
+            &(),
+        );
+        (lent, owned)
+    }
+
+    /// A gate that refuses `secret/**` drops that record of a lent frame and keeps the other, and
+    /// no owned batch is made. The CONTROL is the same datagram with no gate, both records lent.
+    /// Turned red by a gated build that decodes a group's frame owned, or a lent walk that does
+    /// not ask the gate (`GatedSink`).
+    #[test]
+    fn a_gated_groups_records_are_lent_and_the_refused_one_is_handed_nowhere() {
+        assert_eq!(lent_with(false), (2, 0), "CONTROL: both lent, none owned");
+        assert_eq!(lent_with(true), (1, 0), "the refused one handed nowhere");
     }
 }

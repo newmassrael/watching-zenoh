@@ -2432,7 +2432,6 @@ pub(crate) struct RecordCarrier {
                     feature = "alloc",
                     not(feature = "routing-namespace"),
                     not(feature = "multicast-declarations"),
-                    not(feature = "multicast-ingress-gate")
                 )
             )
         ),
@@ -2609,7 +2608,6 @@ where
             all(
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     ))]
@@ -2632,7 +2630,6 @@ where
             all(
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
-                not(feature = "multicast-ingress-gate")
             )
         )
     )))]
