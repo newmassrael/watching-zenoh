@@ -1032,7 +1032,8 @@ mod link_place_tests {
     /// `hold_link` resolving a row's place without its gate.
     #[test]
     fn a_row_place_resolves_until_its_row_retires_the_link() {
-        let cell = CellRc::try_on_heap(NullDriver).expect("the heap has room");
+        let cell =
+            CellRc::<NullDriver, OneTask>::try_on_heap(NullDriver).expect("the heap has room");
         let gate: RowGate<RowWord> = RowGate::empty();
         // SAFETY: the gate and the cell lie here for the whole test, and the cell is let go of
         // only after the retire.

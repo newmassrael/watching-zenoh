@@ -33,7 +33,7 @@ use crate::ip_stack::heap_link;
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::link_storage::{LinkStores, RxOf, TxOf, TxStore};
 use crate::session_drive::{
-    CountedHandles, HoldsLink, InputWaiter, LinkOpenError, OpenedLink, OwnedHandles,
+    CountedHandles, HeldLink, HoldsLink, InputWaiter, LinkOpenError, OpenedLink, OwnedHandles,
     SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::{StreamLink, StreamSocket};
