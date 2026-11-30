@@ -3057,7 +3057,7 @@ pub(super) mod test_faces {
             self.ids.iter().zip(self.sets.iter()).any(|(ids, sets)| {
                 ids.iter().zip(sets.iter()).any(|(id, set)| {
                     // SAFETY: a held place holds a whole set.
-                    id.is_some() && holds(unsafe { &**set.assume_init_ref() })
+                    id.is_some() && holds(unsafe { set.assume_init_ref() })
                 })
             })
         }
@@ -3102,7 +3102,7 @@ pub(super) mod test_faces {
                 None => return false,
             };
             // SAFETY: a held place holds a whole set.
-            with(unsafe { &mut **set.assume_init_mut() }, &beside);
+            with(unsafe { set.assume_init_mut() }, &beside);
             true
         }
 
@@ -3115,7 +3115,7 @@ pub(super) mod test_faces {
             for (id, set) in self.ids.iter().zip(self.sets.iter()) {
                 if let Some(id) = id {
                     // SAFETY: a held place holds a whole set.
-                    each(*id, unsafe { &**set.assume_init_ref() });
+                    each(*id, unsafe { set.assume_init_ref() });
                 }
             }
         }
@@ -3618,11 +3618,13 @@ mod tests {
             held.keys.counts().used > 0,
             "CONTROL: the declaration keeps its key in the session's key arena"
         );
+        // Bound in the reverse of the order they go in: the application's half here, the rest at
+        // the end of the scope, the registry before the arena its tables were lent from.
         let Held {
-            app,
-            registry,
-            arena,
             keys,
+            arena: _arena,
+            registry,
+            app,
         } = held;
         drop(app);
         assert_eq!(
@@ -3635,8 +3637,6 @@ mod tests {
             0,
             "the registry stands apart from it, untouched"
         );
-        drop(registry);
-        drop(arena);
     }
 
     /// Each face's set is lent its rows from its own place's span, reserved at the open: faces that
