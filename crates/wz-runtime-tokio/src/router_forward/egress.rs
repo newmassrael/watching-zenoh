@@ -292,6 +292,10 @@ impl EgressQueue {
         Some(held)
     }
 
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
     /// When the oldest message was held.
     fn oldest(&self) -> Option<Instant> {
         self.items.front().map(|held| held.since)
@@ -337,29 +341,75 @@ impl Lane {
 
 /// Whether what is sent to `face` in `lane` goes behind what the face holds there, or behind a
 /// chain being sent to it there, whatever room its link has now: a message that went past its
-/// predecessors would put one source's messages out of order.
+/// predecessors would put one source's messages out of order. The lane is read without its lock
+/// ([`LaneQueue::holds_nothing`]): every message to every destination asks this.
 fn behind_held(face: SendFace<'_>, lane: Lane) -> bool {
-    !face.runtime.held.lane(lane).guard().is_empty()
+    !face.runtime.held.lane(lane).holds_nothing()
         || face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst)
 }
 
-/// What a destination face holds, a queue for each [`Lane`].
-pub(super) struct Queues {
-    data: PlainMutex<EgressQueue>,
-    control: PlainMutex<EgressQueue>,
+/// One lane of a destination: its queue, and how many messages the queue holds, readable without
+/// the lock.
+#[derive(Default)]
+struct LaneQueue {
+    queue: PlainMutex<EgressQueue>,
+    /// The queue's length, stored each time the queue is let go ([`LaneGuard`]).
+    len: AtomicUsize,
 }
 
-impl Default for Queues {
-    fn default() -> Self {
-        Self {
-            data: PlainMutex::new(EgressQueue::default()),
-            control: PlainMutex::new(EgressQueue::default()),
+impl LaneQueue {
+    /// The queue, held until the result is dropped.
+    fn guard(&self) -> LaneGuard<'_> {
+        LaneGuard {
+            queue: self.queue.guard(),
+            len: &self.len,
         }
+    }
+
+    /// Whether the lane holds nothing, read without the lock. A moment old, as a reading under the
+    /// lock is once the lock is let go, which is when a sender acts on it: a message held by
+    /// another face's thread after this reading is one the sender would have raced under the lock
+    /// as well.
+    fn holds_nothing(&self) -> bool {
+        self.len.load(Ordering::Acquire) == 0
     }
 }
 
+/// [`LaneQueue`] held: the queue, and its length stored again when it is let go.
+struct LaneGuard<'a> {
+    queue: PlainGuard<'a, EgressQueue>,
+    len: &'a AtomicUsize,
+}
+
+impl std::ops::Deref for LaneGuard<'_> {
+    type Target = EgressQueue;
+
+    fn deref(&self) -> &EgressQueue {
+        &self.queue
+    }
+}
+
+impl std::ops::DerefMut for LaneGuard<'_> {
+    fn deref_mut(&mut self) -> &mut EgressQueue {
+        &mut self.queue
+    }
+}
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        self.len.store(self.queue.len(), Ordering::Release);
+    }
+}
+
+/// What a destination face holds, a queue for each [`Lane`].
+#[derive(Default)]
+pub(super) struct Queues {
+    data: LaneQueue,
+    control: LaneQueue,
+}
+
 impl Queues {
-    fn lane(&self, lane: Lane) -> &PlainMutex<EgressQueue> {
+    fn lane(&self, lane: Lane) -> &LaneQueue {
         match lane {
             Lane::Data => &self.data,
             Lane::Control => &self.control,
@@ -1283,6 +1333,50 @@ impl RouterForwarder {
     /// The faces that are gated now: not read until a destination they fed has room.
     pub fn egress_gated_faces(&self) -> usize {
         self.credit.gated.guard().len()
+    }
+}
+
+#[cfg(test)]
+mod lane_queue_tests {
+    use super::*;
+
+    /// A held Put that costs `cost` bytes.
+    fn held_put(cost: usize) -> Held {
+        Held {
+            msg: NetworkMessage::Push(Box::new(
+                wz_session_core::push_build::build_push_literal("demo/a", b"x")
+                    .expect("build push"),
+            )),
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+            since: Instant::now(),
+            cost,
+        }
+    }
+
+    /// The count read without the lock is the queue's length each time the queue is let go,
+    /// through every way a lane is written: a hold, a message put back, one taken and a clear.
+    /// Turned red by a write of the queue that leaves the count behind, which would send a message
+    /// past what its destination holds.
+    #[test]
+    fn the_count_of_a_lanes_messages_follows_its_queue_each_time_it_is_let_go() {
+        let lane = LaneQueue::default();
+        assert!(lane.holds_nothing(), "nothing held");
+        lane.guard().push_back(held_put(10));
+        assert!(!lane.holds_nothing(), "one held");
+        {
+            let mut queue = lane.guard();
+            queue.push_back(held_put(20));
+            let first = queue.pop_front().expect("the first held");
+            queue.push_front(first);
+        }
+        assert_eq!(lane.guard().bytes(), 30, "two held");
+        let taken = lane.guard().pop_front();
+        assert!(taken.is_some(), "one taken");
+        assert!(!lane.holds_nothing(), "one held still");
+        assert_eq!(lane.guard().clear(), (1, 20));
+        assert!(lane.holds_nothing(), "the clear emptied the lane");
     }
 }
 

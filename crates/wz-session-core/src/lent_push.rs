@@ -13,8 +13,8 @@
 //! no allocator (`multicast_tx::MulticastTxPut`) is the second caller, and
 //! the composition is here so that the two cannot disagree about a byte.
 //!
-//! The bytes are `build_push_literal`'s: the header is the Push MID with the `N`
-//! flag (the `M` flag derives from the `WireexprLocal` arm at encode time), the
+//! The bytes are `build_push_literal`'s: the header is the Push MID with the `M`
+//! flag of the `WireexprLocal` arm and the `N` flag, as its bytes carry them, the
 //! keyexpr is `id == 0` with the suffix inline, there is no extension, and the body
 //! is the bare Put header, no optional field, then the payload.
 
@@ -51,6 +51,15 @@ use crate::lent_layout::Layout;
 /// The `N` flag of the Push header: a keyexpr suffix rides inline.
 const FLAG_PUSH_N: u8 = 0x20;
 
+/// The `M` flag of the Push header: the key is in the sender's mapping (`WireexprLocal`), as every
+/// Put composed here names it. Its writer writes the flag from the arm, so the header that carries
+/// it is the header the bytes carry.
+const FLAG_PUSH_M: u8 = 0x40;
+
+/// The `Z` flag of the Push header: an outer extension chain follows the key expression.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const FLAG_PUSH_Z: u8 = 0x80;
+
 use crate::codec_owned::sent_suffix as suffix_field;
 
 /// The inline-layout Put that carries `value`, with no timestamp, no encoding and no
@@ -76,7 +85,7 @@ const PUT_HEADER: u8 = 0x01;
 /// length or a payload past its `u32` length, which is not sent.
 pub fn literal_put<'a>(keyexpr_suffix: &'a str, value: &'a [u8]) -> Result<Push<'a>, CodecError> {
     Ok(Push {
-        header: wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_N,
+        header: wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_M | FLAG_PUSH_N,
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
@@ -95,7 +104,7 @@ pub fn literal_put<'a>(keyexpr_suffix: &'a str, value: &'a [u8]) -> Result<Push<
 #[cfg(not(feature = "alloc"))]
 pub fn literal_del(keyexpr_suffix: &str) -> Result<Push<'_>, CodecError> {
     Ok(Push {
-        header: wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_N,
+        header: wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_M | FLAG_PUSH_N,
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
@@ -187,7 +196,9 @@ pub fn put_with_qos<'a>(
     // Mutated only when the QoS extension can ride (`pubsub-qos`).
     #[allow(unused_mut)]
     let mut push = Push {
-        header: wz_codecs::wire_const::N_MID_PUSH | if suffix.is_some() { FLAG_PUSH_N } else { 0 },
+        header: wz_codecs::wire_const::N_MID_PUSH
+            | FLAG_PUSH_M
+            | if suffix.is_some() { FLAG_PUSH_N } else { 0 },
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: mapping_id,
@@ -528,8 +539,8 @@ fn lay_push(
     qos: crate::sample::QosLevel,
     body: &BodyParts<'_>,
 ) -> Result<(), CodecError> {
-    // The key: the id in the sender's space (the `M` flag the codec derives from the arm),
-    // and the suffix when one rides (the `N` flag).
+    // The key: the id in the sender's space (the `M` flag), and the suffix when one rides (the
+    // `N` flag).
     let local = WireexprLocalParts {
         id: mapping_id,
         suffix: suffix.map(suffix_field).transpose()?,
@@ -618,7 +629,12 @@ fn lay_push(
     let mut chain = [crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES];
     let chain = crate::lent_layout::filled(&mut chain, [source_info_entry, attachment_entry]);
     let envelope = PushEnvelopeParts {
-        header: wz_codecs::wire_const::N_MID_PUSH,
+        // The flags its writer writes: `M` for the sender's space, `N` when a suffix rides, `Z`
+        // when the outer chain holds an entry.
+        header: wz_codecs::wire_const::N_MID_PUSH
+            | FLAG_PUSH_M
+            | if suffix.is_some() { FLAG_PUSH_N } else { 0 }
+            | if outer.is_empty() { 0 } else { FLAG_PUSH_Z },
         keyexpr: &keyexpr,
         // A chain of no entry is none: the bounds of a chain hold one entry or more.
         extensions: sce_forge_runtime::codec::Bounded::new(&*outer),
@@ -773,6 +789,31 @@ impl PutHead {
 mod tests {
     use super::*;
     use crate::push_build::build_push_literal;
+
+    /// A Put composed here carries the header its own bytes carry: a literal, and an alias with
+    /// and without a suffix. Turned red by a composition whose header leaves out a flag its key's
+    /// writer writes, the `M` flag of a key in the sender's mapping among them.
+    #[test]
+    fn a_composed_put_carries_the_header_its_bytes_carry() {
+        let read_back = |push: &Push<'_>| {
+            let bytes = push.encode_to_vec();
+            wz_codecs::push::PushView::decode(&mut sce_forge_runtime::codec::SceCursor::new(&bytes))
+                .expect("its own bytes decode")
+                .header
+        };
+        let literal = literal_put("demo/test", b"v").expect("a literal put");
+        assert_eq!(read_back(&literal), literal.header, "literal");
+        #[cfg(feature = "storage-profile")]
+        for suffix in [None, Some("tail")] {
+            let aliased = aliased_put_with_qos(7, suffix, b"v", crate::sample::QosLevel::DEFAULT)
+                .expect("an aliased put");
+            assert_eq!(
+                read_back(&aliased),
+                aliased.header,
+                "alias, suffix {suffix:?}"
+            );
+        }
+    }
 
     /// A Put written from its head is the Put the direct writer writes for the head's key and QoS:
     /// for ids of every VLE width, QoS bytes that ride and the one that does not, and payloads
