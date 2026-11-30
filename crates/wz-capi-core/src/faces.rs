@@ -7621,6 +7621,9 @@ impl SharedSession {
     /// allocates its own request ids (`alloc_next_request_id` is per
     /// `SessionLinkActions`), so two peers querying concurrently cannot
     /// correlate onto one another's reply chain.
+    ///
+    /// Public while the queryable table is built without the feature, where crate-private it
+    /// would be dead: gating the table by `queryable` is what lets it go.
     #[allow(clippy::too_many_arguments)]
     pub fn declare_queryable_on_links(
         &self,
@@ -7706,7 +7709,7 @@ impl SharedSession {
     /// it, and drop every face's wz queryable for it (each emitting its wire
     /// `Declare(UndeclQueryable)`). Mirror of `Self::retract_subscriber`,
     /// including the drop-outside-the-lock discipline.
-    pub fn undeclare_queryable(&self, id: QblId) {
+    fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
         let mut dropped_entry = None;

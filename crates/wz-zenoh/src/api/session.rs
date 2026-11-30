@@ -1097,14 +1097,15 @@ impl Engine {
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| { handler(view, out) },
                 );
-                let _ = state.shared.declare_port_queryable_on_links(
-                    key.to_owned(),
+                let _ = state.shared.as_engine().declare_entity_on_wire(
+                    key,
                     tokio_engine::wire_key_of(0, None),
-                    ADMIN_QUERYABLE_COMPLETE,
-                    tokio_engine::engine_locality(Locality::Any),
-                    ANY_LINKS,
                     None,
-                    sink,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: ADMIN_QUERYABLE_COMPLETE,
+                        allowed_origin: tokio_engine::engine_locality(Locality::Any),
+                        sink,
+                    },
                 );
             }
         }
@@ -1442,31 +1443,32 @@ impl Engine {
                         engine.upgrade().is_some_and(|engine| engine.has_shm_peer())
                     })
                 });
-                // The registry's own door, not the port's: the port has no operation that takes
-                // a set of links, and for no restriction the two declare the same.
-                state
-                    .shared
-                    .declare_port_queryable_on_links(
-                        key.to_owned(),
+                // Through the port's one entry, as every preset declares a queryable.
+                let engine = state.shared.as_engine();
+                let declared = engine
+                    .declare_entity_on_link_set(
+                        key,
                         wire,
-                        complete,
-                        tokio_engine::engine_locality(origin),
                         links,
                         None,
-                        tokio_engine::queryable_sink(
-                            Arc::downgrade(&state.shared.as_engine()),
-                            callback,
-                            notifier,
-                            zid,
-                            eid,
-                            #[cfg(feature = "unstable")]
-                            timestamps,
-                            #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                            promotion,
-                        ),
+                        wz_capi_port::EntityOrder::Queryable {
+                            complete,
+                            allowed_origin: tokio_engine::engine_locality(origin),
+                            sink: tokio_engine::queryable_sink(
+                                Arc::downgrade(&engine),
+                                callback,
+                                notifier,
+                                zid,
+                                eid,
+                                #[cfg(feature = "unstable")]
+                                timestamps,
+                                #[cfg(all(feature = "unstable", feature = "shared-memory"))]
+                                promotion,
+                            ),
+                        },
                     )
-                    .map(|declared| declared.id)
-                    .map_err(|refused| zerror!("the engine refused a queryable: {refused}").into())
+                    .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
+                tokio_engine::id_of(declared.id, "queryable")
             }
         }
     }
@@ -1474,7 +1476,11 @@ impl Engine {
     /// Stop the queries to the queryable `id` and let go of what it keeps.
     fn undeclare_queryable(&self, id: Id) {
         match self {
-            Engine::Tokio(state) => state.shared.undeclare_queryable(id),
+            // Returns at once, as upstream's undeclare does unless it is asked to wait.
+            Engine::Tokio(state) => state
+                .shared
+                .as_engine()
+                .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
                 router.node.forwarder().unhost_queryable(u64::from(id));
             }
@@ -10934,6 +10940,44 @@ mod tests {
             assert!(
                 error.to_string().contains("Unable to find queryable"),
                 "{error}"
+            );
+        }
+
+        /// An undeclaration of a queryable returns while a query's callback still runs, as
+        /// upstream's does when it is not asked to wait. Red when the engine's undeclare of a
+        /// queryable waits for the calls in flight.
+        #[test]
+        fn an_undeclaration_of_a_queryable_returns_while_a_query_is_handed_to_it() {
+            let session = open(peer("a1b2c8")).wait().expect("opens");
+            let (entered_tx, entered) = mpsc::sync_channel::<()>(1);
+            let (release, released) = mpsc::channel::<()>();
+            let released = std::sync::Mutex::new(released);
+            let queryable = session
+                .declare_queryable("demo/q/nowait")
+                .callback(move |_query| {
+                    entered_tx.send(()).expect("the test is listening");
+                    released.lock().unwrap().recv().expect("released");
+                })
+                .wait()
+                .expect("declares");
+            let asking = session.clone();
+            let asked = std::thread::spawn(move || ask(&asking, "demo/q/nowait", everyone()));
+            entered
+                .recv_timeout(WAIT)
+                .expect("the query is handed over");
+            let (undeclared_tx, undeclared) = mpsc::channel::<()>();
+            let undeclare = std::thread::spawn(move || {
+                let result = queryable.undeclare().wait();
+                undeclared_tx.send(()).expect("the test is listening");
+                result
+            });
+            let returned = undeclared.recv_timeout(WAIT);
+            release.send(()).expect("the callback waits");
+            returned.expect("the undeclaration returned while the callback ran");
+            undeclare.join().expect("no panic").expect("undeclares");
+            assert!(
+                asked.join().expect("no panic").is_empty(),
+                "the callback replied nothing"
             );
         }
 
