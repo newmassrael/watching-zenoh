@@ -57,11 +57,12 @@
 
 use core::cell::Cell;
 use core::fmt;
-// The split the request plane uses: the host profile has the native atomics, the `no_std` profile
-// gets the critical-section ones for the cores that have none.
-#[cfg(not(feature = "no_std"))]
+// Chosen by what the target has and not by the profile, since the module is built on every core:
+// one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
+// for every core with no 64-bit atomic, and so for that one.
+#[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
-#[cfg(feature = "no_std")]
+#[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{

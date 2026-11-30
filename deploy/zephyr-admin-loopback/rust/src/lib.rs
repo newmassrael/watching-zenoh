@@ -273,8 +273,15 @@ impl StreamSocket for SteppingSocket {
     type Link<
         B: wz_runtime_coop::link_storage::RxStore + 'static,
         X: wz_runtime_coop::link_storage::TxStore + 'static,
+        W: wz_runtime_coop::session_drive::InputWaiter,
     >
-        = wz_runtime_coop::stream_link::StreamDriver<Self, B, X>
+        = wz_runtime_coop::stream_link::StreamDriver<
+        Self,
+        B,
+        X,
+        wz_runtime_coop::stream_link::LengthPrefix,
+        W,
+    >
     where
         Self: 'static;
 
@@ -667,7 +674,7 @@ impl NodeApp for Witness {
         };
         let peer = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
         let mut out = FixedText::<256>::new();
-        let node = &open.0;
+        let node = open.node();
         let listed_status = lifecycle_verdict(
             node,
             Command::Status { peer },

@@ -3804,8 +3804,9 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     wake: Option<StackWake>,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
     /// so a subscriber that keeps its payload takes a share of the buffer (`Core::payload_cell`).
-    /// None where the links take their buffers on use.
-    #[cfg(not(wz_on_use))]
+    /// None where the links take their buffers on use. Held only by the form that hands a lent
+    /// Push to its subscribers one at a time (`pinned`), the one that names the buffer.
+    #[cfg(all(not(wz_round), not(wz_on_use)))]
     rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
@@ -7498,7 +7499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// take a share of the buffer rather than copy it: named only while the pool keeps another
     /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
     /// payload or one that lies in no buffer of the pool.
-    #[cfg(not(wz_on_use))]
+    #[cfg(all(not(wz_round), not(wz_on_use)))]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
         let pool = self.rx_shares.as_ref()?;
         if payload.is_empty() || pool.in_use() >= pool.capacity() {
@@ -8791,7 +8792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // read out of where it lies once, below, into the part of the engine that keeps it, the
         // links' tables first, or let go of there.
         let lent = held.let_go();
-        #[cfg(not(wz_on_use))]
+        #[cfg(all(not(wz_round), not(wz_on_use)))]
         let rx_shares = {
             use wz_runtime_coop::link_storage::BufferSource;
             lent.transport
@@ -8979,7 +8980,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .write(RegistryLend::over(lent.steps.registry.share()));
             #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
             addr_of_mut!((*at).wake).write(wake);
-            #[cfg(not(wz_on_use))]
+            #[cfg(all(not(wz_round), not(wz_on_use)))]
             addr_of_mut!((*at).rx_shares).write(rx_shares);
             addr_of_mut!((*at).entropy).write(entropy);
             addr_of_mut!((*at).config).write(config);
@@ -9096,7 +9097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     registry_lend: _,
                 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
                     wake: _,
-                #[cfg(not(wz_on_use))]
+                #[cfg(all(not(wz_round), not(wz_on_use)))]
                     rx_shares: _,
                 entropy: _,
                 config: _,

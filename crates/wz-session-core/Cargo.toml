@@ -1681,6 +1681,15 @@ heapless = { version = "0.8", default-features = false }
 # codegen'd `*Owned` codec mirrors — that tree is SCE's and read-only here.
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 
+# The atomics a core has none of, for the modules that choose them by the target and not by the
+# `no_std` profile (`round`, `query_plane`, `session_tables`), as `wz-runtime-coop`'s `atomic`
+# does: `AtomicU64` where the core has no 64-bit atomic (`thumbv7em`), and `AtomicU32` where it
+# has no compare-and-swap (`thumbv6m`, which has no 64-bit atomic either). The declaration of the
+# optional one above; an image on such a core links the `critical_section` impl, as it does for
+# `wz-runtime-coop`'s.
+[target.'cfg(not(target_has_atomic = "64"))'.dependencies]
+portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
+
 [dev-dependencies]
 # Round 3170 follow-up — this crate's own unit tests drive the lending form of
 # the encoders (a fixed `SliceTxBuf` slot, `dyn TxBuf`), which exists only
