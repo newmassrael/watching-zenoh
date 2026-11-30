@@ -653,13 +653,10 @@ pub fn owned_records(
 }
 
 /// The test stand-in for this build's receive: `outcome`, a frame a test wrote as owned messages
-/// (a `FramePayload`), is handed to `on_event` as the
-/// receive of this build delivers that frame. Where the tables read owned records
-/// ([`OWNED_RECORDS`]) that is the outcome itself. The build that lends every record raises no
-/// outcome that carries a message, and its tables read none, so there the frame's batch is walked
-/// where it lies and each record handed on lent (`report_lent_record`), as its receive hands it;
-/// an outcome that carries no batch is handed as it is. A test of a table states its claim once
-/// and checks it in the form the build ships.
+/// (a `FramePayload`), is walked where its batch lies and each record handed to `on_event` lent
+/// (`report_lent_record`), as every receive hands a frame's records; an outcome that carries no
+/// batch is handed as it is. A build with no receive (no `codec-frame`, no link and no group
+/// Frame) has no record to hand, so a test of a table that is handed frames needs one.
 // Its callers are the tests of the tables, each under the features of its own table: the limits'
 // (a queryable), the observer's (a Push it routes, a subscriber's interest, a liveliness get), and
 // the group reply sink's. The table tests of `pubsub` and `slot_observer` need a Push and a
@@ -667,6 +664,8 @@ pub fn owned_records(
 #[cfg(all(
     test,
     feature = "alloc",
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     any(
         feature = "query-queryable",
         all(
@@ -695,41 +694,48 @@ pub(crate) fn deliver_frame(
     outcome: &DriverLoopOutcome,
     mut on_event: impl FnMut(IterationEvent<'_, '_>),
 ) {
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "session-unicast",
-        feature = "rx-lent-only",
-    ))]
     if lent_delivery::deliver(outcome, &mut on_event) {
         return;
     }
     on_event(IterationEvent::Poll(outcome));
 }
 
-/// `deliver_frame` in the build that lends every record: the build [`OWNED_RECORDS`] names, with
-/// the unicast receive whose walk lends the records.
+/// The walk behind `deliver_frame`, gated as it is.
 #[cfg(all(
     test,
     feature = "alloc",
     feature = "codec-frame",
-    feature = "session-unicast",
-    feature = "rx-lent-only",
+    any(feature = "session-unicast", wz_group_frames),
+    any(
+        feature = "query-queryable",
+        all(
+            feature = "codec-push",
+            any(
+                feature = "pubsub-put",
+                feature = "declare-subscriber",
+                all(feature = "liveliness-get", feature = "liveliness-subscriber")
+            )
+        ),
+        all(
+            feature = "declare-subscriber",
+            any(not(feature = "interest-answer"), feature = "codec-declare")
+        ),
+        all(
+            feature = "session-multicast",
+            feature = "codec-frame",
+            feature = "codec-declare",
+            feature = "declare-final",
+            feature = "storage-profile",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
+    )
 ))]
 mod lent_delivery {
     use super::{
-        report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent,
-        RecordPlace, OWNED_RECORDS,
+        report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent, RecordPlace,
     };
     use crate::network_message::try_for_each_record;
     use alloc::vec::Vec;
-
-    // The gate of this module is the condition of `OWNED_RECORDS`, written again: a condition
-    // added to one and not to the other stops this build rather than feeding its tables a form
-    // they do not read.
-    const _: () = assert!(
-        !OWNED_RECORDS,
-        "the lent delivery of the tests is the build whose tables read no owned record"
-    );
 
     /// Walk the batch `outcome` carries where it lies and hand each record to `on_event` lent, a
     /// batch with no record as the empty frame the walk reports; `false`, with nothing handed,
@@ -792,8 +798,30 @@ mod lent_delivery {
     any(
         all(
             feature = "codec-frame",
-            feature = "session-unicast",
-            feature = "rx-lent-only"
+            any(feature = "session-unicast", wz_group_frames),
+            any(
+                feature = "query-queryable",
+                all(
+                    feature = "codec-push",
+                    any(
+                        feature = "pubsub-put",
+                        feature = "declare-subscriber",
+                        all(feature = "liveliness-get", feature = "liveliness-subscriber")
+                    )
+                ),
+                all(
+                    feature = "declare-subscriber",
+                    any(not(feature = "interest-answer"), feature = "codec-declare")
+                ),
+                all(
+                    feature = "session-multicast",
+                    feature = "codec-frame",
+                    feature = "codec-declare",
+                    feature = "declare-final",
+                    feature = "storage-profile",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                )
+            )
         ),
         all(
             wz_group_frames,

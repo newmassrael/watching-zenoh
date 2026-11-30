@@ -6137,6 +6137,10 @@ mod tests {
         assert_eq!(*captured.lock().unwrap(), Some(Reliability::BestEffort));
     }
 
+    #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    ))]
     #[test]
     fn dispatch_iteration_event_projects_frame_reliable_bool_to_sample() {
         let mut registry = SubscriberRegistry::new();

@@ -349,20 +349,9 @@ impl<Q> crate::response_sink::LivelinessGetPrune for MulticastReplySink<Q> {
 /// group for that JOIN on this.
 #[cfg(feature = "storage-profile")]
 pub fn asks_for_declarations(event: &crate::driver_loop::IterationEvent<'_, '_>) -> bool {
-    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
-    use crate::network_message::NetworkMessage;
-    match event {
-        IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-            crate::driver_loop::owned_records(messages).is_some_and(|messages| {
-                messages.iter().any(
-                    |message| matches!(message, NetworkMessage::Interest(interest) if interest.c()),
-                )
-            })
-        }
-        // An interest lent where its frame lies, by a build that lends its group's records.
-        IterationEvent::InPlace(record) => record.interest().is_some_and(|interest| interest.c()),
-        _ => false,
-    }
+    use crate::driver_loop::IterationEvent;
+    // An interest lent where its frame lies.
+    matches!(event, IterationEvent::InPlace(record) if record.interest().is_some_and(|interest| interest.c()))
 }
 
 /// Open-debt item 913 — the keyexprs a group session declared to its group, and the members'
@@ -440,64 +429,30 @@ impl GroupKeyexprAnswers {
             .binary_search_by_key(&mapping_id, |(id, _)| *id)
     }
 
-    /// Note each interest in `event` that asks for keyexprs now, owned in a batch or lent where its
-    /// frame lies; whether any answer is owed after it.
+    /// Note each interest in `event` that asks for keyexprs now, lent where its frame lies;
+    /// whether any answer is owed after it.
     pub fn asked(&mut self, event: &crate::driver_loop::IterationEvent<'_, '_>) -> bool {
-        use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
-        use crate::network_message::NetworkMessage;
-        match event {
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
-                    if let NetworkMessage::Interest(interest) = message {
-                        self.asked_owned(interest);
-                    }
-                }
+        if let crate::driver_loop::IterationEvent::InPlace(record) = event {
+            if let Some(interest) = record.interest() {
+                // A key the member named through its own alias arrives as the literal it declared.
+                #[cfg(feature = "multicast-declarations")]
+                let literal = record.literal_key();
+                #[cfg(not(feature = "multicast-declarations"))]
+                let literal = None;
+                self.asked_lent(interest, literal);
             }
-            IterationEvent::InPlace(record) => {
-                if let Some(interest) = record.interest() {
-                    self.asked_lent(interest);
-                }
-            }
-            _ => {}
         }
         !self.owed.is_empty()
     }
 
-    /// [`Self::asked`] for one owned interest.
-    fn asked_owned(&mut self, interest: &crate::transport_profile::owned::InterestOwned) {
-        use wz_codecs::wireexpr::WireexprOwnedVariant;
-        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            return;
-        };
-        if !interest.c() || !body.ke() {
-            return;
-        }
-        // A key the dispatch could not make literal names a declaration the member never
-        // made: zenoh-pico answers such an interest with nothing, not even its final
-        // (`vendor/zenoh-pico/src/session/interest.c` @
-        // `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &restr_key, wireexpr, peer, true));`),
-        // and the session's other answers to it drop it alike.
-        let restriction = match body.keyexpr.as_ref().map(|wire| &wire.body) {
-            None => None,
-            Some(WireexprOwnedVariant::WireexprLocal(local)) if local.id == 0 => {
-                match local.suffix.as_ref() {
-                    Some(suffix) => {
-                        Some(alloc::string::String::from(suffix.as_text().into_inner()))
-                    }
-                    None => return,
-                }
-            }
-            Some(_) => return,
-        };
-        self.owed.push(OwedKeyexprs {
-            interest_id: interest.interest_id,
-            restriction,
-            ends: !(body.su() || body.qu() || body.to()),
-        });
-    }
-
-    /// [`Self::asked`] for one interest lent where its frame lies, by the rule of the owned one.
-    fn asked_lent(&mut self, interest: &wz_codecs::interest::InterestView<'_>) {
+    /// [`Self::asked`] for one interest lent where its frame lies, `literal` the key the member
+    /// named through its own alias, where it did. A key that is neither literal nor resolved names
+    /// a declaration the member never made, and is no interest this answers.
+    fn asked_lent(
+        &mut self,
+        interest: &wz_codecs::interest::InterestView<'_>,
+        literal: Option<&str>,
+    ) {
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
             return;
         };
@@ -506,6 +461,7 @@ impl GroupKeyexprAnswers {
         }
         let restriction = match body.keyexpr.as_ref().map(|wire| &wire.body) {
             None => None,
+            Some(_) if literal.is_some() => literal.map(alloc::string::String::from),
             Some(wz_codecs::wireexpr::WireexprViewVariant::WireexprLocal(local))
                 if local.id == 0 =>
             {
@@ -571,6 +527,8 @@ impl GroupKeyexprAnswers {
 // The sink is a `DeclareReplySink` where a declare reply exists, which is what the test reads.
 #[cfg(all(
     test,
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames),
     any(feature = "liveliness-token", feature = "declare-subscriber")
 ))]
 mod tests {
