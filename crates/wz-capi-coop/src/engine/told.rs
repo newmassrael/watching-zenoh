@@ -283,9 +283,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.transport.links.put_link(at, Link::Idle);
         // Its tables are given back while its record keeps the place: the record is no longer
         // found as the face's own (`Face::holds`) from here.
-        self.session
-            .registry
-            .depart(&mut self.transport.links, HeldFace::new(at, id));
+        self.session.departed.depart(
+            #[cfg(feature = "query")]
+            &mut self.session.gets,
+            &self.session.matching,
+            &mut self.transport.links,
+            HeldFace::new(at, id),
+        );
         if let Some(face) = self.transport.links.record_mut(at) {
             face.departed = true;
         }

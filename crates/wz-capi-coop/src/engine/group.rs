@@ -2824,7 +2824,9 @@ pub(super) fn dispatch<
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, replies);
-            for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
+            for (rid, qos) in
+                super::registry::take_pending_final_rids(&hand.state.matching, hand.faces, face)
+            {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     replies.send_response_final(rid, qos);
                 }

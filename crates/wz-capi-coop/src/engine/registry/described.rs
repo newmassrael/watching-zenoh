@@ -4,12 +4,13 @@
 //! The descriptions of the application's half, of the registry and of one set of face tables, in
 //! the two forms that lay them out at the open: one list of lines for each (`RegionLines`), which
 //! a region of the build's shape places over the rows it lays out beside them (`placed`) and a
-//! plan walks, each line lent the arena's next span (`Registry::init_at`, `FaceRow::lend_set_at`).
+//! plan walks, each line lent the arena's next span (`PartsAt::init`, `FaceRow::lend_set_at`).
 //! The tables' own descriptions are the session core's (`SessionTables::places`,
 //! `SlotObserverOf::places`, `PeerTables::places`, `GetLegs::places`); these join them at the
 //! offsets the application's half, the registry and a set keep them at, so where a table lies and
 //! how many rows it is lent is one fact, read by both forms. The legs of the session's gets are
-//! the registry's, one relation for every face, so a set describes none.
+//! the session's state's gets' part, one relation for every face, described at that part's place,
+//! so neither a set nor the registry describes them.
 //!
 //! A plan walks the application's half's lines and then the registry's at the open, from one
 //! lender, and each face's set when the face is made in its place's span (`sets::SetSource`), so
@@ -45,7 +46,9 @@ use wz_session_core::session_tables::SESSION_TABLE_LINES;
 use wz_session_core::slot_observer::RequesterRows;
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
-use super::{App, AppHold, FaceRow, Registry};
+#[cfg(wz_lent)]
+use super::Departed;
+use super::{App, AppHold, FaceRow};
 #[cfg(feature = "query")]
 use super::{FaceId, Legs};
 use crate::engine::CoopTables;
@@ -68,11 +71,9 @@ unsafe impl ZeroEmpty for LegRows {}
 /// The lines the legs of the session's gets take in a description: a relation of legs each for
 /// its queries and its snapshots, none in a build that asks nothing.
 #[cfg(all(feature = "query", not(feature = "liveliness-get")))]
-const LEG_LINES: usize = GET_LEGS_LINES;
+pub(super) const LEG_LINES: usize = GET_LEGS_LINES;
 #[cfg(all(feature = "query", feature = "liveliness-get"))]
-const LEG_LINES: usize = 2 * GET_LEGS_LINES;
-#[cfg(not(feature = "query"))]
-const LEG_LINES: usize = 0;
+pub(super) const LEG_LINES: usize = 2 * GET_LEGS_LINES;
 
 #[cfg(feature = "query")]
 impl Legs {
@@ -129,12 +130,12 @@ pub(super) const fn row_places(at: usize, rows: usize) -> RegionLines<FACE_ROW_L
 pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
 
 /// The bytes of an arena the legs of the session's gets take, `legs` rows of them
-/// (`crate::arena::GetTables::legs`): the registry's description's lines of the legs' counts,
-/// each other line lent none under them. What a plan reports as the session's pending gets
+/// (`crate::arena::GetTables::legs`): the lines of the legs' own description, which the state's
+/// gets' part is lent by (`PartsAt::init`). What a plan reports as the session's pending gets
 /// (`crate::arena::ArenaPart::PendingGets`). `None` past the address space.
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
-    seq_bytes(Registry::LINES.seq_lines(), &legs.counts())
+    seq_bytes(Legs::LINES.seq_lines(), &legs.counts())
 }
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
@@ -153,20 +154,19 @@ pub(crate) const fn set_peer_bytes(peer: PeerRows) -> Option<usize> {
     }
 }
 
-/// The line of the tokens the faces that went still owe, in a build whose faces go.
-#[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-const OWED_LINES: usize = 1;
-#[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
-const OWED_LINES: usize = 0;
-
 /// The lines of the application's half's description (`AppHold::places`), at most: its lists'
 /// and its tables'.
 pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
-/// The lines of the registry's own description (`Registry::places`), at most: the owed tokens' and
-/// the legs of the session's gets. Each face's set is the face's record's, described by the set's
-/// own lines where it lies (`row_places`).
-pub(super) const REGISTRY_LINES: usize = OWED_LINES + LEG_LINES;
+/// The lines of the description of what the faces that went owe (`Departed::places`), at most:
+/// the owed tokens', a line in a build whose faces go. The registry describes no table: each face's set is the face's record's,
+/// described by the set's own lines where it lies (`row_places`), and the legs of the session's
+/// gets are the state's gets' part's (`Legs::places`).
+#[cfg(wz_lent)]
+const DEPARTED_LINES: usize = cfg!(all(
+    feature = "liveliness",
+    any(feature = "listen", feature = "group")
+)) as usize;
 
 /// Where a region keeps the rows of each part of the application's half's description, from the
 /// start of what the description describes. A plan keeps none: it lends each line the arena's next
@@ -184,23 +184,6 @@ impl AppRowsAt {
     const LENT: Self = Self { app: 0, tables: 0 };
 }
 
-/// Where a region keeps the rows of each part of the registry's own description, as
-/// [`AppRowsAt`] says of the application's half's.
-pub(super) struct RegistryRowsAt {
-    /// The rows of the legs of the session's gets.
-    #[cfg(feature = "query")]
-    pub(super) legs: usize,
-}
-
-#[cfg(wz_lent)]
-impl RegistryRowsAt {
-    /// A plan's: no rows kept beside the registry.
-    const LENT: Self = Self {
-        #[cfg(feature = "query")]
-        legs: 0,
-    };
-}
-
 impl AppHold {
     /// The description of an application's half at `at` and, in a region, its rows where `rows`
     /// says: its lists' lines and its tables' (the session's own tokens among their rows), and the
@@ -216,30 +199,19 @@ impl AppHold {
     }
 }
 
-impl Registry {
-    /// The description of a registry at `at` and, in a region, its rows where `rows` says: the
-    /// tokens owed by the faces that went where faces go, and the legs of the session's gets where
-    /// it asks them; and the handle each keeps to the key arena. A set's own lines are the set's
-    /// description (`row_places`), walked where the set lies.
-    pub(super) const fn places(at: usize, rows: RegistryRowsAt) -> RegionLines<REGISTRY_LINES> {
+#[cfg(wz_lent)]
+impl Departed {
+    /// The description of what the faces that went owe at `at`: the tokens owed where faces go.
+    /// A session of the build's shape holds none, as its one face never goes, and keeps no row of
+    /// them in its region.
+    const fn places(at: usize) -> RegionLines<DEPARTED_LINES> {
         let lines = RegionLines::EMPTY;
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         let lines = lines.seq(super::owed::Owed::place(
             at.wrapping_add(offset_of!(Self, owed)),
         ));
-        #[cfg(feature = "query")]
-        let lines = lines.with(
-            &Legs::places(at.wrapping_add(offset_of!(Self, legs)), rows.legs),
-            0,
-        );
-        // A build whose faces never go and that asks no get describes no table of the registry's:
-        // its place and its rows name nothing.
-        #[cfg(not(feature = "query"))]
-        let _ = rows;
-        #[cfg(not(any(
-            all(feature = "liveliness", any(feature = "listen", feature = "group")),
-            feature = "query"
-        )))]
+        // A build whose faces never go describes no table here: its place names nothing.
+        #[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
         let _ = at;
         lines
     }
@@ -247,30 +219,37 @@ impl Registry {
 
 #[cfg(wz_lent)]
 impl AppHold {
-    /// The application's half's description from its start: the lines `Registry::init_at` lends
+    /// The application's half's description from its start: the lines `PartsAt::init` lends
     /// first.
     pub(super) const LINES: RegionLines<APP_LINES> = Self::places(0, AppRowsAt::LENT);
 }
 
 #[cfg(wz_lent)]
-impl Registry {
-    /// The registry's own description from its start: the lines `Registry::init_at` lends after
-    /// the application's half's.
-    pub(super) const LINES: RegionLines<REGISTRY_LINES> = Self::places(0, RegistryRowsAt::LENT);
+impl Departed {
+    /// The description of what the faces that went owe from its start: the lines
+    /// `PartsAt::init` lends after the application's half's.
+    pub(super) const LINES: RegionLines<DEPARTED_LINES> = Self::places(0);
 }
 
-/// The bytes of an arena the lines of the application's half's description and of the registry's
-/// own take under `counts`, each line of a count `counts` leaves at none lent no row: a part of
+#[cfg(all(feature = "query", wz_lent))]
+impl Legs {
+    /// The legs' own description from their start: the lines `PartsAt::init` lends the state's
+    /// gets' part, after the departed part's, from the same lender.
+    pub(super) const LINES: RegionLines<LEG_LINES> = Self::places(0, 0);
+}
+
+/// The bytes of an arena the lines of the application's half's description and of what the faces
+/// that went owe take under `counts`, each line of a count `counts` leaves at none lent no row: a part of
 /// what a plan reports of the registry (`crate::arena::ArenaPart`), the lines of the counts the
-/// part names, so the parts add up to what the open's walks lend (`Registry::init_at`). `None`
+/// part names, so the parts add up to what the open's walks lend (`PartsAt::init`). `None`
 /// past the address space.
 #[cfg(wz_lent)]
 pub(crate) const fn registry_bytes(counts: &RowCounts) -> Option<usize> {
     match (
         seq_bytes(AppHold::LINES.seq_lines(), counts),
-        seq_bytes(Registry::LINES.seq_lines(), counts),
+        seq_bytes(Departed::LINES.seq_lines(), counts),
     ) {
-        (Some(app), Some(registry)) => app.checked_add(registry),
+        (Some(app), Some(departed)) => app.checked_add(departed),
         _ => None,
     }
 }
@@ -282,7 +261,7 @@ pub(crate) const fn registry_bytes(counts: &RowCounts) -> Option<usize> {
 pub(crate) const fn registry_row_bytes(count: RowCount) -> Option<usize> {
     match stride_of(AppHold::LINES.seq_lines(), count) {
         Some(stride) => Some(stride),
-        None => stride_of(Registry::LINES.seq_lines(), count),
+        None => stride_of(Departed::LINES.seq_lines(), count),
     }
 }
 

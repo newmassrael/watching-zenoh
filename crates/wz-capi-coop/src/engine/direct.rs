@@ -410,10 +410,10 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event_to(face, event, planes);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(hand.registry, hand.faces);
+        self.owe_finals(&hand.state.matching, hand.faces);
     }
 
     /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
@@ -427,10 +427,10 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(face, record);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(hand.registry, hand.faces);
+        self.owe_finals(&hand.state.matching, hand.faces);
     }
 
     /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
@@ -449,10 +449,10 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 
     /// Owe the `Final`s the dispatch of the face's records staged
-    /// (`Registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
+    /// (`registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
     #[cfg(feature = "queryable")]
-    pub(super) fn owe_finals(&self, registry: &mut Registry, faces: &mut dyn FaceSets) {
-        for (rid, qos) in registry.take_pending_final_rids(faces, self.face) {
+    pub(super) fn owe_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
+        for (rid, qos) in super::registry::take_pending_final_rids(matching, faces, self.face) {
             self.owe_final(rid, qos);
         }
     }
@@ -488,7 +488,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_to(self.face, event, planes, self.answer.sink());
     }
 
@@ -500,7 +500,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        hand.registry.hear_decl_link(|| self.answer.record_peer());
+        hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(self.face, record);
         hand.drain_after(self.face, self.answer.sink());
     }
@@ -603,7 +603,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 .lock()
                 .0
                 .session
-                .registry
+                .delivery
+                .counts
                 .count_drain_within_frame();
         }
         #[cfg(not(all(test, feature = "std", feature = "queryable")))]
@@ -637,7 +638,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
         // A verdict of the link's own timers (its lease, its keep-alive) and a unit that only
         // stamped the lease (a peer's keep-alive) carry no record, and no plane reads one:
-        // dispatched, each would count as a write of the peers' tables (`Registry::split`) and
+        // dispatched, each would count as a write of the peers' tables (`MatchingRead::wrote`) and
         // owe the session's bookkeeping at the face's next look.
         if matches!(
             event,
@@ -796,7 +797,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             Ok(None) => {
                 let core = &mut held.0;
                 self.records
-                    .owe_finals(&mut core.session.registry, &mut core.transport.links);
+                    .owe_finals(&core.session.matching, &mut core.transport.links);
             }
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 self.engine
@@ -5085,7 +5086,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // What the peers declared moved only where a face's tables were written since the
             // listeners were last read.
-            let written = core.session.registry.faces_written();
+            let written = core.session.matching.written();
             if core.session.matching.moved(written) {
                 self.read_matching(core);
             }
@@ -5127,7 +5128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         *turn = LinkTurn {
             #[cfg(feature = "liveliness")]
-            retracts: core.session.registry.retracting(&core.transport.links),
+            retracts: core.session.departed.retracting(&core.transport.links),
             now_us,
             now_ms,
             jobs_due_ms,
@@ -5169,7 +5170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<u64, NotQuiet> {
         settled?;
         #[cfg(feature = "liveliness")]
-        let retracting = core.session.registry.retracting(&core.transport.links);
+        let retracting = core.session.departed.retracting(&core.transport.links);
         #[cfg(not(feature = "liveliness"))]
         let retracting = false;
         let lone_link = core.transport.links.face(slot.at()).is_some_and(|row| {

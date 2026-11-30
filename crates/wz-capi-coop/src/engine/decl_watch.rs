@@ -361,8 +361,8 @@ struct Shared {
     round: PlacedRef<Round>,
 }
 
-/// The session's declaration watches. The registry holds it, so a link's dispatch reaches it, and
-/// the engine holds it, so its deliveries do: a clone is the same watches.
+/// The session's declaration watches. The session's state holds it, so a link's dispatch is handed
+/// it, and the engine holds it, so its deliveries do: a clone is the same watches.
 #[derive(Clone)]
 pub(super) struct DeclWatches {
     shared: Arc<Shared>,
