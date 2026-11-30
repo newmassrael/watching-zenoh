@@ -3528,25 +3528,28 @@ struct LinkSeed {
 
 impl LinkSeed {
     /// R2825 (`transport-stats`) — open this link in the session's stats
-    /// partition, labelled with the locator pair written from the ends its
-    /// placement copied (`facts`). A link with no ends gets no slot: its
-    /// link-scoped families are not recorded, rather than recorded under
-    /// invented labels.
-    fn open(facts: &crate::link_facts::LinkFacts) -> Self {
+    /// partition, labelled with the locator pair written from the ends the
+    /// link in `place` names, asked of it here as every reader of its ends
+    /// asks (`crate::link_facts`). A link with no ends, or a place that
+    /// resolves to none, gets no slot: its link-scoped families are not
+    /// recorded, rather than recorded under invented labels.
+    fn open<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
         #[cfg(feature = "transport-stats")]
         {
             let mut metrics = crate::stats_registry::TransportMetrics::default();
-            let slot = facts
-                .ends()
-                .and_then(|ends| ends.endpoints().ok())
-                .map(|ends| {
-                    metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
-                });
+            let slot = R::hold_link(place).and_then(|link| {
+                crate::link::BoxedLinkDriver::link_ends(&*link)
+                    .and_then(|ends| ends.endpoints().ok())
+                    .map(|ends| {
+                        metrics
+                            .open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
+                    })
+            });
             Self { metrics, slot }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = facts;
+            let _ = place;
             Self {}
         }
     }
@@ -3711,7 +3714,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
         let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
-        let seed = LinkSeed::open(&facts);
+        let seed = LinkSeed::open::<R>(&place);
         let (link, core) = hold(HalvesMaking {
             place,
             facts,
@@ -3762,7 +3765,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) {
         let place = R::place_link(driver);
         let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
-        let seed = LinkSeed::open(&facts);
+        let seed = LinkSeed::open::<R>(&place);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
             Self::init_link(

@@ -629,10 +629,11 @@ fn held_src(
 
 /// The facts a session reads of its link are copied where the link is placed, and only a
 /// placement writes them: a driver whose answer moves later is not asked again, and the facts of
-/// the next link a reconnect places, its ends and its subject among them, are read from there on.
+/// the next link a reconnect places are read from there on. Its ends and its subject are asked of
+/// the link in the place, so they are the next link's once the reconnect replaced the link there.
 /// Turned red by a fact read through the driver (`own_batch_advertisement` asking
-/// `link_rx_capacity` again), or by `link_placed` leaving any of the first link's facts in
-/// place.
+/// `link_rx_capacity` again), by `link_placed` leaving any of the first link's facts in
+/// place, or by an end or the subject read from anything but the link in the place.
 #[test]
 fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     use crate::link::LinkKind;
@@ -665,9 +666,18 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         "the facts copied at the placement, not the driver's answer now"
     );
 
-    let next = BoundLink::new(256, ("next-local", "next-peer"), LinkKind::Udp);
-    actions.link_placed(crate::link_facts::LinkFacts::of(&next));
-    drop(next);
+    let next: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+        256,
+        ("next-local", "next-peer"),
+        LinkKind::Udp,
+    ));
+    let facts = crate::link_facts::LinkFacts::of(&*next);
+    actions.vacate_link();
+    assert!(
+        actions.link.tx.place().try_replace(next).is_ok(),
+        "no send holds the link"
+    );
+    actions.link_placed(facts);
     assert_eq!(
         actions.own_batch_advertisement(),
         256,
@@ -676,7 +686,7 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     assert_eq!(
         held_src(&actions).as_deref(),
         Some("next-local"),
-        "its ends, held past its driver"
+        "its ends, the link's in the place"
     );
     assert_eq!(actions.link_kind(), Some(LinkKind::Udp), "its kind");
     assert_eq!(
@@ -688,6 +698,32 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         actions.link_endpoints_all().len(),
         1,
         "one link, the one placed last"
+    );
+}
+
+/// A session opens its link's stats slot under the locators of the ends the link names, and a
+/// link that names none gets no slot. Turned red by `LinkSeed::open` reading the ends from
+/// anything but the link in the session's place.
+#[cfg(feature = "transport-stats")]
+#[test]
+fn a_link_that_names_its_ends_opens_a_stats_slot() {
+    let named: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+        512,
+        ("stats-local", "stats-peer"),
+        crate::link::LinkKind::Tcp,
+    ));
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(named, params(), StillClock)
+            .expect("the heap has room");
+    assert!(
+        actions.link.tx.stats_slot().is_some(),
+        "a slot under the link's ends"
+    );
+
+    let (unnamed, _link) = bundle();
+    assert!(
+        unnamed.link.tx.stats_slot().is_none(),
+        "no slot for a link that names no ends"
     );
 }
 
