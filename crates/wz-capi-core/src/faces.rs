@@ -7684,6 +7684,26 @@ impl SharedSession {
         released
     }
 
+    /// The key of the entity `id` names as its declaration lent it: the entry's text, which stays
+    /// where it is while the entry does, with the declaration the entry holds that the key begins
+    /// with ([`lent_entry_key`]); absent for a token, whose key no door lends, and an id no list
+    /// holds.
+    pub(crate) fn entity_key(&self, id: EntityId) -> wz_capi_port::KeyView {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        }
+        wz_capi_port::KeyView::ABSENT
+    }
+
     /// The words the ABI keeps beside the entity `id` names ([`KeyLoan`]), where they lie in its
     /// entry's box: a subscriber's, a liveliness subscriber's or a queryable's, which a door lends
     /// the key of; `None` for a token, whose key no door lends, and an id no list holds.

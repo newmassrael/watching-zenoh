@@ -343,6 +343,28 @@ impl SessionEngine for Script {
             });
         self.event(format!("retract {}", known.unwrap_or_default()));
     }
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        let Some(id) = row.as_id() else {
+            return wz_capi_port::KeyView::ABSENT;
+        };
+        let found = self
+            .subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.0 == id)
+            .map(|s| wz_capi_port::KeyView::literal(&s.1));
+        found
+            .or_else(|| {
+                self.liveliness
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s.0 == id)
+                    .map(|s| wz_capi_port::KeyView::literal(&s.1))
+            })
+            .unwrap_or(wz_capi_port::KeyView::ABSENT)
+    }
     fn entity_key_loan(
         &self,
         row: EntityRow,

@@ -15246,6 +15246,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .map(|(id, _)| id)
     }
 
+    fn entity_key(&self, row: EntityRow) -> KeyView {
+        // Read where the row holds it, as the declaration lent it: the row's text stands where it
+        // is while the row does, so the view is answered past the lock.
+        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
+            return KeyView::ABSENT;
+        };
+        let Some(guard) = self.live() else {
+            return KeyView::ABSENT;
+        };
+        let tables = tables(&guard.0.session.app);
+        tables
+            .entity_key(declared)
+            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+    }
+
     fn entity_key_loan(
         &self,
         row: EntityRow,

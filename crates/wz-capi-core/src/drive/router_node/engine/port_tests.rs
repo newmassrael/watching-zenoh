@@ -457,6 +457,14 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
         None,
         "no door lends a token's key"
     );
+    assert!(engine.entity_key(token).is_absent(), "nor its key");
+    let key = engine.entity_key(subscriber);
+    // SAFETY: the view names the entry's text, which stands while the subscription does.
+    let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+    assert_eq!(
+        text, b"wz/port/one/s",
+        "the subscription's key, read off its entry"
+    );
 
     engine.undeclare_entity(token);
     assert_eq!(counts(), (1, 1, 0), "the token's row takes the token alone");

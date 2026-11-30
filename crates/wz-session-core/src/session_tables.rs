@@ -4003,6 +4003,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some((found.id, found.key.holds()))
     }
 
+    /// The key of the entity `row` names, as its row keeps it ([`RowKey`]), lent with the
+    /// declaration the row holds that the key is lent with ([`EntityKey::lent`]): read where the
+    /// row holds it, for an ABI that names the entity by its row and keeps no copy of either.
+    /// `None` as [`Self::entity_of`] answers none.
+    pub fn entity_key(&self, row: DeclaredRow) -> Option<RowKey> {
+        Some(self.entity_row(row)?.key.lent())
+    }
+
     /// The words the ABI that declared the entity `row` names keeps in its row ([`KeyLoan`]),
     /// where they lie: zero until that ABI writes them, and at this address while the row stands.
     /// `None` as [`Self::entity_of`] answers none.

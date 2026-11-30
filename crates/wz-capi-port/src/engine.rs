@@ -530,6 +530,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         self.undeclare_entity(row);
     }
 
+    /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
+    /// where the engine's record of the entity keeps it, with the declaration the record holds
+    /// that the key begins with, read where the record holds both, valid while the entity stands.
+    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for an entity retracted and one of a closed
+    /// session; an engine whose records of a token keep no key answers it for a token, whose key
+    /// no door lends.
+    fn entity_key(&self, row: EntityRow) -> crate::KeyView;
+
     /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
     /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// engine's record of the entity: zero until the ABI writes them, and at one address while the

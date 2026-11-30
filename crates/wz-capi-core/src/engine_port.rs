@@ -411,6 +411,13 @@ impl SessionEngine for SharedSession {
         )
     }
 
+    // Read off the entry the id names, whose text stays where it is while the entry does.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
+            SharedSession::entity_key(self, id)
+        })
+    }
+
     // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
     fn entity_key_loan(
         &self,
