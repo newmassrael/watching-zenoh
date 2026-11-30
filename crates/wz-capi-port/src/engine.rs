@@ -507,7 +507,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// of the session cannot let go of before that callback has returned. Run at once where no
     /// delivery of the engine is in flight, and otherwise where the last one in flight returns,
     /// with no lock of the engine held. `false`, running nothing, from an engine that keeps no
-    /// such list, the provided answer: its caller lets go by a count of its own.
+    /// such list, the provided answer: one whose callbacks run on threads of a runtime and are
+    /// each held by a count that the last call to end lets go of (`wz-capi-core`'s registry and its
+    /// router node), where what a callback reaches is held by that count and its caller lets go by
+    /// it. The cooperative engine, whose session owns the memory its callbacks reach, keeps the list.
     ///
     /// # Safety
     /// `node` stands, unmoved, until its function has run, and is deferred once; its function
