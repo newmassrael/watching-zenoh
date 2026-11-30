@@ -49,11 +49,10 @@
 
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
-// The split `round` uses: the host profile has the native atomics, the `no_std` profile gets the
-// critical-section ones for the cores that have none.
-#[cfg(not(feature = "no_std"))]
+// Chosen by the target as `round` chooses it: `portable-atomic`'s on a core with no 64-bit atomic.
+#[cfg(target_has_atomic = "64")]
 use core::sync::atomic::AtomicU64;
-#[cfg(feature = "no_std")]
+#[cfg(not(target_has_atomic = "64"))]
 use portable_atomic::AtomicU64;
 
 use crate::bounded::{BoundedVec, Static, Storage, Taken};

@@ -50,13 +50,14 @@ use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::{self, addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicBool, Ordering};
-// The split `hlc` and `session_actions` use: the host profile has the native atomics, the
-// `no_std` profile gets the critical-section ones for the cores that have none.
-#[cfg(not(feature = "no_std"))]
-use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize};
-#[cfg(feature = "no_std")]
-use portable_atomic::{AtomicU64, AtomicU8, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+// Chosen by what the target has and not by the profile: the module is built wherever the target
+// has pointer-wide atomics, and a core among those with no 64-bit one (`thumbv7em`) takes
+// `portable-atomic`'s, which the crate depends on for exactly those cores.
+#[cfg(target_has_atomic = "64")]
+use core::sync::atomic::AtomicU64;
+#[cfg(not(target_has_atomic = "64"))]
+use portable_atomic::AtomicU64;
 
 use crate::bounded::{
     Arena, BoundedVec, CapacityFull, LendRefused, Lent, OnUse, Static, Storage, Taken, ZeroEmpty,

@@ -880,6 +880,7 @@ dependencies = [
  "hashbrown",
  "heapless",
  "hmac",
+ "portable-atomic",
  "sce-forge-runtime",
  "sce-portable-bytes",
  "sha2",
