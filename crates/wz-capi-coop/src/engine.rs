@@ -409,6 +409,27 @@ type AppStore = AppHold;
 #[cfg(not(any(wz_lent, wz_on_use)))]
 type AppStore = RegionField<AppHold>;
 
+/// How the session's state holds the program's watches of what the peers declare: their handle
+/// where the build has them, nothing where it has not.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+type DeclWatchesOf = DeclWatches;
+#[cfg(not(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+)))]
+type DeclWatchesOf = NoDeclWatches;
+
+/// The declaration watches of a build that has none: nothing is held, and a dispatch tells
+/// nothing.
+#[cfg(not(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+)))]
+struct NoDeclWatches;
+
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
 /// (`SessionParts::Keys`): the session's key arena, where the tables take their memory at the open.
 #[cfg(not(wz_on_use))]
@@ -955,6 +976,9 @@ struct SessionLent {
     /// Before the registry, as the session's state lets them go.
     app: AppStore,
     registry: RegistryHold,
+    /// The program's watches of what the peers declare, which the session's state keeps beside its
+    /// watchers.
+    decl_watches: DeclWatchesOf,
     /// After the registry, whose dispatch reaches it by a handle that counts nothing.
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane>,
@@ -1352,6 +1376,31 @@ fn lend_session(
         #[cfg(feature = "queryable")]
         plane: asked,
     };
+    // The program's watches of what the peers declare: their events wait in the session's round
+    // where the build keeps one; a read that hands each record out as it reads it hands them out
+    // itself. Refused when the limits admit more watches than the build.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        wz_round
+    ))]
+    let decl_watches =
+        DeclWatches::under(resolve_limits(config), &delivery.round).map_err(ArenaRefused::Lend)?;
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        not(wz_round)
+    ))]
+    let decl_watches = DeclWatches::under(resolve_limits(config)).map_err(ArenaRefused::Lend)?;
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    let decl_watches = NoDeclWatches;
     // The runtime's place and the engine's, lent before the registry: from the registry on nothing
     // of the lend refuses, so the registry, written where the lend keeps it, is let go of there by
     // its maker alone (`Registry::init_at`). Every span an arena lends starts on one alignment, so
@@ -1410,8 +1459,7 @@ fn lend_session(
             &plan.tables(),
             delivery,
         )
-    }
-    .map_err(ArenaRefused::Lend)?;
+    };
     // The application's tables and the faces', made by value and counted from the rows the plan
     // counts for them, none taking a row before its first, their keys counted against the state's
     // budget; the session's one table set holds its tokens as rows, as above.
@@ -1424,7 +1472,7 @@ fn lend_session(
         plan.gets(),
         plan.peers(),
         delivery,
-    )?;
+    );
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
     // refuses from here, and each field but the registry, which its maker wrote above where the
     // lend lends the registry, is written once, below, from the local it was made in.
@@ -1439,6 +1487,7 @@ fn lend_session(
         addr_of_mut!((*at).app).write(app);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).registry).write(registry);
+        addr_of_mut!((*at).decl_watches).write(decl_watches);
         #[cfg(feature = "queryable")]
         addr_of_mut!((*at).plane).write(plane);
         addr_of_mut!((*at).handle_place).write(handle_place);
@@ -1479,6 +1528,7 @@ fn lend_session(
             keys: _,
             app: _,
             registry: _,
+            decl_watches: _,
             #[cfg(feature = "queryable")]
                 plane: _,
             handle_place: _,
@@ -4066,6 +4116,7 @@ impl SessionParts for CoopSession {
     type Watchers = Placed<FacePlane>;
     #[cfg(not(feature = "connectivity"))]
     type Watchers = ();
+    type DeclWatches = DeclWatchesOf;
     /// The tables hold each plane's write filters to its own bound: nothing is kept apart.
     type Entities = ();
     #[cfg(feature = "queryable")]
@@ -5784,7 +5835,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            hand.registry.hear_decl_link(|| actions.peer_session_zid());
+            hand.hear_decl_link(|| actions.peer_session_zid());
             // A record is handed by its kind, an event that is no record to the planes.
             match event {
                 IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
@@ -5851,7 +5902,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            hand.registry.hear_decl_link(|| actions.peer_session_zid());
+            hand.hear_decl_link(|| actions.peer_session_zid());
             // A record is handed by its kind, an event that is no record to the planes; what
             // either staged is drained after it, the `Final`s with the rest.
             match event {
@@ -6914,11 +6965,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
     /// What a dispatch of a face is handed of the session ([`Dispatch`]): its application's half,
-    /// its registry and its face table, each borrowed for the dispatch.
+    /// its registry, its declaration watches and its face table, each borrowed for the dispatch.
     fn hand(&mut self) -> Dispatch<'_> {
         Dispatch::of(
             &mut self.session.app,
             &mut self.session.registry,
+            &self.session.decl_watches,
             &mut self.transport.links,
         )
     }
@@ -7561,6 +7613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             Dispatch::of(
                 &mut self.session.app,
                 &mut self.session.registry,
+                &self.session.decl_watches,
                 &mut self.transport.links,
             )
             .settle(HeldFace::new(group.at(), group.id()), replies);
@@ -8252,6 +8305,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let done = Dispatch::of(
             &mut session.app,
             &mut session.registry,
+            &session.decl_watches,
             &mut transport.links,
         )
         .retract_owed(&mut has_room);
@@ -8269,7 +8323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         wz_round
     ))]
     fn tell_decl_watches_owed(&self) {
-        let registry = &self.session.registry;
+        let watches = &self.session.decl_watches;
         let links = &self.transport.links;
         let faces = move || {
             links.faces().filter_map(move |face| {
@@ -8286,7 +8340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             })
         };
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
-        unsafe { registry.decl_watches.tell_owed(faces) };
+        unsafe { watches.tell_owed(faces) };
     }
 
     /// The next call a declaration watch is owed (`DeclWatches::next_call`), its event copied
@@ -8301,7 +8355,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         not(wz_round)
     ))]
     fn next_decl_watch_call(&self, told: &mut decl_watch::Told) -> Option<decl_watch::WatchCall> {
-        let registry = &self.session.registry;
+        let watches = &self.session.decl_watches;
         let links = &self.transport.links;
         let faces = move || {
             links.faces().filter_map(move |face| {
@@ -8317,7 +8371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some((&*face.row, peer))
             })
         };
-        registry.decl_watches.next_call(faces, told)
+        watches.next_call(faces, told)
     }
 
     /// `most` milliseconds, or the whole milliseconds left at `now_us` until `due_ms` (rounded up,
@@ -8595,10 +8649,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             ..
         } = self;
         {
-            // SAFETY: the three borrows stand across the lend below, and nothing else reaches any
+            // SAFETY: the four borrows stand across the lend below, and nothing else reaches any
             // of them meanwhile: the tasks reach them through the lend alone.
-            let mut registered =
-                unsafe { Registered::over(&mut session.app, &mut session.registry, links) };
+            let mut registered = unsafe {
+                Registered::over(
+                    &mut session.app,
+                    &mut session.registry,
+                    &session.decl_watches,
+                    links,
+                )
+            };
             registry_lend.lend_for(&mut registered, || {
                 lend.lend_for(router, || local.run_ready(due_at))
             });
@@ -9410,6 +9470,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let session = addr_of_mut!((*at).session);
             addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
             addr_of_mut!((*session).registry).write(core::ptr::read(&lent.registry));
+            addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*session).watchers).write(watchers);
             #[cfg(not(feature = "connectivity"))]
@@ -9543,6 +9604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         app: _,
                         registry: _,
                         watchers: _,
+                        decl_watches: _,
                         entities: _,
                         keys: _,
                         key_ids: _,
@@ -9673,6 +9735,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 keys: _,
                 app: _,
                 registry: _,
+                decl_watches: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
                 handle_place: _,
@@ -9769,7 +9832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        let decl_watches = core.session.registry.decl_watches.clone();
+        let decl_watches = core.session.decl_watches.clone();
         // SAFETY: the engine holds the handle beside the `Core` that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.rooms.share() };
@@ -12248,12 +12311,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A group whose queue is full runs the session's tasks while it waits for room
                 // (`group::SessionPace`): what they dispatch reaches the registry and the face
                 // table lent for that wait.
-                // SAFETY: the three borrows stand across the lend below, and nothing else
+                // SAFETY: the four borrows stand across the lend below, and nothing else
                 // reaches any of them meanwhile.
                 let mut registered = unsafe {
                     Registered::over(
                         &mut session.app,
                         &mut session.registry,
+                        &session.decl_watches,
                         &mut transport.links,
                     )
                 };
@@ -13349,6 +13413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     Dispatch::of(
                         &mut core.session.app,
                         &mut core.session.registry,
+                        &core.session.decl_watches,
                         &mut core.transport.links,
                     ),
                     &mut core.ledger,
@@ -13475,6 +13540,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 Dispatch::of(
                     &mut core.session.app,
                     &mut core.session.registry,
+                    &core.session.decl_watches,
                     &mut core.transport.links,
                 ),
                 &mut core.ledger,
@@ -13504,6 +13570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     Dispatch::of(
                         &mut core.session.app,
                         &mut core.session.registry,
+                        &core.session.decl_watches,
                         &mut core.transport.links,
                     ),
                     face,
@@ -13529,6 +13596,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 Dispatch::of(
                     &mut core.session.app,
                     &mut core.session.registry,
+                    &core.session.decl_watches,
                     &mut core.transport.links,
                 ),
                 &mut core.ledger,

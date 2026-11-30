@@ -105,12 +105,6 @@ use core::ptr::addr_of_mut;
 #[cfg(any(not(wz_on_use), wz_round))]
 use core::ptr::NonNull;
 
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use super::decl_watch::DeclWatches;
-
 /// A face of the session, named for as long as the session holds it.
 pub(super) type FaceId = u64;
 
@@ -924,28 +918,33 @@ impl Drop for AppHold {
     }
 }
 
-/// What a dispatch of a face is handed: the application's half, the registry and the face table
-/// whose records hold each face's set, each borrowed for the dispatch, so a dispatch names one
-/// value where it reaches the three.
+/// What a dispatch of a face is handed: the application's half, the registry, the declaration
+/// watches and the face table whose records hold each face's set, each borrowed for the dispatch,
+/// so a dispatch names one value where it reaches the four.
 pub(super) struct Dispatch<'a> {
     /// The application's half of the session.
     pub(super) app: &'a mut App,
     /// What the session keeps of its faces beside their records.
     pub(super) registry: &'a mut Registry,
+    /// The program's watches of what the peers declare, as the session's state holds them: what a
+    /// dispatch tells them of a face's declarations is held for them.
+    pub(super) watches: &'a super::DeclWatchesOf,
     /// The face table, its type erased so a dispatch names no type of the engine's links.
     pub(super) faces: &'a mut dyn FaceSets,
 }
 
 impl<'a> Dispatch<'a> {
-    /// The three, borrowed together.
+    /// The four, borrowed together.
     pub(super) fn of(
         app: &'a mut App,
         registry: &'a mut Registry,
+        watches: &'a super::DeclWatchesOf,
         faces: &'a mut dyn FaceSets,
     ) -> Self {
         Self {
             app,
             registry,
+            watches,
             faces,
         }
     }
@@ -1049,13 +1048,6 @@ pub(super) struct Registry {
     /// gate of the build's key-set policy.
     #[cfg(feature = "local-queryable")]
     pub(super) local_replies: wz_session_core::reply::ReplyReceive,
-    /// The program's watches of what the peers declare, which the application layer's observers
-    /// hold events for while a link's frame is dispatched (`decl_watch`).
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    pub(super) decl_watches: DeclWatches,
     /// Moves each time a face's peer tables are handed out to a write that may change what its
     /// peer declared, and each time a face comes or goes: an answer read off what the peers
     /// declared ([`Self::peers_declare`]) holds for as long as this reads what it read when the
@@ -1102,18 +1094,20 @@ pub(super) struct Registry {
 }
 
 /// What a pass of the session's tasks lends the dispatch of its links and groups (`RegistryLend`):
-/// the application's half, the registry and the face table whose records hold each face's set, the
-/// table's type erased so a dispatch names no type of the engine's links.
+/// the application's half, the registry, the declaration watches and the face table whose records
+/// hold each face's set, the table's type erased so a dispatch names no type of the engine's links.
 #[cfg(wz_round)]
 pub(super) struct Registered {
     app: NonNull<App>,
     registry: NonNull<Registry>,
+    watches: NonNull<super::DeclWatchesOf>,
     faces: NonNull<dyn FaceSets>,
 }
 
 #[cfg(wz_round)]
 impl Registered {
-    /// The application's half, the registry and the face table, lent together.
+    /// The application's half, the registry, the declaration watches and the face table, lent
+    /// together.
     ///
     /// # Safety
     /// The borrows stand for as long as the value handed back is used, and nothing else reaches
@@ -1122,24 +1116,27 @@ impl Registered {
     pub(super) unsafe fn over(
         app: &mut App,
         registry: &mut Registry,
+        watches: &super::DeclWatchesOf,
         faces: &mut (dyn FaceSets + 'static),
     ) -> Self {
         Self {
             app: NonNull::from(app),
             registry: NonNull::from(registry),
+            watches: NonNull::from(watches),
             faces: NonNull::from(faces),
         }
     }
 
-    /// The three, each to write, apart, as one dispatch's.
+    /// The four, apart, as one dispatch's: the watches to read, the rest to write.
     pub(super) fn parts(&mut self) -> Dispatch<'_> {
         // SAFETY: the pointers are of borrows that stand while the value is used and that nothing
-        // else reaches (`Self::over`); they name three values apart, each lent once here, borrowed
+        // else reaches (`Self::over`); they name four values apart, each lent once here, borrowed
         // as this value is.
         unsafe {
             Dispatch::of(
                 self.app.as_mut(),
                 self.registry.as_mut(),
+                self.watches.as_ref(),
                 self.faces.as_mut(),
             )
         }
@@ -1167,7 +1164,7 @@ impl Registry {
     /// declare keeps its keys in `keys`, the session's key arena, as the session's own declarations
     /// do. What the application's subscribers match goes to `delivery`. Refused when the arena has
     /// not the rows, which one reserved by the plan that counts them always has, or when `limits`
-    /// admit more declaration watchers or watches than the build.
+    /// admit more declaration watchers than the build.
     ///
     /// Each field is written at its place from the value it is made of, so neither is built in a
     /// frame and moved to where it is kept; their tables are then lent their rows there
@@ -1195,25 +1192,6 @@ impl Registry {
             .and(&App::list_counts(limits)?)
             .and(&rows.gets.legs().counts())
             .with(RowCount::OwedTokens, rows.peers.owed_tokens());
-        // The watches hold what the peers declare in the round the application's deliveries go to,
-        // where the links are read by a task or a listener; a read that steps its one link itself
-        // hands it after each record from a room of the watches' own.
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            wz_round
-        ))]
-        let decl_watches = DeclWatches::under(limits, &delivery.round)?;
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            not(wz_round)
-        ))]
-        let decl_watches = DeclWatches::under(limits)?;
         // The session's pools of what its peers write, which each face's tables find through the
         // key arena's directory.
         lend_peer_pools(arena, keys, rows.peers.pools)?;
@@ -1238,11 +1216,6 @@ impl Registry {
             #[cfg(feature = "local-queryable")]
             addr_of_mut!((*registry).local_replies)
                 .write(wz_session_core::reply::ReplyReceive::default());
-            #[cfg(any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ))]
-            addr_of_mut!((*registry).decl_watches).write(decl_watches);
             addr_of_mut!((*registry).faces_written).write(0);
             #[cfg(all(
                 feature = "liveliness",
@@ -1276,11 +1249,6 @@ impl Registry {
                     legs: _,
                 #[cfg(feature = "local-queryable")]
                     local_replies: _,
-                #[cfg(any(
-                    feature = "remote-declaration-watch",
-                    feature = "declarations-synced-event"
-                ))]
-                    decl_watches: _,
                 faces_written: _,
                 #[cfg(all(
                     feature = "liveliness",
@@ -1629,56 +1597,12 @@ impl Registry {
         self.legs.let_go_of(|id| id != DIAL_FACE && !is_local(id));
     }
 
-    /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
-    /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
-    /// and that what they are told next is a group's until a link's frame says otherwise, so a
-    /// group's members are never told as a link's peer.
-    #[inline(always)]
-    fn tell_watches_after(
-        &mut self,
-        faces: &dyn FaceSets,
-        face: HeldFace,
-        #[cfg(feature = "declarations-synced-event")] was_final: bool,
-    ) {
-        #[cfg(feature = "declarations-synced-event")]
-        if !was_final && Self::declarations_final(faces, face) {
-            #[cfg(wz_round)]
-            // SAFETY: a face's frame is dispatched under the session's lock.
-            unsafe {
-                self.decl_watches.heard_synced()
-            };
-            #[cfg(not(wz_round))]
-            self.decl_watches.heard_synced();
-        }
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        self.decl_watches.heard_all();
-        // Read by the synced event alone.
-        let _ = (faces, face);
-    }
-
     /// Whether the peer of face `face` has ended its initial declarations since its link came up.
     #[cfg(feature = "declarations-synced-event")]
     fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
         faces
             .set(face)
             .is_some_and(|face| face.peer.remote_subscribers.initial_declarations_final())
-    }
-
-    /// The next [`Dispatch::dispatch_event_to`] is of a link whose peer's zid `peer` reads: what
-    /// the watches are told of it is held as that peer's events (`DeclWatches::hear_link`). A
-    /// group's dispatch says nothing, and what it tells is held for no one.
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    pub(super) fn hear_decl_link(
-        &self,
-        peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
-    ) {
-        self.decl_watches.hear_link(peer);
     }
 
     /// The `Final`s the queries of face `face` owe its peer, each with the QoS of its query, taken
@@ -1830,6 +1754,49 @@ type WithFace<'w> =
     dyn FnMut(&mut App, &mut RoundDelivery, &mut FaceRow, &mut FaceAsks<'_>, &dyn OtherSets) + 'w;
 
 impl Dispatch<'_> {
+    /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
+    /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
+    /// and that what they are told next is a group's until a link's frame says otherwise, so a
+    /// group's members are never told as a link's peer.
+    #[inline(always)]
+    fn tell_watches_after(
+        &self,
+        face: HeldFace,
+        #[cfg(feature = "declarations-synced-event")] was_final: bool,
+    ) {
+        #[cfg(feature = "declarations-synced-event")]
+        if !was_final && Registry::declarations_final(self.faces, face) {
+            #[cfg(wz_round)]
+            // SAFETY: a face's frame is dispatched under the session's lock.
+            unsafe {
+                self.watches.heard_synced()
+            };
+            #[cfg(not(wz_round))]
+            self.watches.heard_synced();
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        self.watches.heard_all();
+        // Read only where the build has watches, and `face` only with the synced event.
+        let _ = (self.watches, face);
+    }
+
+    /// The next [`Self::dispatch_event_to`] is of a link whose peer's zid `peer` reads: what
+    /// the watches are told of it is held as that peer's events (`DeclWatches::hear_link`). A
+    /// group's dispatch says nothing, and what it tells is held for no one.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    pub(super) fn hear_decl_link(
+        &self,
+        peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
+    ) {
+        self.watches.hear_link(peer);
+    }
+
     /// Hand `with` the application's part, the delivery, the set of face `face` in the face table,
     /// what the observer's fan reads of the session's gets on that face (`FaceAsks`) and the sets
     /// of the faces beside it, looked up as [`Registry::face_set`] looks a set up: whether the face
@@ -1850,6 +1817,7 @@ impl Dispatch<'_> {
             app,
             registry,
             faces,
+            ..
         } = self;
         faces.split_with(face, &mut |set, others| {
             #[cfg(feature = "liveliness-get")]
@@ -1906,8 +1874,7 @@ impl Dispatch<'_> {
         if wz_session_core::driver_loop::OWNED_RECORDS {
             self.fan_event(face, event, planes);
         }
-        self.registry.tell_watches_after(
-            self.faces,
+        self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
             was_final,
@@ -1994,8 +1961,7 @@ impl Dispatch<'_> {
         });
         #[cfg(feature = "query")]
         self.take_lent_answer(face, record);
-        self.registry.tell_watches_after(
-            self.faces,
+        self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
             was_final,
@@ -2059,15 +2025,15 @@ impl Dispatch<'_> {
     ) {
         #[cfg(feature = "declarations-synced-event")]
         let was_final = Registry::declarations_final(self.faces, face);
-        self.registry.decl_watches.hear_link(peer);
+        self.watches.hear_link(peer);
         self.with_face(face, true, &mut |app, _, set, asks, others| {
             app.dispatch_declare_message(&mut set.peer, &*asks, message, &others_of(others));
         });
         #[cfg(feature = "declarations-synced-event")]
         if !was_final && Registry::declarations_final(self.faces, face) {
-            self.registry.decl_watches.heard_synced();
+            self.watches.heard_synced();
         }
-        self.registry.decl_watches.heard_all();
+        self.watches.heard_all();
     }
 
     /// Stage for the peer of face `face` what the application did to its subscriptions since the
@@ -2678,6 +2644,7 @@ impl Dispatch<'_> {
             app,
             registry,
             faces,
+            ..
         } = self;
         if let Some(set) = registry.face_set(&mut **faces, face, false) {
             settle_set(app, registry, set, actions);
@@ -2739,6 +2706,7 @@ impl Dispatch<'_> {
             app,
             registry,
             faces,
+            ..
         } = self;
         if let Some(set) = registry.face_set(&mut **faces, face, false) {
             settle_set(app, registry, set, actions);
@@ -2768,6 +2736,7 @@ impl Dispatch<'_> {
             app,
             registry,
             faces,
+            ..
         } = self;
         let Registry {
             delivery,
@@ -2958,6 +2927,44 @@ pub(super) mod test_faces {
         dial_look_ms: 10,
         accept_timeout_ms: 1_000,
     };
+
+    /// The declaration watches a test's session holds beside its registry, their events held in
+    /// `delivery`'s round.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        wz_round
+    ))]
+    pub(in crate::engine) fn watches_beside(
+        delivery: &RoundDelivery,
+    ) -> crate::engine::DeclWatchesOf {
+        crate::engine::decl_watch::DeclWatches::under(&SessionLimits::defaults(), &delivery.round)
+            .expect("the defaults admit the build's watches")
+    }
+
+    /// The declaration watches a test's session holds beside its registry.
+    #[cfg(all(
+        any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ),
+        not(wz_round)
+    ))]
+    pub(in crate::engine) fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
+        crate::engine::decl_watch::DeclWatches::under(&SessionLimits::defaults())
+            .expect("the defaults admit the build's watches")
+    }
+
+    /// No declaration watch: the build watches none.
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    pub(in crate::engine) fn watches_beside(_: &RoundDelivery) -> crate::engine::DeclWatchesOf {
+        crate::engine::NoDeclWatches
+    }
 
     /// See the module documentation. Dropped before the registry whose sets it holds.
     pub(in crate::engine) struct TestFaces {
@@ -3386,6 +3393,9 @@ mod tests {
     struct Held {
         app: AppHold,
         registry: Registry,
+        /// The declaration watches a dispatch is handed beside the registry, as the session's
+        /// state holds them.
+        watches: crate::engine::DeclWatchesOf,
         arena: SessionArena,
         /// The key arena the registry's tables keep their keys in, lent from `arena`.
         keys: KeySpace,
@@ -3438,6 +3448,7 @@ mod tests {
                 super::super::query::leaked_plane(1),
             )),
         };
+        let watches = super::test_faces::watches_beside(&delivery);
         let (app, registry) = Registry::new(
             &SessionLimits::defaults(),
             arena.arena_mut(),
@@ -3450,6 +3461,7 @@ mod tests {
         Ok(Held {
             app,
             registry,
+            watches,
             arena,
             keys,
         })
@@ -4037,7 +4049,7 @@ mod tests {
         );
         #[cfg(wz_round)]
         assert!(
-            !Dispatch::of(&mut held.app, &mut held.registry, &mut faces)
+            !Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces)
                 .retract_owed(&mut || false),
             "CONTROL: no room, so still owed"
         );
@@ -4059,7 +4071,7 @@ mod tests {
         #[cfg(wz_round)]
         {
             assert!(
-                Dispatch::of(&mut held.app, &mut held.registry, &mut faces)
+                Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces)
                     .retract_owed(&mut || true),
                 "every token retracted"
             );
@@ -4116,7 +4128,7 @@ mod tests {
         }
         let others_of_face = |held: &mut Held, faces: &mut TestFaces, face| {
             let mut seen = None;
-            let mut hand = Dispatch::of(&mut held.app, &mut held.registry, faces);
+            let mut hand = Dispatch::of(&mut held.app, &mut held.registry, &held.watches, faces);
             hand.with_face(face, false, &mut |_, _, _, _, others| {
                 let has = |key: &str| {
                     others.any(&mut |set| set.peer.remote_subscribers.has_matching(key))
@@ -4144,6 +4156,36 @@ mod tests {
             others_of_face(&mut held, &mut faces, six),
             None,
             "the key of a face that went finds nothing"
+        );
+        drop(faces);
+    }
+
+    /// A dispatch tells the declaration watches it is handed, the ones the session's state holds
+    /// beside the registry: a link's frame reads its peer once a watch is held there, and not
+    /// before. Turned red by a dispatch that reaches watches of its own rather than the ones
+    /// handed to it, which hold no watch.
+    #[cfg(feature = "remote-declaration-watch")]
+    #[test]
+    fn a_dispatch_tells_the_watches_held_beside_the_registry() {
+        let mut held = held(1);
+        let mut faces = TestFaces::with_dial(&mut held.registry);
+        Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces)
+            .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
+        let sink = wz_capi_port::DeclWatchSink::shared(|_: wz_capi_port::DeclWatchEvent<'_>| {});
+        held.watches
+            .add(&mut *held.app, wz_capi_port::DeclPlane::Subscribers, sink)
+            .map_err(|(refused, _)| refused)
+            .expect("the session's watches have room for one");
+        let read = core::cell::Cell::new(false);
+        Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces).hear_decl_link(
+            || {
+                read.set(true);
+                None
+            },
+        );
+        assert!(
+            read.get(),
+            "the watch held beside the registry hears the link"
         );
         drop(faces);
     }
