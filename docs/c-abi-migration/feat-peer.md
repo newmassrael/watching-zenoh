@@ -298,9 +298,10 @@ name the selector are this step's history.
 - Build and clippy of `wz-runtime-coop` with `alloc,session-unicast,udp-listen` and with
   `alloc,session-unicast,udp-listen,udp-port-lent-only` (the docs' sets `heap` and
   `heap-lent-ports`), and of `wz-capi-coop` with `listen`.
-- With the selector, 2 tests:
-  `cargo test -p wz-runtime-coop --lib --features alloc,session-unicast,udp-listen,udp-port-lent-only a_lent_only_port`;
-  the same filter without the selector runs 0, and
+- With the selector, 2 tests: the library tests of `wz-runtime-coop` filtered by
+  `a_lent_only_port`, over the heap set and the selector (the selector has since gone, so the
+  command is recorded as what it ran and not as one to run); the same filter without the
+  selector runs 0, and
   `cargo test -p wz-runtime-coop --lib --features alloc,session-unicast,udp-listen udp` runs the
   heap form's tests as before.
 - `cargo test -p wz-capi-coop --lib --features listen`: the listening tests over `udp/`, whose
