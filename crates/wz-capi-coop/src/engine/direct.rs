@@ -4983,9 +4983,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = slot.face_id(core).ok_or(TransportRefusal::NoEndpoint)?;
         #[cfg(any(feature = "listen", feature = "group"))]
-        let held = HeldFace::new(slot.at(), face_id);
+        let held_face = HeldFace::new(slot.at(), face_id);
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let held = HeldFace::new(0, face_id);
+        let held_face = HeldFace::new(0, face_id);
         let end = face.end_handle();
         // The link's session is made under the session's lock, its pump in the slot's place, which
         // the read that makes it holds.
@@ -4994,7 +4994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             session: &mut core.session,
             #[cfg(not(any(feature = "queryable", feature = "shared-key-ids", wz_round)))]
             session: core::marker::PhantomData,
-            face: held,
+            face: held_face,
             #[cfg(feature = "shared-key-ids")]
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
@@ -5039,15 +5039,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             wire,
             dispatch,
             pump: _,
-            held,
+            held: link_cell,
         } = placed;
-        slot.placed = held.as_ref().map(RowCell::place);
+        slot.placed = link_cell.as_ref().map(RowCell::place);
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]
         let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
-        core.link_tables(held, reads_key_ids);
+        core.link_tables(held_face, reads_key_ids);
         slot.records = Some(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         face.rests.store(false, Ordering::Release);
@@ -5066,10 +5066,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, and what was owed to the last link is let go of
         // (`FaceSite::hold`).
-        let carried = OnThisThread((wire, held));
+        let carried = OnThisThread((wire, link_cell));
         let parts = FaceHeld::gather(move || {
-            let (wire, held) = carried.get();
-            DirectParts::holding(wire, held)
+            let (wire, link_cell) = carried.get();
+            DirectParts::holding(wire, link_cell)
         });
         slot.fill_site(&face.site, parts);
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
