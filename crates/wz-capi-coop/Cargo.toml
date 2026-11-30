@@ -146,6 +146,7 @@ default = [
     "dial-address-reader",
     "handshake-regions",
     "ext-body-rules",
+    "scouting-ext-read-past",
     "outbound-key-canon",
     "multicast-locator-keys",
     "query-replies-with-final",
@@ -360,6 +361,10 @@ handshake-regions = ["wz-session-core/handshake-regions"]
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
 # leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
 ext-body-rules = ["wz-session-core/ext-body-rules"]
+# `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory extension
+# is read past, as zenoh's reader does, the session core's feature of the same name. Without it such
+# a message is refused, as zenoh-pico's scouting decode refuses it.
+scouting-ext-read-past = ["wz-session-core/scouting-ext-read-past"]
 # `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
 # a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
 # peer's canonizer aborts on it. Without it every key is sent as the program holds it.

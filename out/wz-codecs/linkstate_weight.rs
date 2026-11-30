@@ -27,41 +27,6 @@ pub struct LinkstateWeight {
     pub weight: u64,
 }
 
-/// The fields of `LinkstateWeight` in wire order, read by the runtime's one
-/// walker: the codec is read once per event, not on the per-message path
-/// (docs/adr/0155).
-static LINKSTATE_WEIGHT_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
-    use ::sce_forge_runtime::codec::{FieldTable, Gate, Read, Row};
-    const ROWS: &[Row] = &[
-        Row { read: Read::Zint { bits: 64 }, gate: Gate::Always },
-    ];
-    FieldTable::new(ROWS)
-};
-
-// The stores of `LinkstateWeight` by the index of each row of LINKSTATE_WEIGHT_FIELDS.
-impl<'f> ::sce_forge_runtime::codec::TableOut<'f> for LinkstateWeight {
-    fn number(&mut self, row: usize, value: u64) {
-        if row == 0 {
-                self.weight = value;
-        }
-    }
-}
-
-/// A value of `LinkstateWeight` as the rows of `LINKSTATE_WEIGHT_FIELDS` say it, read through
-/// [`LinkstateWeightSource`] by the runtime's one writer (docs/adr/0155).
-struct LinkstateWeightRows<'s, S: ?Sized>(&'s S);
-
-impl<S: LinkstateWeightSource + ?Sized, E: ::core::fmt::Debug> ::sce_forge_runtime::codec::TableSource<E> for LinkstateWeightRows<'_, S> {
-    fn number(&self, row: usize) -> u64 {
-        match row {
-            0 => {
-                u64::from(self.0.weight())
-            }
-            _ => 0,
-        }
-    }
-}
-
 #[allow(dead_code)]
 impl LinkstateWeight {
     /// Construct an instance with every field at its own type's
@@ -112,11 +77,23 @@ impl LinkstateWeight {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    /// The body is the table of its fields, read by the runtime's one walker
-    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     #[inline(never)]
     pub fn read_into(cursor: &mut SceReader<'_>, _out: &mut Self) {
-        ::sce_forge_runtime::codec::read_table(cursor, &LINKSTATE_WEIGHT_FIELDS, &[], _out);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let weight = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        _out.weight = weight;
+
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -241,7 +218,8 @@ impl LinkstateWeightWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: LinkstateWeightSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        ::sce_forge_runtime::codec::write_table(w, &LINKSTATE_WEIGHT_FIELDS, &[], &LinkstateWeightRows(src))
+        ::sce_forge_runtime::cold::put_vle(w, src.weight(), 64)?;
+        Ok(())
     }
 
     /// The bytes [`Self::write_source`] writes for `src`, counted with
@@ -317,6 +295,15 @@ impl<'f, H: LinkstateWeightHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f
     }
 }
 
+/// The number each carrier of `LinkstateWeight` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl ::sce_forge_runtime::codec::EntryCarriers for LinkstateWeightView {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `LinkstateWeight` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

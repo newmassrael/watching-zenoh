@@ -2120,6 +2120,25 @@ abis = ["core", "pico"]
 implies = []
 help = "The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it."
 
+[[capability]]
+id = "scouting-ext-read-past"
+kconfig = "WZ_CAP_SCOUTING_EXT_READ_PAST"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's scouting decode
+# reads a Scout's and a Hello's chain by `_z_msg_ext_skip_non_mandatories`, which refuses every
+# mandatory entry
+# (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`),
+# where zenoh's reader reads each entry of those chains as an unknown extension and never asks its
+# mandatory bit. Wire-visible: it changes which Scouts a node answers and which Hellos a scouting
+# window takes, and is off in that preset all the same, the preset's contract being zenoh-pico's.
+# A behaviour of the session core's scouting reads (its feature of the same name, through
+# wz-capi-coop's), not a door; the tokio engine's runtime takes the session core with its
+# defaults, so it reads past whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout."
+
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
 # Every build switch of zenoh-pico (each `Z_FEATURE_*` its CMakeLists defines) and of zenoh-c

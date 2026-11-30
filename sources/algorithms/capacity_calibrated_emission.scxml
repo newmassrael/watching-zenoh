@@ -30,9 +30,7 @@
   <sce:body>
     <sce:if cond="measured_floor_ns !== null">
       <sce:var name="with_room" type="uint64" init="saturatingMul(measured_floor_ns.value, headroom_percent) / 100"/>
-      <sce:if cond="with_room &gt; recorded_ns">
-        <sce:return expr="with_room"/>
-      </sce:if>
+      <sce:return expr="max(with_room, recorded_ns)"/>
     </sce:if>
     <sce:return expr="recorded_ns"/>
   </sce:body>

@@ -2029,8 +2029,18 @@ pub(crate) fn try_for_each_record_while<'f>(
     #[cfg(feature = "routing-namespace")] ingress: &mut dyn crate::namespace::LentIngress,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     // The session's namespace is asked of each record before it is lent ([`Admitting`]), which
-    // counts what the transport counted, the records the namespace drops among them.
-    #[cfg(feature = "routing-namespace")]
+    // counts what the transport counted, the records the namespace drops among them. A build that
+    // reads no kind of record lends none, so it has nothing to ask the namespace of.
+    #[cfg(all(
+        feature = "routing-namespace",
+        any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        )
+    ))]
     {
         let mut admitting = Admitting {
             each: &mut each,
@@ -2043,9 +2053,29 @@ pub(crate) fn try_for_each_record_while<'f>(
     // A record the walk lends is counted by its class, read off the record as it was decoded; an
     // owned record is counted by the consumer it is handed to.
     #[cfg(all(
+        feature = "routing-namespace",
+        not(any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        ))
+    ))]
+    let _ = ingress;
+    #[cfg(all(
         feature = "transport-stats",
         feature = "alloc",
-        not(feature = "routing-namespace")
+        not(all(
+            feature = "routing-namespace",
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "codec-request",
+                all(feature = "codec-response", feature = "rx-response"),
+                all(feature = "codec-response-final", feature = "rx-response"),
+                feature = "rx-control"
+            )
+        ))
     ))]
     let mut each = |one: WalkedRecord<'_, 'f>| {
         if let Some(class) = RecordClass::of_lent(&one) {
@@ -2053,7 +2083,16 @@ pub(crate) fn try_for_each_record_while<'f>(
         }
         each(one)
     };
-    #[cfg(not(feature = "routing-namespace"))]
+    #[cfg(not(all(
+        feature = "routing-namespace",
+        any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        )
+    )))]
     walk_records(payload, &mut each)
 }
 
@@ -2073,6 +2112,13 @@ pub(crate) fn try_for_each_record_while<'f>(
         ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
+    ),
+    any(
+        all(feature = "codec-push", feature = "rx-push"),
+        feature = "codec-request",
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
     )
 ))]
 struct Admitting<'c, E> {
@@ -2096,6 +2142,13 @@ struct Admitting<'c, E> {
         ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
+    ),
+    any(
+        all(feature = "codec-push", feature = "rx-push"),
+        feature = "codec-request",
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
     )
 ))]
 impl<'f, E> EachRecord<'f> for Admitting<'_, E>
@@ -2157,13 +2210,32 @@ trait EachRecord<'f> {
 
     /// The session's namespace, asked of each record before it is lent, which strips the record's
     /// key in place or drops it: none for a consumer with no namespace, which keeps every record.
-    #[cfg(feature = "routing-namespace")]
+    /// Asked only by the read of a record of some kind (`pull::lend_body`).
+    #[cfg(all(
+        feature = "routing-namespace",
+        any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        )
+    ))]
     fn ingress(&mut self) -> Option<&mut dyn crate::namespace::LentIngress> {
         None
     }
 
     /// `one`, which the namespace dropped ([`Self::ingress`]): read, and handed to no reader.
-    #[cfg(feature = "routing-namespace")]
+    #[cfg(all(
+        feature = "routing-namespace",
+        any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        )
+    ))]
     fn refuse_record(&mut self, _one: WalkedRecord<'_, 'f>) {}
 }
 

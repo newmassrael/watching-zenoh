@@ -167,22 +167,22 @@ impl<S: InitBodyStorage> InitBodyIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let version = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let cbyte = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let zid = {
             let _len = (cbyte >> 4) & 0xF;
             let _n = cursor.settle((_len as usize).checked_add(1).ok_or(CodecError::LengthOutOfRange));
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let zid = cursor.settle(::sce_forge_runtime::codec::Bounded::new(zid).ok_or(CodecError::LengthOutOfRange));
         let zid = cursor.hold(zid.store::<S, InitBodyZidField>());
         let sn_res = if (s & 0x01u8) != 0 {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             Some(raw[0])
         } else {
             None
@@ -194,7 +194,7 @@ impl<S: InitBodyStorage> InitBodyIn<S> {
             None
         };
         let cookie_len = if (a & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -204,7 +204,7 @@ impl<S: InitBodyStorage> InitBodyIn<S> {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = _len as usize;
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };
@@ -444,21 +444,25 @@ impl InitBodyWire {
         let _d_cookie_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_cookie_len.unwrap_or(0));
         let _v_cbyte_zid_len_m1: u8 = _n_d_cbyte_zid_len_m1_0 as u8;
         let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
-        w.write_u8(src.version())?;
-        w.write_u8(_c_cbyte)?;
-        src.zid().write_to(w)?;
+        ::sce_forge_runtime::cold::put_u8(w, src.version())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_cbyte)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.zid().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         if let Some(_v) = _m_sn_res {
-            w.write_u8(_v)?;
+            ::sce_forge_runtime::cold::put_u8(w, _v)?;
         }
         if let Some(_v) = _m_batch_size {
-            w.write_u8((_v & 0xFF) as u8)?;
-            w.write_u8((_v >> 8 & 0xFF) as u8)?;
+            ::sce_forge_runtime::cold::put_u8(w, (_v & 0xFF) as u8)?;
+            ::sce_forge_runtime::cold::put_u8(w, (_v >> 8 & 0xFF) as u8)?;
         }
         if (a & 0x1) != 0 {
-            w.write_vle_u64(_d_cookie_len)?;
+            ::sce_forge_runtime::cold::put_vle(w, _d_cookie_len, 64)?;
         }
         if let Some(_v) = src.cookie() {
-            _v.write_to(w)?;
+            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
+                ::sce_forge_runtime::cold::put_slice(w, _s)?;
+            }
         }
         Ok(())
     }
@@ -536,6 +540,18 @@ impl<'f, H: InitBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 2>
     }
 }
 
+/// The number each carrier of `InitBody` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for InitBodyView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            1 => u64::from(self.cbyte),
+            _ => 0,
+        }
+    }
+}
 // `InitBody` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

@@ -841,9 +841,9 @@ fn find_in(
     named.then(|| unsafe { rows.row(place, stride) })
 }
 
-/// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its place,
-/// its generation and the place of its row. One body for every table, as [`find_row`] is, which a
-/// walk of a table of any row type steps by.
+/// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its handle
+/// and the place of its row. One body for every table, as [`find_row`] is, which a walk of a table
+/// of any row type steps by: the handle is made here, so a walk inlined in its caller is the call.
 #[inline(never)]
 fn next_row(
     meta: &[Meta],
@@ -851,7 +851,7 @@ fn next_row(
     stride: usize,
     cursor: &mut usize,
     state: State,
-) -> Option<(usize, u16, NonNull<u8>)> {
+) -> Option<(RawHandle, NonNull<u8>)> {
     next_in_slots(meta, rows, stride, cursor, state)
 }
 
@@ -871,17 +871,11 @@ unsafe fn next_lent_row(
 ) -> Option<(RawHandle, NonNull<u8>)> {
     // SAFETY: the caller's contract.
     let rows = RowsAt::flat(unsafe { first_erased(rows) });
-    while let Some((at, generation, row)) =
-        next_in_slots(meta.as_slice(), rows, stride, cursor, state)
-    {
-        if let Some(handle) = RawHandle::at(at, generation) {
-            return Some((handle, row));
-        }
-    }
-    None
+    next_in_slots(meta.as_slice(), rows, stride, cursor, state)
 }
 
-/// The work of [`next_row`] and [`next_lent_row`], in each of them.
+/// The work of [`next_row`] and [`next_lent_row`], in each of them. A slot no handle can name
+/// (past [`MAX_SLOTS`]) is walked past.
 #[inline(always)]
 fn next_in_slots(
     meta: &[Meta],
@@ -889,14 +883,17 @@ fn next_in_slots(
     stride: usize,
     cursor: &mut usize,
     state: State,
-) -> Option<(usize, u16, NonNull<u8>)> {
+) -> Option<(RawHandle, NonNull<u8>)> {
     while let Some(slot) = meta.get(*cursor) {
         let at = *cursor;
         *cursor = at.saturating_add(1);
-        if slot.state == state {
+        if slot.state != state {
+            continue;
+        }
+        if let Some(handle) = RawHandle::at(at, slot.generation) {
             // SAFETY: `at` is a slot of the metadata column, and the rows' column is at least as
             // long (a slot is added to the rows' column first).
-            return Some((at, slot.generation, unsafe { rows.row(at, stride) }));
+            return Some((handle, unsafe { rows.row(at, stride) }));
         }
     }
     None
@@ -990,14 +987,7 @@ impl RawSlots<'_> {
     /// The next live row at or after `cursor`, the cursor moved past it: its handle and the place
     /// of its row, which holds the row's `Some`.
     pub fn next_live(&self, cursor: &mut usize) -> Option<(RawHandle, NonNull<u8>)> {
-        while let Some((at, generation, row)) =
-            next_row(&*self.meta, self.rows, self.stride, cursor, State::Live)
-        {
-            if let Some(handle) = RawHandle::at(at, generation) {
-                return Some((handle, row));
-            }
-        }
-        None
+        next_row(&*self.meta, self.rows, self.stride, cursor, State::Live)
     }
 }
 
@@ -1911,18 +1901,14 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         lent: Option<NonNull<LentSeq<u8>>>,
         rows: RowsAt,
     ) -> Option<(Handle<K>, NonNull<u8>)> {
-        if let (Some(meta), Some(lent)) = (self.meta.as_lent_ref(), lent) {
+        let found = if let (Some(meta), Some(lent)) = (self.meta.as_lent_ref(), lent) {
             // SAFETY: `lent` is this table's rows column, a lent table of `Option<T>`, whose
             // stride is `STRIDE`, and `meta` is its metadata column.
-            return unsafe { next_lent_row(meta, lent, Self::STRIDE, cursor, state) }
-                .map(|(handle, row)| (handle.tag(), row));
-        }
-        loop {
-            let (at, generation, row) = next_row(&self.meta, rows, Self::STRIDE, cursor, state)?;
-            if let Some(handle) = Handle::at(at, generation) {
-                return Some((handle, row));
-            }
-        }
+            unsafe { next_lent_row(meta, lent, Self::STRIDE, cursor, state) }
+        } else {
+            next_row(&self.meta, rows, Self::STRIDE, cursor, state)
+        };
+        found.map(|(handle, row)| (handle.tag(), row))
     }
 
     /// The live row at `place`, whatever its generation, with its handle, to change: what a

@@ -347,8 +347,10 @@ impl CompressedBatchWire {
         if let Some(_o) = over.header_compression {
             _c_header = (_c_header & !0x1) | u8::from(_o);
         }
-        w.write_u8(_c_header)?;
-        src.payload().write_to(w)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         Ok(())
     }
 
@@ -425,6 +427,18 @@ impl<'f, H: CompressedBatchHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f
     }
 }
 
+/// The number each carrier of `CompressedBatch` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for CompressedBatchView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `CompressedBatch` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

@@ -253,7 +253,7 @@ impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
         let _ = after_shm;
         // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
         // sit before the variant suffix on the wire).
-        let raw = cursor.take_array::<1>();
+        let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
         let header = raw[0];
         // Dispatch on the tag field; each arm reads its body codec from the
         // reader where `_out.body` holds it, so no arm body is returned up
@@ -580,7 +580,7 @@ impl QueryExtEntryWire {
         if let Some(_o) = over.header_z {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         match src.body() {
             QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(_b) => super::query_value_zbuf::QueryValueZbufWire::write_source(_b, w)?,
             QueryExtEntryVariantSource::Default(QueryExtEntryDefaultArm { body: _b, .. }) => super::query_ext_body::QueryExtBodyWire::write_source(_b, w)?,
@@ -621,7 +621,7 @@ impl QueryExtEntryWire {
         if let Some(_o) = over.header_z {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         super::query_value_zbuf::QueryValueZbufWire::write_source(body, w)?;
         Ok(())
     }
@@ -660,7 +660,7 @@ impl QueryExtEntryWire {
         if let Some(_o) = over.header_z {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         super::query_ext_body::QueryExtBodyWire::write_source(body, w)?;
         Ok(())
     }
@@ -738,6 +738,18 @@ impl<'f, H: QueryExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, 
     }
 }
 
+/// The number each carrier of `QueryExtEntry` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryExtEntryView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `QueryExtEntryView` is what a decode of `QueryExtEntry` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `QueryExtEntry` holds it, an embedded body or a variant arm as its
@@ -816,7 +828,7 @@ impl<'a> QueryExtEntryView<'a> {
         let _ = after_shm;
         // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
         // sit before the variant suffix on the wire).
-        let raw = cursor.take_array::<1>();
+        let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
         let header = raw[0];
         // Dispatch on the tag field; each arm reads its body's view as a value
         // from the reader and is made of it once, so no arm is installed

@@ -92,6 +92,62 @@ fn a_hello_naming_a_zero_zid_is_not_a_scouted_hello() {
     assert_eq!(named.zid, vec![0, 0x01]);
 }
 
+/// A Hello datagram naming a zid, with no locator, whose chain is the one unit extension headed
+/// `ext`.
+fn hello_with_ext(ext: u8) -> Vec<u8> {
+    let mut hello = wz_codecs::lent::Hello::new();
+    hello.version = wire_const::PROTOCOL_VERSION;
+    hello.set_whatami(0x01);
+    hello.set_zid_len_m1(1);
+    hello.zid = wz_codecs::Bounded::new(&[0x0A_u8, 0x0B][..]).unwrap();
+    let mut wire = vec![wire_const::S_MID_HELLO | 0x80];
+    wire.extend_from_slice(&hello.encode_to_vec());
+    wire.push(ext);
+    wire
+}
+
+/// A Hello whose chain carries an unknown extension, under each preset's rule: one not marked
+/// mandatory (`0x05`) is taken under both, and a mandatory one (`0x15`) is read past under the
+/// zenoh preset's rule and refuses the Hello under the zenoh-pico preset's, as each upstream's
+/// reader does. Turned red by a read that ignores its rule, or one that refuses an entry that is
+/// not mandatory.
+#[test]
+fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
+    let plain = hello_with_ext(0x05);
+    let mandatory = hello_with_ext(0x15);
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        assert!(
+            read_hello(&plain, rule).is_some(),
+            "{rule:?} refused a Hello whose extension is not mandatory"
+        );
+    }
+    assert!(
+        read_hello(&mandatory, ScoutingExtRule::ReadPast).is_some(),
+        "the zenoh preset reads past a mandatory extension of a Hello"
+    );
+    assert!(
+        read_hello(&mandatory, ScoutingExtRule::Refuse).is_none(),
+        "the zenoh-pico preset refuses a Hello carrying a mandatory extension"
+    );
+}
+
+/// Both forms a window keeps a Hello in take it or refuse it as the build's preset says: a Hello
+/// carrying an unknown mandatory extension is a scouted Hello and a row exactly when the build's
+/// rule reads past it, and one carrying an extension that is not mandatory is both in every build.
+/// Turned red by a decoder that reads the chain under a rule other than `ScoutingExtRule::BUILD`.
+#[test]
+fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
+    let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
+    let taken = ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast;
+    let mandatory = hello_with_ext(0x15);
+    assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
+    let mut row = HelloRow::EMPTY;
+    assert_eq!(row.decode_into(&mandatory, locator_len), taken);
+    let plain = hello_with_ext(0x05);
+    assert!(decode_scouted_hello(&plain).is_some());
+    assert!(row.decode_into(&plain, locator_len));
+}
+
 /// A row keeps a Hello's locators up to its bounds and counts the rest: one of exactly
 /// `MAX_LOCATOR_LEN` bytes is kept, a longer one skipped, never cut short, and one past
 /// `SCOUT_HELLO_LOCATORS` skipped; what is kept reads back in wire order. Turned red by a row that

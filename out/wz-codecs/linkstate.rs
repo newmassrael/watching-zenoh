@@ -202,13 +202,13 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let options = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let psid = cursor.read_vle_u64();
-        let sn = cursor.read_vle_u64();
+        let psid = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        let sn = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let zid_len = if (options & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -218,20 +218,20 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = _len as usize;
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };
         let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
         let zid = cursor.hold(zid.map(|_v| _v.store::<S, LinkstateZidField>()).transpose());
         let whatami = if (options & 0x02u8) != 0 {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             Some(raw[0])
         } else {
             None
         };
         let num_locators = if (options & 0x04u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -252,7 +252,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
         } else {
             _out.locators = None;
         }
-        let links_len = cursor.read_vle_u64();
+        let links_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.options_h = if (options & 0x08u8) != 0 { LinkstateOptionsH::H { links_weights: Default::default() } } else { LinkstateOptionsH::NotH { links: Default::default() } };
         match &mut _out.options_h {
             LinkstateOptionsH::NotH { links: _p, .. } => {
@@ -665,27 +665,29 @@ impl LinkstateWire {
         if let Some(_o) = over.options_g {
             _c_options = (_c_options & !0x10) | (u8::from(_o) << 4);
         }
-        w.write_u8(_c_options)?;
-        w.write_vle_u64(src.psid())?;
-        w.write_vle_u64(src.sn())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_options)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.psid(), 64)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.sn(), 64)?;
         if (_c_options & 0x1) != 0 {
-            w.write_vle_u64(_d_zid_len)?;
+            ::sce_forge_runtime::cold::put_vle(w, _d_zid_len, 64)?;
         }
         if let Some(_v) = src.zid() {
-            _v.write_to(w)?;
+            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
+                ::sce_forge_runtime::cold::put_slice(w, _s)?;
+            }
         }
         if let Some(_v) = src.whatami() {
-            w.write_u8(_v)?;
+            ::sce_forge_runtime::cold::put_u8(w, _v)?;
         }
         if (_c_options & 0x4) != 0 {
-            w.write_vle_u64(_d_num_locators)?;
+            ::sce_forge_runtime::cold::put_vle(w, _d_num_locators, 64)?;
         }
         if let Some(_v) = src.locators() {
             for _e in _v {
                 super::locator::LocatorWire::write_source(&_e, w)?;
             }
         }
-        w.write_vle_u64(_d_links_len)?;
+        ::sce_forge_runtime::cold::put_vle(w, _d_links_len, 64)?;
         if let Some(_v) = _m_links.clone() {
             for _e in _v {
                 super::linkstate_link::LinkstateLinkWire::write_source(&_e, w)?;
@@ -772,6 +774,18 @@ impl<'f, H: LinkstateHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0
     }
 }
 
+/// The number each carrier of `Linkstate` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for LinkstateView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.options),
+            _ => 0,
+        }
+    }
+}
 // `LinkstateView` is what a decode of `Linkstate` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Linkstate` holds it, an embedded body or a variant arm as its
@@ -870,13 +884,13 @@ impl<'a> LinkstateView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let options = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let psid = cursor.read_vle_u64();
-        let sn = cursor.read_vle_u64();
+        let psid = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        let sn = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         let zid_len = if (options & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -886,19 +900,19 @@ impl<'a> LinkstateView<'a> {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
             let _n = _len as usize;
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };
         let zid = cursor.settle(zid.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
         let whatami = if (options & 0x02u8) != 0 {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             Some(raw[0])
         } else {
             None
         };
         let num_locators = if (options & 0x04u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -919,7 +933,7 @@ impl<'a> LinkstateView<'a> {
         } else {
             locators = None;
         }
-        let links_len = cursor.read_vle_u64();
+        let links_len = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let links: Bounded<ListView<'a, super::linkstate_link::LinkstateLinkWalk, 0>, { usize::MAX }>;
         {

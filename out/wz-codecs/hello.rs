@@ -169,22 +169,22 @@ impl<S: HelloStorage> HelloIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let version = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let cbyte = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let zid = {
             let _len = (cbyte >> 4) & 0xF;
             let _n = cursor.settle((_len as usize).checked_add(1).ok_or(CodecError::LengthOutOfRange));
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let zid = cursor.settle(::sce_forge_runtime::codec::Bounded::new(zid).ok_or(CodecError::LengthOutOfRange));
         let zid = cursor.hold(zid.store::<S, HelloZidField>());
         let num_locators = if (l & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None
@@ -398,11 +398,13 @@ impl HelloWire {
         let _d_num_locators: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_num_locators.unwrap_or(0));
         let _v_cbyte_zid_len_m1: u8 = _n_d_cbyte_zid_len_m1_0 as u8;
         let _c_cbyte: u8 = (src.cbyte() & !0xF0) | (_v_cbyte_zid_len_m1 << 4);
-        w.write_u8(src.version())?;
-        w.write_u8(_c_cbyte)?;
-        src.zid().write_to(w)?;
+        ::sce_forge_runtime::cold::put_u8(w, src.version())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_cbyte)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.zid().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         if (l & 0x1) != 0 {
-            w.write_vle_u64(_d_num_locators)?;
+            ::sce_forge_runtime::cold::put_vle(w, _d_num_locators, 64)?;
         }
         if let Some(_v) = src.locators() {
             for _e in _v {
@@ -485,6 +487,18 @@ impl<'f, H: HelloHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> fo
     }
 }
 
+/// The number each carrier of `Hello` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for HelloView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            1 => u64::from(self.cbyte),
+            _ => 0,
+        }
+    }
+}
 // `HelloView` is what a decode of `Hello` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Hello` holds it, an embedded body or a variant arm as its
@@ -568,21 +582,21 @@ impl<'a> HelloView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let version = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let cbyte = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let zid = {
             let _len = (cbyte >> 4) & 0xF;
             let _n = cursor.settle((_len as usize).checked_add(1).ok_or(CodecError::LengthOutOfRange));
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let zid = cursor.settle(::sce_forge_runtime::codec::Bounded::new(zid).ok_or(CodecError::LengthOutOfRange));
         let num_locators = if (l & 0x01u8) != 0 {
-            let _v = cursor.read_vle_u64();
+            let _v = ::sce_forge_runtime::cold::read_vle_u64(cursor);
             Some(_v)
         } else {
             None

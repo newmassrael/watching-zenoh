@@ -176,6 +176,30 @@ impl DeclaredTable {
             _ => return None,
         })
     }
+
+    /// The kind of row of the one table of entities this table names, read as data by the one
+    /// declaration and the one undeclaration of every kind; `None` for a table that holds no
+    /// entity (the key expressions, the write filters).
+    pub const fn listener(self) -> Option<ListenerKind> {
+        match self {
+            Self::Subscribers => Some(ListenerKind::Samples),
+            Self::LivelinessSubscribers => Some(ListenerKind::Tokens),
+            Self::Tokens => Some(ListenerKind::Token),
+            Self::Queryables => Some(ListenerKind::Queries),
+            Self::Keyexprs | Self::Interests => None,
+        }
+    }
+
+    /// The table a row of the one table of entities of `kind` is named by: the inverse of
+    /// [`Self::listener`].
+    pub const fn of_listener(kind: ListenerKind) -> Self {
+        match kind {
+            ListenerKind::Samples => Self::Subscribers,
+            ListenerKind::Tokens => Self::LivelinessSubscribers,
+            ListenerKind::Token => Self::Tokens,
+            ListenerKind::Queries => Self::Queryables,
+        }
+    }
 }
 
 /// A kind of row kept in one of the tables of declarations ([`DeclaredTable`]).
@@ -2138,16 +2162,6 @@ pub struct Refused<C> {
     pub callback: C,
 }
 
-impl<C> Refused<C> {
-    /// The same refusal, with what the caller drops made into `U` by `into`.
-    fn taking<U>(self, into: impl FnOnce(C) -> U) -> Refused<U> {
-        Refused {
-            why: self.why,
-            callback: into(self.callback),
-        }
-    }
-}
-
 impl<C> fmt::Debug for Refused<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Refused").field("why", &self.why).finish()
@@ -3008,20 +3022,23 @@ impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     }
 }
 
-/// What a row of the one table of entities keeps beside its key and its callback, each field read
-/// by the kind it is of: the origins a subscriber hears or a queryable answers, whether a
-/// queryable answers for its whole key, whether a liveliness subscriber asked for the tokens alive.
+/// What a row of the one table of entities keeps beside its key and its callback: its kind, which
+/// the admission reads the kind's bound by, and the fields each kind reads: the origins a
+/// subscriber hears or a queryable answers, whether a queryable answers for its whole key, whether
+/// a liveliness subscriber asked for the tokens alive.
 #[derive(Clone, Copy)]
 struct RowFacts {
+    kind: ListenerKind,
     origin: Locality,
     complete: bool,
     history: bool,
 }
 
 impl RowFacts {
-    /// A row that reads none of them but its origin.
-    const fn of_origin(origin: Locality) -> Self {
+    /// A row of `kind` that reads none of them but its origin.
+    const fn of_origin(kind: ListenerKind, origin: Locality) -> Self {
         Self {
+            kind,
             origin,
             complete: false,
             history: false,
@@ -3055,6 +3072,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             origin,
             complete,
             history,
+            ..
         } = self.facts;
         let declared = self.place.put(|id, key| SubscriberRow {
             facts: KeyFacts::of(key.as_str()),
@@ -3070,6 +3088,23 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             *self.epoch = self.epoch.wrapping_add(1);
         }
         declared
+    }
+
+    /// Write the row `callback` is the callback of, as [`Self::put_listener`] does, named by the
+    /// table of its kind ([`DeclaredTable::of_listener`]): what the one declaration of every kind
+    /// of the one table answers ([`SessionTables::declare_entity`]).
+    fn put_entity(self, callback: SubscriberCallback<F>) -> DeclaredEntity {
+        debug_assert_eq!(callback.kind(), self.facts.kind, "admitted as another kind");
+        let table = DeclaredTable::of_listener(callback.kind());
+        let declared = self.put_listener(callback);
+        DeclaredEntity {
+            row: DeclaredRow {
+                table,
+                row: declared.handle.to_bits(),
+            },
+            id: declared.id,
+            key: declared.key,
+        }
     }
 }
 
@@ -3561,27 +3596,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
         self.admit_listener(
-            ListenerKind::Samples,
             key,
             form,
-            RowFacts::of_origin(origin),
+            RowFacts::of_origin(ListenerKind::Samples, origin),
         )
     }
 
-    /// Admit an entity of `kind` on `key` to the one table of entities, as `form` asks, under
-    /// its kind's own bound: the one admission of every kind, its row then written by
+    /// Admit an entity of the kind `facts` names on `key` to the one table of entities, as `form`
+    /// asks, under its kind's own bound: the one admission of every kind, its row then written by
     /// [`SubscriberPlace::put_listener`] with `facts`.
     // Out of line: measured smaller apart from the engine's caller, as the declaration was, and
     // every kind's declaration is this one call.
     #[inline(never)]
     fn admit_listener(
         &mut self,
-        kind: ListenerKind,
         key: &str,
         form: KeyForm,
         facts: RowFacts,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        let room = self.subscriber_kind_has_room(kind);
+        let room = self.subscriber_kind_has_room(facts.kind);
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
@@ -3610,65 +3643,94 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Declare the entity `ask` names on `key`, of whichever kind it is, as that kind's own
-    /// declaration does ([`Self::declare_subscriber`] and its kin): one answer for every kind, its
-    /// row named by its table. A refusal hands back what the caller drops ([`TakenRow`]). A write
-    /// filter is numbered by its Interest's id, or, when it asks nothing, by an id it spends all
-    /// the same, as zenoh-pico's `_z_add_interest` takes one before it decides whether to send.
+    /// Declare the entity `ask` names on `key`, of whichever kind it is: one answer for every
+    /// kind, its row named by its table. Every kind of the one table of entities is the same
+    /// declaration, its kind data: the ask read once into the row's facts and its callback, one
+    /// admission under the kind's bound (`admit_listener`) and one write of the row
+    /// (`SubscriberPlace::put_entity`), where zenoh-pico repeats one flow per kind
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_register_subscriber` and its kin). A
+    /// refusal hands back what the caller drops ([`TakenRow`]), the callback it was handed among
+    /// it. A write filter is numbered by its Interest's id, or, when it asks nothing, by an id it
+    /// spends all the same, as zenoh-pico's `_z_add_interest` takes one before it decides whether
+    /// to send.
     pub fn declare_entity(
         &mut self,
         key: &str,
         form: KeyForm,
         ask: EntityAsk<'_, F>,
     ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
-        match ask {
-            EntityAsk::Subscriber { origin, callback } => self
-                .declare_subscriber(key, origin, form, callback)
-                .map(Declared::entity)
-                .map_err(|refused| refused.taking(TakenRow::Subscriber)),
+        let (facts, callback) = match ask {
+            EntityAsk::Subscriber { origin, callback } => (
+                RowFacts::of_origin(ListenerKind::Samples, origin),
+                Listener::Samples(callback),
+            ),
             EntityAsk::Queryable {
                 origin,
                 complete,
                 callback,
-            } => self
-                .declare_queryable(key, origin, complete, form, callback)
-                .map(Declared::entity)
-                .map_err(|refused| refused.taking(TakenRow::Queryable)),
-            EntityAsk::Token => {
-                self.declare_token(key, form)
-                    .map(Declared::entity)
-                    .map_err(|why| Refused {
-                        why,
+            } => (
+                RowFacts {
+                    kind: ListenerKind::Queries,
+                    origin,
+                    complete,
+                    history: false,
+                },
+                Listener::Queries(callback),
+            ),
+            // Tables that keep no token have no room for one.
+            EntityAsk::Token => match <F::LivelinessPresence as Presence>::uncalled() {
+                Some(uncalled) => (
+                    RowFacts::of_origin(ListenerKind::Token, Locality::Any),
+                    Listener::Token(uncalled),
+                ),
+                None => {
+                    return Err(Refused {
+                        why: RegisterError::TableFull,
                         callback: TakenRow::Token,
                     })
-            }
-            EntityAsk::LivelinessSubscriber { history, callback } => self
-                .declare_liveliness_subscriber(key, history, form, callback)
-                .map(Declared::entity)
-                .map_err(|refused| refused.taking(TakenRow::LivelinessSubscriber)),
+                }
+            },
+            EntityAsk::LivelinessSubscriber { history, callback } => (
+                RowFacts {
+                    kind: ListenerKind::Tokens,
+                    origin: Locality::Any,
+                    complete: false,
+                    history,
+                },
+                Listener::Tokens(callback),
+            ),
             EntityAsk::WriteFilter {
                 plane,
                 count_local,
                 ask,
-            } => self
-                .put_filter(
-                    plane,
-                    key,
-                    count_local,
-                    ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
-                    // A filter's own declaration is the one its key is named by, its hold the
-                    // caller's where the caller hands that one.
-                    form.prefix.map(|prefix| OwnDeclaration {
-                        handle: prefix,
-                        handed: form.handed() == Some(prefix),
-                    }),
-                    FilterOwner::Entity,
-                )
-                .map(Declared::entity)
-                .map_err(|why| Refused {
-                    why,
-                    callback: TakenRow::WriteFilter,
-                }),
+            } => {
+                return self
+                    .put_filter(
+                        plane,
+                        key,
+                        count_local,
+                        ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
+                        // A filter's own declaration is the one its key is named by, its hold the
+                        // caller's where the caller hands that one.
+                        form.prefix.map(|prefix| OwnDeclaration {
+                            handle: prefix,
+                            handed: form.handed() == Some(prefix),
+                        }),
+                        FilterOwner::Entity,
+                    )
+                    .map(Declared::entity)
+                    .map_err(|why| Refused {
+                        why,
+                        callback: TakenRow::WriteFilter,
+                    });
+            }
+        };
+        match self.admit_listener(key, form, facts) {
+            Ok(place) => Ok(place.put_entity(callback)),
+            Err(why) => Err(Refused {
+                why,
+                callback: TakenRow::of_listener(callback),
+            }),
         }
     }
 
@@ -3708,11 +3770,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<Declared<kind::Queryable>, Refused<F::Queryable>> {
         // Tables that keep no queryable have no room for one.
         let facts = RowFacts {
+            kind: ListenerKind::Queries,
             origin,
             complete,
             history: false,
         };
-        match self.admit_listener(ListenerKind::Queries, key, form, facts) {
+        match self.admit_listener(key, form, facts) {
             Ok(place) => Ok(place.put_listener(Listener::Queries(callback)).retag()),
             Err(why) => Err(Refused { why, callback }),
         }
@@ -3747,10 +3810,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let uncalled =
             <F::LivelinessPresence as Presence>::uncalled().ok_or(RegisterError::TableFull)?;
         let place = self.admit_listener(
-            ListenerKind::Token,
             key,
             form,
-            RowFacts::of_origin(Locality::Any),
+            RowFacts::of_origin(ListenerKind::Token, Locality::Any),
         )?;
         Ok(place.put_listener(Listener::Token(uncalled)).retag())
     }
@@ -3778,11 +3840,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<Declared<kind::LivelinessSubscriber>, Refused<F::LivelinessSubscriber>> {
         // Tables that keep no liveliness subscriber have no room for one.
         let facts = RowFacts {
+            kind: ListenerKind::Tokens,
             origin: Locality::Any,
             complete: false,
             history,
         };
-        match self.admit_listener(ListenerKind::Tokens, key, form, facts) {
+        match self.admit_listener(key, form, facts) {
             Ok(place) => Ok(place.put_listener(Listener::Tokens(callback)).retag()),
             Err(why) => Err(Refused { why, callback }),
         }
@@ -3822,13 +3885,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// by one lookup whichever kind it is: `None` for a row that stands no more, a row of another
     /// kind, and a table that holds no entity (the key expressions, the write filters).
     fn entity_row(&self, row: DeclaredRow) -> Option<&Subscriber<F, P>> {
-        let kind = match row.table {
-            DeclaredTable::Subscribers => ListenerKind::Samples,
-            DeclaredTable::LivelinessSubscribers => ListenerKind::Tokens,
-            DeclaredTable::Tokens => ListenerKind::Token,
-            DeclaredTable::Queryables => ListenerKind::Queries,
-            DeclaredTable::Keyexprs | DeclaredTable::Interests => return None,
-        };
+        let kind = row.table.listener()?;
         // A kind the tables keep no row of names none, read before the table is.
         if !Self::keeps(kind) {
             return None;

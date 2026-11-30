@@ -61,7 +61,6 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use sce_forge_runtime::codec::{SceCursor, SliceSink};
-use sce_rust_runtime::Engine;
 use wz_codecs::scout::{Scout, ScoutParts};
 use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
@@ -70,6 +69,7 @@ use wz_codecs::wire_const;
 use wz_runtime_core::Runtime;
 
 use crate::caps;
+use crate::ext_admit::{ChainAdmission, ExtCarrier, ScoutingExtRule};
 use crate::limits::{MaxLocatorLenHeld, RuntimeLimits};
 use crate::link::LostCause;
 pub use crate::scout_initiator::hello_advances_window;
@@ -83,7 +83,7 @@ use crate::session_zid::SessionZid;
 // policy dispatches through).
 use crate::scouting::ScoutingActions as ScoutingActionsTrait;
 use crate::scouting::{
-    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingInject, ScoutingPolicy, ScoutingState,
+    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingMachine, ScoutingPolicy, ScoutingState,
 };
 
 /// Shared host state for one active-scouting window.
@@ -389,10 +389,10 @@ pub struct ScoutedHello {
 /// `bytes` is the whole datagram, read by the message's document
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
-/// announces. The caller has already matched the MID.
+/// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
-    let view = ScoutingHelloView::decode(&mut SceCursor::new(bytes)).ok()?;
-    let hello = view.body;
+    let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
     let zid = SessionZid::new(hello.zid.into_inner()).ok()?;
@@ -406,6 +406,18 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
             .map(|locs| locs.inner().iter().map(|l| l.locator.to_string()).collect())
             .unwrap_or_default(),
     })
+}
+
+/// The Hello `bytes` hold, read as a participant reads it: each entry of its chain shown to the
+/// chain admission as the read decodes it, and the message refused where `rule` refuses the
+/// verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule` refuses. The
+/// one read of a Hello for both forms a window keeps it in, and the one hook its chain is shown
+/// to, which the session's control reads show theirs to as well.
+fn read_hello(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutingHelloView<'_>> {
+    let mut hook = ChainAdmission::new(ExtCarrier::Scouting(wire_const::S_MID_HELLO));
+    let mut view = ScoutingHelloView::default();
+    ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
+    (!rule.refuses(hook.verdict())).then_some(view)
 }
 
 /// What a delivered Hello says, whichever form holds it: the [`ScoutedHello`] a host keeps, or
@@ -507,7 +519,7 @@ impl HelloRow {
     /// to `locator_len`, the `MAX_LOCATOR_LEN` of the window's runtime limits: `false` when it is
     /// no well-formed Hello naming a zid, the row then holding no Hello to read.
     pub fn decode_into(&mut self, bytes: &[u8], locator_len: MaxLocatorLenHeld) -> bool {
-        let Ok(view) = ScoutingHelloView::decode(&mut SceCursor::new(bytes)) else {
+        let Some(view) = read_hello(bytes, ScoutingExtRule::BUILD) else {
             return false;
         };
         let hello = view.body;
@@ -1091,7 +1103,7 @@ impl<A: ActionsReach> ScoutingActionsTrait for ScoutActionsBinding<A> {
 }
 
 /// The scouting machine a host pumps, its actions reaching their state through `A`.
-pub type ScoutEngine<A> = Engine<ScoutingPolicy<ScoutActionsBinding<A>>>;
+pub type ScoutEngine<A> = ScoutingMachine<ScoutActionsBinding<A>>;
 
 /// Build a scouting engine over the generated policy, parameterised over a
 /// [`ScoutActionsBinding`] wrapping a clone of `actions`. The caller retains `actions` and pumps
@@ -1103,7 +1115,7 @@ pub fn new_scouting_engine<R: Runtime, K: HelloRecord<R>>(
 }
 
 fn engine_over<A: ActionsReach>(reach: A) -> ScoutEngine<A> {
-    Engine::new(ScoutingPolicy::new_with_checked_session_id(
+    ScoutingMachine::new(ScoutingPolicy::new_with_checked_session_id(
         SCOUTING_SESSION_ID,
         ScoutActionsBinding { reach },
     ))
@@ -1529,3 +1541,6 @@ impl<S: WindowHolding> Drop for ScoutWindowPlace<S> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scouting_probe;

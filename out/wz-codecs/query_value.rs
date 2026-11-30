@@ -150,7 +150,7 @@ impl<S: QueryValueStorage> QueryValueIn<S> {
             if _n > 4294967295 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         let payload = cursor.hold(payload.store::<S, QueryValuePayloadField>());
@@ -277,7 +277,9 @@ impl QueryValueWire {
     #[doc(hidden)]
     pub fn write_source<S: QueryValueSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         super::encoding::EncodingWire::write_source(src.encoding(), w)?;
-        src.payload().write_to(w)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         Ok(())
     }
 
@@ -354,6 +356,15 @@ impl<'f, H: QueryValueHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 
     }
 }
 
+/// The number each carrier of `QueryValue` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryValueView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `QueryValueView` is what a decode of `QueryValue` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `QueryValue` holds it, an embedded body or a variant arm as its
@@ -431,7 +442,7 @@ impl<'a> QueryValueView<'a> {
             if _n > 4294967295 {
                 cursor.fail(CodecError::LengthOutOfRange);
             }
-            cursor.take_slice(_n)
+            ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(payload).ok_or(CodecError::LengthOutOfRange));
         Self {

@@ -15,14 +15,14 @@
   },
   "site_pins": {
     "slot-host-release": {"zephyr-admin-fixed-tls": 1},
-    "engine-turn": {"zephyr-client-fixed": 18, "zephyr-client-heap": 18, "zephyr-client-fixed-batching": 18, "zephyr-client-fixed-get": 18, "zephyr-admin-fixed-tls": 18, "zephyr-client-fixed-tls": 18},
+    "engine-turn": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
     "engine-inbox": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
-    "engine-host": {"zephyr-client-fixed": 7, "zephyr-client-heap": 7, "zephyr-client-fixed-batching": 7, "zephyr-client-fixed-get": 7, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 7},
+    "engine-host": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
     "tx-encoder": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "walk-entry-tables": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
-    "engine-behaviour": {"zephyr-client-fixed": 7, "zephyr-client-heap": 7, "zephyr-client-fixed-batching": 7, "zephyr-client-fixed-get": 7, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 7},
-    "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 3},
-    "waker": {"zephyr-client-fixed": 5, "zephyr-client-heap": 5, "zephyr-client-fixed-batching": 5, "zephyr-client-fixed-get": 5, "zephyr-admin-fixed-tls": 5, "zephyr-client-fixed-tls": 5},
+    "engine-behaviour": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
+    "waker": {"zephyr-client-fixed": 6, "zephyr-client-heap": 6, "zephyr-client-fixed-batching": 6, "zephyr-client-fixed-get": 6, "zephyr-admin-fixed-tls": 6, "zephyr-client-fixed-tls": 6},
     "planner-call": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 2},
     "planner-emit": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
     "record": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
@@ -32,7 +32,7 @@
     "answer-reply": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-client-fixed-tls": 0},
     "byte-cells": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 2},
     "fmt-builders": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 6},
-    "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 8},
+    "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 4},
     "zsock-sendto": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "zsock-recvfrom": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "zsock-bind": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
@@ -117,6 +117,12 @@
       "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
     },
     {
+      "id": "accept-clock",
+      "where": {"file": "wz-tls-mbedtls/src/stream.rs", "anchor": "(self.clock)()"},
+      "callees": "^wz_zephyr_admin_node::fixed_admin::clock_ms$",
+      "why": "a listener times an inbound handshake on the clock its budget was given (`AcceptBudget::now_ms`, a `fn() -> u64`), read when the accept starts a handshake and when it looks at a waiting one again (`TlsListener::accept`), both inlined into the admin node's accept (`AcceptingAdminNode::admit_one`). The admin node's budget is given its clock in milliseconds (`fixed_admin::clock_ms`, `fixed_admin::start`); the other listeners of the repository are not images of this gate"
+    },
+    {
       "id": "layout-overflow",
       "where": {"file": "lent_layout.rs", "anchor": "(self.overflow)("},
       "callees": "lent_layout::Layout>::past(_into_sink)?$",
@@ -125,14 +131,56 @@
     {
       "id": "layout-past-sink",
       "where": {"file": "lent_layout.rs", "anchor": "sink.write_bytes(value)"},
+      "callees": "^(?!<wz_session_core::lent_layout::Layout as ).*SceSink>::write_bytes$",
+      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is. The sink is a `dyn SceSink<Error = CodecError>` (`Layout::in_turn`), and a layout is a sink whose error is `Infallible` (`impl SceSink for Layout`), so no layout is ever the sink of another: its `write_bytes`, whose address the image holds since the generated writers take their sink as `dyn` (rule cold-put-slice), is left out of the callees, where it drew a cycle `Layout::bytes`, `past_into_sink`, `write_bytes` that no execution takes"
+    },
+    {
+      "id": "cold-put-u8",
+      "where": {"file": "forge-runtime/src/cold.rs", "anchor": "sink.write_u8(b)"},
+      "callees": "SceSink>::write_u8$",
+      "why": "a generated writer's byte outside its build's hot closure is one call of the codec runtime's `cold::put_u8` (SCE ADR 0173), which writes it through the sink it is handed as `dyn SceSink`: the byte write of any sink the image holds the table of (a layout, a transmit sink, a count)"
+    },
+    {
+      "id": "cold-put-vle",
+      "where": {"file": "forge-runtime/src/cold.rs", "anchor": "sink.write_vle_inner(value, max_bits)"},
+      "callees": "SceSink>::write_vle_inner$",
+      "why": "a cold VLE field written by the codec runtime's `cold::put_vle` through the sink it is handed as `dyn SceSink`, as rule cold-put-u8 says of a byte: the VLE write of any sink the image holds the table of"
+    },
+    {
+      "id": "cold-put-slice",
+      "where": {"file": "forge-runtime/src/cold.rs", "anchor": "sink.write_bytes(bytes)"},
       "callees": "SceSink>::write_bytes$",
-      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is"
+      "why": "a cold byte string written by the codec runtime's `cold::put_slice` through the sink it is handed as `dyn SceSink`, as rule cold-put-u8 says of a byte: the byte-string write of any sink the image holds the table of. A layout is one (a lay closure hands its `Layout` to the message's generated writer), so this rule keeps `<Layout as SceSink>::write_bytes`, which layout-past-sink leaves out"
+    },
+    {
+      "id": "store-tx-lay",
+      "where": {"file": "lent_layout.rs", "anchor": "lay(&mut "},
+      "callees": "(lent_request::RequestWriter>::encode_tx|lent_response::ResponseWriter>::encode_tx|lent_control::(InterestOf|ResponseFinalOf) as [a-z_:]+::WireWrite>::write_wire|lent_push::store_push)::\\{closure#\\d+\\}$",
+      "why": "the one store of a laid-out message (`lent_layout::store_tx`) runs the layout it is handed (a `&dyn Fn(&mut Layout)`) into the room of a slot, into a count and then a window, or in turn into a sink: the closure of the writer that sends, each of which calls its message's one layout (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, the `write_wire` of `InterestOf` and of `ResponseFinalOf`, and `lent_push::store_push`, the callers of `store_tx` outside its tests). The layout's own calls by register are layout-overflow's and layout-past-sink's, ahead of this rule"
     },
     {
       "id": "exec-poll",
       "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(ops.poll)("},
       "callees": "^wz_runtime_coop::executor::poll_erased$",
       "why": "the task cell's poll"
+    },
+    {
+      "id": "exec-walk-claim",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.claim)(self, set, need, align)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::claim_(among|one|none)$",
+      "why": "a spawn takes its cell through the walks the executor's table was made with (`ExecutorState::claim_bytes`, a `fn` of the `static` `Walks`): `MANY_CELLS`, `ONE_CELL` or `NO_CELLS`, the tables an image makes. Ahead of exec-drop, whose file this is and whose callees are a task's drops"
+    },
+    {
+      "id": "exec-walk-run",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.run)(self)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::run_(among|one|none)$",
+      "why": "the executor's pass (`ExecutorState::run_until_idle`) through the same walks. The walk polls the woken tasks (exec-poll), so a task's poll runs on top of the walk's frame and of the loop that makes the pass (the node's `RunningNode::drive`, or the entry function, which the admin node's loop is inlined into: rule app-main). Ahead of exec-drop: under that rule the call would reach a task's drops and not the walk, and the tasks the pass polls would be counted under the entry function alone"
+    },
+    {
+      "id": "exec-walk-drop",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.drop_live)(self, set)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::drop_(among|one|none)$",
+      "why": "the drop of the tasks that have not ended (`ExecutorState::drop_live`) through the same walks, ahead of exec-drop for the reason exec-walk-run gives"
     },
     {
       "id": "exec-drop",
@@ -211,7 +259,7 @@
       "id": "engine-turn",
       "where": {"function": "engine::Turn>::run$"},
       "callees": "engine::MainLoop>::",
-      "why": "the asks of the machine the engine drives (its host, behind a reference to MainLoop), made by `Turn::run` (the entry into the initial configuration and the main event loop it hands over to). `Turn` holds the machine as a `&mut dyn MainLoop` (engine.rs `struct Turn`), and its `core`, `behaviour`, `queue` and `start_pending_invokes` are the methods of that trait. The rule claims by the function and stands BEFORE the rules that claim by file: the file a line table gives a register call inside `Turn::run` is not the same in every build (the lab host, a workstation and the hosted runner gave three splits of the same sites among `engine-host`, this rule and `engine-behaviour`), and a count that depends on it is a pin that goes red on a machine that did not move it"
+      "why": "the asks of the machine the engine drives (its host, behind a reference to MainLoop), made by `Turn::run` (the entry into the initial configuration and the main event loop it hands over to). `Turn` holds the machine as a `&mut dyn MainLoop` (engine.rs `struct Turn`), and its `core`, `behaviour`, `queue` and `start_pending_invokes` are the methods of that trait. The rule claims by the function and stands BEFORE the rules that claim by file: the file a line table gives a register call inside `Turn::run` is not the same in every build (the lab host, a workstation and the hosted runner gave three splits of the same sites among `engine-host`, this rule and `engine-behaviour`), and a count that depends on it is a pin that goes red on a machine that did not move it. No kit image links the engine since the session core runs the stage-1 machines in their compiled form (SCE ADR 0168 stage 1), whose code calls its host directly: the six images pin 0, and a build that links the engine again moves the pin and this rule is read again"
     },
     {
       "id": "engine-inbox",
@@ -224,13 +272,13 @@
       "id": "engine-host",
       "where": {"file": "engine.rs"},
       "callees": "engine::MainLoop>::",
-      "why": "the engine's one shared copy of Appendix D asks the machine it drives (its host, behind a reference to MainLoop) for its state, its queues and its invocations"
+      "why": "the engine's one shared copy of Appendix D asks the machine it drives (its host, behind a reference to MainLoop) for its state, its queues and its invocations. 0 in every kit image, which links no engine (rule engine-turn)"
     },
     {
       "id": "engine-behaviour",
       "where": {"file": "microstep.rs"},
       "callees": "microstep::Behaviour>::",
-      "why": "the engine's one shared copy of the microstep asks the machine it drives (behind a reference to Behaviour) for its store, its guards and its entry and exit content"
+      "why": "the engine's one shared copy of the microstep asks the machine it drives (behind a reference to Behaviour) for its store, its guards and its entry and exit content. 0 in every kit image, which links no engine (rule engine-turn)"
     },
     {
       "id": "entropy-make",
@@ -552,8 +600,8 @@
     {
       "id": "app-main",
       "where": {"function": "^wz_app_main$"},
-      "callees": "TRAIT_METHODS",
-      "why": "the trait-object calls of the entry function, at the top of the stack: none in an image whose set-up and loop are functions of their own (it held two while they were inlined into it); the rule stays for a build that inlines them back. The admin node's loop is inlined into it, with the runtime's pass (`run_ready`), so its count is pinned for that image; a call through a function pointer there is claimed by a rule of its own ahead of this one (timer-walk-pass)"
+      "callees": "^<.* as |^<wz_runtime_coop::executor::ExecutorState>::run_(among|one|none)$",
+      "why": "the calls through a register of the entry function, at the top of the stack. The gate gives a source line only to a function whose name has a path, so every call of the entry function is this rule's, whatever file it was written in. None in an image whose set-up and loop are functions of their own (it held two while they were inlined into it); the rule stays for a build that inlines them back. The admin node's loop is inlined into it with the runtime's pass, and its four calls are pinned for that image: the timer queue's walk (`TimerQueue::pop_expired`, null in every kit image for the reason rule timer-walk-pass gives), the executor's pass (`ExecutorState::run_until_idle`, through the run walk of its table, as rule exec-walk-run says) and the connect manager's two asks of its control in `ConnectManager::tick` (`generation` and `endpoints`, trait methods). So the callees are every trait-impl method the image holds (what TRAIT_METHODS names) and the run walks"
     },
     {
       "id": "zsock-sendto",

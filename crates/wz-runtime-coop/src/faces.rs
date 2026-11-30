@@ -40,8 +40,8 @@ use crate::dial::Begun;
 use crate::dial::HostWalk;
 use crate::link_cells::{CellRc, CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
-    DynLink, LinkOpenError, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    CountedHandles, DynLink, HandleKind, LinkOpenError, LinkReadiness, LinkWait, LinkWaits,
+    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator};
@@ -270,11 +270,12 @@ impl LinkEnd for TaskEnd {
 /// its input and its room, read off the link when it is made. It reads as the session's half
 /// (`Deref`): what the session sends over the link is that half's. The link is kept behind the
 /// table of its facts alone: a face never steps it, so the entries only a step reaches (the
-/// copying receive among them) are not kept alive by the face.
-pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
+/// copying receive among them) are not kept alive by the face. `H` is how the session's handles on
+/// the link are made ([`HandleKind`]).
+pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask, H: HandleKind = CountedHandles> {
     session: S,
     end: E,
-    link: CellRc<dyn LinkReadiness, N>,
+    link: H::Facts<N>,
     input: Option<WaitOn>,
     room: Option<WaitOn>,
 }
@@ -282,7 +283,7 @@ pub struct Wire<S, E = TaskEnd, N: CountKind = OneTask> {
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
 /// back (`SessionDatagramLink::waits_for_buffer`): never in a build that only dials, whose links
 /// read into buffers of their own.
-fn waits_for_buffer<L: ?Sized + LinkReadiness, N: CountKind>(link: &CellRc<L, N>) -> bool {
+fn waits_for_buffer<L: ?Sized + LinkReadiness>(link: &L) -> bool {
     #[cfg(feature = "session-unicast-accept")]
     {
         link.fact_waits_for_buffer()
@@ -295,11 +296,8 @@ fn waits_for_buffer<L: ?Sized + LinkReadiness, N: CountKind>(link: &CellRc<L, N>
 }
 
 impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
-    /// The link whose session half is `session`, ended by `end`: `link` is what the session's
-    /// step reads, behind whatever gates the session put on it, as the type the stack's links are
-    /// read as (`L`), kept here behind the table of its facts; `input_wait` and `room_wait` are
-    /// what its owner waits on for its input and its room, read off the link without the gates
-    /// ([`SessionDatagramLink::input_wait`], [`SessionDatagramLink::room_wait`]).
+    /// The link whose session half is `session`, ended by `end`, read through a counted handle on
+    /// its cell ([`Self::over`]).
     pub fn new<L: ?Sized + DynLink>(
         session: S,
         end: E,
@@ -307,10 +305,27 @@ impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
         input_wait: Option<WaitOn>,
         room_wait: Option<WaitOn>,
     ) -> Self {
+        Self::over::<L>(session, end, link, input_wait, room_wait)
+    }
+}
+
+impl<S, E: LinkEnd, N: CountKind, H: HandleKind> Wire<S, E, N, H> {
+    /// The link whose session half is `session`, ended by `end`: `link` is what the session's
+    /// step reads, behind whatever gates the session put on it, as the type the stack's links are
+    /// read as (`L`), kept here behind the table of its facts; `input_wait` and `room_wait` are
+    /// what its owner waits on for its input and its room, read off the link without the gates
+    /// ([`SessionDatagramLink::input_wait`], [`SessionDatagramLink::room_wait`]).
+    pub fn over<L: ?Sized + DynLink>(
+        session: S,
+        end: E,
+        link: H::Of<L, N>,
+        input_wait: Option<WaitOn>,
+        room_wait: Option<WaitOn>,
+    ) -> Self {
         Self {
             session,
             end,
-            link: L::into_facts(link),
+            link: H::into_facts::<L, N>(link),
             input: input_wait,
             room: room_wait,
         }
@@ -342,7 +357,7 @@ impl<S, E: LinkEnd, N: CountKind> Wire<S, E, N> {
     }
 }
 
-impl<S, E, N: CountKind> Deref for Wire<S, E, N> {
+impl<S, E, N: CountKind, H: HandleKind> Deref for Wire<S, E, N, H> {
     type Target = S;
 
     fn deref(&self) -> &S {
@@ -350,7 +365,7 @@ impl<S, E, N: CountKind> Deref for Wire<S, E, N> {
     }
 }
 
-impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
+impl<S: FaceSession, E, N: CountKind, H: HandleKind> FaceSession for Wire<S, E, N, H> {
     fn established(&self) -> bool {
         self.session.established()
     }
@@ -378,7 +393,7 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
     }
 }
 
-impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
+impl<S: FaceSession, E: LinkEnd, N: CountKind, H: HandleKind> FaceWire for Wire<S, E, N, H> {
     fn finished(&self) -> bool {
         self.end.finished()
     }
@@ -400,7 +415,7 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
     }
 
     fn waits_for_buffer(&self) -> bool {
-        waits_for_buffer(&self.link)
+        waits_for_buffer(&*self.link)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -433,7 +448,7 @@ pub trait LendsSession: FaceWire {
     fn owe(&self, debts: u32);
 }
 
-impl<S: FaceSession, E: LinkEnd, N: CountKind> LendsSession for Wire<S, E, N> {
+impl<S: FaceSession, E: LinkEnd, N: CountKind, H: HandleKind> LendsSession for Wire<S, E, N, H> {
     type Session = S;
 
     fn try_session<U: Send>(&self, f: impl FnOnce(&S) -> U + Send) -> Lend<U> {
@@ -856,8 +871,8 @@ fn close_code(reason: CloseReason) -> u32 {
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
     /// whose session is `established` and staged the Close `close_reason`.
-    pub fn of_link<L: ?Sized + SessionDatagramLink, N: CountKind>(
-        link: &CellRc<L, N>,
+    pub fn of_link<L: ?Sized + SessionDatagramLink>(
+        link: &L,
         established: bool,
         close_reason: Option<CloseReason>,
     ) -> Self {
@@ -1052,11 +1067,7 @@ impl SiteFacts {
     /// would come after that mark, and the face would look owing after the send wrote every byte:
     /// its read would then wait for room it has and step a link that brought nothing.
     #[inline]
-    pub fn read_wrote<L: ?Sized + SessionDatagramLink, N: CountKind>(
-        &self,
-        mark: WriteMark,
-        link: &CellRc<L, N>,
-    ) {
+    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(&self, mark: WriteMark, link: &L) {
         if let Some(owes) = link.owes_write_if_free() {
             self.wrote(mark, owes);
         }
