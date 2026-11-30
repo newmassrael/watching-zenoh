@@ -727,10 +727,60 @@ def reexec_edges(raw_code: str, local: dict[str, str]) -> dict[str, set[str]]:
     return edges
 
 
+# A name a body binds with `let` is that local for the rest of the body, not the function of the
+# same name: the console-line reader of `wz_declared_commander_zenohd_target_matrix.rs` keeps the
+# text it parses in `let console`, and its file has a method `console` whose route starts zenohd,
+# so the reader read as a test that starts one (Layer C0, 2026-11-30). A bound name is still an
+# edge where the body also calls it, or reaches it as a method or through a path (`.name`,
+# `::name`, `name(`), which a local cannot shadow; every other identifier is kept, so a body
+# the rule cannot read stays a superset.
+LET_BOUND_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+REACHED_AS_CALL_RE = re.compile(r"(?:\.|::)\s*([A-Za-z_][A-Za-z0-9_]*)|\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
+def referenced(body: str, params: frozenset[str] = frozenset()) -> set[str]:
+    """The identifiers through which ONE body can reach a function or a root.
+
+    `params` are the function's parameters, bound for the whole body as a `let` is after it
+    ([`local_fn_params`]).
+    """
+    idents = set(re.findall(r"[A-Za-z0-9_]+", body))
+    called = {a or b for a, b in REACHED_AS_CALL_RE.findall(body)}
+    return idents - ((set(LET_BOUND_RE.findall(body)) | params) - called)
+
+
+def local_fn_params(code: str) -> dict[str, frozenset[str]]:
+    """Every `fn NAME` in one file, mapped to the names its parameters bind.
+
+    The same `fn` population as [`local_fn_bodies`]; a name defined twice contributes the
+    parameters BOTH definitions share, as only those are bound in every body of the name. A
+    parameter is a `name:` at the outer depth of the parameter list, `mut` allowed; a pattern
+    parameter binds nothing this reads, which keeps its identifiers as edges.
+    """
+    params: dict[str, frozenset[str]] = {}
+    for m in re.finditer(r"\bfn\s+([A-Za-z0-9_]+)\s*(?:<[^{;]*?>)?\s*\(", code):
+        depth, i, n = 1, m.end(), len(code)
+        while i < n and depth:
+            if code[i] in "([{<":
+                depth += code[i] in "(["
+            if code[i] in ")]":
+                depth -= 1
+            i += 1
+        names: set[str] = set()
+        for part in re.split(r",(?![^()\[\]<>]*[)\]>])", code[m.end():i - 1]):
+            pm = re.match(r"\s*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:", part)
+            if pm:
+                names.add(pm.group(1))
+        name = m.group(1)
+        params[name] = params[name] & names if name in params else frozenset(names)
+    return params
+
+
 def reachable_classes(fn_name: str, local: dict[str, str],
                       by_helper: dict[str, set[str]],
                       ffi_names: frozenset[str] = frozenset(),
-                      edges: dict[str, set[str]] | None = None) -> set[str]:
+                      edges: dict[str, set[str]] | None = None,
+                      params: dict[str, frozenset[str]] | None = None) -> set[str]:
     """The foreign classes ONE function can reach, through the call graph."""
     classes: set[str] = set()
     seen: set[str] = set()
@@ -743,7 +793,7 @@ def reachable_classes(fn_name: str, local: dict[str, str],
         body = local.get(name)
         if body is None:
             continue
-        for ident in set(re.findall(r"[A-Za-z0-9_]+", body)):
+        for ident in referenced(body, (params or {}).get(name, frozenset())):
             if ident in FOREIGN_ROOTS:
                 classes.add(FOREIGN_ROOTS[ident])
             if ident in by_helper:
@@ -759,7 +809,8 @@ def reachable_classes(fn_name: str, local: dict[str, str],
 
 
 def reachable_idents(fn_name: str, local: dict[str, str],
-                     edges: dict[str, set[str]] | None = None) -> frozenset[str]:
+                     edges: dict[str, set[str]] | None = None,
+                     params: dict[str, frozenset[str]] | None = None) -> frozenset[str]:
     """Every identifier ONE function can reach, through the same call graph.
 
     R2325 (open-debt item 9). [`reachable_classes`] and [`reachable_external`]
@@ -785,9 +836,8 @@ def reachable_idents(fn_name: str, local: dict[str, str],
         body = local.get(name)
         if body is None:
             continue
-        here = set(re.findall(r"[A-Za-z0-9_]+", body))
-        idents |= here
-        for ident in here:
+        idents |= set(re.findall(r"[A-Za-z0-9_]+", body))
+        for ident in referenced(body, (params or {}).get(name, frozenset())):
             if ident in local and ident not in seen:
                 stack.append(ident)
         for target in (edges or {}).get(name, ()):
@@ -799,7 +849,8 @@ def reachable_idents(fn_name: str, local: dict[str, str],
 def reachable_external(fn_name: str, local: dict[str, str],
                        by_helper: dict[str, set[str]],
                        pkgs_by_helper: dict[str, set[str]],
-                       edges: dict[str, set[str]] | None = None) -> bool:
+                       edges: dict[str, set[str]] | None = None,
+                       params: dict[str, frozenset[str]] | None = None) -> bool:
     """Q1, ONE LEVEL FINER — does THIS TEST reach an external binary?
 
     R2279 (open-debt item 618). `CorpusFile.spawns_external` answers Q1 for the
@@ -835,7 +886,7 @@ def reachable_external(fn_name: str, local: dict[str, str],
         body = local.get(name)
         if body is None:
             continue
-        for ident in set(re.findall(r"[A-Za-z0-9_]+", body)):
+        for ident in referenced(body, (params or {}).get(name, frozenset())):
             if ident in FOREIGN_ROOTS or ident in by_helper:
                 return True
             if ident in WZ_BINARY_ROOTS or ident in pkgs_by_helper:
@@ -920,6 +971,7 @@ def scan_file(path: Path, by_helper: dict[str, set[str]],
     # interop test" must not keep its proofs green.) strip_code preserves line structure,
     # so the two views stay index-aligned.
     local_bodies = local_fn_bodies(code)
+    local_params = local_fn_params(code)
     ffi_names = frozenset(pico_ffi_imports(code))
     edges = reexec_edges(raw, local_fn_bodies(raw))
 
@@ -993,9 +1045,10 @@ def scan_file(path: Path, by_helper: dict[str, set[str]],
                 j += 1
             t = TestFn(fn_name, idx + 1)
             t.ignore_reason = ignore_reason
-            t.classes = reachable_classes(fn_name, local_bodies, by_helper, ffi_names, edges)
+            t.classes = reachable_classes(
+                fn_name, local_bodies, by_helper, ffi_names, edges, local_params)
             t.spawns_external = reachable_external(
-                fn_name, local_bodies, by_helper, pkgs_by_helper, edges)
+                fn_name, local_bodies, by_helper, pkgs_by_helper, edges, local_params)
             t.has_ignore = has_ignore
             t.claims = [(a, k, p) for (_, a, k, p) in pending]
             t.none_reason = pending_none
@@ -1122,13 +1175,14 @@ def scan_files(paths: list[Path], by_helper: dict[str, set[str]],
             sib_classes, sib_pkgs = helpers_of(sib, seen | {path})
             sib_raw, sib_code = source(sib)
             local = local_fn_bodies(sib_code)
+            local_params = local_fn_params(sib_code)
             edges = reexec_edges(sib_raw, local_fn_bodies(sib_raw))
             ffi = pico_ffi_imports(sib_code)
             for here, there in sorted(names.items()):
                 starts = ([there] if there in local else []) + sorted(impl_methods(sib_code, there))
                 idents: set[str] = set()
                 for start in starts:
-                    idents |= reachable_idents(start, local, edges)
+                    idents |= reachable_idents(start, local, edges, local_params)
                 c: set[str] = set()
                 p: set[str] = set()
                 for ident in idents:
@@ -1244,6 +1298,19 @@ impl Rig { pub fn start(&self) { dialling() } }
 pub const BUDGET: u32 = 1;
 pub fn quiet() {}
 '''
+# A local that shares a method's name: the reader's `let console` and `console` parameter are
+# the text, and only the test that calls the method reaches zenohd.
+_SELFTEST_SHADOW = '''\
+struct Node;
+impl Node { fn console(&self) -> u8 { let _ = zenohd_binary(); 0 } }
+fn read(console: &str) -> usize { console.len() }
+
+#[test]
+fn a_local_named_like_a_method() { let console = "line"; read(console); }
+
+#[test]
+fn the_method_itself() { let node = Node; node.console(); }
+'''
 _SELFTEST_IMPORTER = '''\
 use super::sib::{dialling as dial, quiet, Rig, BUDGET};
 
@@ -1300,6 +1367,15 @@ def selftest() -> bool:
             ok = False
             print("SELFTEST sibling imports: file %s, tests %s; expected [zenohd], %s"
                   % (sorted(cf.classes), got, want), file=sys.stderr)
+        shadow = Path(td) / "shadow.rs"
+        shadow.write_text(_SELFTEST_SHADOW)
+        read = {t.name: (sorted(t.classes), t.spawns_external)
+                for t in scan_file(shadow, by_helper, pkgs_by_helper).tests}
+        want_read = {"a_local_named_like_a_method": ([], False),
+                     "the_method_itself": (["zenohd"], True)}
+        if read != want_read:
+            ok = False
+            print("SELFTEST shadowing: %s; expected %s" % (read, want_read), file=sys.stderr)
         alone = scan_file(user, by_helper, pkgs_by_helper)
         if alone.classes or any(t.classes for t in alone.tests):
             ok = False
