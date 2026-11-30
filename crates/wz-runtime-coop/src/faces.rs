@@ -4000,7 +4000,9 @@ mod tests {
     use core::sync::atomic::Ordering;
     use wz_session_core::link::RxFrame;
 
-    use crate::session_drive::{LinkListener, Locator};
+    use crate::ip_stack::OwnedHeapLink;
+    use crate::link_cells::{CellOwner, CellRef};
+    use crate::session_drive::{DynLink, LinkListener, Locator, OwnedHandles};
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
 
     struct Still;
@@ -4056,7 +4058,7 @@ mod tests {
         }
     }
 
-    type TestLink = Link<Wire<Session>, Answer>;
+    type TestLink = Link<TestWire, Answer>;
 
     /// The faces of these tests over the network `L`, each place of the table holding the dial
     /// of the tests' stack.
@@ -4129,7 +4131,7 @@ mod tests {
     }
 
     /// Give the dial role's face of `faces` the life `life`.
-    fn set_life<L: SessionLinks<Pump = Rc<Quiet>, Dial = Answer>>(
+    fn set_life<L: SessionLinks<Pump = OwnedHeapLink, Dial = Answer>>(
         faces: &mut Supervised<L>,
         life: UnicastLink,
     ) {
@@ -4137,8 +4139,8 @@ mod tests {
     }
 
     impl FaceRecord for TestFace {
-        type Wire = Wire<Session>;
-        type Pump = Rc<Quiet>;
+        type Wire = TestWire;
+        type Pump = OwnedHeapLink;
         type Dial = Answer;
 
         fn id(&self) -> FaceId {
@@ -4183,7 +4185,7 @@ mod tests {
     struct Net;
 
     impl SessionLinks for Net {
-        type Pump = Rc<Quiet>;
+        type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
         type Listener = Busy;
@@ -4193,11 +4195,11 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<Rc<Quiet>>, LinkOpenError> {
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<Rc<Quiet>>, LinkOpenError> {
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -4213,7 +4215,7 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl SessionLinks for Ports {
-        type Pump = Rc<Quiet>;
+        type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
         type Listener = Empty;
@@ -4223,11 +4225,11 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<Rc<Quiet>>, LinkOpenError> {
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<Rc<Quiet>>, LinkOpenError> {
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -4242,12 +4244,12 @@ mod tests {
     struct Empty(Rc<Cell<u32>>, bool);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<Rc<Quiet>> for Empty {
+    impl LinkListener<OwnedHeapLink> for Empty {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<Rc<Quiet>>>, LinkOpenError> {
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
             self.0.set(self.0.get() + 1);
             Ok(None)
         }
@@ -4282,12 +4284,12 @@ mod tests {
     /// came under way: how often it was asked.
     struct Busy(Cell<u32>);
 
-    impl LinkListener<Rc<Quiet>> for Busy {
+    impl LinkListener<OwnedHeapLink> for Busy {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([0, 0, 0, 0], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<Rc<Quiet>>>, LinkOpenError> {
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
             Ok(None)
         }
 
@@ -4301,12 +4303,12 @@ mod tests {
     /// A dial that answers `.0` the first time it is asked, and nothing after, counting each ask
     /// in `.1` when it is given a count.
     struct Answer(
-        Option<Result<OpenedLink<Rc<Quiet>>, LinkOpenError>>,
+        Option<Result<OpenedLink<OwnedHeapLink>, LinkOpenError>>,
         Option<Rc<Cell<u32>>>,
     );
 
-    impl PendingDial<Rc<Quiet>> for Answer {
-        fn poll(&mut self) -> Option<Result<OpenedLink<Rc<Quiet>>, LinkOpenError>> {
+    impl PendingDial<OwnedHeapLink> for Answer {
+        fn poll(&mut self) -> Option<Result<OpenedLink<OwnedHeapLink>, LinkOpenError>> {
             if let Some(asks) = &self.1 {
                 asks.set(asks.get() + 1);
             }
@@ -4314,8 +4316,8 @@ mod tests {
         }
     }
 
-    impl From<OpenedLink<Rc<Quiet>>> for Answer {
-        fn from(opened: OpenedLink<Rc<Quiet>>) -> Self {
+    impl From<OpenedLink<OwnedHeapLink>> for Answer {
+        fn from(opened: OpenedLink<OwnedHeapLink>) -> Self {
             Answer(Some(Ok(opened)), None)
         }
     }
@@ -4348,10 +4350,10 @@ mod tests {
     }
 
     impl SessionLinks for Hosts {
-        type Pump = Rc<Quiet>;
+        type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<Rc<Quiet>>;
+        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
         type Waits = crate::session_drive::NoWaits;
 
         const RESOLVES: bool = true;
@@ -4374,11 +4376,11 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<Rc<Quiet>>, LinkOpenError> {
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<Rc<Quiet>>, LinkOpenError> {
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -4574,7 +4576,7 @@ mod tests {
 
     /// A dial of one of the session's endpoints that answers `answer`, for a face to be given
     /// ([`LinkSupervisor::put_dial`]).
-    fn dialing(answer: Option<Result<OpenedLink<Rc<Quiet>>, LinkOpenError>>) -> Dial<Answer> {
+    fn dialing(answer: Option<Result<OpenedLink<OwnedHeapLink>, LinkOpenError>>) -> Dial<Answer> {
         Dial::new(Answer(answer, None))
     }
 
@@ -4591,22 +4593,67 @@ mod tests {
         }
     }
 
+    /// The end of a test's link that owns the link beside its end, as the end of a link that runs
+    /// as a task owns what its session reads (`HeldTaskEnd`): the end goes first, then the owner.
+    struct Owning<E> {
+        end: E,
+        _owner: CellOwner<dyn SessionDatagramLink>,
+    }
+
+    impl<E: LinkEnd> LinkEnd for Owning<E> {
+        fn finished(&self) -> bool {
+            self.end.finished()
+        }
+
+        fn abort(&self) {
+            self.end.abort();
+        }
+    }
+
+    /// The wires of these tests: their link held by the end beside the wire's session, read by a
+    /// reference that counts nothing.
+    type TestWire<E = TaskEnd> = Wire<Session, Owning<E>, OneTask, OwnedHandles>;
+
+    /// `link` in a cell of its own, held by an owner `end` keeps beside it, and a reference on the
+    /// link as its own type, read while the owner lives.
+    fn owning<L: SessionDatagramLink + 'static, E>(link: L, end: E) -> (Owning<E>, CellRef<L>) {
+        let whole = CellRc::try_boxed(link).expect("the heap has room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        let read = owner.reference();
+        // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+        let owner = unsafe {
+            owner.unsize(|value| -> core::ptr::NonNull<dyn SessionDatagramLink> { value })
+        };
+        (Owning { end, _owner: owner }, read)
+    }
+
+    /// A wire over `link`, read behind the table of the session's link, ended by `end`, which owns
+    /// the link.
+    fn wire_over<L: SessionDatagramLink + 'static, E: LinkEnd>(
+        session: Session,
+        end: E,
+        link: L,
+    ) -> TestWire<E> {
+        let (end, read) = owning(link, end);
+        let read = <L as DynLink>::ref_into_dyn(read);
+        let (input_wait, room_wait) = (read.input_wait(), read.room_wait());
+        Wire::over::<dyn SessionDatagramLink>(session, end, read, input_wait, room_wait)
+    }
+
     /// A wire whose task has ended when `finished`, over a link that holds input when `holds`.
     fn wire(
         local: &CoopLocalSet<Still>,
         session: Session,
         holds: bool,
         finished: bool,
-    ) -> Wire<Session> {
+    ) -> TestWire {
         let task = local.spawn_local(async { DriverOutcome::Terminated });
         if finished {
             local.run_until_idle();
         }
-        let link = CellRc::try_boxed(Quiet { holds })
-            .expect("the heap has room")
-            .into_link();
-        let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
-        Wire::new(session, task, link, input_wait, room_wait)
+        wire_over(session, task, Quiet { holds })
     }
 
     /// The end of a link its owner steps itself: finished once its last step said so, and asked
@@ -4633,17 +4680,7 @@ mod tests {
     #[test]
     fn a_wire_ends_its_link_by_the_end_it_was_made_with() {
         let end = Rc::new(HeldEnd::default());
-        let link = CellRc::try_boxed(Quiet { holds: false })
-            .expect("the heap has room")
-            .into_link();
-        let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
-        let wire = Wire::new(
-            session(true, None),
-            Rc::clone(&end),
-            link,
-            input_wait,
-            room_wait,
-        );
+        let wire = wire_over(session(true, None), Rc::clone(&end), Quiet { holds: false });
         assert!(!wire.finished(), "CONTROL: a link whose session runs");
         end.finished.set(true);
         assert!(wire.finished(), "the wire read the end it was given");
@@ -4662,31 +4699,24 @@ mod tests {
     #[test]
     fn a_wire_reads_its_links_facts_as_its_own_type_or_behind_the_table() {
         for holds in [false, true] {
-            let own = CellRc::try_boxed(Quiet { holds }).expect("the heap has room");
-            let behind = CellRc::try_boxed(Quiet { holds })
-                .expect("the heap has room")
-                .into_link();
             let end = Rc::new(HeldEnd::default());
-            let of_own = Wire::new(session(true, None), Rc::clone(&end), own, None, None);
-            let of_table = Wire::new(session(true, None), end, behind, None, None);
+            let (own_end, own) = owning(Quiet { holds }, Rc::clone(&end));
+            let of_own: TestWire<Rc<HeldEnd>> =
+                Wire::over::<Quiet>(session(true, None), own_end, own, None, None);
+            let of_table = wire_over(session(true, None), end, Quiet { holds });
             assert_eq!(of_own.holds_input(), holds, "the link of its own type");
             assert_eq!(of_table.holds_input(), holds, "the link behind its table");
         }
         for owes in [false, true] {
-            let own = CellRc::try_boxed(Waited {
+            let waited = || Waited {
                 on: WaitOn::Socket(3),
                 owes,
-            })
-            .expect("the heap has room");
-            let behind = CellRc::try_boxed(Waited {
-                on: WaitOn::Socket(3),
-                owes,
-            })
-            .expect("the heap has room")
-            .into_link();
+            };
             let end = Rc::new(HeldEnd::default());
-            let of_own = Wire::new(session(true, None), Rc::clone(&end), own, None, None);
-            let of_table = Wire::new(session(true, None), end, behind, None, None);
+            let (own_end, own) = owning(waited(), Rc::clone(&end));
+            let of_own: TestWire<Rc<HeldEnd>> =
+                Wire::over::<Waited>(session(true, None), own_end, own, None, None);
+            let of_table = wire_over(session(true, None), end, waited());
             assert_eq!(of_own.owes_write(), owes, "the link of its own type");
             assert_eq!(of_table.owes_write(), owes, "the link behind its table");
             assert_eq!(
@@ -4720,13 +4750,9 @@ mod tests {
     }
 
     /// An established wire over a link waited on by `on`, owing a write when `owes`.
-    fn waited_wire(local: &CoopLocalSet<Still>, on: WaitOn, owes: bool) -> Wire<Session> {
+    fn waited_wire(local: &CoopLocalSet<Still>, on: WaitOn, owes: bool) -> TestWire {
         let task = local.spawn_local(async { DriverOutcome::Terminated });
-        let link = CellRc::try_boxed(Waited { on, owes })
-            .expect("the heap has room")
-            .into_link();
-        let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
-        Wire::new(session(true, None), task, link, input_wait, room_wait)
+        wire_over(session(true, None), task, Waited { on, owes })
     }
 
     /// What a wait of a stack was asked last: how many entries, for how long.
@@ -4836,7 +4862,7 @@ mod tests {
 
     impl FaceRecord for ApartFace {
         type Wire = ApartWire;
-        type Pump = Rc<Quiet>;
+        type Pump = OwnedHeapLink;
         type Dial = Answer;
 
         fn id(&self) -> FaceId {
@@ -5640,11 +5666,12 @@ mod tests {
     #[test]
     fn a_read_told_while_a_send_holds_the_link_leaves_nothing_owed() {
         let sending = Rc::new(Cell::new(false));
-        let link = CellRc::try_boxed(Sending {
-            sending: Rc::clone(&sending),
-        })
-        .expect("the heap has room")
-        .into_link();
+        let (_owner, link) = owning(
+            Sending {
+                sending: Rc::clone(&sending),
+            },
+            (),
+        );
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         let parts = ApartParts(
             Some(ApartWire {
@@ -5868,7 +5895,7 @@ mod tests {
     #[cfg(feature = "host-lock")]
     impl FaceRecord for SiteFace {
         type Wire = FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>;
-        type Pump = Rc<Quiet>;
+        type Pump = OwnedHeapLink;
         type Dial = Answer;
 
         fn id(&self) -> FaceId {
@@ -6985,11 +7012,7 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let waited = |session: Session, on: WaitOn| -> TestLink {
             let task = local.spawn_local(async { DriverOutcome::Terminated });
-            let link = CellRc::try_boxed(Waited { on, owes: false })
-                .expect("the heap has room")
-                .into_link();
-            let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
-            Link::Wire(Wire::new(session, task, link, input_wait, room_wait))
+            Link::Wire(wire_over(session, task, Waited { on, owes: false }))
         };
         let (found, empty, own) = (
             session(true, None),
