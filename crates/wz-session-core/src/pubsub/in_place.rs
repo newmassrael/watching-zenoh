@@ -674,13 +674,13 @@ mod tests {
             true,
         );
         let (mut lent, seen) = recording("demo/*");
-        let record = InPlaceRecord::of_frame(
+        let mut record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&push),
             false,
             7,
             crate::qos::Priority::DEFAULT,
-        )
-        .with_effective_qos(given);
+        );
+        record.set_effective_qos(given);
         lent.dispatch_iteration_event(IterationEvent::InPlace(record));
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1, "the Put is delivered");

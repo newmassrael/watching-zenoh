@@ -1303,11 +1303,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
-    /// This record, delivered with `qos` ([`Admission::DeliverWith`]).
+    /// Deliver this record with `qos` ([`Admission::DeliverWith`]).
     #[cfg(feature = "alloc")]
-    pub fn with_effective_qos(mut self, qos: crate::sample::QosLevel) -> Self {
+    pub fn set_effective_qos(&mut self, qos: crate::sample::QosLevel) {
         self.effective_qos = Some(qos);
-        self
     }
 
     /// The carrying frame's sequence number.
@@ -2083,13 +2082,16 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             Some(member) => scope_lent_record(record, member, &mut scoped),
             None => record,
         };
+        // The QoS is set in place, not by a call that returns the record: a build that reads no
+        // kind of record has none to make, and a hand-off after such a call is unreachable code.
+        #[cfg(feature = "alloc")]
+        let mut record = record;
         #[cfg(feature = "alloc")]
         match admission_of(sink, || crate::judged::JudgedFacts::of_record(&record)) {
-            Admission::Deliver => sink.record(record),
-            Admission::DeliverWith(qos) => sink.record(record.with_effective_qos(qos)),
-            Admission::Drop => {}
+            Admission::Deliver => {}
+            Admission::DeliverWith(qos) => record.set_effective_qos(qos),
+            Admission::Drop => return,
         }
-        #[cfg(not(feature = "alloc"))]
         sink.record(record);
     }
 }
@@ -3257,13 +3259,13 @@ mod record_view_tests {
         };
         let qos =
             crate::sample::QosLevel::DEFAULT.with_congestion(crate::qos::CongestionControl::Block);
-        let record = InPlaceRecord::of_frame(
+        let mut record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&push),
             true,
             7,
             crate::qos::Priority::DEFAULT,
-        )
-        .with_effective_qos(qos);
+        );
+        record.set_effective_qos(qos);
         let mut handed = alloc::vec::Vec::new();
         let mut host = |event: IterationEvent<'_, '_>| match event {
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
