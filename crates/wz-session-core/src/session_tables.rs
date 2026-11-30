@@ -1045,10 +1045,13 @@ impl KeyexprCount {
     }
 }
 
-/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of a
-/// loan of the entity's key, the two of the address of the session's engine, and the four of the
-/// declaration the key is lent with.
-pub const KEY_LOAN_WORDS: usize = 10;
+/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of the
+/// loan of the entity's key the ABI hands out a pointer to, and the two of the address of the
+/// session's engine, which no column of the row holds (the row is of the tables, not of an engine,
+/// and an engine reached as a trait object is named by two words). What else the loan names is
+/// read from the row's own columns where they lie: the key's text, and the declaration it is lent
+/// with ([`EntityKey`]'s), which the row holds and the loan names by the row.
+pub const KEY_LOAN_WORDS: usize = 6;
 
 /// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
 /// as the entity is declared and read by it where it lies while the row stands: the loan of the
