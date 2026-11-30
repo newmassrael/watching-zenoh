@@ -20,6 +20,9 @@
 //!    (`slot::WindowsStack`), whose links take their buffers from the program's tables; and
 //!    [`group`](mod@group), a multicast group's two sockets as the group transport the shared
 //!    group drive loop runs on.
+//! 5. [`completion`] -- the I/O completion port a read task is to wait on, a socket associated with
+//!    it skipping the packet of a completion in place where its providers allow, a wake posted to it
+//!    and a dequeue of every completion ready in one call; no read waits on it yet.
 //!
 //! A socket is made non-inheritable (a child the program starts holds none of them, as a
 //! close-on-exec descriptor is not held by a program the process executes). A read never blocks,
@@ -51,6 +54,7 @@ wz_runtime_coop::with_heap_link_seams! {
     #[cfg(feature = "alloc")]
     pub mod links;
 }
+pub mod completion;
 pub mod group;
 pub mod net;
 pub mod stream;
