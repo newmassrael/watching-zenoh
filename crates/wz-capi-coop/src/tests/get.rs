@@ -758,6 +758,84 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
     });
 }
 
+/// The gets one owner asked ([`ReplyCallback::of_owner`]): the tag each handed back at its end.
+#[derive(Default)]
+struct Owner {
+    ended: Mutex<Vec<u64>>,
+}
+
+/// An owner's get's call: the test reads no reply of it.
+unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+
+/// An owner's get's end: its tag kept on the owner.
+unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
+    // SAFETY: the owner is an `Owner` the test leaked.
+    unsafe { &*owner.cast::<Owner>() }
+        .ended
+        .lock()
+        .unwrap()
+        .push(tag);
+}
+
+/// Ask a get on `keyexpr` of `owner`'s, tagged `tag`.
+fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+) -> Result<usize, Refusal> {
+    let owner = core::ptr::from_ref(owner)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
+    engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&remote_get()),
+        },
+        None,
+        callback,
+    )
+}
+
+/// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
+/// of another owner: two gets of one owner both end with the walk, and a third of another owner
+/// stands until its own owner's. The CONTROL is the third get, open after the first walk. Turned
+/// red by a walk that picks no row by its owner (`ReplyRow::owned_by`), which ends the other
+/// owner's get or leaves this one's open, or by an end that hands back another tag.
+#[test]
+fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let first: &'static Owner = Box::leak(Box::default());
+        let second: &'static Owner = Box::leak(Box::default());
+        for (key, owner, tag) in [
+            ("demo/g/a", first, 1),
+            ("demo/g/b", first, 2),
+            ("demo/g/c", second, 3),
+        ] {
+            assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
+        }
+        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(first).cast(), true);
+        let mut ended = first.ended.lock().unwrap().clone();
+        ended.sort_unstable();
+        assert_eq!(ended, [1, 2], "each of the owner's gets ended once");
+        assert!(
+            second.ended.lock().unwrap().is_empty(),
+            "CONTROL: the other owner's get stands"
+        );
+        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(second).cast(), true);
+        assert_eq!(
+            *second.ended.lock().unwrap(),
+            [3],
+            "its own owner's walk ends it"
+        );
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is

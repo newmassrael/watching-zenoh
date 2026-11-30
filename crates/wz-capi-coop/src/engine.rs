@@ -15783,6 +15783,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         CoopEngine::get(self, ask, fan, callback)
     }
 
+    // One walk of the tables carried across the holds of the session, each get of the owner ended
+    // one at a time: marked cancelled and retired under the session's lock, and its row dropped
+    // with no lock held, or, while a call of it runs, waited for or left to the call's end, whose
+    // let-go the session's walk of its tables takes.
+    #[cfg(feature = "query")]
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        let mut cursor = 0;
+        while let Some((handle, retired)) = self.live().and_then(|mut guard| {
+            cancel_next_get(guard.0.hand(), &mut cursor, |row| row.owned_by(owner))
+        }) {
+            match retired {
+                Removal::Taken(callback) => drop(callback),
+                Removal::AfterCalls if wait => self.wait_for_get_release(handle),
+                Removal::AfterCalls => {}
+            }
+        }
+    }
+
     #[cfg(feature = "queryable")]
     fn reply_held(
         &self,

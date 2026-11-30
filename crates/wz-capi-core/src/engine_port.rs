@@ -751,6 +751,9 @@ impl SessionEngine for SharedSession {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
+        // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let fan = fan.or(own.as_deref());
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
@@ -775,6 +778,12 @@ impl SessionEngine for SharedSession {
             },
         );
         Ok(issued)
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    #[cfg(feature = "query")]
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait);
     }
 
     #[cfg(all(feature = "transport-shm", feature = "query"))]

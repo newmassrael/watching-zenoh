@@ -1513,8 +1513,6 @@ unsafe fn declare_subscriber_state(
             &crate::ffi::PART_COUNTS,
             core::ptr::from_mut(count).cast::<c_void>(),
         )
-        // Its gets keep their records in rows of the session's pending gets.
-        .with_get_rows(crate::get_row::recovery_rows())
     };
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.

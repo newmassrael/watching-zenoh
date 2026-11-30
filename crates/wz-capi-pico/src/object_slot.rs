@@ -448,7 +448,8 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
 const QUERIER: Option<Kind> = Some(Kind::Querier);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
 const QUERIER: Option<Kind> = None;
-// An advanced subscriber's gets lie in the rows the program's do, so a build with either has them.
+// An advanced subscriber's gets take rows of the session's pending gets, which these places count,
+// as the program's do, so a build with either has them.
 #[cfg(all(
     not(feature = "engine-tokio"),
     any(feature = "query", feature = "advanced")

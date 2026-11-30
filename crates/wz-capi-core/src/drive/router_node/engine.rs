@@ -701,12 +701,22 @@ impl SessionEngine for RouterState {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         match ask.of {
-            wz_capi_port::GetOf::Query(opts) => self.query_get(ask.keyexpr, opts, fan, callback),
+            wz_capi_port::GetOf::Query(opts) => {
+                // An owner's get is given a fan of its own, which its owner's undeclaration
+                // cancels.
+                let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+                self.query_get(ask.keyexpr, opts, fan.or(own.as_deref()), callback)
+            }
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { .. } => self.tokens_get(ask.keyexpr, fan, callback),
             #[cfg(not(feature = "liveliness-get"))]
             wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
         }
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait);
     }
 
     #[cfg(feature = "transport-shm")]

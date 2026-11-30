@@ -858,6 +858,18 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Err(Refusal::NotBuilt)
     }
 
+    /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
+    /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
+    /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
+    /// undeclaration does; without, a call that runs ends them as it ends, for an owner that
+    /// cancels from inside one of its own calls, which holds what another call of them waits for.
+    /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
+    /// provided answer ends none: an engine that finds no get by its owner lets each run to its
+    /// end, which its owner reads closing.
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        let _ = (owner, wait);
+    }
+
     /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
     /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
     /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this

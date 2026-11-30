@@ -70,6 +70,12 @@ impl ReplyRow {
     pub(crate) fn cancel(&self) {
         self.shown.cancelled.store(true, Ordering::Release);
     }
+
+    /// Whether the get was asked for `owner` ([`ReplyCallback::of_owner`]): what a cancellation of
+    /// that owner's gets retires.
+    pub(crate) fn owned_by(&self, owner: *const core::ffi::c_void) -> bool {
+        self.sink.owner() == Some(owner)
+    }
 }
 
 /// A call of a get's callback the session began under its lock and makes after it: a reply let
