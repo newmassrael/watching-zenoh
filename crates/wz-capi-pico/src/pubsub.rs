@@ -104,10 +104,9 @@ mod publish_code_tests {
 /// `z_sample_payload`, so this stays opaque rather than reproducing all ~224 B
 /// of pico's concrete `_z_sample_t`.
 ///
-/// The exceptions are upstream's `z_pong.c`, which reads `sample->payload` as a
-/// struct field, and `tests/z_api_source_info_test.c`, which reads `sample->kind`
-/// and `sample->source_info`. `SampleMarshal` therefore reproduces the layout of
-/// pico's `_z_sample_t` through its last member; see its docs.
+/// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a
+/// struct field. `SampleMarshal` therefore reproduces the layout PREFIX up to
+/// and including that member; see its docs.
 #[repr(C)]
 pub struct z_loaned_sample_t {
     _opaque: [u8; 0],
@@ -138,29 +137,8 @@ const _: () = assert!(
     "SampleMarshal.pico_payload must sit at offsetof(_z_sample_t, payload)"
 );
 
-/// pico `_z_encoding_t` (`include/zenoh-pico/net/encoding.h` @ `typedef struct _z_encoding_t {`):
-/// `{ _z_string_t schema; uint16_t id; }`, the schema a slice of four words (a length, a start
-/// and the two pointers of its delete context). Only its size and alignment matter here: it is
-/// the inert field that puts `kind` where pico's header does.
-#[repr(C)]
-struct PicoEncodingField {
-    schema: [usize; 4],
-    id: u16,
-}
-
-/// The rest of the marshal's pico layout, read off upstream's headers on a 64-bit host, where
-/// `_z_timestamp_t` is 32 bytes, `_z_encoding_t` 40, `_z_bytes_t` 32 and `_z_source_info_t`
-/// 24 at an alignment of 4: `kind` 152 bytes in and `source_info` 196. A 32-bit host places
-/// them by its own alignment of a 64-bit word, which the same `#[repr(C)]` fields follow.
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(
-    core::mem::offset_of!(SampleMarshal, pico_kind) == 152
-        && core::mem::offset_of!(SampleMarshal, pico_source_info) == 196,
-    "SampleMarshal.pico_kind and pico_source_info must sit at pico's offsets"
-);
-
-/// The marshal behind a borrowed `z_loaned_sample_t`: a VIEW of a sample. It holds pico's sample
-/// layout, the key's loaned view and where the sample lies; every other part is read off the sample
+/// The marshal behind a borrowed `z_loaned_sample_t`: a VIEW of a sample. It holds pico's payload
+/// prefix, the key's loaned view and where the sample lies; every other part is read off the sample
 /// when its accessor is called, and the view that accessor hands out is written into the marshal
 /// then, once ([`SampleMarshal::view`]), so a callback that reads only its key and payload converts
 /// nothing else. The sample is the session's, for a subscriber's callback ([`Self::lent`]), or the
@@ -172,24 +150,21 @@ const _: () = assert!(
 /// what keeps `z_sample_keyexpr` / `z_sample_payload` / `z_sample_kind` a single
 /// definition instead of two that can drift.
 ///
-/// ## The pico layout
+/// ## The pico-layout prefix
 ///
-/// `#[repr(C)]` plus the leading `_pico_*` / `pico_*` fields are not decoration:
-/// they make the head of this marshal agree with pico's concrete `_z_sample_t`
-/// member for member, so a C program that reads a member as a STRUCT FIELD
-/// gets something meaningful instead of whatever happened to sit there.
-/// `z_pong.c`'s callback is `z_owned_bytes_t payload = {._val = sample->payload}`
-/// followed by a `z_publisher_put` of the copy, and the source-info API test's
-/// callback takes the sample as a `_z_sample_t *` and reads its `kind`, its
-/// `payload` and its `source_info`. Those three are written with the marshal,
-/// from what the one decode put in the sample; the members no program reads as
-/// a field (the key, the timestamp, the encoding, the QoS, the attachment and
-/// the reliability) are zeroes, and their accessors answer them.
+/// `#[repr(C)]` plus the two leading fields are not decoration: they make the
+/// first 80 bytes of this marshal agree with pico's concrete `_z_sample_t`
+/// through its `payload` member, so a C program that reads `sample->payload` as
+/// a STRUCT FIELD gets something meaningful instead of whatever happened to sit
+/// there. Exactly one upstream program does that — `z_pong.c`'s callback is
+/// `z_owned_bytes_t payload = {._val = sample->payload}` followed by a
+/// `z_publisher_put` of the copy — and without the prefix it was the one program
+/// of the 32 that linked, had a body, and still could not be driven.
 ///
 /// The offsets are MEASURED from upstream's headers, not guessed:
-/// `offsetof(_z_sample_t, payload) == 48`, `kind` 152 and `source_info` 196
-/// on LP64, and the `const _` assertions above fail the build if this struct
-/// ever stops matching.
+/// `offsetof(_z_sample_t, payload) == 48` and `sizeof(_z_bytes_t) == 32` on
+/// LP64, and the `const _` assertion below fails the build if this struct ever
+/// stops matching.
 ///
 /// The copied value is BORROWED, and that is what makes the copy sound. See
 /// [`crate::abi::HandleOwnership`]: the sample still owns `payload`, the C side
@@ -216,23 +191,6 @@ pub(crate) struct SampleMarshal {
     /// `z_sample_payload` hands out, as pico's is `&sample->payload`: one view, which a program that
     /// copies it, as a field or through the accessor, holds as a borrow.
     pico_payload: z_owned_bytes_t,
-    /// pico `_z_sample_t.timestamp`. INERT: `z_sample_timestamp` answers it.
-    _pico_timestamp: z_timestamp_t,
-    /// pico `_z_sample_t.encoding`. INERT: `z_sample_encoding` answers it.
-    _pico_encoding: PicoEncodingField,
-    /// pico `_z_sample_t.kind`, written with the marshal, and what `z_sample_kind` reads.
-    pico_kind: z_sample_kind_t,
-    /// pico `_z_sample_t.qos` (`_z_qos_t`, one byte). INERT.
-    _pico_qos: u8,
-    /// pico `_z_sample_t.attachment` (`_z_bytes_t`, four words). INERT:
-    /// `z_sample_attachment` answers it.
-    _pico_attachment: [usize; 4],
-    /// pico `_z_sample_t.reliability` (an enum). INERT: `z_sample_reliability` answers it.
-    _pico_reliability: c_int,
-    /// pico `_z_sample_t.source_info`, written with the marshal: zeroes, pico's
-    /// `_z_source_info_null`, for a sample that carried none, which `z_sample_source_info`
-    /// answers with null.
-    pico_source_info: z_source_info_t,
     /// The sample the accessors read. Lifetime-erased: it outlives the marshal, the session's for
     /// the one call the marshal is handed to, or the parts of the marshal's holder.
     sample: *const SampleRef<'static>,
@@ -257,6 +215,7 @@ struct Views {
     encoding: crate::encoding::EncodingState,
     loaned_encoding: crate::encoding::z_loaned_encoding_t,
     timestamp: z_timestamp_t,
+    source_info: z_source_info_t,
 }
 
 /// The bit of [`SampleMarshal::bound`] each of [`Views`] is written under once it is written.
@@ -266,6 +225,7 @@ enum View {
     Attachment = 1,
     Encoding = 2,
     Timestamp = 4,
+    SourceInfo = 8,
 }
 
 impl View {
@@ -275,6 +235,7 @@ impl View {
             Self::Attachment => 0x10,
             Self::Encoding => 0x20,
             Self::Timestamp => 0x40,
+            Self::SourceInfo => 0x80,
         }
     }
 }
@@ -308,18 +269,6 @@ impl SampleMarshal {
                 parts.payload,
                 parts.payload_cell,
             )),
-            _pico_timestamp: inert_timestamp(),
-            _pico_encoding: PicoEncodingField {
-                schema: [0; 4],
-                id: 0,
-            },
-            pico_kind: sample_kind_of(parts.kind),
-            _pico_qos: 0,
-            _pico_attachment: [0; 4],
-            _pico_reliability: 0,
-            pico_source_info: parts
-                .source_info
-                .map_or_else(z_source_info_t::empty, source_info_of),
             sample,
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
                 parts.keyexpr.as_ptr(),
@@ -339,16 +288,6 @@ impl SampleMarshal {
         Self {
             _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
             pico_payload: z_owned_bytes_t::null_value(),
-            _pico_timestamp: inert_timestamp(),
-            _pico_encoding: PicoEncodingField {
-                schema: [0; 4],
-                id: 0,
-            },
-            pico_kind: Z_SAMPLE_KIND_PUT,
-            _pico_qos: 0,
-            _pico_attachment: [0; 4],
-            _pico_reliability: 0,
-            pico_source_info: z_source_info_t::empty(),
             sample: core::ptr::null(),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             shows_timestamp: true,
@@ -383,6 +322,7 @@ impl SampleMarshal {
         let _ = self.attachment_view();
         let _ = self.encoding_view();
         let _ = self.timestamp_view();
+        let _ = self.source_info_view();
     }
 
     /// The sample this marshal views.
@@ -502,14 +442,18 @@ impl SampleMarshal {
         }
     }
 
-    /// The sample's source identity, null when it carried none: its pico-layout field, written
-    /// with the marshal, as pico's `z_sample_source_info` is `&sample->source_info`.
-    #[cfg(any(test, feature = "unstable-api"))]
+    /// The sample's source identity, null when it carried none.
     fn source_info_view(&self) -> *const z_source_info_t {
-        if self.parts().source_info.is_none() {
+        let Some(info) = self.parts().source_info else {
             return core::ptr::null();
+        };
+        // SAFETY: the view written is its own.
+        unsafe {
+            let views = self.view(View::SourceInfo, |views| {
+                core::ptr::addr_of_mut!((*views).source_info).write(source_info_of(info));
+            });
+            core::ptr::addr_of!((*views).source_info)
         }
-        core::ptr::from_ref(&self.pico_source_info)
     }
 
     /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
@@ -696,15 +640,6 @@ crate::abi::impl_boxed_element!(
     z_sample_drop,
     z_sample_take_from_loaned
 );
-
-/// pico's `_z_timestamp_null`, the inert timestamp field of a marshal's pico layout.
-fn inert_timestamp() -> z_timestamp_t {
-    z_timestamp_t {
-        valid: false,
-        id: crate::zid::z_id_t::empty(),
-        time: 0,
-    }
-}
 
 /// A timestamp of time word `time` and id prefix `zid`, as they lie on the wire: the one the sample
 /// and the reply metadata paths both make, so the two cannot render one differently.
@@ -4126,7 +4061,7 @@ pub unsafe extern "C" fn z_sample_kind(sample: *const z_loaned_sample_t) -> z_sa
         if sample.is_null() {
             return Z_SAMPLE_KIND_PUT;
         }
-        (*(sample as *const SampleMarshal)).pico_kind
+        sample_kind_of((*(sample as *const SampleMarshal)).parts().kind)
     })
 }
 
@@ -5220,7 +5155,7 @@ mod tests {
             let source = marshal.source_info_view();
             assert_eq!(marshal.source_info_view(), source);
             assert!(inside(&marshal, source as usize));
-            assert_eq!(marshal.written(), 0b0111, "each written once asked for");
+            assert_eq!(marshal.written(), 0b1111, "each written once asked for");
         }
     }
 
@@ -5321,77 +5256,6 @@ mod tests {
         assert!(
             crate::abi::HandleOwnership::handle_is_borrowed(field),
             "a copy of the view is a borrow"
-        );
-    }
-
-    /// A sample's kind and source identity are its pico-layout fields, written with the marshal from
-    /// what the decode carried: a program that takes the sample as a `_z_sample_t *` and reads
-    /// `sample->kind` and `sample->source_info`, as zenoh-pico's source-info API test does, reads
-    /// the sample's, and the accessors answer those same fields. A sample that carried no source
-    /// identity has pico's null one in the field and none from the accessor, and a kept copy has
-    /// the fields its original had. Turned red by a marshal that leaves either field unwritten, an
-    /// accessor that reads anything but the field, or a field that moves.
-    #[test]
-    fn a_samples_kind_and_source_info_are_its_pico_fields() {
-        let kind_at = core::mem::offset_of!(SampleMarshal, pico_kind);
-        let info_at = core::mem::offset_of!(SampleMarshal, pico_source_info);
-        // SAFETY: what a program reads at pico's offsets of the live marshal at `loaned`.
-        let fields = |loaned: *const z_loaned_sample_t| unsafe {
-            let base = loaned.cast::<u8>();
-            (
-                base.add(kind_at).cast::<z_sample_kind_t>().read(),
-                base.add(info_at).cast::<z_source_info_t>().read(),
-            )
-        };
-        let info = wz_session_core::sample::SourceInfo::new(&[0x5a, 0x11], 7, 0x0102_0304);
-        let mut deleted =
-            SampleRef::new("demo/source", b"", SampleKind::Del, Reliability::Reliable);
-        deleted.source_info = Some(&info);
-        // SAFETY: the marshal is let go before `deleted` and `info`.
-        let marshal = unsafe { SampleMarshal::lent(&deleted, true) };
-        let loaned = marshal.as_loaned();
-        let (kind, source) = fields(loaned);
-        assert_eq!(kind, Z_SAMPLE_KIND_DELETE);
-        let mut zid = [0u8; 16];
-        zid[..2].copy_from_slice(&[0x5a, 0x11]);
-        assert_eq!(source._source_id.zid.id, zid);
-        assert_eq!(source._source_id.eid, 7);
-        assert_eq!(source._source_sn, 0x0102_0304);
-        // SAFETY: the accessors of the live marshal.
-        unsafe {
-            assert_eq!(z_sample_kind(loaned), kind, "the accessor reads the field");
-        }
-        assert_eq!(
-            marshal.source_info_view() as usize,
-            loaned as usize + info_at,
-            "the accessor hands out the field"
-        );
-
-        // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(loaned) }
-            .expect("a place and room")
-            .cast::<KeptSample>();
-        // SAFETY: the place the clone filled, live until it is let go of below.
-        unsafe {
-            let (kept_kind, kept_source) = fields((*kept).marshal.as_loaned());
-            assert_eq!(kept_kind, Z_SAMPLE_KIND_DELETE, "a kept copy has the kind");
-            assert_eq!(kept_source._source_id.zid.id, zid, "and the source");
-            assert_eq!(kept_source._source_id.eid, 7);
-            assert_eq!(kept_source._source_sn, 0x0102_0304);
-            free_sample_marshal(kept.cast::<c_void>());
-        }
-
-        let put = SampleRef::new("demo/source", b"p", SampleKind::Put, Reliability::Reliable);
-        // SAFETY: the marshal is let go before `put`.
-        let plain = unsafe { SampleMarshal::lent(&put, true) };
-        let (kind, source) = fields(plain.as_loaned());
-        assert_eq!(kind, Z_SAMPLE_KIND_PUT);
-        assert_eq!(source._source_id.zid.id, [0u8; 16], "pico's null source");
-        assert_eq!(source._source_id.eid, 0);
-        assert_eq!(source._source_sn, 0);
-        assert!(
-            plain.source_info_view().is_null(),
-            "none carried, none answered"
         );
     }
 

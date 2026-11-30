@@ -4,17 +4,17 @@
     "a.pico-api.shortfall": {
       "state": "ratchet",
       "better": "lower",
-      "value": 1,
+      "value": 2,
       "target": 0,
-      "read": "2026-11-30",
+      "read": "2026-11-21",
       "debt": "debt-completeness-pico-api-shortfall"
     },
     "a.pico-api.wz-passes": {
       "state": "ratchet",
       "better": "higher",
-      "value": 17,
+      "value": 16,
       "target": null,
-      "read": "2026-11-30",
+      "read": "2026-11-28",
       "debt": null
     },
     "a.zenoh-c.shortfall": {

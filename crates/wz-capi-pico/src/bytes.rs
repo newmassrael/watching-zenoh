@@ -2082,49 +2082,6 @@ pub unsafe extern "C" fn z_bytes_is_empty(bytes: *const z_loaned_bytes_t) -> boo
     guard_val(|| z_bytes_len(bytes) == 0)
 }
 
-/// A payload's length (pico `_z_bytes_len`): the name zenoh-pico's `collections/bytes.h`
-/// declares beside the payload type, which its own API tests call on a sample's `payload`
-/// field. pico's loaned payload is that `_z_bytes_t`, so this is [`z_bytes_len`].
-///
-/// # Safety
-/// As [`z_bytes_len`].
-#[no_mangle]
-pub unsafe extern "C" fn _z_bytes_len(bytes: *const z_loaned_bytes_t) -> usize {
-    z_bytes_len(bytes)
-}
-
-/// Copy the first bytes of a payload into `dst`, at most `len`, and answer how many were
-/// copied (pico `_z_bytes_to_buf`, `src/collections/bytes.c`): the whole payload when `len`
-/// holds it, else `len` bytes of it, its segments one after another. A null payload or buffer
-/// copies nothing, where pico would read through it.
-///
-/// # Safety
-/// `bytes` must be null or a live loaned payload; `dst` must be null or valid for writes of
-/// `len` bytes, and not overlap the payload.
-#[no_mangle]
-pub unsafe extern "C" fn _z_bytes_to_buf(
-    bytes: *const z_loaned_bytes_t,
-    dst: *mut u8,
-    len: usize,
-) -> usize {
-    guard_val(|| {
-        let Some(buf) = bytes_ref(bytes) else {
-            return 0;
-        };
-        if dst.is_null() {
-            return 0;
-        }
-        // A payload's segments lie one after another in its bytes, so the first `len` bytes of
-        // its segments in order are the first `len` of its bytes.
-        let from = buf.as_slice();
-        let copied = from.len().min(len);
-        // SAFETY: the caller's: `dst` takes `len` bytes and `copied` is at most `len`; the
-        // payload's bytes are `copied` long at least.
-        unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), dst, copied) };
-        copied
-    })
-}
-
 /// Copy a loaned slice's bytes into an owned payload (pico
 /// `z_bytes_copy_from_slice`).
 ///
@@ -2802,35 +2759,6 @@ mod block_tests {
         assert_eq!(writer.segment(2), Some(&b"q"[..]));
         assert_eq!(writer.segment(3), None);
         assert_eq!(writer.segment(usize::MAX), None);
-    }
-
-    /// pico's private payload readers, which its own API tests call on a sample's `payload`
-    /// field, read a payload of segments as its bytes in order: `_z_bytes_len` the length of all
-    /// of them, and `_z_bytes_to_buf` the first `len` bytes, answering how many it copied, the
-    /// whole payload when `len` holds more. A null payload or buffer copies nothing. Turned red by
-    /// a reader of the first segment alone, or a copy past `len`.
-    #[test]
-    fn picos_private_readers_read_a_payload_of_segments_in_order() {
-        let mut payload = ByteBuf::copy_of(b"head").expect("room");
-        payload
-            .append_segments(&ByteBuf::copy_of(b"tail").expect("room"))
-            .expect("room");
-        let loaned = z_loaned_bytes_t::borrowed(&payload);
-        let mut out = [0u8; 16];
-        // SAFETY: `loaned` views `payload`, which outlives it, and `out` takes 16 bytes.
-        unsafe {
-            assert_eq!(_z_bytes_len(&loaned), 8);
-            assert_eq!(_z_bytes_to_buf(&loaned, out.as_mut_ptr(), out.len()), 8);
-            assert_eq!(&out[..8], b"headtail");
-            assert_eq!(out[8], 0, "nothing past the payload");
-            out = [0u8; 16];
-            assert_eq!(_z_bytes_to_buf(&loaned, out.as_mut_ptr(), 6), 6);
-            assert_eq!(&out[..6], b"headta");
-            assert_eq!(out[6], 0, "nothing past len");
-            assert_eq!(_z_bytes_to_buf(core::ptr::null(), out.as_mut_ptr(), 6), 0);
-            assert_eq!(_z_bytes_to_buf(&loaned, core::ptr::null_mut(), 6), 0);
-            assert_eq!(_z_bytes_len(core::ptr::null()), 0);
-        }
     }
 
     /// A payload of segments whose last a write grew, appended to a writer that keeps ends of its

@@ -18,23 +18,17 @@
 //! * `advanced_pubsub` and `callback_drop_on_undeclare` are linked with `tests/utils/tcp_proxy.c`
 //!   and built with `Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY`, as the CMake `if(UNIX)` arm does.
 //!
-//! `source_info` reads a sample as pico's `_z_sample_t` (its `kind`, `payload` and
-//! `source_info` members) and its payload with the `_z_bytes_len` / `_z_bytes_to_buf` that
-//! pico's `collections/bytes.h` declares. wz's sample view has pico's layout through its last
-//! member and exports the two readers, so it runs as upstream wrote it
-//! (`docs/design/pico-api-completeness.md`).
-//!
-//! Two programs are not run against wz, and each is held by a test of its own that says why.
+//! Three programs are not run against wz, and each is held by a test of its own that says why.
 //! They reach into zenoh-pico's PRIVATE layer: `_z_*` functions the library happens to export,
-//! and the fields of its session and transport structs (`_Z_RC_IN_VAL(zs)->_tp`, a
-//! `_z_session_t` built by hand), which a drop-in whose handles are opaque does not have.
-//! `*_reaches_pico_internals_wz_does_not_export` pins the exact set of symbols each one cannot
-//! link without, so the day wz exports one the test reds and the program moves to the run list.
+//! and the fields of its structs (`sample->payload`, a `_z_session_t` built by hand), which a
+//! drop-in whose handles are opaque does not have. `*_reaches_pico_internals_wz_does_not_export`
+//! pins the exact set of symbols each one cannot link without, so the day wz exports one the test
+//! reds and the program moves to the run list.
 //!
-//! Under the control (`WZ_PICO_API_ORACLE=1`, which links the real library) the same two tests
+//! Under the control (`WZ_PICO_API_ORACLE=1`, which links the real library) the same three tests
 //! hold what the real library does with the program, so the verdict that the reach is private
-//! and not a defect of the program is a run and not a remembered measurement. `admin_space` is
-//! a `BUILD_INTEGRATION` target and runs beside a zenohd as `api.sh` runs it.
+//! and not a defect of the program is a run and not a remembered measurement. `source_info` and
+//! `admin_space` are `BUILD_INTEGRATION` targets and run beside a zenohd as `api.sh` runs them.
 //! `timestamp` is not: upstream's `CMakeLists.txt` builds it under `BUILD_TESTING`, the arm that
 //! also compiles the library itself with `Z_TEST_HOOKS=1`, and calls
 //! `_z_timestamp_set_time_since_epoch_override`, which exists only in such a library. The
@@ -552,7 +546,20 @@ upstream_tests! {
     routed upstreams_callback_drop_on_undeclare_test_passes_on_wz_beside_a_zenohd => "z_api_callback_drop_on_undeclare_test", WITH_TCP_PROXY;
     routed upstreams_batching_test_passes_on_wz_beside_a_zenohd => "z_api_batching_test";
     routed upstreams_client_test_passes_on_wz_beside_a_zenohd => "z_client_test", CLIENT_TEST_PUBLIC_API;
-    routed upstreams_source_info_test_passes_on_wz_beside_a_zenohd => "z_api_source_info_test";
+}
+
+// wz-proves: none -- pins the set of pico-private symbols a program needs that wz does not export
+#[test]
+#[ignore = "compiles one of upstream's zenoh-pico API tests against wz; run by run-ci Layer Z"]
+fn upstreams_source_info_test_reaches_pico_internals_wz_does_not_export_zenohd_lane() {
+    // It reads the payload by the private `_z_bytes_*` accessors, off the `_z_sample_t` it is
+    // handed as a struct.
+    pinned(
+        "z_api_source_info_test",
+        &Build::default(),
+        &["_z_bytes_len", "_z_bytes_to_buf"],
+        Control::RunsBesideAZenohd,
+    );
 }
 
 // wz-proves: none -- pins the set of pico-private symbols a program needs that wz does not export
