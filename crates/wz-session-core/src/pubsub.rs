@@ -2013,7 +2013,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
             ))]
             if record.is_past_sender_bound() {
                 self.naming.aliases_mut().count_refused();
