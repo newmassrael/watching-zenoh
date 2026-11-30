@@ -6060,7 +6060,7 @@ impl SharedSession {
 
     /// R2579 — every session a DECLARATION made through this registry reaches:
     /// the faces AND the face-independent local plane. The read-side twin of
-    /// what [`Self::declare_subscriber`] and [`Self::declare_queryable`] write,
+    /// what [`Self::declare_subscriber`] and [`Self::declare_queryable_on_links`] write,
     /// which both end with `self.local.declare_*`.
     ///
     /// ⚠ The plane is named in prose rather than linked: the field is PRIVATE,
@@ -7652,9 +7652,12 @@ impl SharedSession {
         drop(sink);
     }
 
-    /// Record a C queryable in the SSOT and declare it on every live face —
-    /// the responder-side mirror of [`Self::declare_subscriber`], with the
-    /// same declare-before-peer semantics (no face yet → the entry is still
+    /// Record a C queryable in the SSOT and declare it on every live face of `links` (policy
+    /// `entity-link-restriction`; see [`Self::declare_subscriber_on_links`]), announced to every
+    /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
+    /// library does (`None` retracts by id alone): the registry's half of the port's one
+    /// declaration of a queryable ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]), with
+    /// the same declare-before-peer semantics as a subscriber's (no face yet → the entry is still
     /// recorded and every future face replays it).
     ///
     /// Per-face rid independence makes cross-face request-id collision
@@ -7662,53 +7665,6 @@ impl SharedSession {
     /// allocates its own request ids (`alloc_next_request_id` is per
     /// `SessionLinkActions`), so two peers querying concurrently cannot
     /// correlate onto one another's reply chain.
-    ///
-    /// `None` when the session has handed out every `u32` entity id, as
-    /// [`Self::declare_subscriber`] refuses.
-    pub fn declare_queryable(
-        &self,
-        keyexpr: String,
-        complete: bool,
-        allowed_origin: Locality,
-        sink: QueryableSink,
-    ) -> Option<QblId> {
-        self.declare_queryable_on_wire(
-            keyexpr,
-            WireKey::literal(),
-            complete,
-            allowed_origin,
-            None,
-            sink,
-        )
-    }
-
-    /// [`Self::declare_queryable`], announced to every peer as `wire` and
-    /// retracted naming `retraction` when the declaring ABI's reference
-    /// library does (`None` retracts by id alone).
-    pub fn declare_queryable_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        complete: bool,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: QueryableSink,
-    ) -> Option<QblId> {
-        self.declare_queryable_on_links(
-            keyexpr,
-            wire,
-            complete,
-            allowed_origin,
-            LinkRestriction::Any,
-            retraction,
-            sink,
-        )
-        .ok()
-        .map(|declared| declared.id)
-    }
-
-    /// [`Self::declare_queryable_on_wire`] for a queryable limited to the links of `links`
-    /// (policy `entity-link-restriction`); see [`Self::declare_subscriber_on_links`].
     #[allow(clippy::too_many_arguments)]
     pub fn declare_queryable_on_links(
         &self,
@@ -7794,7 +7750,7 @@ impl SharedSession {
     /// it, and drop every face's wz queryable for it (each emitting its wire
     /// `Declare(UndeclQueryable)`). Mirror of [`Self::undeclare_subscriber`],
     /// including the drop-outside-the-lock discipline.
-    pub fn undeclare_queryable(&self, id: QblId) {
+    fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
@@ -8285,6 +8241,7 @@ mod matching_aggregate_tests {
     /// queryable's key is lent with, from its declaration until it is retracted, when the hold goes
     /// back. Turned red by an entry that takes no hold, lends another text or no declaration, or
     /// lends its key past the retraction.
+    #[cfg(feature = "queryable")]
     #[test]
     fn a_queryable_lends_its_key_with_the_declaration_it_holds() {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
@@ -8302,19 +8259,24 @@ mod matching_aggregate_tests {
                 .get(row)
                 .map(|row| row.holds())
         };
-        let wz_capi_port::Declared { id, key: lent } = shared
-            .declare_queryable_on_links(
-                key.to_owned(),
-                WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
-                false,
-                Locality::Any,
-                LinkRestriction::Any,
-                None,
-                Arc::new(|_: &TokioQueryHolder| {
-                    Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
-                }),
-            )
-            .expect("a session with ids left declares");
+        let wz_capi_port::Declared {
+            id: entity,
+            key: lent,
+        } = wz_capi_port::SessionEngine::declare_entity_on_wire(
+            &shared,
+            key,
+            WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            },
+        )
+        .expect("a session with ids left declares");
+        let id = entity
+            .as_id()
+            .expect("the registry names its entities by their ids");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
         let kept = |shared: &SharedSession| shared.lock().qbls.iter().any(|entry| entry.id == id);
         assert!(kept(&shared), "CONTROL: the entry stands");
@@ -8326,7 +8288,7 @@ mod matching_aggregate_tests {
             (own.row, own.mapping, own.prefix_len),
             (row, hold.mapping_id(), key.len())
         );
-        shared.undeclare_queryable(id);
+        wz_capi_port::SessionEngine::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
         hold.release(&shared);
@@ -8485,12 +8447,20 @@ mod matching_aggregate_tests {
             shared.declare_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
             None
         );
-        let answer: QueryableSink = Arc::new(|_: &TokioQueryHolder| {
-            Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
-        });
-        assert_eq!(
-            shared.declare_queryable("wz/ids/past".to_owned(), false, Locality::Any, answer),
-            None
+        assert!(
+            wz_capi_port::SessionEngine::declare_entity_on_wire(
+                &shared,
+                "wz/ids/past",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                },
+            )
+            .is_err(),
+            "a queryable past the last id is refused"
         );
         assert_eq!(
             shared.declare_liveliness_token("wz/ids/past".to_owned()),
@@ -13068,14 +13038,21 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.queryables.len())
         };
         let before = rows();
-        let answer: QueryableSink = Arc::new(|_: &TokioQueryHolder| {
-            Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
-        });
-        let id = shared
-            .declare_queryable("wz/plane/qbl".to_owned(), false, Locality::Any, answer)
-            .expect("the id space has room");
+        let id = wz_capi_port::SessionEngine::declare_entity_on_wire(
+            &shared,
+            "wz/plane/qbl",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            },
+        )
+        .expect("the id space has room")
+        .id;
         assert_eq!(rows(), before + 1, "one row for the one queryable");
-        shared.undeclare_queryable(id);
+        wz_capi_port::SessionEngine::undeclare_entity(&shared, id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 

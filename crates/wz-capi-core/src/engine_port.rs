@@ -900,12 +900,11 @@ impl wz_capi_port::QueryHolder for FaceHolder {
 
 #[cfg(feature = "queryable")]
 impl SharedSession {
-    /// The queryable the port declares ([`SessionEngine::declare_entity_on_wire`]), limited
+    /// The queryable the port declares ([`SessionEngine::declare_entity_on_link_set`]), limited
     /// to the links of `links` (policy `entity-link-restriction`, see
-    /// [`Self::declare_queryable_on_links`]). The port has no operation that carries a set of
-    /// links, so a caller that holds the registry itself and states one calls this.
+    /// [`Self::declare_queryable_on_links`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn declare_port_queryable_on_links(
+    fn declare_port_queryable_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,

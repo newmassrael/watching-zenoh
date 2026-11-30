@@ -7111,10 +7111,14 @@ mod multicast_face_tests {
     use tokio::sync::{mpsc, watch, Notify};
     use wz_runtime_tokio::locality::Locality;
     use wz_runtime_tokio::multicast_glue::MulticastParams;
+    #[cfg(feature = "queryable")]
     use wz_runtime_tokio::query_sink::{QueryView, ReplyOut};
+    #[cfg(feature = "queryable")]
     use wz_runtime_tokio::reply_sink::ReplyView;
     use wz_runtime_tokio::runtime_impl::TokioTime;
-    use wz_runtime_tokio::session::{PublishOptions, QueryOptions, TokioQueryHolder};
+    use wz_runtime_tokio::session::PublishOptions;
+    #[cfg(feature = "queryable")]
+    use wz_runtime_tokio::session::QueryOptions;
     use wz_runtime_tokio::sink::SampleView;
     use wz_runtime_tokio_test_support::multicast_bus::GroupBus;
 
@@ -7122,7 +7126,7 @@ mod multicast_face_tests {
         serve_group, GroupDeclarations, GroupJoin, GroupLabel, GroupLinkSpec, GroupProfile,
         LinkRxConf, ResolvedGroup, SessionPolicy, TxQueueConf, WhatAmI,
     };
-    use crate::faces::{QueryableSink, SharedSession, SubscriberSink};
+    use crate::faces::{SharedSession, SubscriberSink};
 
     const ENDPOINT: &str = "udp/224.0.0.224:7447";
 
@@ -7408,20 +7412,25 @@ mod multicast_face_tests {
         })
     }
 
-    /// A queryable that answers `pong`.
-    fn answering_queryable() -> QueryableSink {
-        Arc::new(|_holder: &TokioQueryHolder| {
-            Box::new(|_query: &dyn QueryView, out: &mut dyn ReplyOut| out.reply(b"pong"))
-        })
+    /// A queryable that answers `pong`: what the port's one declaration is handed for it.
+    #[cfg(feature = "queryable")]
+    fn answering_queryable() -> wz_capi_port::QueryableSink {
+        wz_capi_port::QueryableSink::shared(
+            |_query: &dyn QueryView,
+             out: &mut dyn ReplyOut,
+             _holder: &dyn wz_capi_port::QueryHolder| { out.reply(b"pong") },
+        )
     }
 
     /// One get's reply callback: what it heard, and a share of the hold whose last drop
     /// is the get's end.
+    #[cfg(feature = "queryable")]
     struct Leg {
         replies: Arc<Mutex<Vec<Vec<u8>>>>,
         _end: Arc<EndsOnDrop>,
     }
 
+    #[cfg(feature = "queryable")]
     impl Leg {
         fn fire(&self, view: &dyn ReplyView) {
             self.replies
@@ -7431,8 +7440,10 @@ mod multicast_face_tests {
         }
     }
 
+    #[cfg(feature = "queryable")]
     struct EndsOnDrop(Arc<Notify>);
 
+    #[cfg(feature = "queryable")]
     impl Drop for EndsOnDrop {
         fn drop(&mut self) {
             self.0.notify_one();
@@ -7452,6 +7463,7 @@ mod multicast_face_tests {
     /// which a paused clock does not wait for. While this runtime waits on that one, a
     /// paused clock advances to its next timer, so a bound here would elapse before the
     /// datagram it waits for was written.
+    #[cfg(feature = "queryable")]
     #[tokio::test]
     async fn two_sessions_put_and_get_through_their_group_faces() {
         let local = tokio::task::LocalSet::new();
@@ -7481,11 +7493,16 @@ mod multicast_face_tests {
                 let b_task = join(&bus, 2, &b, GroupDeclarations::None, stop_rx, up_tx);
                 assert_eq!(up_rx.recv().await, Some(true), "the first face joined");
                 assert_eq!(up_rx.recv().await, Some(true), "the second face joined");
-                let _qbl = b.declare_queryable(
-                    "demo/mc/q".into(),
-                    true,
-                    Locality::Any,
-                    answering_queryable(),
+                let _qbl = wz_capi_port::SessionEngine::declare_entity_on_wire(
+                    &*b,
+                    "demo/mc/q",
+                    crate::faces::WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: true,
+                        allowed_origin: Locality::Any,
+                        sink: answering_queryable(),
+                    },
                 );
                 // Each admits the other from its beacon; a put before B admits A is dropped
                 // by B, as a frame from a member that never joined is.
