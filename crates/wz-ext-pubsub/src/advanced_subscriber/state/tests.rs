@@ -1349,3 +1349,46 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
         "every row is busy, whatever its kind: a new timestamped source has none"
     );
 }
+
+/// The one drain of an owner's held records goes least key first, hands on each record its
+/// callback admits and lets the others go unseen, and leaves none of the owner's held and another
+/// owner's untouched. Turned red by a drain that skips the least key, hands on a record its
+/// callback refused, or leaves one held.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
+    let mut span = PendingSpan::empty();
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+        d.lock().unwrap().push(s.view().payload()[0]);
+    }));
+    let mut miss_handlers = MissHandlers::default();
+    let mut out = Outlet {
+        ring: span.ring(),
+        on_sample: &mut on_sample,
+        miss_handlers: &mut miss_handlers,
+    };
+    for (owner, sn) in [(1u32, 7u32), (1, 3), (2, 5), (1, 5)] {
+        let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
+        sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+        assert!(
+            out.hold(owner, &Delivery::Lent(&sample)),
+            "the ring has room"
+        );
+    }
+    let mut seen = Vec::new();
+    out.drain(1, Order::Sn, &mut |key, _, _| {
+        seen.push(key);
+        key != 5
+    });
+    assert_eq!(seen, [3, 5, 7], "least key first, each once");
+    assert_eq!(out.held(1), 0, "nothing of the owner is left held");
+    assert_eq!(out.held(2), 1, "another owner's record stays");
+    drop(out);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [3, 7],
+        "the refused one went unseen"
+    );
+}

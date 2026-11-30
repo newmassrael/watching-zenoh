@@ -816,13 +816,29 @@ impl Outlet<'_> {
         }
     }
 
-    /// Hand the record at `at` to the sample callback when `admit` says so of its timestamp,
-    /// and let it go either way.
-    #[cfg(feature = "advanced-history")]
-    fn hand_on_if(&mut self, at: usize, admit: impl FnOnce(Option<&TimestampHint>) -> bool) {
-        if let Some(ring) = self.ring.as_mut() {
+    /// Go through every record `owner` holds back, least key by `order` first, handing each to
+    /// the sample callback when `goes` says so of its key and its timestamp, and letting each go
+    /// either way. `goes` is handed the miss listeners, to report a hole it gives up. The one
+    /// search of an owner's next held record, which the sequenced and the timestamped arms share.
+    // Out of line, over a callback of one type: every flush of either arm is this one body.
+    #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
+    fn drain(
+        &mut self,
+        owner: u32,
+        order: Order,
+        goes: &mut dyn FnMut(
+            u64,
+            Option<&wz_session_core::sample::TimestampHint>,
+            &mut MissHandlers,
+        ) -> bool,
+    ) {
+        let Some(ring) = self.ring.as_mut() else {
+            return;
+        };
+        while let Some((key, at)) = ring.first(owner, order) {
             if let Some(view) = ring.view_at(at) {
-                if admit(view.timestamp()) {
+                if goes(key, view.timestamp(), &mut *self.miss_handlers) {
                     self.on_sample.call(Delivery::Lent(&view));
                 }
             }
@@ -1291,20 +1307,18 @@ fn flush_timestamped(state: &mut TimestampedState, owner: u32, out: &mut Outlet<
 /// than the last handed on; the others are let go.
 #[cfg(feature = "advanced-history")]
 fn drain_timestamped(state: &mut TimestampedState, owner: u32, out: &mut Outlet<'_>) {
-    while let Some((_, at)) = out.first(owner, Order::Time) {
-        out.hand_on_if(at, |ts| match ts {
-            Some(ts)
-                if state
-                    .last_delivered
-                    .as_ref()
-                    .is_none_or(|last| timestamp_strictly_newer(ts, last)) =>
-            {
-                state.last_delivered = Some(ts.clone());
-                true
-            }
-            _ => false,
-        });
-    }
+    out.drain(owner, Order::Time, &mut |_, ts, _| match ts {
+        Some(ts)
+            if state
+                .last_delivered
+                .as_ref()
+                .is_none_or(|last| timestamp_strictly_newer(ts, last)) =>
+        {
+            state.last_delivered = Some(ts.clone());
+            true
+        }
+        _ => false,
+    });
 }
 
 /// Hold the timestamped `sample`, stamped `ts`, back as a record of `owner` while the history it
@@ -2075,13 +2089,7 @@ fn flush_sequenced(
     owner: u32,
     out: &mut Outlet<'_>,
 ) {
-    while let Some((key, at)) = out.first(owner, Order::Sn) {
-        let goes =
-            u32::try_from(key).is_ok_and(|sn| admit_in_order(state, source, sn, out.miss_handlers));
-        if goes {
-            out.hand_on(at);
-        } else {
-            out.let_go(at);
-        }
-    }
+    out.drain(owner, Order::Sn, &mut |key, _, miss_handlers| {
+        u32::try_from(key).is_ok_and(|sn| admit_in_order(state, source, sn, miss_handlers))
+    });
 }
