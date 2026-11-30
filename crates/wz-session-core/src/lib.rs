@@ -827,9 +827,9 @@ pub mod plane_lock;
 /// registered in, as the session's state ends them. Unconditional: its rows are a bounded table.
 pub mod pending_get;
 
-/// The legs of the gets pending on one face: which of its peer's answers names which get of the
-/// session's tables, and how a Response of that peer is read. Unconditional: its rows are a
-/// bounded table.
+/// The legs of the gets a session holds pending, one relation keyed by face: which of a face's
+/// peer's answers names which get of the session's tables. Unconditional: its rows are a bounded
+/// table.
 pub mod get_legs;
 
 /// The session's round of deliveries: what the session hands its callbacks under its lock, held

@@ -346,7 +346,7 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 #[cfg(not(wz_lent))]
 mod state_places;
 #[cfg(all(feature = "query", wz_lent))]
-pub(crate) use registry::set_get_bytes;
+pub(crate) use registry::leg_bytes;
 #[cfg(not(any(feature = "listen", feature = "group")))]
 use registry::NoOtherSets;
 #[cfg(wz_round)]
@@ -3540,7 +3540,7 @@ fn cancel_next_get(
 ) -> Option<(PendingGetHandle, Removal<ReplyRow>)> {
     let (handle, retired) =
         tables_mut(hand.app).retire_next_get_of(cursor, picks, ReplyRow::cancel)?;
-    hand.registry.forget_get(hand.faces, handle);
+    hand.registry.forget_get(handle);
     Some((handle, retired.map(CoopGet::into_callback)))
 }
 
@@ -4316,7 +4316,7 @@ where
         }
     }
 
-    #[cfg(any(feature = "query", feature = "liveliness"))]
+    #[cfg(feature = "liveliness")]
     fn each_mut(&mut self, each: &mut dyn FnMut(FaceId, &mut FaceTables) -> bool) {
         for (_, record) in self.records_mut() {
             if record.holds(record.id) && !each(record.id, &mut record.set) {
@@ -5263,15 +5263,12 @@ impl LegRid {
     }
 }
 
-/// A leg held on face `face` whose request did not go out: it goes from the face's table, and its
-/// count on the row of `get` with it. That count is the asker's own where the leg was the get's
+/// A leg held on face `face` whose request did not go out: it goes from the session's legs, and
+/// its count on the row of `get` with it. That count is the asker's own where the leg was the get's
 /// last, which then ends the get; any other leaves the asker's own leg keeping the get standing.
 #[cfg(feature = "query")]
 fn forget_unsent_leg(hand: Dispatch<'_>, face: FaceId, get: PendingGetHandle) {
-    let forgot = hand
-        .registry
-        .gets_mut(hand.faces, face)
-        .is_some_and(|gets| gets.legs.forget(get) > 0);
+    let forgot = hand.registry.legs.queries.forget_on(face, get) > 0;
     if forgot {
         let _ = tables_mut(hand.app).end_leg(get);
     }
@@ -10597,9 +10594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.unreleased() else {
                 break;
             };
-            let Core {
-                session, transport, ..
-            } = &mut core.0;
+            let Core { session, .. } = &mut core.0;
             let registry = &mut session.registry;
             let tables = tables_mut(&mut session.app);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
@@ -10633,11 +10628,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let retired = tables
                 .retire_get(handle)
                 .map(|removal| removal.map(CoopGet::into_callback));
-            // An answered get holds no leg on any face: it ended answered because its last leg
-            // ended, and every leg leaves its face's table as it ends. Only a get its deadline ended
-            // may hold legs still owed a Final.
+            // An answered get holds no leg: it ended answered because its last leg ended, and
+            // every leg leaves the session's legs as it ends. Only a get its deadline ended may
+            // hold legs still owed a Final.
             if end != GetEnd::Answered {
-                registry.forget_get(&mut transport.links, handle);
+                registry.forget_get(handle);
             }
             drop(core);
             current = None;
@@ -13202,11 +13197,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let leg_id = registry::snapshot_leg(interest_id);
                 let app = &mut core.session.app;
                 let registry = &mut core.session.registry;
-                let links = &mut core.transport.links;
-                // A face with no row for one more snapshot is not asked.
-                if !registry
-                    .gets_mut(links, face)
-                    .is_some_and(|gets| gets.snapshots.has_room())
+                // A face the session no longer holds, or a session with no row for one more leg of
+                // a snapshot, is not asked.
+                if !Registry::asks(&core.transport.links, face)
+                    || !registry.legs.snapshots.has_room()
                 {
                     return LegTurn::Skipped;
                 }
@@ -13254,9 +13248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 // One DeclFinal: the face's peer's. Held before the Interest goes out, so no
                 // answer can arrive before its leg.
-                let held = registry
-                    .gets_mut(links, face)
-                    .is_some_and(|gets| gets.snapshots.hold(leg_id, snapshot));
+                let held = Registry::asks(&core.transport.links, face)
+                    && registry.legs.snapshots.hold(face, leg_id, snapshot);
                 if !held {
                     let _ = tables_mut(app).end_leg(snapshot);
                     return LegTurn::Skipped;
@@ -13276,10 +13269,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if !sent {
                     // Nothing went out: the leg goes, and with it its count on the snapshot's row.
                     let app = &mut core.session.app;
-                    let registry = &mut core.session.registry;
-                    let forgot = registry
-                        .gets_mut(&mut core.transport.links, face)
-                        .is_some_and(|gets| gets.snapshots.forget(snapshot) > 0);
+                    let forgot = core
+                        .session
+                        .registry
+                        .legs
+                        .snapshots
+                        .forget_on(face, snapshot)
+                        > 0;
                     if forgot {
                         let _ = tables_mut(app).end_leg(snapshot);
                     }
@@ -13344,11 +13340,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             finals,
             last,
         } = entry;
-        // A leg no row of its face holds is refused before the get's row is begun.
-        let Some(gets) = hand.registry.gets_mut(hand.faces, face) else {
+        // A leg of a face the session no longer holds, or one the session's legs have no row for,
+        // is refused before the get's row is begun.
+        if !Registry::asks(&*hand.faces, face) {
             return LegHeld::Gone;
-        };
-        if !gets.legs.has_room() {
+        }
+        if !hand.registry.legs.queries.has_room() {
             return LegHeld::NoRoom;
         }
         let (get, begun) = match *ask.get {
@@ -13395,10 +13392,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return LegHeld::NoRoom;
         }
         let rid = rid.of(get);
-        let held = hand
-            .registry
-            .gets_mut(hand.faces, face)
-            .is_some_and(|gets| gets.legs.hold_owing(rid, get, finals));
+        let held = Registry::asks(&*hand.faces, face)
+            && hand
+                .registry
+                .legs
+                .queries
+                .hold_owing(face, rid, get, finals);
         if !held {
             // A leg counted beside the asker's goes with it; the asker's own leg, still the
             // asker's, keeps the get standing.

@@ -21,8 +21,6 @@ use core::mem::MaybeUninit;
 #[cfg(wz_lent)]
 use core::ptr::NonNull;
 
-#[cfg(wz_on_use)]
-use super::Gets;
 use super::{FaceSet, FaceTables};
 use crate::arena::FacePeers;
 #[cfg(wz_lent)]
@@ -33,7 +31,6 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::peer_tables::PeerRows;
-use wz_session_core::slot_observer::RequesterRows;
 
 /// What builds the set of each face of the session as its record is made: see the module
 /// documentation.
@@ -52,8 +49,6 @@ pub(in crate::engine) struct SetSource {
     /// The session's key budget, which a set's tables count their keys against.
     #[cfg(wz_on_use)]
     keys: BudgetKeys,
-    /// The rows of each set's gets.
-    gets: RequesterRows,
     /// The rows of each set's peer tables.
     peer: PeerRows,
     /// The session limits a set's tables are held to.
@@ -68,18 +63,17 @@ impl SetSource {
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
     /// first the dial role's: the span of every place a face with a peer may take lent from `arena`
     /// whole now and written by none of this, each set's keys kept in `keys`, whose directory names
-    /// the session's pools what its peer writes lies in, its gets of `gets` rows and its peer's
-    /// tables of `peers`' rows, held to `limits`. Refused when the arena has not the spans, which one reserved by the plan that
+    /// the session's pools what its peer writes lies in, its peer's tables of `peers`' rows, held
+    /// to `limits`. Refused when the arena has not the spans, which one reserved by the plan that
     /// counts the sets always has.
     #[cfg(wz_lent)]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
-        gets: RequesterRows,
         peers: &FacePeers,
         limits: SessionLimits,
     ) -> Result<Self, LendRefused> {
-        let span = FaceTables::arena_bytes(gets, peers.rows).and_then(Arena::span);
+        let span = super::set_peer_bytes(peers.rows).and_then(Arena::span);
         let places = peers.sets();
         let peered = places.saturating_sub(usize::from(!peers.dial));
         let spans = arena.lend_span(span.and_then(|span| span.checked_mul(peered)))?;
@@ -87,7 +81,6 @@ impl SetSource {
             spans,
             span: span.unwrap_or(0),
             keys,
-            gets,
             peer: peers.rows,
             limits,
             dial: peers.dial,
@@ -96,19 +89,13 @@ impl SetSource {
     }
 
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
-    /// first the dial role's: each table of a set counted from `gets` rows of its gets and `peers`'
-    /// rows of its peer's tables and taking its memory at its first row, every key counted against
-    /// `keys`, held to `limits`. Takes nothing.
+    /// first the dial role's: each table of a set counted from `peers`' rows of its peer's tables
+    /// and taking its memory at its first row, every key counted against `keys`, held to
+    /// `limits`. Takes nothing.
     #[cfg(wz_on_use)]
-    pub(super) fn counted(
-        keys: BudgetKeys,
-        gets: RequesterRows,
-        peers: &FacePeers,
-        limits: SessionLimits,
-    ) -> Self {
+    pub(super) fn counted(keys: BudgetKeys, peers: &FacePeers, limits: SessionLimits) -> Self {
         Self {
             keys,
-            gets,
             peer: peers.rows,
             limits,
             dial: peers.dial,
@@ -175,7 +162,7 @@ impl SetSource {
                 self.span,
             )
         };
-        let lent = set.lend(&mut arena, self.keys, self.gets, self.peer);
+        let lent = set.lend(&mut arena, self.keys, self.peer);
         debug_assert!(lent.is_ok(), "a place's span holds its set's rows");
     }
 
@@ -190,28 +177,21 @@ impl SetSource {
         // transparent), so this is the place of a whole set, reached by nothing else.
         let set = unsafe { &mut *place.as_mut_ptr().cast::<MaybeUninit<FaceTables>>() };
         let set = FaceTables::rowless_in(set, &self.limits);
-        let (gets, peer) = if self.peered(at) {
-            (self.gets, self.peer)
+        let peer = if self.peered(at) {
+            self.peer
         } else {
-            (RequesterRows::default(), PeerRows::default())
+            PeerRows::default()
         };
-        set.count_rows(self.keys, gets, peer, &self.limits);
+        set.count_rows(self.keys, peer, &self.limits);
     }
 }
 
 #[cfg(wz_on_use)]
 impl FaceTables {
-    /// Count a set of no rows where it lies: its gets of `gets` rows and its peer's tables of
-    /// `peer`, each taking its memory at its first row, every key counted against `keys`, the
-    /// session's key budget, and held to `limits`.
-    fn count_rows(
-        &mut self,
-        keys: BudgetKeys,
-        gets: RequesterRows,
-        peer: PeerRows,
-        limits: &SessionLimits,
-    ) {
-        self.gets = Gets::counted(keys, gets, limits);
+    /// Count a set of no rows where it lies: its peer's tables of `peer`, each taking its memory at
+    /// its first row, every key counted against `keys`, the session's key budget, and held to
+    /// `limits`.
+    fn count_rows(&mut self, keys: BudgetKeys, peer: PeerRows, limits: &SessionLimits) {
         self.peer.count_rows(keys, peer, limits);
     }
 }

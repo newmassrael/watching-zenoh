@@ -8,7 +8,8 @@
 //! The tables' own descriptions are the session core's (`SessionTables::places`,
 //! `SlotObserverOf::places`, `PeerTables::places`, `GetLegs::places`); these join them at the
 //! offsets the application's half, the registry and a set keep them at, so where a table lies and
-//! how many rows it is lent is one fact, read by both forms.
+//! how many rows it is lent is one fact, read by both forms. The legs of the session's gets are
+//! the registry's, one relation for every face, so a set describes none.
 //!
 //! A plan walks the application's half's lines and then the registry's at the open, from one
 //! lender, and each face's set when the face is made in its place's span (`sets::SetSource`), so
@@ -44,60 +45,60 @@ use wz_session_core::pubsub::SubscriberPeer;
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::PendingGetHandle;
 use wz_session_core::session_tables::SESSION_TABLE_LINES;
-#[cfg(wz_lent)]
+#[cfg(all(feature = "query", wz_lent))]
 use wz_session_core::slot_observer::RequesterRows;
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
-#[cfg(feature = "query")]
-use super::Gets;
 use super::{App, AppHold, FaceTables, Peer, Registry};
+#[cfg(feature = "query")]
+use super::{FaceId, Legs};
 use crate::engine::CoopTables;
 #[cfg(any(feature = "query", wz_lent))]
 use crate::RowPolicy;
 
-/// The rows a region keeps for the legs one set holds of the session's gets, or the session's own
-/// queryables hold: its queries' and, with `liveliness-get`, its snapshots'.
+/// The rows a region keeps for the legs of the session's gets: its queries' and, with
+/// `liveliness-get`, its snapshots'.
 #[cfg(feature = "query")]
-pub(super) struct GetRows {
-    legs: GetLegsRows<PendingGetHandle>,
+pub(super) struct LegRows {
+    queries: GetLegsRows<FaceId, PendingGetHandle, { super::QUERY_LEGS }>,
     #[cfg(feature = "liveliness-get")]
-    snapshots: GetLegsRows<PendingGetHandle, { super::SNAPSHOT_LEGS }>,
+    snapshots: GetLegsRows<FaceId, PendingGetHandle, { super::SNAPSHOT_LEGS }>,
 }
 
 // SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
 #[cfg(feature = "query")]
-unsafe impl ZeroEmpty for GetRows {}
+unsafe impl ZeroEmpty for LegRows {}
 
-/// The lines one set's legs take in a description: a table of legs each for its queries and its
-/// snapshots, none in a build that asks nothing.
+/// The lines the legs of the session's gets take in a description: a relation of legs each for
+/// its queries and its snapshots, none in a build that asks nothing.
 #[cfg(all(feature = "query", not(feature = "liveliness-get")))]
-const GET_LINES: usize = GET_LEGS_LINES;
+const LEG_LINES: usize = GET_LEGS_LINES;
 #[cfg(all(feature = "query", feature = "liveliness-get"))]
-const GET_LINES: usize = 2 * GET_LEGS_LINES;
+const LEG_LINES: usize = 2 * GET_LEGS_LINES;
 #[cfg(not(feature = "query"))]
-const GET_LINES: usize = 0;
+const LEG_LINES: usize = 0;
 
 #[cfg(feature = "query")]
-impl Gets {
-    /// The description of a set's legs at `at` and, in a region, their [`GetRows`] at `rows`:
-    /// each table of legs, lent by a plan the count of its kind of get on one face (a face's
-    /// `RowCount::Queries` and `RowCount::LivelinessGets`). A leg keeps no key and the tables
-    /// state no quota (the session's table of gets bounds them), so nothing holds them to the
-    /// limits after.
-    const fn places(at: usize, rows: usize) -> RegionLines<GET_LINES> {
+impl Legs {
+    /// The description of the session's legs at `at` and, in a region, their [`LegRows`] at
+    /// `rows`: each relation of legs, lent by a plan the count of its kind of leg on every face
+    /// (`RowCount::Queries` and `RowCount::LivelinessGets`, `crate::arena::GetTables::legs`). A
+    /// leg keeps no key and the relations state no quota (the session's table of gets bounds
+    /// them), so nothing holds them to the limits after.
+    const fn places(at: usize, rows: usize) -> RegionLines<LEG_LINES> {
         let lines = RegionLines::EMPTY.with(
-            &GetLegs::<PendingGetHandle, RowPolicy>::places(
-                at.wrapping_add(offset_of!(Gets, legs)),
-                rows.wrapping_add(offset_of!(GetRows, legs)),
+            &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::QUERY_LEGS }>::places(
+                at.wrapping_add(offset_of!(Legs, queries)),
+                rows.wrapping_add(offset_of!(LegRows, queries)),
                 RowCount::Queries,
             ),
             0,
         );
         #[cfg(feature = "liveliness-get")]
         let lines = lines.with(
-            &GetLegs::<PendingGetHandle, RowPolicy, { super::SNAPSHOT_LEGS }>::places(
-                at.wrapping_add(offset_of!(Gets, snapshots)),
-                rows.wrapping_add(offset_of!(GetRows, snapshots)),
+            &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::SNAPSHOT_LEGS }>::places(
+                at.wrapping_add(offset_of!(Legs, snapshots)),
+                rows.wrapping_add(offset_of!(LegRows, snapshots)),
                 RowCount::LivelinessGets,
             ),
             0,
@@ -106,24 +107,21 @@ impl Gets {
     }
 }
 
-/// The rows a region keeps for one set of face tables: its peer's stagings, the Finals owed to its
-/// peer's queries, and its pending gets. A plan keeps none, and reads no line's offset into them.
+/// The rows a region keeps for one set of face tables: its peer's stagings and the Finals owed to
+/// its peer's queries. A plan keeps none, and reads no line's offset into them.
 pub(super) struct FaceTableRows {
     peer: PeerTableRows,
     #[cfg(feature = "queryable")]
     finals: wz_session_core::reply_stage::FinalStageRows,
-    #[cfg(feature = "query")]
-    gets: GetRows,
 }
 
-/// The lines one set of face tables takes in a description, at most: its peer's, its Finals' and
-/// its gets'.
-pub(super) const FACE_TABLE_LINES: usize = PEER_TABLE_LINES + 1 + GET_LINES;
+/// The lines one set of face tables takes in a description, at most: its peer's and its Finals'.
+pub(super) const FACE_TABLE_LINES: usize = PEER_TABLE_LINES + 1;
 
 impl FaceTables {
     /// The description of a set at `at` and, in a region, its `FaceTableRows` at `rows`: its
-    /// peer's tables' lines, its Finals' where the build answers queries, and its gets' where it
-    /// asks them, each lent by a plan the count of the face's rows that holds it.
+    /// peer's tables' lines and its Finals' where the build answers queries, each lent by a plan
+    /// the count of the face's rows that holds it.
     pub(super) const fn places(at: usize, rows: usize) -> RegionLines<FACE_TABLE_LINES> {
         let peer = at.wrapping_add(offset_of!(FaceTables, peer));
         let lines = RegionLines::EMPTY.with(
@@ -135,14 +133,6 @@ impl FaceTables {
             peer,
             rows.wrapping_add(offset_of!(FaceTableRows, finals)),
         ));
-        #[cfg(feature = "query")]
-        let lines = lines.with(
-            &Gets::places(
-                at.wrapping_add(offset_of!(FaceTables, gets)),
-                rows.wrapping_add(offset_of!(FaceTableRows, gets)),
-            ),
-            0,
-        );
         lines
     }
 }
@@ -150,41 +140,19 @@ impl FaceTables {
 #[cfg(wz_lent)]
 impl FaceTables {
     /// The description of a set from its start: the lines `Self::lend` lends and
-    /// `Self::arena_bytes` counts.
+    /// `set_peer_bytes` counts.
     pub(super) const LINES: RegionLines<FACE_TABLE_LINES> = Self::places(0, 0);
 
-    /// The counts a set's lines are lent: `gets` of its gets and `peer` of its peer's stagings
-    /// and Finals.
-    pub(super) const fn counts(gets: RequesterRows, peer: PeerRows) -> RowCounts {
-        peer.counts().and(&gets.counts())
-    }
-
-    /// The bytes of an arena a set of `gets` and `peer` rows takes where it is lent
-    /// (`Self::lend`): its description's lines summed, and the row its peer's side composes keys
-    /// in. `None` past the address space. The span of each place a face's set is lent its rows
-    /// from (`sets::SetSource`).
-    pub(super) const fn arena_bytes(gets: RequesterRows, peer: PeerRows) -> Option<usize> {
-        match (
-            seq_bytes(Self::LINES.seq_lines(), &Self::counts(gets, peer)),
-            SubscriberPeer::<RowPolicy>::compose_bytes(),
-        ) {
-            (Some(lines), Some(compose)) => lines.checked_add(compose),
-            _ => None,
-        }
-    }
-
     /// Lend a set of no rows its rows where it lies, from `arena`, by one walk of its description:
-    /// `gets` rows of its gets and `peer` of its peer's stagings and Finals, each line the
-    /// arena's next span, each table's keys kept in `keys`, the session's key arena; then the row
-    /// its peer's side composes keys in, which a region keeps inline. Its legs state no quota of
-    /// their own (the session's table of gets bounds them), and its peer's tables were held to the
-    /// session's limits when the set was made. Refused when the arena has not the rows; the set
-    /// stays whole, with what was lent before the refusal.
+    /// `peer` rows of its peer's stagings and Finals, each line the arena's next span, each table's
+    /// keys kept in `keys`, the session's key arena; then the row its peer's side composes keys in,
+    /// which a region keeps inline. Its peer's tables were held to the session's limits when the
+    /// set was made. Refused when the arena has not the rows; the set stays whole, with what was
+    /// lent before the refusal.
     pub(super) fn lend(
         &mut self,
         arena: &mut Arena,
         keys: KeySpace,
-        gets: RequesterRows,
         peer: PeerRows,
     ) -> Result<(), LendRefused> {
         let mut lend = TableLender::new(arena);
@@ -198,7 +166,7 @@ impl FaceTables {
                 NonNull::from(&mut *self).cast::<u8>(),
                 keys,
                 &Self::LINES,
-                &Self::counts(gets, peer),
+                &peer.counts(),
                 &mut lend,
             );
         }
@@ -208,19 +176,20 @@ impl FaceTables {
     }
 }
 
-/// The bytes of an arena a set's gets take, `gets` rows of them: the set's description's lines of
-/// the gets' counts, each other line lent none under them. What a plan reports as a table of gets
-/// (`crate::arena::ArenaPart::PendingGets`), the session's own gets' table being of the same
-/// description (`Gets::places`). `None` past the address space.
+/// The bytes of an arena the legs of the session's gets take, `legs` rows of them
+/// (`crate::arena::GetTables::legs`): the registry's description's lines of the legs' counts,
+/// each other line lent none under them. What a plan reports as the session's pending gets
+/// (`crate::arena::ArenaPart::PendingGets`). `None` past the address space.
 #[cfg(all(feature = "query", wz_lent))]
-pub(crate) const fn set_get_bytes(gets: RequesterRows) -> Option<usize> {
-    seq_bytes(FaceTables::LINES.seq_lines(), &gets.counts())
+pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
+    seq_bytes(Registry::LINES.seq_lines(), &legs.counts())
 }
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
-/// lines of the peer's counts, each other line lent none under them, and the row the peer's side
-/// composes keys in, which no line names. What a plan reports as a face's peer tables
-/// (`crate::arena::ArenaPart::PeerTables`). `None` past the address space.
+/// lines of the peer's counts and the row the peer's side composes keys in, which no line names,
+/// the whole of what a set is lent (`FaceTables::lend`). What a plan reports as a face's peer
+/// tables (`crate::arena::ArenaPart::PeerTables`) and the span of each place a face's set is lent
+/// its rows from (`sets::SetSource`). `None` past the address space.
 #[cfg(wz_lent)]
 pub(crate) const fn set_peer_bytes(peer: PeerRows) -> Option<usize> {
     match (
@@ -238,20 +207,14 @@ const OWED_LINES: usize = 1;
 #[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
 const OWED_LINES: usize = 0;
 
-/// The lines of the session's own gets, in a build that answers its own.
-#[cfg(feature = "local-queryable")]
-const LOCAL_LINES: usize = GET_LINES;
-#[cfg(not(feature = "local-queryable"))]
-const LOCAL_LINES: usize = 0;
-
 /// The lines of the application's half's description (`AppHold::places`), at most: its lists'
 /// and its tables'.
 pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
 /// The lines of the registry's own description (`Registry::places`), at most: the owed tokens' and
-/// the session's own gets'. Each face's set is the face's record's, described by the set's own
-/// lines where it lies (`FaceTables::places`).
-pub(super) const REGISTRY_LINES: usize = OWED_LINES + LOCAL_LINES;
+/// the legs of the session's gets. Each face's set is the face's record's, described by the set's
+/// own lines where it lies (`FaceTables::places`).
+pub(super) const REGISTRY_LINES: usize = OWED_LINES + LEG_LINES;
 
 /// Where a region keeps the rows of each part of the application's half's description, from the
 /// start of what the description describes. A plan keeps none: it lends each line the arena's next
@@ -272,17 +235,17 @@ impl AppRowsAt {
 /// Where a region keeps the rows of each part of the registry's own description, as
 /// [`AppRowsAt`] says of the application's half's.
 pub(super) struct RegistryRowsAt {
-    /// The session's own gets' rows.
-    #[cfg(feature = "local-queryable")]
-    pub(super) local: usize,
+    /// The rows of the legs of the session's gets.
+    #[cfg(feature = "query")]
+    pub(super) legs: usize,
 }
 
 #[cfg(wz_lent)]
 impl RegistryRowsAt {
     /// A plan's: no rows kept beside the registry.
     const LENT: Self = Self {
-        #[cfg(feature = "local-queryable")]
-        local: 0,
+        #[cfg(feature = "query")]
+        legs: 0,
     };
 }
 
@@ -303,8 +266,8 @@ impl AppHold {
 
 impl Registry {
     /// The description of a registry at `at` and, in a region, its rows where `rows` says: the
-    /// tokens owed by the faces that went where faces go, and the session's own gets' where it
-    /// answers its own; and the handle each keeps to the key arena. A set's own lines are the set's
+    /// tokens owed by the faces that went where faces go, and the legs of the session's gets where
+    /// it asks them; and the handle each keeps to the key arena. A set's own lines are the set's
     /// description (`FaceTables::places`), walked where the set lies.
     pub(super) const fn places(at: usize, rows: RegistryRowsAt) -> RegionLines<REGISTRY_LINES> {
         let lines = RegionLines::EMPTY;
@@ -312,18 +275,18 @@ impl Registry {
         let lines = lines.seq(super::owed::Owed::place(
             at.wrapping_add(offset_of!(Self, owed)),
         ));
-        #[cfg(feature = "local-queryable")]
+        #[cfg(feature = "query")]
         let lines = lines.with(
-            &Gets::places(at.wrapping_add(offset_of!(Self, local)), rows.local),
+            &Legs::places(at.wrapping_add(offset_of!(Self, legs)), rows.legs),
             0,
         );
-        // A build whose faces never go and that answers none of its own gets describes no table
-        // of the registry's: its place and its rows name nothing.
-        #[cfg(not(feature = "local-queryable"))]
+        // A build whose faces never go and that asks no get describes no table of the registry's:
+        // its place and its rows name nothing.
+        #[cfg(not(feature = "query"))]
         let _ = rows;
         #[cfg(not(any(
             all(feature = "liveliness", any(feature = "listen", feature = "group")),
-            feature = "local-queryable"
+            feature = "query"
         )))]
         let _ = at;
         lines

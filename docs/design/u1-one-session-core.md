@@ -363,6 +363,37 @@ sans-I/O on its send as well as on its receive (P2): the core never reaches a dr
   from the place holder, so TL1b's link types meet no `link_driver` call. K4 waits on K3 (the face
   row and its L0 column) and on TL1a (`row_link`), which this lane cherry-picks when K4 is written.
 
+### 5.4 Steps as built
+
+K1b (`6f380c33b7`) and K1c (`bd34abe598`) landed before this lane's code; R1's design is
+`docs/design/u1-r1-region-open.md`. Each step below records the bodies it removed; the bytes are
+the lane base's explain reading where it names the body, else "to be read" on main's explain at the
+step's SHA (the lane builds nothing).
+
+**K2, a get's legs one relation keyed by face.** The face's `Gets` (its two `GetLegs` tables, of
+queries and of snapshots) and the session's own `Registry::local` become one relation of the
+session's, `registry::Legs` (`GetLegs<FaceId, PendingGetHandle, RowPolicy, QUERY_LEGS>` and its
+snapshots' twin), each leg a row of (face, id, get, Finals owed). How a face reads its peer's
+Responses (`ReplyReceive`: the key gate, shared memory) stays the face's, as `FaceTables::replies`;
+the session's own queryables' read is `Registry::local_replies`. The plan keeps its count by holder
+(`GetTables`: a share for each face and the session's own), and the registry is lent the relation
+whole at the open (`GetTables::legs`), so a face's set is lent no row of gets.
+
+- Removed: `registry::Gets` with `forget`, `end_every_leg`, `clear`, `counted` and its
+  `RequesterTables` impl; `FaceTables::gets`; `Registry::each_gets`, `Registry::gets_mut`,
+  `Dispatch::end_legs_of`; `described::GetRows`, `Gets::places`, `FaceTables::counts`,
+  `FaceTables::arena_bytes`, `set_get_bytes`; the gets' lines of a set's description and of its
+  region rows; `GetLegs::receive`, `receive_mut`, `reply_to`, `next_row` and the carried-row look
+  of `row_of`; `FaceSets::each_mut` in a build without liveliness. Bytes: the lane base's explain
+  names none of these bodies apart (`wz_capi_coop::engine::registry` 5,672 B whole, section 1); to
+  be read at the step's SHA against the estimate of section 5 (-3,000 to -6,000 on the twin).
+- Added: `GetLegs`'s face column and its walks by face (`end_every_leg_of`, `forget_on`,
+  `let_go_of`); `Registry::asks` (whether a leg may be held on a face); `SnapshotAsks`, the fan's
+  read of one face's snapshots; `leg_bytes`.
+- Not yet: the chain by face of section 3.2. A face's walks (its loss, a Final's find) read the
+  relation's rows, at most the gets times the holders; the chain head is a column of the face row,
+  which K3 makes, so it lands with K3 rather than as a second table of heads here.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |

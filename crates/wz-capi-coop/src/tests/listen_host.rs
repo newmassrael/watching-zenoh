@@ -514,10 +514,10 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
 }
 
 /// A listener's read task reads the answers of a run of gets over its one quiet client face within
-/// its quiet read: a get's leg held in the face's table of gets is no write of what the face's peer
+/// its quiet read: a get's leg held in the session's legs is no write of what the face's peer
 /// declared, so neither the leg nor its answer owes the session's bookkeeping, which would end the
 /// quiet read and turn the face once a get. The CONTROL is the gets, each answered. Turned red by a
-/// leg held as a write of the face's tables (`Registry::gets_mut`).
+/// leg held as a write of the face's tables (`Registry::asks`).
 #[test]
 fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     const GETS: usize = 40;

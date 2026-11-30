@@ -17,8 +17,8 @@ use wz_session_core::session_tables::TableRows;
     feature = "declarations-synced-event"
 ))]
 use super::DeclWatches;
-#[cfg(feature = "local-queryable")]
-use super::Gets;
+#[cfg(feature = "query")]
+use super::Legs;
 use super::{App, AppHold, Registry};
 use crate::arena::{ArenaRefused, FacePeers, GetTables};
 use crate::engine::RoundDelivery;
@@ -41,8 +41,8 @@ impl AppHold {
 
 impl Registry {
     /// A session's registry that holds nothing and has been told nothing, made by value: what
-    /// builds each face's set of `gets` rows of gets and `peers`' rows of its peer's tables as the
-    /// face is made, and the session's own gets where it answers its own, every table holding no
+    /// builds each face's set of `peers`' rows of its peer's tables as the face is made, and the
+    /// legs of the session's gets, `gets` counting them where it asks them, every table holding no
     /// row until its first and held to `limits`, every key counted against `keys`, the session's
     /// key budget. What the application's subscribers match goes to `delivery`. Refused when
     /// `limits` admit more declaration watches than the build.
@@ -53,9 +53,9 @@ impl Registry {
         peers: FacePeers,
         delivery: RoundDelivery,
     ) -> Result<Self, ArenaRefused> {
-        let sets = super::sets::SetSource::counted(keys, gets.rows, &peers, *limits);
-        #[cfg(feature = "local-queryable")]
-        let local = Gets::counted(keys, gets.rows, limits);
+        let sets = super::sets::SetSource::counted(keys, &peers, *limits);
+        #[cfg(not(feature = "query"))]
+        let _ = gets;
         // The watches' events wait in the session's round where the build keeps one; a read that
         // hands each record out as it reads it hands them out itself.
         #[cfg(all(
@@ -80,8 +80,10 @@ impl Registry {
             sets,
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             owed: super::owed::Owed::counted(&peers, limits),
+            #[cfg(feature = "query")]
+            legs: Legs::counted(gets.legs()),
             #[cfg(feature = "local-queryable")]
-            local,
+            local_replies: wz_session_core::reply::ReplyReceive::default(),
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"

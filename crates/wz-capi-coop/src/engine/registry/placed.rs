@@ -3,10 +3,10 @@
 
 //! The application's half and the registry of a session whose shape the build fixes, laid out as
 //! fields of the session's region (`crate::region::StateRegion`) instead of lent from an arena:
-//! the two, the rows of the application's tables, of the one face's set and of the session's own
-//! gets, each table placed over its rows by the region's one walk (`place_region`). A build of this form takes no face
-//! beside its dial role's (`listen` and `group` lay their arena out at the open), so the region
-//! holds one set, which the dial role's face's record holds from the open on (`FaceSet::placed`).
+//! the two, the rows of the application's tables, of the one face's set and of the legs of the
+//! session's gets, each table placed over its rows by the region's one walk (`place_region`). A
+//! build of this form takes no face beside its dial role's (`listen` and `group` lay their arena
+//! out at the open), so the region holds one set, which the dial role's face's record holds from the open on (`FaceSet::placed`).
 //!
 //! Each of the two lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
@@ -20,8 +20,8 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{SessionRows, TableRows};
 use wz_session_core::slot_observer::ObserverRegionRows;
 
-#[cfg(feature = "local-queryable")]
-use super::described::GetRows;
+#[cfg(feature = "query")]
+use super::described::LegRows;
 use super::described::{
     AppRowsAt, FaceTableRows, RegistryRowsAt, APP_LINES, FACE_TABLE_LINES, REGISTRY_LINES,
 };
@@ -30,8 +30,8 @@ use super::described::{
     feature = "declarations-synced-event"
 ))]
 use super::DeclWatches;
-#[cfg(feature = "local-queryable")]
-use super::Gets;
+#[cfg(feature = "query")]
+use super::Legs;
 use super::{AppHold, CoopSinks, FaceTables, Registry, FACE_SETS};
 use crate::engine::{CoopRows, RoundDelivery};
 use crate::region::RegionField;
@@ -40,7 +40,7 @@ use crate::region::RegionField;
 unsafe impl ZeroEmpty for FaceTableRows {}
 
 /// The rows of the registry: the application's watchers' and tables', the one set's and its
-/// tables', and the session's own gets'.
+/// tables', and the legs of the session's gets.
 struct RegistryRows {
     app: ObserverRegionRows<CoopSinks>,
     tables: SessionRows<CoopRows>,
@@ -48,8 +48,8 @@ struct RegistryRows {
     /// their faces' records (`Self::dial_set`).
     sets: [MaybeUninit<FaceTables>; FACE_SETS],
     set_rows: [FaceTableRows; FACE_SETS],
-    #[cfg(feature = "local-queryable")]
-    local: GetRows,
+    #[cfg(feature = "query")]
+    legs: LegRows,
 }
 
 // SAFETY: each field is rows of `MaybeUninit` or of `ZeroEmpty` rows, holding no value until placed.
@@ -96,8 +96,8 @@ impl RegistryRegion {
                 &Registry::places(
                     at.wrapping_add(offset_of!(Self, registry)),
                     RegistryRowsAt {
-                        #[cfg(feature = "local-queryable")]
-                        local: rows.wrapping_add(offset_of!(RegistryRows, local)),
+                        #[cfg(feature = "query")]
+                        legs: rows.wrapping_add(offset_of!(RegistryRows, legs)),
                     },
                 ),
                 0,
@@ -117,9 +117,10 @@ impl RegistryRegion {
     }
 
     /// Write, where they lie, the parts of the zeroed registry region at `at` whose empty value is
-    /// not all zero bytes: each set (its peer's tables held to `limits`, its gets with no
-    /// deadline) and the session's own gets. Asked before the region is placed, which then hands
-    /// each of them its rows and its key arena over what is written here.
+    /// not all zero bytes: each set (its peer's tables held to `limits`, the read of its peer's
+    /// Responses), the legs of the session's gets and the read of its own queryables' replies.
+    /// Asked before the region is placed, which then hands each of them its rows and its key arena
+    /// over what is written here.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` of all zero bytes, aligned, that nothing else reaches.
@@ -138,11 +139,17 @@ impl RegistryRegion {
             }
             set = set.wrapping_add(1);
         }
-        #[cfg(feature = "local-queryable")]
-        // SAFETY: the caller's contract; the field is written once, whole, before anything reads it.
+        #[cfg(feature = "query")]
+        // SAFETY: the caller's contract; each field is written once, whole, before anything reads
+        // it.
         unsafe {
             let registry = addr_of_mut!((*at).registry).cast::<Registry>();
-            ptr::write(addr_of_mut!((*registry).local), Gets::default());
+            ptr::write(addr_of_mut!((*registry).legs), Legs::default());
+            #[cfg(feature = "local-queryable")]
+            ptr::write(
+                addr_of_mut!((*registry).local_replies),
+                wz_session_core::reply::ReplyReceive::default(),
+            );
         }
     }
 
@@ -183,8 +190,8 @@ impl RegistryRegion {
         let decl_watches = DeclWatches::under(limits)?;
         // SAFETY: the caller's contract. Every field of the two is written here or holds its empty
         // value already: the application's tables and the count of the faces' writes at zero
-        // bytes, the session's own gets by `write_parts`, and the delivery and the watches here,
-        // each once, whole, before either is read.
+        // bytes, the legs of the session's gets by `write_parts`, and the delivery and the watches
+        // here, each once, whole, before either is read.
         unsafe {
             let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
             ptr::write(addr_of_mut!((*registry).delivery), delivery);

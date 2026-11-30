@@ -3023,10 +3023,14 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         .expect("a snapshot's row")
         .handle;
     let interest_id: u64 = 9;
-    let mut face: crate::get_legs::GetLegs<PendingGetHandle> = Default::default();
+    let mut legs: crate::get_legs::GetLegs<u8, PendingGetHandle> = Default::default();
     assert!(tables.add_legs(snapshot, 1), "the face's leg is counted");
     assert!(
-        face.hold(crate::wire_id::interest_id_as_read(interest_id), snapshot),
+        legs.hold(
+            1,
+            crate::wire_id::interest_id_as_read(interest_id),
+            snapshot
+        ),
         "and held under its Interest's id"
     );
     assert_eq!(
@@ -3038,11 +3042,11 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         !tables.owes_ended_get(),
         "CONTROL: the snapshot stands for its face's Final"
     );
-    let ended = face
-        .end_leg(crate::wire_id::interest_id_as_read(interest_id))
+    let ended = legs
+        .end_leg(1, crate::wire_id::interest_id_as_read(interest_id))
         .expect("the face's one Final ends its leg");
     assert_eq!(ended, snapshot);
-    assert!(face.is_empty());
+    assert!(legs.is_empty());
     assert_eq!(tables.end_leg(ended), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
     assert_eq!(
