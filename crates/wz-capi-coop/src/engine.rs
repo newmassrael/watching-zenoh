@@ -347,6 +347,8 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 mod state_places;
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) use registry::set_get_bytes;
+#[cfg(not(any(feature = "listen", feature = "group")))]
+use registry::NoOtherSets;
 #[cfg(wz_round)]
 use registry::Registered;
 #[cfg(wz_lent)]
@@ -4278,13 +4280,23 @@ where
         face: HeldFace,
         with: &mut dyn FnMut(&mut FaceTables, &dyn OtherSets),
     ) -> bool {
+        // A build that adds no face holds none beside the dial role's, and its verdicts count none.
+        #[cfg(any(feature = "listen", feature = "group"))]
         let Some((record, beside)) = self.split_record(face.at()) else {
+            return false;
+        };
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let Some(record) = self.record_mut(face.at()) else {
             return false;
         };
         if !record.holds(face.id()) {
             return false;
         }
-        with(&mut *record.set, &BesideSets(beside));
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let beside = BesideSets(beside);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let beside = NoOtherSets;
+        with(&mut *record.set, &beside);
         true
     }
 
@@ -4315,8 +4327,10 @@ where
 }
 
 /// The records a face table holds beside a split one, as the registry's verdicts read their sets.
+#[cfg(any(feature = "listen", feature = "group"))]
 struct BesideSets<I>(I);
 
+#[cfg(any(feature = "listen", feature = "group"))]
 impl<'a, C, L, I> OtherSets for BesideSets<I>
 where
     C: ClockSource + 'static,

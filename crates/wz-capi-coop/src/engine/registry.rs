@@ -157,6 +157,11 @@ impl Gets {
 
     /// Hold no leg, keeping the rows: the set of a face that went, given back for the next once
     /// its legs were ended on their gets' rows (`Dispatch::end_legs_of`).
+    // Read by the set's give-back alone, so it carries that function's gate.
+    #[cfg(any(
+        all(feature = "connectivity", feature = "listen"),
+        all(wz_lent, any(feature = "listen", feature = "group"))
+    ))]
     pub(super) fn clear(&mut self) {
         self.end_every_leg(|_| {});
     }
@@ -645,8 +650,19 @@ pub(super) trait FaceSets {
 /// call count: the face table's rows but the caller's.
 pub(super) trait OtherSets {
     /// Whether `holds` answers `true` of any of the sets.
+    // Counted only by a build that adds faces (`Others`): one of the dial role's face alone has
+    // no face beside the caller's, and its verdicts read none.
+    #[cfg(any(feature = "listen", feature = "group"))]
     fn any(&self, holds: &mut dyn FnMut(&FaceTables) -> bool) -> bool;
 }
+
+/// The sets beside a call in a build that adds no face: the dial role's face is the only one the
+/// table holds, so there are none.
+#[cfg(not(any(feature = "listen", feature = "group")))]
+pub(super) struct NoOtherSets;
+
+#[cfg(not(any(feature = "listen", feature = "group")))]
+impl OtherSets for NoOtherSets {}
 
 /// The faces other than the one a call acts on, as the session core's verdicts read them
 /// ([`OtherSets`]).
@@ -3029,11 +3045,13 @@ pub(super) mod test_faces {
     }
 
     /// The sets of the places beside a split one.
+    #[cfg(any(feature = "listen", feature = "group"))]
     struct Beside<'a> {
         ids: [&'a [Option<FaceId>]; 2],
         sets: [&'a [MaybeUninit<FaceSet>]; 2],
     }
 
+    #[cfg(any(feature = "listen", feature = "group"))]
     impl OtherSets for Beside<'_> {
         fn any(&self, holds: &mut dyn FnMut(&FaceTables) -> bool) -> bool {
             self.ids.iter().zip(self.sets.iter()).any(|(ids, sets)| {
@@ -3066,13 +3084,22 @@ pub(super) mod test_faces {
             if self.ids.get(face.at()) != Some(&Some(face.id())) {
                 return false;
             }
-            let (before, rest) = self.sets.split_at_mut(face.at());
-            let Some((set, after)) = rest.split_first_mut() else {
-                return false;
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let (set, beside) = {
+                let (before, rest) = self.sets.split_at_mut(face.at());
+                let Some((set, after)) = rest.split_first_mut() else {
+                    return false;
+                };
+                let beside = Beside {
+                    ids: [&self.ids[..face.at()], &self.ids[face.at() + 1..]],
+                    sets: [&*before, &*after],
+                };
+                (set, beside)
             };
-            let beside = Beside {
-                ids: [&self.ids[..face.at()], &self.ids[face.at() + 1..]],
-                sets: [&*before, &*after],
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            let (set, beside) = match self.sets.get_mut(face.at()) {
+                Some(set) => (set, NoOtherSets),
+                None => return false,
             };
             // SAFETY: a held place holds a whole set.
             with(unsafe { &mut **set.assume_init_mut() }, &beside);
