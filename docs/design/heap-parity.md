@@ -229,6 +229,19 @@ door. Two commits: H6a the doors' copies (`ReplyMarshal::deep_copy_into`,
 `local`) through `SharedClaim`. Pinned by `an_object_written_in_place_is_held_and_let_go_once` and the door tests of
 `z_reply_clone` and `z_query_clone`.
 
+H6b landed. Removed: the three instances of `Shared::placed` that moved a whole value into its
+place (`RuntimeInner` in `CoopRuntime::placed`, `TaskStore` in `TaskStore::placed`, `SetOwner`
+in `CoopLocalSet::placed`); `TaskStore::over`'s `hold` closure, and with it `try_new`'s
+`Shared::try_boxed` of the store and the `forget` of a store the heap refused a count for. Each
+value is now written field by field at `SharedClaim::value` and held by `SharedClaim::written`:
+`TaskStore::over` takes the claim, `SharedClaim::try_new` for a store of the heap and
+`SharedClaim::placed` for one in a span, and `TaskStore::placed` answers the store rather than an
+`Option`, as it is no longer refused. `Shared::placed` stays for a value handed whole and for
+`kept`'s own tests. Pinned by
+`a_placed_runtime_takes_nothing_of_the_heap_and_keeps_its_memory_to_its_last_holder`,
+`a_runtime_placed_for_an_open_that_adds_cells_is_refused_by_a_full_heap` and
+`a_runtime_the_heap_has_no_room_for_is_not_made`.
+
 ### H7. Entity places are the session's rows (after U1 P1, R1)
 
 With an entity's object in its row of the core, the door holds row and generation, and the lent
