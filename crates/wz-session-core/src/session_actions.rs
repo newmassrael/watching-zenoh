@@ -2205,10 +2205,14 @@ impl<R: SessionRuntime> LinkState<R> {
     /// none is: one load of its word.
     #[inline]
     pub fn close_reason(&self) -> Option<CloseReason> {
-        CloseReason::of_word(crate::runtime_cell::WordCell::load(
-            &self.close_reason,
-            Ordering::Acquire,
-        ))
+        CloseReason::of_word(self.close_reason_word())
+    }
+
+    /// The reason staged for this link's Close as its word (`CloseReason::word_of`), zero while
+    /// none is: what a holder that carries the reason on without reading it keeps.
+    #[inline]
+    pub fn close_reason_word(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.close_reason, Ordering::Acquire)
     }
 
     /// Stage `reason` for this link's Close frame, `None` to stage none: one store of its word.
@@ -8947,6 +8951,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// an accept that timed out silently, or nothing yet).
     pub fn close_reason(&self) -> Option<CloseReason> {
         self.link.close_reason()
+    }
+
+    /// [`Self::close_reason`] as its word (`CloseReason::word_of`), zero for none: what a holder
+    /// that carries the reason on without reading it keeps.
+    pub fn close_reason_word(&self) -> u64 {
+        self.link.close_reason_word()
     }
 
     /// Initiator-side inbound dispatch — parse the wire bytes, and if

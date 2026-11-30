@@ -2280,7 +2280,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         facts.read_wrote(mark, link);
         let actions = &records.actions;
         facts.tell(
-            ReadFacts::of_link(link, actions.is_established(), actions.close_reason())
+            ReadFacts::of_link(link, actions.is_established(), actions.close_reason_word())
                 .after_step(took),
         );
         // The node a refused handshake's admission was asked about counts as the node its link

@@ -854,8 +854,10 @@ pub struct ReadFacts {
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]).
     pub waits_for_buffer: bool,
-    /// The reason of the Close the link's session staged ([`FaceSession::close_reason`]).
-    pub close_reason: Option<CloseReason>,
+    /// The Close the link's session staged ([`FaceSession::close_reason`]), as the session's word
+    /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
+    /// only where it is read ([`Self::close_reason`]).
+    pub close_word: u64,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -865,50 +867,31 @@ const READ_HOLDS_INPUT: u32 = 1 << 1;
 /// The bit of a read's word that is its link's wait for a buffer
 /// ([`ReadFacts::waits_for_buffer`]).
 const READ_WAITS_FOR_BUFFER: u32 = 1 << 2;
-/// Where a read's word holds its link's Close: one past the reason's code, none at zero.
+/// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
-
-/// Every Close a read's word names, at its code ([`close_code`]).
-const CLOSE_REASONS: [CloseReason; 8] = [
-    CloseReason::Generic,
-    CloseReason::Unsupported,
-    CloseReason::Invalid,
-    CloseReason::MaxSessions,
-    CloseReason::MaxLinks,
-    CloseReason::Expired,
-    CloseReason::Unresponsive,
-    CloseReason::ConnectionToSelf,
-];
-
-/// The code of `reason` in a read's word: its place in [`CLOSE_REASONS`]. A match, so a reason
-/// added to the session's set is a build error here until the table holds it too.
-fn close_code(reason: CloseReason) -> u32 {
-    match reason {
-        CloseReason::Generic => 0,
-        CloseReason::Unsupported => 1,
-        CloseReason::Invalid => 2,
-        CloseReason::MaxSessions => 3,
-        CloseReason::MaxLinks => 4,
-        CloseReason::Expired => 5,
-        CloseReason::Unresponsive => 6,
-        CloseReason::ConnectionToSelf => 7,
-    }
-}
+/// The byte of a read's word its link's Close is held in.
+const READ_CLOSE_MASK: u64 = 0xff;
 
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
-    /// whose session is `established` and staged the Close `close_reason`.
+    /// whose session is `established` and staged the Close its word `close_word` names
+    /// (`CloseReason::word_of`).
     pub fn of_link<L: ?Sized + SessionDatagramLink>(
         link: &L,
         established: bool,
-        close_reason: Option<CloseReason>,
+        close_word: u64,
     ) -> Self {
         Self {
             established,
             holds_input: link.holds_input(),
             waits_for_buffer: waits_for_buffer(link),
-            close_reason,
+            close_word,
         }
+    }
+
+    /// The Close the link's session staged, read off its word ([`Self::close_word`]).
+    pub fn close_reason(&self) -> Option<CloseReason> {
+        CloseReason::of_word(self.close_word)
     }
 
     /// The facts as a step of the link that took `took` (a unit of its input, or none) leaves
@@ -935,23 +918,18 @@ impl ReadFacts {
         if self.waits_for_buffer {
             word |= READ_WAITS_FOR_BUFFER;
         }
-        if let Some(reason) = self.close_reason {
-            word |= close_code(reason).saturating_add(1) << READ_CLOSE_SHIFT;
-        }
+        // The session's words of its reasons fit the byte; one that did not would read as none.
+        word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
     }
 
     /// The facts `word` holds ([`Self::word`]).
     fn of_word(word: u32) -> Self {
-        let close = (word >> READ_CLOSE_SHIFT) & 0xff;
         Self {
             established: word & READ_ESTABLISHED != 0,
             holds_input: word & READ_HOLDS_INPUT != 0,
             waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0,
-            close_reason: close
-                .checked_sub(1)
-                .and_then(|code| CLOSE_REASONS.get(code as usize))
-                .copied(),
+            close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
         }
     }
 }
@@ -1350,7 +1328,7 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
     }
 
     fn close_reason(&self) -> Option<CloseReason> {
-        self.facts().close_reason
+        self.facts().close_reason()
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -5255,7 +5233,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: false,
-            close_reason: Some(CloseReason::Expired),
+            close_word: CloseReason::word_of(Some(CloseReason::Expired)),
         });
         site.facts().tell_node(&node);
         assert!(at.holds_input(), "the input the read told");
@@ -5366,25 +5344,29 @@ mod tests {
         );
     }
 
-    /// Every fact a read tells is read back as it was told, each Close by its own code, and a
-    /// word told over another replaces it whole. Turned red by a word that shares a bit between
-    /// two facts, or a code that names another reason (`close_code` out of step with
-    /// `CLOSE_REASONS`).
+    /// Every fact a read tells is read back as it was told, each Close by the session's own word
+    /// of it and read as the reason that word names, and a word told over another replaces it
+    /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
+    /// moved in the read's word.
     #[test]
     fn a_reads_word_holds_every_fact_it_was_told() {
         let facts = SiteFacts::new();
         assert_eq!(facts.read(), ReadFacts::default(), "CONTROL: nothing told");
-        for (code, reason) in CLOSE_REASONS.iter().enumerate() {
-            assert_eq!(close_code(*reason) as usize, code, "{reason:?} at its code");
+        assert_eq!(facts.read().close_reason(), None, "CONTROL: no Close told");
+        // Every word the session gives a reason, and none.
+        for close_word in 0..=8u64 {
+            let reason = CloseReason::of_word(close_word);
+            assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
             for bits in 0..8u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
-                    close_reason: Some(*reason),
+                    close_word,
                 };
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
+                assert_eq!(facts.read().close_reason(), reason, "{reason:?}");
             }
         }
         facts.tell(ReadFacts::default());
@@ -5408,7 +5390,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: true,
-            close_reason: Some(CloseReason::Generic),
+            close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(
             told.after_step(true),
