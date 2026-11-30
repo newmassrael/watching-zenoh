@@ -1296,7 +1296,9 @@ mod tests {
     /// that moves the bytes to a buffer of its own.
     #[test]
     fn a_range_is_replaced_in_place_by_fewer_more_or_as_many_bytes() {
-        let cases: [(&[u8], core::ops::Range<usize>, &[u8], &[u8]); 5] = [
+        /// The bytes, the range replaced, what replaces it, and the bytes after.
+        type Replacement<'b> = (&'b [u8], core::ops::Range<usize>, &'b [u8], &'b [u8]);
+        let cases: [Replacement<'_>; 5] = [
             (b"abcdef", 2..4, b"XY", b"abXYef"),
             (b"abcdef", 2..4, b"X", b"abXef"),
             (b"abcdef", 2..4, b"XYZW", b"abXYZWef"),
