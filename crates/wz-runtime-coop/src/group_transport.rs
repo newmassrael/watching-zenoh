@@ -209,13 +209,15 @@ pub trait GroupTransport {
 
 /// A group's transport whose half that receives can be taken out of it, of a type the transport
 /// names: what a stack's links hand a session (`SessionLinks::Group`), which holds the half by
-/// value apart from the half its senders share.
+/// value apart from the half its senders share. An owned value, as its receive half is: a session
+/// holds the transport for as long as it stays joined, and lends its transmit state past any
+/// borrow of the caller's.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
-pub trait SplitGroup: GroupTransport {
+pub trait SplitGroup: GroupTransport + 'static {
     /// The half that receives.
     type Receive: GroupReceive + 'static;
 

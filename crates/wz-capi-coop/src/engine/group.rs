@@ -893,7 +893,7 @@ struct GroupParts<G: SplitGroup> {
 /// message holds the conduits, and a reply its dispatch answered then could take no sequence
 /// number until the message lets them go, so the input stays in the socket.
 #[cfg(wz_round)]
-struct GroupSink<F, K: ?Sized + DynSink, C: ClockSource, G> {
+struct GroupSink<F, K: ?Sized + DynSink, C: ClockSource, G: 'static> {
     on_event: F,
     stage: GroupStage<K, C, G>,
     round: PlacedRef<Round>,
@@ -1914,7 +1914,7 @@ pub(super) struct GroupEnd {
 /// input the socket may still hold, the members, the keyexpr asks, the JOIN ask, the stop, and
 /// where its end is left), and the stage.
 #[cfg(not(wz_round))]
-struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G> {
+struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: 'static> {
     shared: JoinShared,
     tx: GroupStage<K, C, G>,
 }
@@ -2104,7 +2104,7 @@ struct GroupTurn<'a, C: ClockSource + 'static> {
 impl<'a, C: ClockSource + 'static> GroupTurn<'a, C> {
     /// The turn of a step at `now_us` that reads up to `most` datagrams: on `runtime`'s clock
     /// and the session's epoch `clock`, with the stop of `reads`.
-    fn of<K: ?Sized + DynSink, G>(
+    fn of<K: ?Sized + DynSink, G: 'static>(
         runtime: &'a CoopRuntime<C>,
         clock: &'a CoopTime<C>,
         reads: &'a GroupReads<K, C, G>,
@@ -2125,7 +2125,7 @@ impl<'a, C: ClockSource + 'static> GroupTurn<'a, C> {
 }
 
 #[cfg(not(wz_round))]
-impl<K: ?Sized + DynSink, C: ClockSource, G> GroupReads<K, C, G> {
+impl<K: ?Sized + DynSink, C: ClockSource, G: 'static> GroupReads<K, C, G> {
     /// Leave the session's `outcome` for the session to read, the session ended.
     fn end_with(&self, outcome: MulticastOutcome) {
         let end = &self.shared.host().end;
@@ -2304,7 +2304,7 @@ impl<T: GroupTransport> GroupPlace<T> {
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 #[cfg(not(wz_round))]
-pub(super) struct GroupNotes<'a, K: ?Sized + DynSink, C: ClockSource, G> {
+pub(super) struct GroupNotes<'a, K: ?Sized + DynSink, C: ClockSource, G: 'static> {
     reads: &'a GroupReads<K, C, G>,
 }
 
