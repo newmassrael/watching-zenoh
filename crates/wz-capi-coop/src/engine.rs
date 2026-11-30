@@ -5818,21 +5818,14 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
     LinkCells {
         driver,
         gate: CellRc::<LinkGate<C, D>>::cell_bytes(),
-        actions: actions_cell_bytes::<C, D>(),
+        // A link's actions and their halves lie in a cell of their own where the links run as tasks
+        // of one set (`wz_round`). Where the read steps each face's link itself they lie in the
+        // face's row (`direct::ActionsRoom`), whatever the clock and the sink: no table of them.
+        #[cfg(wz_round)]
+        actions: CellRc::<ActionsCell<LinkRuntime<C, D>, CoopTime<C>>>::cell_bytes(),
+        #[cfg(not(wz_round))]
+        actions: 0,
     }
-}
-
-/// The bytes of the cell a link's actions and their halves lie in, where the links run as tasks of
-/// one set (`wz_round`). Where the read steps each face's link itself the actions lie in the face's
-/// row (`direct::ActionsRoom`), and no table of them is laid out.
-#[cfg(all(wz_round, not(wz_on_use)))]
-const fn actions_cell_bytes<C: ClockSource + 'static, D: ?Sized + DynSink>() -> usize {
-    CellRc::<ActionsCell<LinkRuntime<C, D>, CoopTime<C>>>::cell_bytes()
-}
-
-#[cfg(all(not(wz_round), not(wz_on_use)))]
-const fn actions_cell_bytes<C: ClockSource + 'static, D: ?Sized + DynSink>() -> usize {
-    0
 }
 
 /// What an open lays out after the rows its limits size ([`lay_out_open`]), which the session's
