@@ -3942,6 +3942,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",
