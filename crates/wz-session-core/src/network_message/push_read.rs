@@ -23,6 +23,16 @@ use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::push::PushView;
 
+#[cfg(any(
+    test,
+    all(
+        feature = "rx-push",
+        any(
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
 use super::PushExts;
 use crate::ext_admit::{ChainAdmission, ExtAdmission};
 #[cfg(feature = "alloc")]
