@@ -398,6 +398,31 @@ whole word, or `retire` leaves the generation), `a_retired_link_is_dropped_once_
 empty one), `a_place_owed_a_drop_refuses_the_next` (red if `place` tests only for a live link),
 `a_row_of_an_atomic_word_keeps_the_same_generations`.
 
+**TL1b, read before it is written: not taken.** The step as the table lays it (wz-runtime-coop
+alone, the pump and the sink as `LinkRef`s, a stale send answered `WriterGone`) does not fit the seam
+the sink crosses:
+
+- The sink is the runtime's `SessionRuntime::LinkSink` (`crates/wz-runtime-coop/src/session_runtime.rs`
+  @ `type LinkSink = crate::link_cells::CellRc<D, K::LinkCount>;`), and the session core reaches the
+  driver through it by `fn link_driver(sink: &Self::LinkSink) -> &Self::Driver;`
+  (`crates/wz-session-core/src/link.rs`), which cannot answer "no link". It is called at 137 places,
+  most of them in wz-session-core (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs`
+  17). A sink that resolves to nothing needs that call fallible, or the actions handed the link as a
+  parameter of each send (twin-areas 9.3's TL1 text): either is a change of wz-session-core's
+  actions, the crate lane U1 is folding the engine into, not of wz-runtime-coop.
+- Resolving without the generation (the bytes cannot be dropped while the place is held) keeps
+  `link_driver` infallible but is not the TL1 rule: a stale send would reach the retired link as a
+  counted handle does today, not `WriterGone`.
+- The closed set's sink type is one for every link it holds: the group's driver
+  (`IpLink::Added` through `HoldsLink::hold`, `crates/wz-runtime-coop/src/ip_link.rs`, a cell of
+  the heap) and the wrapping stacks' links (C3's `PlacesLink`, cells of the session's table) share it
+  with the faces' links. A `LinkRef` sink needs a `RowLink` for each of them too, which the steps
+  above do not place.
+
+What TL1b waits on: the form of the session core's send over a link that may be gone (a fallible
+`link_driver` or the link as a parameter), decided with U1, and a row for the group's driver and the
+wrapping stacks' links. TL1c and TL1d stand on TL1b.
+
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on
 several threads, which is why `OneFace::Shared` is `Atomic`. Counting them as the face's kind would
