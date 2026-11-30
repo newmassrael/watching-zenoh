@@ -3752,6 +3752,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         kept.begin_pass();
         let mut read = Ok(());
         let mut jobs_due_ms = None;
+        // Whether a face was turned whole, its quiet judged at its look before the rest of the pass.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let mut turned_whole = false;
         // The reading of the clock of the last face turned, which a group's row past it is
         // stepped at.
         #[cfg(feature = "group")]
@@ -3827,7 +3830,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            kept.whole();
+            {
+                kept.whole();
+                turned_whole = true;
+            }
             if !turn_face(face, slot) {
                 break;
             }
@@ -3871,7 +3877,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.run_due_tickers(started_ms);
             }
         }
+        // A face turned whole was judged quiet or not at its look, before its step, the records'
+        // hand-out, the connections taken and the jobs run moved what that judgment reads: one it
+        // left unquiet is judged again as the pass leaves the session, or the next read waits on,
+        // unquiet, until the face's own due with nothing owed it.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if turned_whole && read.is_ok() {
+            self.judge_quiet_again();
+        }
         (read, again)
+    }
+
+    /// Judge again whether each face the read turns and left unquiet is quiet, as the pass that
+    /// turned it whole leaves the session (`Self::quiet_until`): its read slot tried first, then
+    /// the session's lock taken, as every read takes them. A face whose slot another read holds is
+    /// that read's to judge.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn judge_quiet_again(&self) {
+        for face in self.direct.walked() {
+            let marks = &face.read.marks;
+            if marks.kind() != RowKind::Face || marks.rests() || marks.quiet_until_us().is_some() {
+                continue;
+            }
+            let Some(slot) = self.try_read_slot(face) else {
+                continue;
+            };
+            let Some(held) = self.live() else {
+                return;
+            };
+            // Marked as a read that holds no send, as the quiet pass's take is
+            // (`LinkRooms::for_held`).
+            let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
+            let core = &held.0;
+            let now_us = core.now_us();
+            marks.mark_quiet(Self::quiet_until(
+                face,
+                core,
+                &slot.0,
+                now_us,
+                core.jobs_due_at(now_us).is_none(),
+            ));
+        }
     }
 
     /// A try of `face`'s read slot by a read (`Self::read_faces`), counted by a test.
