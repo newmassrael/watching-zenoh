@@ -367,7 +367,7 @@ headers). The excess is three places:
 
 | place | wz (advanced lines) | zenoh-pico | where |
 |---|---:|---:|---|
-| the time range | 3,979 (`answer_cache` 3,422 inlined, `bound` 343, `duration` 214) | 2,369 | the explain puts 3,422 B of the module's lines in the cache's answer; the source calls `bound` at three sites and `duration` at four (two bounds of the `..` form, one bound and the span of the `;` form) and `resolve` at two, each small enough to be inlined at each |
+| the time range | 3,979 (`answer_cache` 3,422 inlined, `bound` 343, `duration` 214) | 2,369 | the explain puts 3,422 B of the module's lines in the cache's answer; the source calls `bound` at three sites (two in the `..` form, one in the `;` form) and `duration` in `bound` and in the `;` form's span, so up to four copies once `bound` is inlined, and `resolve` once an end; each is small enough to be inlined where it is called |
 | the miss listeners | about 2,700 (`ExtListenerRows::insert` 762, `::retract` 300, `fire_adv_miss` 539, the rows' other lines) | about 742 | a table of extension listener rows beside the subscriber's place, each row a hold of the place |
 | the held samples and the ring | about 10,800 (`Block::publish` 2,111, `State::admit` 1,935, `drain_timestamped` 1,338, `Outlet::hold` 991, `hold_sequenced` 908, `flush_sequenced` 906, `RecordRing::write` 864, `held` 646, `Outlet::find` 543 and the ring's small bodies) | 4,103 and the subscriber's sorted map | U4-1, U4-5, U4-8 and U4-9 price -1,900 to -3,900 of it |
 
@@ -377,8 +377,8 @@ headers). The excess is three places:
 reader).** `parse`, `bound`, `duration` and `resolve` of `wz_ext_pubsub::pico_time_range` each one body out of
 line, as zenoh-pico's `_z_time_range_from_str`, `_z_time_range_parse_time_bound`,
 `_z_time_range_parse_duration` and `_z_time_range_resolve_offset` are: the cache's answer calls `parse` once
-a query and `resolve_at` calls `resolve` once an end. Removed: the inlined copies (three of `bound`, four
-of `duration`, two of `resolve`). Estimate: the 3,979 B fall to 1,500 to 2,500 (one copy of about 150
+a query and `resolve_at` calls `resolve` once an end. Removed: the inlined copies (up to three of `bound`,
+four of `duration`, two of `resolve`). Estimate: the 3,979 B fall to 1,500 to 2,500 (one copy of about 150
 lines of parsing and float arithmetic), -1,500 / -2,300. Prerequisites: none.
 
 **AV2, a miss listener a row of the subscriber's place (no step owns it).** The subscriber's place holds its
@@ -416,7 +416,7 @@ adds its own. "Red if" names the change of the step's code that turns the test r
 
 | step | change | prerequisites | job, est. B (ledger terms) | tests |
 |---|---|---|---:|---|
-| **AV1** | the time range's `parse`, `bound`, `duration` and `resolve` each one body | none | advanced -1,500 / -2,300 | `pico_time_range::tests`: `a_range_is_read_as_zenoh_picos_reads_it`, `text_after_the_number_is_left_unread`, `membership_is_read_in_ntp64_words_at_the_querys_moment` unchanged; new `each_bound_of_a_range_reads_its_own_text` (red if `bound` reads the other side's text, or the `;` form's span is read as a bound); new `a_resolved_end_moves_by_its_own_offset` (red if `resolve` drops the fraction or moves a negative offset forward); `advanced_cache::tests`' pico-reader test unchanged |
+| **AV1** | the time range's `parse`, `bound`, `duration` and `resolve` each one body | none | advanced -1,500 / -2,300 | `pico_time_range::tests`: `a_range_is_read_as_zenoh_pico_reads_it`, `text_after_the_number_is_left_unread`, `membership_is_read_in_ntp64_words_at_the_querys_moment` unchanged; new `each_bound_of_a_range_reads_its_own_text` (red if `bound` reads the other side's text, or the `;` form's span is read as a bound); new `a_resolved_end_moves_by_its_own_offset` (red if `resolve` drops the fraction or moves a negative offset forward); `advanced_cache::tests`' pico-reader test unchanged |
 | DR1 | the get family | U1 P1, U6-1 | doors -2,650 / -3,000 | a row of each source issues with its own facts (red if a querier row reads the session's options); a refused get consumes the closure once and takes the moved payload and attachment (red if a refusal leaves a moved part); null options read as the defaults; `get_roundtrip.rs`, `a_get_is_answered_and_ends_with_its_final` unchanged |
 | DR2 | the reply and the held query | U6-2, U6-3, U2 A1 | doors -3,700 / -4,200 | one reply body answers each kind with its own message (red if `_del` sends a put); a kept query's final leaves after its last count (red if a clone's drop sends it); a reply's call reads the row's fields (red if a field is read at another kind's offset); `queryable_roundtrip.rs`, `reply_options_roundtrip.rs` unchanged |
 | DR3 | the filtered entities | U2 D1, doors-g P1b and P1c, U1 K1 | doors -1,050 / -1,400 twin, -1,300 / -1,500 client | the publisher, querier and matching rows each declare with their own filter plane (red if a querier's filter is the publisher's); a publisher's filter retracts with its row (red if the filter outlives its undeclare); `matching_listener_release.rs` unchanged |
