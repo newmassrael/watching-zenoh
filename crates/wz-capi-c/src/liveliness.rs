@@ -440,7 +440,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             Err(_) => return Z_EUNAVAILABLE,
         };
         let handle = state_handle(
-            SubscriberHolder::Entity {
+            SubscriberHolder {
                 engine,
                 row,
                 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -816,7 +816,7 @@ mod tests {
             .expect("an open session with ids left declares")
             .id;
         let mut subscriber = z_owned_subscriber_t::from_handle(state_handle(
-            SubscriberHolder::Entity {
+            SubscriberHolder {
                 engine: Arc::clone(&engine),
                 row,
                 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]

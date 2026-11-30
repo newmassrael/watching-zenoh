@@ -45,7 +45,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
-use wz_capi_core::faces::{SharedSession, SubId, WireKey};
+use wz_capi_core::faces::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, Refusal, SessionEngine, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 
@@ -119,8 +119,8 @@ pub(crate) fn make_subscriber_callback(
     }
 }
 
-/// Behind a `z_owned_subscriber_t` handle: the C subscription's id in the
-/// session's SSOT.
+/// Behind a `z_owned_subscriber_t` handle: the C subscription's row in the
+/// session's engine.
 ///
 /// Dropping it retracts the subscription — removed from the SSOT so no future
 /// face replays it, and every live face's wz subscriber dropped, which emits
@@ -171,73 +171,28 @@ pub(crate) unsafe fn offload_of<'a>(
         .as_ref()
 }
 
-/// What a subscription is declared on, and so what retracts it.
-pub(crate) enum SubscriberHolder {
-    /// The registry of faces: the subscription is a [`SubId`] of its SSOT.
-    Registry {
-        shared: Arc<SharedSession>,
-        id: SubId,
-    },
-    /// A row of the session's engine, the registry's or a node's, declared through the port as
-    /// every preset declares a subscriber: retracted by the port, which waits for the callback
-    /// to be let go of, as zenoh-c's undeclare waits for its callbacks.
-    Entity {
-        engine: Arc<dyn SessionEngine>,
-        row: EntityRow,
-        /// Held for [`z_subscriber_id`], its one reader, and so only where that door is.
-        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-        zid: [u8; 16],
-    },
-    /// A liveliness subscription of a node: the node's own face is told the tokens of the other
-    /// faces, and the subscription is withdrawn there. It holds the node counted, as the above
-    /// holds the data plane.
-    #[cfg(feature = "router-node")]
-    NodeLiveliness {
-        node: Arc<wz_capi_core::drive::RouterState>,
-        id: u64,
-    },
-}
-
-impl SubscriberHolder {
-    /// The identity of the session the subscription is declared on: the entity id
-    /// [`z_subscriber_id`] reports, which a build without the unstable API does not have.
+/// What a subscription is declared on, and so what retracts it: a row of the session's engine,
+/// the registry's or a node's, declared through the port as every preset declares a subscriber, a
+/// data subscription and a liveliness one alike. Retracted by the port, which waits for the
+/// callback to be let go of, as zenoh-c's undeclare waits for its callbacks. It holds the engine
+/// counted, so that the subscription can be retracted after the session handle has been let go of.
+pub(crate) struct SubscriberHolder {
+    pub(crate) engine: Arc<dyn SessionEngine>,
+    pub(crate) row: EntityRow,
+    /// The identity of the session the subscription is declared on, held for
+    /// [`z_subscriber_id`], its one reader, and so only where that door is.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    fn zid(&self) -> [u8; 16] {
-        match self {
-            Self::Registry { shared, .. } => shared.zid(),
-            Self::Entity { zid, .. } => *zid,
-            #[cfg(feature = "router-node")]
-            Self::NodeLiveliness { node, .. } => crate::zid::z_id_t::from_wire(node.zid()).id,
-        }
-    }
+    pub(crate) zid: [u8; 16],
 }
 
-/// Leak a [`SubscriberState`] and hand back the handle a `z_owned_subscriber_t`
-/// carries.
+/// Leak a `SubscriberState` for a subscription `holder` retracts, declared on `keyexpr`, and
+/// hand back the handle a `z_owned_subscriber_t` carries.
 ///
 /// Shared with the LIVELINESS plane rather than duplicated there, and that is not
 /// tidiness: `z_liveliness_declare_subscriber` hands the C side back the SAME
 /// `z_owned_subscriber_t`, so both kinds must be undeclarable through the one
 /// `z_undeclare_subscriber` below. One state type is what makes that true by
-/// construction — the registry already shares [`SubId`] space between the two for
-/// the same reason.
-pub(crate) fn subscriber_state_handle(
-    shared: &Arc<SharedSession>,
-    id: SubId,
-    keyexpr: String,
-) -> Handle {
-    state_handle(
-        SubscriberHolder::Registry {
-            shared: shared.clone(),
-            id,
-        },
-        keyexpr,
-    )
-}
-
-/// Leak a `SubscriberState` for a subscription `holder` retracts, declared on `keyexpr`, and
-/// hand back the handle a `z_owned_subscriber_t` carries: a data subscription's and a liveliness
-/// subscription's alike, so that one `z_undeclare_subscriber` retracts both.
+/// construction; the engines number both kinds from one count for the same reason.
 pub(crate) fn state_handle(holder: SubscriberHolder, keyexpr: String) -> Handle {
     let mut boxed = Box::new(SubscriberState {
         holder,
@@ -253,31 +208,8 @@ pub(crate) fn state_handle(holder: SubscriberHolder, keyexpr: String) -> Handle 
 
 impl Drop for SubscriberState {
     fn drop(&mut self) {
-        match &self.holder {
-            SubscriberHolder::Registry { shared, id } => shared.undeclare_subscriber(*id),
-            SubscriberHolder::Entity { engine, row, .. } => engine.undeclare_entity(*row),
-            #[cfg(feature = "router-node")]
-            SubscriberHolder::NodeLiveliness { node, id } => node.liveliness().unsubscribe(*id),
-        }
+        self.holder.engine.undeclare_entity(self.holder.row);
     }
-}
-
-/// [`subscriber_state_handle`] for a liveliness subscription of a node, which the liveliness
-/// plane hands back as the same `z_owned_subscriber_t` so that one `z_undeclare_subscriber`
-/// retracts both kinds.
-#[cfg(feature = "router-node")]
-pub(crate) fn node_liveliness_state_handle(
-    node: &Arc<wz_capi_core::drive::RouterState>,
-    id: u64,
-    keyexpr: String,
-) -> Handle {
-    state_handle(
-        SubscriberHolder::NodeLiveliness {
-            node: Arc::clone(node),
-            id,
-        },
-        keyexpr,
-    )
 }
 
 /// Options for `z_declare_subscriber` (`zenoh_commons.h:464-470`).
@@ -549,7 +481,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             Err(_) => return Z_EUNAVAILABLE,
         };
         let handle = state_handle(
-            SubscriberHolder::Entity {
+            SubscriberHolder {
                 engine,
                 row,
                 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -634,7 +566,7 @@ pub unsafe extern "C" fn z_subscriber_id(
         // SAFETY: as above.
         let state = unsafe { &*(handle as *const SubscriberState) };
         crate::entity::z_entity_global_id_t::for_entity_of(
-            state.holder.zid(),
+            state.holder.zid,
             subscriber as *const std::ffi::c_void,
         )
     })
@@ -646,7 +578,7 @@ pub unsafe extern "C" fn z_subscriber_id(
 /// boxed and the view is aimed at its own field.
 ///
 /// Serves the LIVELINESS subscriber too, because both kinds share one
-/// `SubscriberState` (see `subscriber_state_handle` for why), so
+/// `SubscriberState` (see `state_handle` for why), so
 /// `z_liveliness_declare_subscriber`'s handle answers here as well.
 ///
 /// # Safety
@@ -748,6 +680,7 @@ pub unsafe extern "C" fn z_internal_subscriber_null(this_: *mut z_owned_subscrib
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_capi_core::faces::SharedSession;
     use wz_runtime_tokio::locality::Locality;
 
     /// R311y554 — `z_subscriber_options_t`'s ONE field is read.
@@ -909,7 +842,7 @@ mod tests {
             .expect("an open session with ids left declares")
             .id;
         let handle = state_handle(
-            SubscriberHolder::Entity {
+            SubscriberHolder {
                 engine,
                 row,
                 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]

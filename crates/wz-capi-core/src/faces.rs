@@ -5732,51 +5732,25 @@ impl SharedSession {
         }
     }
 
-    /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every
-    /// live face, returning its id.
+    /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every live face, its
+    /// interest announced as `wire`, returning its id. Every ABI's liveliness subscriber is
+    /// declared here, through the port
+    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// which holds the registry itself.
     ///
     /// Shares [`SubId`] space with [`Self::declare_subscriber_on_links`] on purpose: C
     /// gets back a `z_owned_subscriber_t` either way, so one id space is what
     /// lets [`Self::undeclare_subscriber`] serve both without the caller
     /// having to remember which kind it holds.
     ///
-    /// `None` when the session has handed out every `u32` entity id: nothing
-    /// is declared, as [`Self::declare_subscriber_on_links`] refuses.
-    pub fn declare_liveliness_subscriber(
-        &self,
-        keyexpr: String,
-        options: LivelinessSubscriberOptions,
-        sink: LivelinessSink,
-    ) -> Option<SubId> {
-        self.declare_liveliness_subscriber_on_wire(keyexpr, WireKey::literal(), options, sink)
-    }
-
-    /// [`Self::declare_liveliness_subscriber`], its interest announced as
-    /// `wire`.
-    pub fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: String,
-        wire: WireKey,
-        options: LivelinessSubscriberOptions,
-        sink: LivelinessSink,
-    ) -> Option<SubId> {
-        self.declare_liveliness_subscriber_on_links(
-            keyexpr,
-            wire,
-            options,
-            LinkRestriction::Any,
-            sink,
-        )
-        .ok()
-        .map(|declared| declared.id)
-    }
-
-    /// [`Self::declare_liveliness_subscriber_on_wire`] for a subscription limited to the links
-    /// of `links` (policy `entity-link-restriction`): its interest is declared to the nodes
-    /// behind those links only, so it hears no token of a node behind another, a link that
-    /// comes up later is declared to only if its slot is named, and it does not listen on a
-    /// multicast group. The tokens of the session itself are heard whatever the restriction
-    /// says: they are not behind a link.
+    /// Refused (`NoEntityId`) when the session has handed out every `u32` entity id: nothing is
+    /// declared, as [`Self::declare_subscriber_on_links`] refuses.
+    ///
+    /// Limited to the links of `links` (policy `entity-link-restriction`): its interest is
+    /// declared to the nodes behind those links only, so it hears no token of a node behind
+    /// another, a link that comes up later is declared to only if its slot is named, and it does
+    /// not listen on a multicast group. The tokens of the session itself are heard whatever the
+    /// restriction says: they are not behind a link.
     pub fn declare_liveliness_subscriber_on_links(
         &self,
         keyexpr: String,
@@ -7444,7 +7418,7 @@ impl SharedSession {
                 }
             }
             // The LIVELINESS subscriptions share this id space (see
-            // `declare_liveliness_subscriber`), so an id belongs to exactly one
+            // `declare_liveliness_subscriber_on_links`), so an id belongs to exactly one
             // of the two maps and both must be searched — a `z_owned_subscriber_t`
             // does not record which kind it came from, and it should not have to.
             if let Some(pos) = guard.live_subs.iter().position(|entry| entry.id == id) {
