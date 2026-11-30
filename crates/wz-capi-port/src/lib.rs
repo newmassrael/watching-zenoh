@@ -130,6 +130,10 @@ compile_error!(
 ))]
 pub mod observation;
 pub mod os;
+// The functions an image links for `os`, in a test build of neither host form: the kernel arm's
+// tests link as an image's code does.
+#[cfg(all(test, not(feature = "std"), not(feature = "os-sys")))]
+mod image_stand_in;
 mod peers;
 mod query;
 mod refusal;
