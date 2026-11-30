@@ -3102,6 +3102,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // its face rests from the open on.
                 #[cfg(any(feature = "listen", feature = "group"))]
                 face.rests.store(true, Ordering::Release);
+                // What the open moved (each group's face placed and first stepped) is settled
+                // here, as the look that brings a dialled link up settles it: a count the open
+                // left moved would bound the first read's wait at nothing (`Self::link_wait`).
+                core.settle_ledger();
                 return Ok(());
             }
             let now_us = core.now_us();
