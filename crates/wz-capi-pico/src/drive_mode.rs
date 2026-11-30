@@ -165,6 +165,16 @@ impl DriveThread {
         None
     }
 
+    /// The datagrams not sent since the last take, made off the drive thread over the program's
+    /// transport (`AppTransport::take_sends_not_made`): none for a session over no such transport.
+    pub(crate) fn take_sends_not_made(&self) -> u32 {
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.transport.as_ref() {
+            return transport.take_sends_not_made();
+        }
+        0
+    }
+
     /// Run `step` as the session's step: marked as under way for its length, however it ends.
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
         struct Stepping<'a>(&'a AtomicBool);
@@ -311,7 +321,9 @@ mod world_tests {
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
     use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_TRANSPORT_NOT_AVAILABLE};
     use crate::session::{engine_held, session_handle};
-    use crate::session_step::zext_session_step;
+    use crate::session_step::{
+        zext_session_step, zext_session_step_report, zext_session_step_report_t,
+    };
     use crate::sim_world::{Node, World};
     use crate::{
         z_close, z_owned_session_t, z_put, z_put_options_default, z_put_options_t, z_session_loan,
@@ -379,6 +391,45 @@ mod world_tests {
         });
         assert_eq!(put(&driven), Z_OK, "CONTROL: a put with the link up");
         assert_eq!(writes_not_sent(&driven), 0);
+        world.end([driven, listening]);
+    }
+
+    /// The step report of an application-driven session tells the application what it cannot
+    /// see otherwise: the write refused while opening, then the link up, and when to step again.
+    /// The CONTROL is the report before the turns, which counts the write and no datagram. Turned
+    /// red by a report that leaves out the refused write, counts it twice, or tells nothing due.
+    #[test]
+    fn the_step_report_tells_the_application_its_link_and_what_was_not_sent() {
+        let world = World::new();
+        let listening = world.listening();
+        let driven = world.driven();
+        assert_eq!(put(&driven), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        let mut report = zext_session_step_report_t::default();
+        // SAFETY: the test's session, on its drive thread, and a report of this frame.
+        let stepped =
+            unsafe { zext_session_step_report(z_session_loan(driven.place()), 0, &mut report) };
+        assert_eq!(stepped, Z_OK);
+        assert_eq!(
+            (report.writes_not_sent, report.sends_not_made),
+            (1, 0),
+            "CONTROL: the refused put, and no datagram"
+        );
+        world.turns_until("the driven session's link to come up", || {
+            faces_up(&driven) == 1
+        });
+        // SAFETY: as above.
+        let stepped =
+            unsafe { zext_session_step_report(z_session_loan(driven.place()), 0, &mut report) };
+        assert_eq!(stepped, Z_OK);
+        assert_eq!(report.faces_up, 1);
+        assert_eq!(
+            report.writes_not_sent, 0,
+            "the refused put is reported once"
+        );
+        assert!(
+            report.next_due_ms > 0 && report.next_due_ms < u32::MAX,
+            "a session with its link up is next due by its lease: {report:?}"
+        );
         world.end([driven, listening]);
     }
 

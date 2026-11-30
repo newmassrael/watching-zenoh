@@ -311,6 +311,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/decl_watch.rs` | S7 | |
 | `crates/wz-capi-pico/src/device_requires.rs` | S7 | |
 | `crates/wz-capi-pico/src/door.rs` | S7 | |
+| `crates/wz-capi-pico/src/drive_mode.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_sender.rs` | S12 | |

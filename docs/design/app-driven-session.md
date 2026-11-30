@@ -280,38 +280,35 @@ step: the read task's loop and the door.
 
 ```c
 typedef struct zext_session_step_report_t {
-    uint32_t next_due_ms;    /* how long the session can go unstepped */
-    uint32_t sends_not_made; /* datagrams not sent off the drive thread */
+    uint32_t next_due_ms;     /* how long the session can go unstepped */
+    uint32_t sends_not_made;  /* datagrams not sent off the drive thread (5.7) */
     uint32_t writes_not_sent; /* writes refused with no link up (5.8) */
-    uint16_t faces_up;       /* links up: the open is done once > 0 */
-    bool     handed;         /* the step ran at least one callback */
+    uint16_t faces_up;        /* links up: the open is done once > 0 */
 } zext_session_step_report_t;
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
                                     zext_session_step_report_t *report);
 ```
 
-- The step is `zext_session_step`'s, with the same answers, plus `Z_ERR_NULL` for a NULL report
-  the drive thread refusal of 4 and the re-entry refusal of 5.6. `zext_session_step` stays as it
-  is for a library-driven session; in the mode it never waits (5.5).
-- `next_due_ms`: the bound the session's own wait would take if it were made now with no bound of
-  the application's, read under the session's lock after the step and not waited: 0 when input is
-  held for the next step; otherwise the earliest of the session's dues (the lease check and the
-  keep-alive of each link, a redial's wait, a get's deadline, a replay's next turn, a periodic job,
-  a group's next turn), not capped by the session's own wait bound (0 in the mode, 5.5), in
-  milliseconds of the session's clock (the time base's when the config named one), `UINT32_MAX`
-  past what the field holds. The engine already gathers these dues for its wait (`Core::idle_wait`
-  in the round form; `link_wait` over `faces_due_us` and the session's due, `Core::left_due_ms`,
-  in the direct form) before it caps them by its bound; the report reads that gathered due through
-  a new `SessionDrive::step_report(most_ms)` (`crates/wz-capi-port/src/drive.rs`, a provided
-  method answering `Unsupported` as `step_once` does), implemented on `CoopEngine` by factoring
-  the due out of the wait in each form rather than by computing it a second way.
-- `handed`: whether `CoopEngine::deliver` handed anything out during the step, which
-  `read_within` already reads (`handed`).
-- `faces_up`: how many of the session's links are up after the step; the application-driven open
-  returns before the first is (5.5).
-- `sends_not_made`: 5.7.
-- `writes_not_sent`: 5.8.
+- The step is `zext_session_step`'s, with the same answers, plus `Z_ERR_NULL` for a NULL report,
+  the drive thread refusal of 4 and the re-entry refusal of 5.6; the report is written only with
+  `Z_OK`. `zext_session_step` stays as it is for a library-driven session; in the mode it never
+  waits (5.5).
+- `next_due_ms`: 0 when input is held for the next step; otherwise how long until the earliest of
+  the session's dues (the life and the keep-alive of each link, a redial's wait, a get's deadline,
+  a replay's next turn, a periodic job, a group's next turn), in milliseconds of the session's
+  clock (the time base's when the config named one), not capped by the session's own wait bound
+  (0 in the mode, 5.5); `UINT32_MAX` for nothing due. The dues are the ones the wait reads: the
+  round form's `Core::idle_wait` is split into `Core::dues` (the earliest due) and the rest of the
+  wait, and the report reads `Core::left_ms` over the same `dues`, the direct form's faces' due
+  gathered first as its read's `link_wait` gathers it (`CoopEngine::next_due_ms` in each form).
+- The engine answers through an inherent method, `CoopEngine::step_reported` (a `StepReport` of
+  `next_due_ms`, `faces_up`, `writes_not_sent`), reached on the engine's own type as the pico ABI
+  reaches it; the port's `SessionDrive` is not widened, the tokio engine having no step.
+  `sends_not_made` is the transport's count (`AppTransport::take_sends_not_made`), read by the
+  door through the drive thread's hold of the transport.
+- A flag of whether the step ran a callback, in the first version of this note, is not in the
+  report: the program's callbacks tell it themselves.
 
 An application sleeps for `next_due_ms` (or until its own work or its transport's input wakes it)
 and steps again.
@@ -367,7 +364,7 @@ they did is read, no sleep decides an outcome.
 | `an_application_driven_session_refuses_the_read_task` | `zp_start_read_task` answers `ZEXT_ERR_APP_DRIVEN`, `zp_read_task_is_running` false, with options NULL (whose default would start it) | the mode not read by `open_request` |
 | `calls_of_the_drive_off_its_thread_are_refused` | `zext_session_step`, `zext_session_step_report`, `z_close` from a joined thread answer `ZEXT_ERR_NOT_DRIVE_THREAD` and the session is still open | a missing thread check |
 | `the_drive_door_refuses_what_it_does_not_take` | NULL config, an unknown value: `Z_ERR_NULL`, `Z_EINVAL`; the tokio engine's build answers `ZEXT_ERR_UNSUPPORTED` (gated on `engine-tokio`) | an unchecked value |
-| `the_step_report_tells_the_next_due` | after a step with nothing held, `next_due_ms` equals the keep-alive interval left on the time base; with input held, 0; `handed` true for a step that ran a callback, false otherwise | a due computed apart from the wait |
+| `a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused` (coop), `the_step_report_tells_the_application_its_link_and_what_was_not_sent` (pico) | the write refused while opening reported once; with the link up and at rest, `next_due_ms` above 0 and within the lease | a due computed apart from the wait |
 | `no_call_waits_for_a_transport_event` | in a world whose program transport delivers its events (connected, received, writable) only between the test's steps, never from inside a call of the library: `z_open` returns with `faces_up` 0, the steps that follow bring the link up, a put past the link's quota answers `Z_ERR_TRANSPORT_TX_FAILED` at once, `z_close` returns; a watchdog fails the test if any call has not returned after a bound of wall time (a hang detector only; nothing passes by time) | any wait for a program event on the drive thread: the open's handshake loop, a put's wait for room, the close's write |
 | `a_step_from_inside_a_transport_call_is_refused` | the recording transport's `send` calls `zext_session_step` and `zext_session_step_report`: both answer `ZEXT_ERR_STEP_REENTERED` and the outer step completes; the same from inside a subscriber's callback | a missing re-entry mark |
 | `a_datagram_off_the_drive_thread_is_counted` | a put over a datagram link made on a joined thread records no `send`; the next report's `sends_not_made` is 1, the one after 0 | a datagram dropped with no count |
@@ -388,7 +385,7 @@ Each step is one commit that keeps every existing test, with its own tests.
 | A1 | the gate in the transport | `crates/wz-session-core/src/app_transport.rs`: `AppTransport::with_thread_reader`, `DriveGate`, `bind_drive`, `release_drive`, `may_call`, `settle`, `perform`, `begin_open`, `call`, `in_program_call`, `waits_are_looks`; `crates/wz-session-core/src/app_link_table.rs`: `next_due_where`, `bind_drive`, the call mark, `sends_not_made`; `crates/wz-capi-pico/src/app_transport.rs` `zext_transport_new` (gives the reader) |
 | A2 | the cooperative link honours it | `crates/wz-runtime-coop/src/app_link.rs`: `Held::send_once` (through `AppTransport::call`), `Held::flush`, `Held::send_all` (wake), the waits of 5.5 (`Held::wait_readable`, `wait_writable`, `wait_room`, `until_writable`, `AppWaits::wait`, `AppWaits::wait_room`, `wait_while_bound`), `AppDatagramSocket::send_to` and the group sends (5.7) |
 | A3 | the mode, the drive thread, the open that does not wait | `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::open_links` stops after the first dial; `CoopConfig` says so, beside `idle_wait_ms` 0), `crates/wz-capi-coop/src/engine.rs` (the round form's `open_links` refuses the mode: the host build is the direct form), `crates/wz-capi-pico/src/config.rs` (`ConfigState::drive`), new `crates/wz-capi-pico/src/drive_mode.rs` (`zext_drive_t`, `zext_config_drive`), `crates/wz-capi-pico/src/session.rs` (`open_request`, `PicoSessionHandle`, `z_close`, `zp_start_read_task`, `zp_stop_read_task`, `zp_read_task_is_running`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step`), `crates/wz-capi-pico/src/result.rs` (three codes), `crates/wz-capi-pico/src/lib.rs` (the module), `crates/wz-capi-core/include/zext.h` |
-| A4 | the report | `crates/wz-capi-port/src/drive.rs` (`StepReport`, `SessionDrive::step_report`), `crates/wz-capi-coop/src/engine.rs` (`CoopEngine::step_report`, the due factored out of `Core::idle_wait` and the direct form's wait), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step_report_t`, `zext_session_step_report`), `zext.h` |
+| A4 | the report | `crates/wz-capi-coop/src/engine.rs` (`StepReport`, `CoopEngine::step_reported`, `Core::dues` and `Core::left_ms` split out of `Core::idle_wait`), `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::next_due_ms`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step_report_t`, `zext_session_step_report`), `zext.h` |
 | A5 | the property tests and the docs | `crates/wz-capi-pico/src/sim_world.rs` (a recording transport, a drive-mode open, a mode that delivers the program's events only between steps), a new test module beside it; `docs/periodic-run-api.md`, `crates/wz-capi-pico/package/README.md`, `zext.h` (the stale Windows lines of 2) |
 
 Outside the pico ABI's own modules: `wz-session-core` (A1), `wz-runtime-coop` (A2), `wz-capi-port`

@@ -1429,11 +1429,13 @@ CASES: tuple[Case, ...] = (
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
-         # 814 exports: `zext_session_step`, the step of a session opened without its read task,
-         # which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
+         # 816 exports: `zext_session_step_report` and `zext_config_drive`, the report of a step
+         # and the drive a config chooses (docs/design/app-driven-session.md), which the
+         # multi-threaded arm has. 814 with `zext_session_step`, the step of a session opened
+         # without its read task, which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
          # `rust_eh_personality`, which the library without `std` defines (pico-client-coop-nostd's
          # note).
-         exports=814,
+         exports=816,
          note="every capability on: the symbol count is the drop-in's. 811 with the three pico "
               "internals clang emits calls to into every program of the unstable arm "
               "(`header_internals`: `_z_cancellation_token_clear`, "

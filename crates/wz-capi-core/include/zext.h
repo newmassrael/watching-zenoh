@@ -1697,8 +1697,8 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
  * and do no work, and its zp_send_join asks a joined group for a Join. A
  * program built for the single-threaded arm's promise that callbacks run only
  * inside its own calls therefore locks what its callbacks share, or reads
- * through channels, when its library runs the tokio engine (on Windows, the
- * only engine). In the multi-threaded arm zenoh-pico has no call that steps
+ * through channels, when its library runs the tokio engine. In the
+ * multi-threaded arm zenoh-pico has no call that steps
  * the session on the program's thread: the program sends and pulls, the read
  * task does the rest. The cooperative engine has one, zext_session_step: a
  * library carries both ways, and the program picks one at each open. */
@@ -1776,6 +1776,29 @@ typedef uint8_t zext_drive_t;
  * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
  * second call replaces the first. */
 z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
+
+/* What a step did and left. next_due_ms is how long the session can go
+ * unstepped, in milliseconds of its clock (its time base's when the config
+ * names one): 0 with input held for the next step, UINT32_MAX with nothing
+ * due; a program sleeps until then, or until its own work or its transport's
+ * input, and steps again. sends_not_made counts the datagrams not sent since
+ * the last report because another thread than the drive thread made them;
+ * writes_not_sent the puts, deletes and gets refused since the last report
+ * for want of a link up; faces_up the links up after the step, above 0 once
+ * an application-driven open is done. */
+typedef struct zext_session_step_report_t {
+    uint32_t next_due_ms;
+    uint32_t sends_not_made;
+    uint32_t writes_not_sent;
+    uint16_t faces_up;
+} zext_session_step_report_t;
+
+/* zext_session_step, and what the step did and left written to report (only
+ * with Z_OK). Its answers are zext_session_step's, and Z_ERR_NULL for a NULL
+ * report. */
+z_result_t zext_session_step_report(const z_loaned_session_t *session,
+                                    uint32_t timeout_ms,
+                                    zext_session_step_report_t *report);
 #endif
 
 /* ================================================ callbacks
