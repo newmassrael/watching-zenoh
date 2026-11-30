@@ -8398,6 +8398,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
+    /// Each member of the group whose face lies at place `at` went with the group's session, which
+    /// ended: its departure held untold, as a member's that left alone is, its row kept until that
+    /// is told. A member that went before is not told again.
+    #[cfg(feature = "group")]
+    fn members_went(&mut self, at: usize) {
+        let faces = &mut self.session.faces;
+        while let Some(id) = faces.peers_of(at).next().map(|(id, _)| id) {
+            #[cfg(target_has_atomic = "ptr")]
+            let went = faces.depart_peer(at, id, &self.session.watchers);
+            #[cfg(not(target_has_atomic = "ptr"))]
+            let went = faces.drop_peer(at, id);
+            if !went {
+                break;
+            }
+        }
+    }
+
     /// Move the group whose row lies at place `at` on, at `now_us`, a reading of the session's
     /// clock; a place no group stands at is passed over. A group whose session ended on its own
     /// (its link was lost) takes with it what its members declared and the gets asked of them, as
@@ -8426,6 +8443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "resource-snapshot")]
             self.retired_groups.retire(&group.ended_reading());
             self.lose_link(id);
+            self.members_went(face.at());
             if let (true, Some(ms)) = (outcome.warrants_rejoin(), redial_ms) {
                 self.rejoin_group_at(at, again_at(ms));
             }

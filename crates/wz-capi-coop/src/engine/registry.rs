@@ -738,8 +738,23 @@ pub(super) const FACE_PLACES: usize = FACE_SETS;
 /// kind of face each place holds, and what its watchers are still to be told. Found by the face's
 /// place and id ([`HeldFace`]) by every dispatch, which reaches it through the face table's trait
 /// ([`FaceSets`]), and by the link machine, which reads each face's life by its place.
+#[cfg(not(feature = "group"))]
 pub(super) type FaceTable =
     wz_session_core::face_table::FaceTable<FacePlace, FacePlaceStore, FACE_PLACES, Sets>;
+/// See the form that joins no group: a group's members are the peers of the group's face, a row
+/// of the table's peers each, as many as every group the plan counts holds members.
+#[cfg(feature = "group")]
+pub(super) type FaceTable = wz_session_core::face_table::FaceTable<
+    FacePlace,
+    FacePlaceStore,
+    FACE_PLACES,
+    Sets,
+    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES>,
+>;
+
+/// The rows of the peers of the face table: the members of every group the plan counts.
+#[cfg(feature = "group")]
+const GROUP_PEERS: usize = crate::arena::GROUP_FACES * wz_session_core::caps::MAX_GROUP_MEMBERS;
 
 /// Write in `place` the place of face `id` of the face table: its row's set columns by `make_row`,
 /// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
@@ -1843,6 +1858,8 @@ impl Dispatch<'_> {
             !matches!(event, IterationEvent::InPlace(_)),
             "a lent record handed to the planes as an event"
         );
+        #[cfg(feature = "group")]
+        self.note_member(face, &event);
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&self.state.faces, face);
         // A build that lends every record raises no other event a plane reads: its frames carry
@@ -1855,6 +1872,56 @@ impl Dispatch<'_> {
             #[cfg(feature = "declarations-synced-event")]
             was_final,
         );
+    }
+
+    /// A member of the group whose face is `face` came or went, as `event` says: a peer row of the
+    /// group's face in the face table, written as the member came, its arrival held untold for the
+    /// session's watchers of its faces, and its departure held untold as it went, its row kept until
+    /// that is told. A member is its row for every reader: the walk of the members, the changes of
+    /// the faces told, their history.
+    #[cfg(feature = "group")]
+    fn note_member(&mut self, face: HeldFace, event: &IterationEvent<'_, '_>) {
+        let at = face.at();
+        let faces = &mut self.state.faces;
+        match event {
+            IterationEvent::MulticastPeerArrived(arrived) => {
+                // A Join of a role the protocol does not define admits no member.
+                let Some(whatami) = arrived.whatami else {
+                    return;
+                };
+                let Ok(zid) =
+                    wz_session_core::session_zid::SessionZid::new(arrived.peer.as_slice())
+                else {
+                    return;
+                };
+                let facts = wz_session_core::face_table::PeerFacts {
+                    zid,
+                    addr: arrived.locator,
+                    whatami,
+                };
+                let Some(id) = faces.add_peer(at, facts) else {
+                    return;
+                };
+                #[cfg(target_has_atomic = "ptr")]
+                faces.peer_came(id, &self.state.watchers);
+                #[cfg(not(target_has_atomic = "ptr"))]
+                let _ = id;
+            }
+            IterationEvent::MulticastPeerLost(lost) => {
+                let Some(id) = faces
+                    .peers_of(at)
+                    .find(|(_, facts)| facts.zid.as_slice() == lost.peer.as_slice())
+                    .map(|(id, _)| id)
+                else {
+                    return;
+                };
+                #[cfg(target_has_atomic = "ptr")]
+                faces.depart_peer(at, id, &self.state.watchers);
+                #[cfg(not(target_has_atomic = "ptr"))]
+                faces.drop_peer(at, id);
+            }
+            _ => {}
+        }
     }
 
     /// The fan of [`Self::dispatch_event_to`] over the planes `planes` names, then what the

@@ -783,34 +783,9 @@ impl GroupLabel {
         }
     }
 
-    /// `member`'s row: the session core's row of a group member, over the link its group is.
-    fn row_of(&self, member: &MulticastMember) -> Option<FaceLinkRow> {
-        FaceLinkRow::of_group_member(member, self.group, self.kind, self.is_shm)
-    }
-}
-
-/// The face events a group's members are, for the session's watchers of its faces: a member the
-/// group admits came up, and one it lost went down, each held untold in the member's row of the
-/// group's table (`connectivity`).
-#[cfg(feature = "connectivity")]
-struct MemberEvents {
-    watchers: PlacedRef<FacePlane>,
-    label: GroupLabel,
-}
-
-#[cfg(feature = "connectivity")]
-impl MemberEvents {
-    /// The watch the group's member table holds its members' changes untold through.
-    fn watch(&self) -> MemberWatch {
-        // SAFETY: the plane lies in the session's arena, which outlives every group's session and
-        // table, and both are stepped and read under the session's lock, as the plane is told.
-        unsafe { MemberWatch::of(&*self.watchers) }
-    }
-
-    /// The row the session's watchers are told `member` by; `None` for a member of no known
-    /// role, which no row reports.
-    fn row_of(&self, member: &MulticastMember) -> Option<FaceLinkRow> {
-        self.label.row_of(member)
+    /// `peer`'s row: the session core's row of a group member, over the link its group is.
+    fn row_of(&self, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
+        FaceLinkRow::of_group_peer(peer, self.group, self.kind, self.is_shm)
     }
 }
 
@@ -1272,9 +1247,6 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
-    /// The session's watchers of its faces, told of each member (`connectivity`).
-    #[cfg(feature = "connectivity")]
-    pub(super) watchers: PlacedRef<FacePlane>,
 }
 
 /// The parts of a group's session one join makes beside its face (`GroupFace::made`), which
@@ -2098,78 +2070,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.cells().stop.set(true);
     }
 
-    /// The first member at or past place `from` of the group's member table, whatever role it
-    /// announced, with its place; a group whose session ended holds none.
-    pub(super) fn member_zid_from(
-        &self,
-        from: usize,
-    ) -> Option<(usize, wz_session_core::session_zid::SessionZid)> {
-        if self.has_ended() {
-            return None;
-        }
-        self.table()?
-            .members_in_arrival()
-            .enumerate()
-            .skip(from)
-            .find_map(|(at, member)| {
-                Some((
-                    at,
-                    wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?,
-                ))
-            })
-    }
-
-    /// How many rows the group's members are read in (`connectivity`): one for each member of a
-    /// known role, in the order they came; a group whose session ended holds none.
+    /// `peer`, a member of the group as the group's face holds it among its peers, as its row: the
+    /// member's transport and its one link, labelled by the group (`connectivity`).
     #[cfg(feature = "connectivity")]
-    pub(super) fn member_rows(&self) -> usize {
-        if self.has_ended() {
-            return 0;
-        }
-        self.table().map_or(0, |table| {
-            table
-                .members()
-                .filter(|member| member.whatami.is_some())
-                .count()
-        })
-    }
-
-    /// The `at`-th of the rows [`Self::member_rows`] counts, read in place: the member's transport
-    /// and its one link, every text in the row, so nothing is allocated (`connectivity`).
-    #[cfg(feature = "connectivity")]
-    pub(super) fn member_row(&self, at: usize) -> Option<FaceLinkRow> {
-        if self.has_ended() {
-            return None;
-        }
-        let member = self
-            .table()?
-            .members_in_arrival()
-            .filter(|member| member.whatami.is_some())
-            .nth(at)?;
-        self.cells().events.label.row_of(&member)
-    }
-
-    /// The row of the `at`-th member the session's watchers were last told stands
-    /// (`SessionEngine::announced_face_link_at`), among the members of a known role, read off its
-    /// row in place; past the last, `None`, with `at` moved on by the members read.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn announced_member_row(&self, at: &mut usize) -> Option<FaceLinkRow> {
-        let member = self.table()?.announced_member(at)?;
-        self.cells().events.row_of(&member)
-    }
-
-    /// The stamp of the first change of a member the group holds untold.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn first_untold(&self) -> Option<u64> {
-        self.table()?.first_untold()
-    }
-
-    /// The change of a member of the lowest stamp the group holds untold, taken out, with the row
-    /// it is told by; `None` for one of a member no row reports.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn take_untold(&self) -> Option<(FaceEventKind, FaceLinkRow)> {
-        let (kind, member) = self.table()?.take_untold()?;
-        Some((kind, self.cells().events.row_of(&member)?))
+    pub(super) fn peer_row(&self, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
+        self.label.row_of(peer)
     }
 
     /// The group's member table, which this face holds and the group's session is stepped over,

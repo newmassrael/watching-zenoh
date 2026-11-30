@@ -3874,7 +3874,7 @@ pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
 
 /// The groups a session's plan counts at most: as many as its task cells hold in a build that
 /// joins groups, none in one that does not.
-const GROUP_FACES: usize = if cfg!(feature = "group") {
+pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
     caps::MAX_TASKS
 } else {
     0
