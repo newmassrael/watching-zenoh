@@ -4963,7 +4963,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// every send on the row takes them, for a group whose session has not ended. How many groups'
     /// windows took it.
     #[cfg(feature = "group")]
-    fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+    pub(super) fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
         if !self.joins_groups {
             return 0;
         }
