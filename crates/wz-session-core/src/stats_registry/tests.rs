@@ -1166,3 +1166,25 @@ fn a_dropped_payload_counts_in_the_series_of_its_labels() {
         "CONTROL: the other direction dropped nothing"
     );
 }
+
+/// A slot kept in a word reads back as itself and none as none, each in a word of its own. Turned
+/// red by a word of a slot that reads back as another, or by none and the first slot sharing a
+/// word.
+#[cfg(feature = "transport-stats")]
+#[test]
+fn a_slot_kept_in_a_word_reads_back_as_itself() {
+    assert_eq!(LinkSlot::of_word(LinkSlot::word_of(None)), None);
+    for index in [0usize, 1, 7, 1_048_576] {
+        let slot = LinkSlot(index);
+        assert_ne!(
+            LinkSlot::word_of(Some(slot)),
+            LinkSlot::word_of(None),
+            "{index}"
+        );
+        assert_eq!(
+            LinkSlot::of_word(LinkSlot::word_of(Some(slot))),
+            Some(slot),
+            "{index}"
+        );
+    }
+}

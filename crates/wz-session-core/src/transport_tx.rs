@@ -321,7 +321,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             crate::stats_registry::LinkSlot,
         ),
     ) {
-        let Some(slot) = R::with_mutex_mut(&link.stats_slot, |slot| *slot) else {
+        let Some(slot) = link.stats_slot() else {
             return;
         };
         self.metrics(|metrics| record(metrics, slot));
@@ -723,9 +723,12 @@ pub struct LinkTx<R: SessionRuntime> {
     /// Interior-mutable because the core that records can CHANGE: a link that
     /// joins a multilink aggregate is re-opened in the PRIMARY's partition and
     /// its slot rewritten there, since the slot is an index into one
-    /// partition and means nothing in another.
+    /// partition and means nothing in another. A word of the runtime's
+    /// (`LinkSlot::word_of`) and not a lock: every send that counts on the link reads it, and it
+    /// is written whole where the link is placed or joins an aggregate, so a load serves a send
+    /// and no lock is taken for it.
     #[cfg(feature = "transport-stats")]
-    pub stats_slot: R::Mutex<Option<crate::stats_registry::LinkSlot>>,
+    stats_slot: R::Word,
     /// R3122 (session-extshm) -- this link's handoff as a SENDER: the counters its Open message
     /// declared to its peer and the chunks kept confirmed against them, or `None` when the
     /// message declared the block `Disabled` (a link that is not reliable, an authenticator that
@@ -792,7 +795,9 @@ impl<R: SessionRuntime> LinkTx<R> {
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]
-            stats_slot: R::new_mutex(stats_slot),
+            stats_slot: <R::Word as crate::runtime_cell::WordCell>::new(
+                crate::stats_registry::LinkSlot::word_of(stats_slot),
+            ),
             #[cfg(feature = "session-extshm")]
             shm_tx: R::new_mutex(None),
             #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
@@ -817,6 +822,45 @@ impl<R: SessionRuntime> LinkTx<R> {
     #[inline]
     pub fn facts(&self) -> &crate::link_facts::FactWords<R::Word> {
         self.facts.words()
+    }
+
+    /// The link's slot in the registry partition that records on it, `None` where it has none:
+    /// one load of its word.
+    #[cfg(feature = "transport-stats")]
+    #[inline]
+    pub(crate) fn stats_slot(&self) -> Option<crate::stats_registry::LinkSlot> {
+        crate::stats_registry::LinkSlot::of_word(crate::runtime_cell::WordCell::load(
+            &self.stats_slot,
+            core::sync::atomic::Ordering::Acquire,
+        ))
+    }
+
+    /// Write the link's slot, `None` for none: one store of its word.
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
+        crate::runtime_cell::WordCell::store(
+            &self.stats_slot,
+            crate::stats_registry::LinkSlot::word_of(slot),
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Take the link's slot out, leaving none: the slot it held, `None` where it held none. One
+    /// exchange of its word, so two takes never both answer the slot.
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn take_stats_slot(&self) -> Option<crate::stats_registry::LinkSlot> {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering;
+        let mut word = self.stats_slot.load(Ordering::Acquire);
+        loop {
+            match self
+                .stats_slot
+                .compare_exchange(word, 0, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(held) => return crate::stats_registry::LinkSlot::of_word(held),
+                Err(now) => word = now,
+            }
+        }
     }
 
     /// Every fact of the link its placement copied, its subject among them.
@@ -3452,7 +3496,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             Option<crate::stats_registry::LinkSlot>,
         ) -> U,
     ) -> U {
-        let slot = R::with_mutex_mut(&self.link.stats_slot, |slot| *slot);
+        let slot = self.link.stats_slot();
         self.tx.metrics(|metrics| f(metrics, slot))
     }
 

@@ -7088,7 +7088,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                 })
             });
-            R::with_mutex_mut(&link.tx.stats_slot, |own| *own = slot);
+            link.tx.set_stats_slot(slot);
         }
         let mut links = self
             .links
@@ -7123,7 +7123,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // partition it recorded into: its counts fold into the transport, as
         // upstream's `remove_link` folds them.
         #[cfg(feature = "transport-stats")]
-        if let Some(slot) = R::with_mutex_mut(&link.tx.stats_slot, |own| own.take()) {
+        if let Some(slot) = link.tx.take_stats_slot() {
             self.tx.metrics(|metrics| metrics.close_link(slot));
         }
         // ARCHITECTURE section 9.1 -- the batch frames open in this link's

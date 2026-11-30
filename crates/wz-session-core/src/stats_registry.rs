@@ -745,6 +745,24 @@ impl StatsKeyFilters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LinkSlot(usize);
 
+impl LinkSlot {
+    /// `slot` as one word that names none as well: `0` for none, the slot's index and one for a
+    /// slot. What a link keeps its slot in, so every send that counts on it reads it with a load
+    /// (`crate::transport_tx::LinkTx::stats_slot`).
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn word_of(slot: Option<LinkSlot>) -> u64 {
+        slot.map_or(0, |slot| {
+            u64::try_from(slot.0).map_or(u64::MAX, |index| index.saturating_add(1))
+        })
+    }
+
+    /// The slot `word` names ([`Self::word_of`]): none for `0`.
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn of_word(word: u64) -> Option<LinkSlot> {
+        usize::try_from(word.checked_sub(1)?).ok().map(LinkSlot)
+    }
+}
+
 /// One direction of one open link: the three link-scoped families.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LinkDirection {
