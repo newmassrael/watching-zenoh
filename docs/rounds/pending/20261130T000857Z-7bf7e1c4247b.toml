@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Three reds of main's hosted CI that the analyzer round's run was first to grade are repaid at their roots. Layer C1g: a slot build keeps only the extensions it reads, and an in-place read of a control message handed its held chain unfiltered, so it disagreed with the copying decode; held() now goes through entries(), and the two tests expect one entry where the build has no handshake regions. C1v, C1y and C1af counted the tests their filters selected before a new accept-loop test (abcb419db2) and a link-life test that the shm filter also selects (07d26bbc23) joined; each count is raised with the commit that grew it named beside it. Layer B: the SCE pin move to 0bc901b877 (3bf1622376) put the SCXML line of a C11 test-vector row in a function argument the normaliser did not mask; it masks that form now.
+'''
+changes = '''
+- wz-session-core inbound.rs: ReadChain::held() filters as entries() does; two control_read tests by build.
+- scripts/run-ci.sh: C1v 21 to 22, C1y 37 to 38, C1af 40 to 41 and its dissect leg 57 to 58.
+- scripts/verify-codegen.sh: normalize_tree masks sce_forge_test_vector_line's line argument.
+'''
+verification = '''
+- C1g features: control_read_tests 6 passed; accept_loop 22 and 38, shm 41 and 58 passed, exactly the new counts.
+- clippy wz-session-core all targets; Layer B passes with fragment, frame and crc16_ccitt OK.
+- The pre-push static gate bundle: 197 gates, none failed.
+'''
+carry = '''
+- Main's other reds of run 46265548567 (capi-coop arena and coverage, zephyr deploy links, pico Layer E) are repaid on their own branch; Layer E there still stops at a duplicate panic_impl in the cooperative no_std build.
+'''
