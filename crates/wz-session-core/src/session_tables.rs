@@ -4832,13 +4832,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
         loop {
             let handle = self.next_get_of(cursor, &picks)?;
-            if let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) {
-                mark(&row.callback);
-            }
-            if let Some(removal) = self.retire_get(handle) {
+            if let Some(removal) = self.cancel_get(handle, &mark) {
                 return Some((handle, removal));
             }
         }
+    }
+
+    /// Retire the get `handle` names, standing or ended, `mark` run on its callback first, under
+    /// the same hold, so that no call of it made after reads it unmarked (a cancellation's mark):
+    /// how its row left ([`Self::retire_get`]). `None` for a handle that names no live get, as
+    /// one whose get ended and whose row a later get took names none: the one body a cancellation
+    /// of one get and a walk that ends many share.
+    pub fn cancel_get(
+        &mut self,
+        handle: PendingGetHandle,
+        mark: impl FnOnce(&F::Reply),
+    ) -> Option<Removal<PendingGet<F, P>>> {
+        if let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) {
+            mark(&row.callback);
+        }
+        self.retire_get(handle)
     }
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
