@@ -994,10 +994,9 @@ impl RawSlots<'_> {
 /// The place, among `len` rows of `stride` bytes lying from `base`, of the row over the address
 /// `at`; `None` for an address before `base` or past the last row, and for rows of no bytes.
 fn place_in(base: *const u8, len: usize, at: *const u8, stride: usize) -> Option<usize> {
-    if stride == 0 {
-        return None;
-    }
-    let place = (at as usize).checked_sub(base as usize)? / stride;
+    let place = (at as usize)
+        .checked_sub(base as usize)?
+        .checked_div(stride)?;
     (place < len).then_some(place)
 }
 
@@ -1290,7 +1289,7 @@ impl<T> RowColumn<T> for Chunked<T> {
                 at,
                 core::mem::size_of::<T>(),
             )
-            .map(|place| first + place)
+            .and_then(|place| first.checked_add(place))
         })
     }
 
@@ -1962,8 +1961,6 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         Some((handle, self.rows.get_mut(place)?.as_mut()?))
     }
 
-    /// The live row at `place`, whatever its generation, with its handle, to read:
-    /// [`Self::live_handle_at_mut`] for a reader that must not change the row.
     /// The live row whose place in the table's column lies over the address `at` (an address
     /// inside the row, such as one of its columns lent out by its address), named by its handle:
     /// what a holder that kept only that address finds the row by. `None` for an address no live
@@ -1973,6 +1970,8 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.live_handle_at(place).map(|(handle, _)| handle)
     }
 
+    /// The live row at `place`, whatever its generation, with its handle, to read:
+    /// [`Self::live_handle_at_mut`] for a reader that must not change the row.
     pub(crate) fn live_handle_at(&self, place: usize) -> Option<(Handle<K>, &T)> {
         let slot = self.meta.get(place)?;
         if slot.state != State::Live {

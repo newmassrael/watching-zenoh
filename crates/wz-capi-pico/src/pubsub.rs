@@ -4245,12 +4245,12 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// A publisher and its matching listener and a querier each reach their session's engine
-    /// through the count their place's lender keeps, and take none of their own; a liveliness token
-    /// and a queryable hold one count in their handles: each declaration adds its one count, and
-    /// each undeclaration gives it back. Turned red by a state or a write filter that holds the
-    /// engine again (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`), a
-    /// handle that takes more than its one count, or an undeclaration that leaves its count.
+    /// A publisher and a querier each reach their session's engine through the count their place's
+    /// lender keeps, and take none of their own; a matching listener, a liveliness token and a
+    /// queryable hold one count in their handles: each declaration adds its one count, and each
+    /// undeclaration gives it back. Turned red by a state or a write filter that holds the engine
+    /// again (`PublisherState`, `WriteFilter`, `QuerierState`), a handle that takes more than its
+    /// one count, or an undeclaration that leaves its count.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
@@ -4317,12 +4317,12 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(counted(), 2, "the listener's place holds one more");
+            assert_eq!(counted(), 2, "the listener's handle holds one more");
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the listener gave its place's count back");
+            assert_eq!(counted(), 1, "the listener's handle gave its count back");
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK

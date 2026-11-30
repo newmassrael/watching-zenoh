@@ -3,8 +3,9 @@
 
 //! The place of an object a program holds through this ABI and no session holds for it: a session,
 //! a publisher, a querier, an owned sample, reply or query, a payload, an encoding, a config, and a
-//! hello the program keeps. A subscriber, a queryable, a liveliness token and a liveliness
-//! subscriber have none: their handles are their rows (`crate::entity_handle`).
+//! hello the program keeps. A subscriber, a queryable, a liveliness token, a liveliness
+//! subscriber and a matching listener have none: their handles are their engine and their row
+//! (`crate::entity_handle`, `crate::matching`).
 //!
 //! Each such object is placed with [`Slot::take`] and [`Slot::fill`] (or [`Slot::fill_in_place`]),
 //! and let go with [`release`], or held by value as a [`Placed`]; a session of the cooperative
@@ -61,9 +62,8 @@ pub(crate) enum Kind {
     /// A liveliness get the program issued, held as a get is.
     #[cfg(feature = "liveliness-get")]
     LivelinessGet = 16,
-    /// A matching listener of a publisher or a querier, held while its write filter can reach it
-    /// (`crate::matching::MatchingPlace`).
-    MatchingListener = 17,
+    // 17 was a matching listener's, whose handle is its engine and its row
+    // (`crate::matching::MatchingHandle`).
     /// A watch of what the peers declare, held until its handle and the engine let go of it
     /// (`crate::decl_watch::WatchPlace`).
     #[cfg(any(
@@ -407,10 +407,6 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
             EntityKind::PendingLivelinessGet,
             InSession::<crate::get_row::GetRecord>::LAYOUT,
         )),
-        Kind::MatchingListener => Some((
-            EntityKind::MatchingListener,
-            InSession::<crate::matching::MatchingPlace>::LAYOUT,
-        )),
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
@@ -490,8 +486,8 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 
 /// Each kind of entity the build keeps a place of, `None` for one it keeps none of: the one list
 /// the open's places ([`held_places`]) are laid out from. A subscriber, a queryable, a liveliness
-/// token and a liveliness subscriber keep none: their handles are their rows
-/// ([`crate::entity_handle::EntityHandle`]).
+/// token, a liveliness subscriber and a matching listener keep none: their handles are their
+/// engine and their row ([`wz_capi_port::EntityKind::keeps_place`]).
 #[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
@@ -505,7 +501,7 @@ const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
         QUERIER,
         GET,
         LIVELINESS_GET,
-        Some(Kind::MatchingListener),
+        None,
         DECL_WATCH,
         transport_events,
         advanced_publisher,
@@ -1520,8 +1516,7 @@ mod tests {
 
     /// A publisher's place, its owner let go of while a hold counted in it stands, has its object
     /// dropped at once and goes back with the hold's drop; one let go of with nothing held goes back
-    /// at once, and a matching listener's place does the same through the one body both kinds
-    /// share. Turned red by a release that gives the place back under a hold, never, or to no
+    /// at once, and a querier's place does the same through the one body both kinds share. Turned red by a release that gives the place back under a hold, never, or to no
     /// session (`retire_lent` or `give_back_lent` reading the lender at the wrong place).
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
@@ -1542,7 +1537,12 @@ mod tests {
             claimed.len()
         };
         let drops = core::cell::Cell::new(0);
-        for kind in [Kind::Publisher, Kind::MatchingListener] {
+        let kinds: &[Kind] = &[
+            Kind::Publisher,
+            #[cfg(feature = "query")]
+            Kind::Querier,
+        ];
+        for &kind in kinds {
             let places = free(kind);
             assert!(places > 0, "the session's limit admits the kind");
 
@@ -1568,7 +1568,7 @@ mod tests {
             assert_eq!(drops.get(), dropped + 1, "each release drops its object");
             assert_eq!(free(kind), places, "the owner gave it back itself");
         }
-        assert_eq!(drops.get(), 4, "each object is dropped once");
+        assert_eq!(drops.get(), 2 * kinds.len(), "each object is dropped once");
 
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -1601,11 +1601,11 @@ mod tests {
         );
     }
 
-    /// A subscriber, a queryable, a liveliness token and a liveliness subscriber keep no place of
-    /// the session's arena: their handles are their rows ([`crate::entity_handle::EntityHandle`]),
-    /// so the open lays none out for them and no kind of the build names their entity kinds. The
-    /// CONTROL is the publisher, which keeps one. Turned red by a place laid out for any of the
-    /// four.
+    /// A subscriber, a queryable, a liveliness token, a liveliness subscriber and a matching
+    /// listener keep no place of the session's arena: their handles are their engine and their
+    /// row ([`crate::entity_handle::EntityHandle`], [`crate::matching::MatchingHandle`]), so the
+    /// open lays none out for them and no kind of the build names their entity kinds. The CONTROL
+    /// is the publisher, which keeps one. Turned red by a place laid out for any of the five.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {
@@ -1624,6 +1624,7 @@ mod tests {
             EntityKind::Queryable,
             EntityKind::Token,
             EntityKind::LivelinessSubscriber,
+            EntityKind::MatchingListener,
         ] {
             assert!(!placed.contains(&kind), "{kind:?} keeps no place");
         }

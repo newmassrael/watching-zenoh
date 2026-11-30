@@ -1401,6 +1401,55 @@ fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
     });
 }
 
+/// A write filter's undeclaration retires the matching listeners declared on it, their callbacks let
+/// go of by the time it returns, as zenoh-pico's filter takes its callbacks with it, and a
+/// listener's own undeclaration after that lets go of nothing more. The CONTROL is a listener of
+/// another filter, which stands. Turned red by a filter that leaves its listeners standing, or
+/// one that takes another filter's.
+#[test]
+fn a_write_filters_undeclaration_retires_its_listeners() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let first = filter(&engine, FilterPlane::Subscribers, "demo/ret/1").expect("a row is free");
+        let other = filter(&engine, FilterPlane::Subscribers, "demo/ret/2").expect("a row is free");
+        let (first_token, other_token) = (Arc::new(()), Arc::new(()));
+        let first_alive = Arc::downgrade(&first_token);
+        let other_alive = Arc::downgrade(&other_token);
+        let on_first = engine
+            .declare_filter_matching_listener(
+                first,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &first_token;
+                }),
+            )
+            .expect("a row is free");
+        let on_other = engine
+            .declare_filter_matching_listener(
+                other,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &other_token;
+                }),
+            )
+            .expect("a row is free");
+        engine.undeclare_write_filter(first);
+        assert!(
+            first_alive.upgrade().is_none(),
+            "the filter's listener went with it"
+        );
+        assert!(
+            other_alive.upgrade().is_some(),
+            "CONTROL: another filter's listener stands"
+        );
+        engine.undeclare_matching_listener(on_first);
+        assert!(other_alive.upgrade().is_some(), "and nothing more went");
+        engine.undeclare_matching_listener(on_other);
+        assert!(other_alive.upgrade().is_none());
+        engine.undeclare_write_filter(other);
+    });
+}
+
 /// A write filter that asks nothing holds its place among the Interests the replay tells and is
 /// told nothing there: a redeclaration sends the Interest of the filter declared after it and none
 /// of its own, and its undeclaration sends no Final while the other filter's still goes. Turned

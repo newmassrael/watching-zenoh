@@ -2088,7 +2088,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     while let Some((handle, removal)) = tables.retire_next_get_of(
         &mut cursor,
         |callback| *callback == 7,
-        |_| marked.set(marked.get() + 1),
+        |_| marked.set(marked.get().saturating_add(1)),
     ) {
         assert!(matches!(removal, Removal::Taken(_)), "no call runs");
         retired.push(handle);
@@ -2162,14 +2162,14 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
     let removal = tables
         .cancel_get(cancelled, |callback| {
             assert_eq!(*callback, 7, "the get its handle names");
-            marked.set(marked.get() + 1);
+            marked.set(marked.get().saturating_add(1));
         })
         .expect("a standing get is retired");
     assert!(matches!(removal, Removal::Taken(_)), "no call runs");
     assert_eq!(marked.get(), 1, "marked before it left");
     assert!(
         tables
-            .cancel_get(cancelled, |_| marked.set(marked.get() + 1))
+            .cancel_get(cancelled, |_| marked.set(marked.get().saturating_add(1)))
             .is_none(),
         "a get gone is not retired again"
     );
@@ -2177,7 +2177,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
     let later = begin(&mut tables, 9);
     assert!(
         tables
-            .cancel_get(cancelled, |_| marked.set(marked.get() + 1))
+            .cancel_get(cancelled, |_| marked.set(marked.get().saturating_add(1)))
             .is_none(),
         "the stale handle reaches no later get"
     );

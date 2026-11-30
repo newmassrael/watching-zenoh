@@ -2156,6 +2156,9 @@ struct MatchEntry {
     count_remote: bool,
     /// The listener's row in the plane's half; `None` where the half refused the watch.
     row: Option<MatchingListenerRow<TokioRuntime>>,
+    /// The write filter it is a callback of, which retires it with itself
+    /// ([`SharedSession::undeclare_write_filter`]); `None` for a listener on a key of its own.
+    filter: Option<FilterId>,
 }
 
 /// A C declaration watch: what kind of the peers' declarations it hears, and the one sink every
@@ -7040,7 +7043,35 @@ impl SharedSession {
                 Locality::Remote
             },
             false,
+            None,
         )
+    }
+
+    /// The matching listener of write filter `filter`: what it counts, on its key and with its
+    /// count of the session's own, as the filter was declared, and retired with the filter, as
+    /// zenoh-pico's listener is a callback of its entity's filter
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`).
+    /// [`wz_capi_port::Refusal::Closed`] when no filter is `filter`, `sink` let go of.
+    pub fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: MatchingSink,
+    ) -> Result<MatchId, wz_capi_port::Refusal> {
+        let (plane, keyexpr, count_local) = self
+            .write_filter_facts(filter)
+            .ok_or(wz_capi_port::Refusal::Closed)?;
+        Ok(self.declare_matching_listener_counting(
+            plane,
+            keyexpr,
+            sink,
+            if count_local {
+                Locality::Any
+            } else {
+                Locality::Remote
+            },
+            false,
+            Some(filter),
+        ))
     }
 
     /// The matching listener of an entity whose `locality` says whose declarations count:
@@ -7054,7 +7085,7 @@ impl SharedSession {
         sink: MatchingSink,
         locality: Locality,
     ) -> MatchId {
-        self.declare_matching_listener_counting(plane, keyexpr, sink, locality, true)
+        self.declare_matching_listener_counting(plane, keyexpr, sink, locality, true, None)
     }
 
     /// The listener of [`Self::declare_matching_listener_in`] and of
@@ -7068,6 +7099,7 @@ impl SharedSession {
         sink: MatchingSink,
         locality: Locality,
         upstream_rule: bool,
+        filter: Option<FilterId>,
     ) -> MatchId {
         let deliveries = self.deliveries;
         let callback =
@@ -7099,6 +7131,7 @@ impl SharedSession {
             id,
             count_remote,
             row,
+            filter,
         });
         id
     }
@@ -7336,6 +7369,18 @@ impl SharedSession {
     /// Released OUTSIDE the registry lock, as every teardown here is: a hold's
     /// drop reaches the face's session and its link.
     pub fn undeclare_write_filter(&self, id: FilterId) {
+        // Its listeners go first, each as its own undeclaration lets it go, its closure let go of
+        // or waited for outside the lock, as zenoh-pico's filter takes its callbacks with it.
+        let listeners: Vec<MatchId> = self
+            .lock()
+            .matches
+            .iter()
+            .filter(|entry| entry.filter == Some(id))
+            .map(|entry| entry.id)
+            .collect();
+        for listener in listeners {
+            self.undeclare_matching_listener(listener);
+        }
         let mut dropped = Vec::new();
         let mut held = None;
         {
@@ -8478,6 +8523,67 @@ mod matching_aggregate_tests {
             "and retracting one leaves the other's state alone"
         );
         assert!(!shared.has_router_peer(), "no face, so no router peer");
+    }
+
+    /// A write filter's undeclaration retires the matching listeners declared on it, each closure
+    /// let go of by the time it returns, as zenoh-pico's filter takes its callbacks with it. The
+    /// CONTROL is a listener of another filter, which stands. Turned red by a filter whose listeners
+    /// outlive it, or one that takes another filter's.
+    #[test]
+    fn a_write_filters_undeclaration_retires_its_matching_listeners() {
+        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
+            .expect("test host entropy");
+        let filter = |key: &str| {
+            shared
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key.to_owned(),
+                    &WireKey::literal(),
+                    None,
+                    false,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let (first, other) = (filter("wz/ret/1"), filter("wz/ret/2"));
+        let (first_token, other_token) = (Arc::new(()), Arc::new(()));
+        let first_alive = Arc::downgrade(&first_token);
+        let other_alive = Arc::downgrade(&other_token);
+        let on_first = shared
+            .declare_filter_matching_listener(
+                first,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &first_token;
+                }),
+            )
+            .expect("the filter stands");
+        shared
+            .declare_filter_matching_listener(
+                other,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &other_token;
+                }),
+            )
+            .expect("the filter stands");
+        shared.undeclare_write_filter(first);
+        assert!(
+            first_alive.upgrade().is_none(),
+            "the filter's listener went with it"
+        );
+        assert!(
+            other_alive.upgrade().is_some(),
+            "CONTROL: another filter's listener stands"
+        );
+        assert!(
+            !shared
+                .lock()
+                .matches
+                .iter()
+                .any(|entry| entry.id == on_first),
+            "its entry is gone"
+        );
+        shared.undeclare_write_filter(other);
+        assert!(other_alive.upgrade().is_none());
     }
 
     /// Through the engine port a write filter is refused by its cause: for want of an entity id,

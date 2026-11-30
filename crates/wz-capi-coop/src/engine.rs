@@ -3651,12 +3651,14 @@ impl RowCallback for MatchingCall {
         match call {}
     }
 
+    // A row whose callback is out for a call is kept retired until the call returns and lets it
+    // go (`owed_matching`), so its undeclaration can wait for that, as an entity's does.
     fn retire(&self) -> bool {
-        true
+        self.sink.is_some()
     }
 
     fn drained(&self) -> bool {
-        true
+        self.sink.is_some()
     }
 }
 
@@ -11515,8 +11517,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // its own is out, so what the put back replaces is none.
                 let gone = called.and_then(|(handle, sink)| {
                     match tables.matching_listener_callback_mut(handle) {
-                        Some(call) => call.sink.replace(sink),
-                        None => Some(sink),
+                        Some(call) => call.sink.replace(sink).map(|sink| (sink, None)),
+                        // Undeclared during the call, its row was kept retired for it: let go of
+                        // with the callback, which tells the undeclaration waiting on it.
+                        None => Some((sink, tables.release_matching_listener(handle))),
                     }
                 });
                 let next = tables.take_owed_matching(&mut 0, |call| call.sink.take());
@@ -11528,10 +11532,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 (gone, next)
             }
             // The session closed during the call: the callback goes with no row to go to.
-            None => (called.map(|(_, sink)| sink), None),
+            None => (called.map(|(_, sink)| (sink, None)), None),
         };
+        // Read before the drop: an undeclaration waiting on the row is told once it is let go of,
+        // with no lock held. With one thread no undeclaration waits on another's call.
+        #[cfg(feature = "threads")]
+        let released = gone.as_ref().is_some_and(|(_, row)| row.is_some());
         drop(gone);
+        #[cfg(feature = "threads")]
+        if released {
+            self.deliveries.tell_let_go();
+        }
         next
+    }
+
+    /// A matching listener declared on the write filter `filter`, the first the table holds;
+    /// `None` once it holds none, or the session is closed.
+    fn listener_of(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .matching_listeners()
+            .iter()
+            .find(|(_, row)| row.filter() == filter)
+            .map(|(handle, _)| handle)
+    }
+
+    /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
+    /// row kept retired for a call of it that runs is let go of as that call returns, which this
+    /// waits for, as an entity's undeclaration does.
+    fn undeclare_listener(&self, handle: MatchingListenerHandle) {
+        if self.unwatch(WatchedRow::Listener(handle)) {
+            self.wait_until_let_go(&|tables: &CoopTables| {
+                tables.matching_listeners().holds_slot(handle)
+            });
+        }
     }
 
     /// Run the callback `call` was begun for on `query`, which arrived on the link of
@@ -13056,10 +13090,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// leaves the tables, then the links are told the end of the Interest of the filter that went
     /// with it, at the place that filter held in the replay's order, and the declaration its key
     /// was named by is given back as a holder's is. The groups a filter asked are told the asking
-    /// ended. A listener's row is let go of after the lock, nothing it was owed handed.
+    /// ended. A listener's row is let go of after the lock, nothing it was owed handed. Answers
+    /// whether the listener's row stays retired until a call of its callback that runs returns,
+    /// which lets it go.
     // Out of line: the port's undeclarations of filters and listeners are this one call.
     #[inline(never)]
-    fn unwatch(&self, what: WatchedRow) {
+    fn unwatch(&self, what: WatchedRow) -> bool {
         let gone = self
             .live_on_link(|core, tx| {
                 // The place is read while the filter stands.
@@ -13088,10 +13124,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         });
                     }
                 }
-                unwatched.row
+                Some(unwatched.row)
             })
             .flatten();
+        // Unwatched with no row handed back: a listener whose callback is out for a call, whose
+        // row the call lets go of as it returns.
+        let deferred = matches!(gone, Some(None));
         drop(gone);
+        deferred
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire as
@@ -15629,7 +15669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
 
     fn undeclare_matching_listener(&self, id: MatchId) {
         if let Some(handle) = row_of(id) {
-            self.unwatch(WatchedRow::Listener(handle));
+            self.undeclare_listener(handle);
         }
     }
 
@@ -15684,7 +15724,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[inline(never)]
     fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
-            self.unwatch(WatchedRow::Filter(handle));
+            // Its listeners go first, each as its own undeclaration lets it go: its callback let
+            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
+            // it.
+            while let Some(listener) = self.listener_of(handle) {
+                self.undeclare_listener(listener);
+            }
+            let _ = self.unwatch(WatchedRow::Filter(handle));
         }
     }
 
