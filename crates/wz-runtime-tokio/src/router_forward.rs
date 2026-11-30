@@ -9920,7 +9920,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // self-publish-into-tier seam, PRESERVING the received band (R311y224) — a
         // mesh source can be QoS-negotiated, so the bridged copy must carry the
         // same priority the within-tier copy does.
-        for target_tier in self.mesh_regions() {
+        for target_tier in self.mesh_regions_in_place() {
             if target_tier == inbound_tier {
                 continue;
             }
@@ -10197,7 +10197,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // face's alias table by the [`route_push`](Self::route_push) head — a
         // downstream mesh peer shares no alias table, so the re-injection carries
         // the literal.
-        for tier in self.mesh_regions() {
+        for tier in self.mesh_regions_in_place() {
             // R2879 (open-debt item 751, step 5) — each leg is admitted by the
             // inter-region filter, as every data egress is. A client region is
             // served by a broker hat, which has no gateway view, so both legs
@@ -10678,11 +10678,16 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
 
     /// The mesh regions, the only targets self advertises into.
     fn mesh_regions(&self) -> Vec<Region> {
+        self.mesh_regions_in_place().collect()
+    }
+
+    /// [`Self::mesh_regions`] read where the hats lie, for a caller that holds the tables only for
+    /// reading: a Put's mesh legs walk it, so that routing a Put collects nothing.
+    fn mesh_regions_in_place(&self) -> impl Iterator<Item = Region> + '_ {
         self.tables
             .hats
             .iter()
             .filter_map(|(region, hat)| hat.mesh().map(|_| region))
-            .collect()
     }
 
     /// The mesh regions a change of plane `P` is advertised into. An advertisement into a region

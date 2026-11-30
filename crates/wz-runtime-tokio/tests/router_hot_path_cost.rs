@@ -258,19 +258,19 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
 /// with the features of the crate's wide leg beside it in groups: only `time-hlc` moves the figure.
 #[cfg(not(any(feature = "time-hlc", feature = "pubsub-ts-stack")))]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 5, 442),
-    ("block_k1", CongestionControl::Block, 1, 3, 139),
-    ("drop_k16", CongestionControl::Drop, 16, 65, 6_112),
-    ("block_k16", CongestionControl::Block, 16, 18, 799),
+    ("drop_k1", CongestionControl::Drop, 1, 4, 378),
+    ("block_k1", CongestionControl::Block, 1, 2, 75),
+    ("drop_k16", CongestionControl::Drop, 16, 64, 6_048),
+    ("block_k16", CongestionControl::Block, 16, 17, 735),
 ];
 
 /// The same cases in a build with `time-hlc`.
 #[cfg(all(feature = "time-hlc", not(feature = "pubsub-ts-stack")))]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 10, 492),
-    ("block_k1", CongestionControl::Block, 1, 8, 263),
-    ("drop_k16", CongestionControl::Drop, 16, 85, 6_432),
-    ("block_k16", CongestionControl::Block, 16, 23, 1_133),
+    ("drop_k1", CongestionControl::Drop, 1, 9, 428),
+    ("block_k1", CongestionControl::Block, 1, 7, 199),
+    ("drop_k16", CongestionControl::Drop, 16, 84, 6_368),
+    ("block_k16", CongestionControl::Block, 16, 22, 1_069),
 ];
 
 /// The same cases in a build with `pubsub-ts-stack`, with `time-hlc` or without: the router records
@@ -281,10 +281,10 @@ const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
 /// `routing-router-hat,pubsub-ts-stack` and with `time-hlc` beside them, which read the same.
 #[cfg(feature = "pubsub-ts-stack")]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 10, 492),
-    ("block_k1", CongestionControl::Block, 1, 12, 622),
-    ("drop_k16", CongestionControl::Drop, 16, 85, 6_432),
-    ("block_k16", CongestionControl::Block, 16, 102, 7_552),
+    ("drop_k1", CongestionControl::Drop, 1, 9, 428),
+    ("block_k1", CongestionControl::Block, 1, 11, 558),
+    ("drop_k16", CongestionControl::Drop, 16, 84, 6_368),
+    ("block_k16", CongestionControl::Block, 16, 101, 7_488),
 ];
 
 /// Frames per case. Few, because the figure is exact and not a mean: it is the same at 100 as at
