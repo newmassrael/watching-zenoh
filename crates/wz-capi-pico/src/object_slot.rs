@@ -55,9 +55,8 @@ pub(crate) enum Kind {
     Keyexpr = 13,
     /// An encoding the program holds (`z_owned_encoding_t`), its schema in the slot.
     Encoding = 14,
-    /// A get the program issued or an advanced subscriber asked, held until its last leg ends
-    /// (`crate::get_row::GetRecord`).
-    #[cfg(any(feature = "query", feature = "advanced"))]
+    /// A get the program issued, held until its last leg ends (`crate::get_row::GetRecord`).
+    #[cfg(feature = "query")]
     Get = 15,
     /// A liveliness get the program issued, held as a get is.
     #[cfg(feature = "liveliness-get")]
@@ -398,7 +397,7 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
             EntityKind::Querier,
             InSession::<Answering<crate::querier::QuerierState>>::LAYOUT,
         )),
-        #[cfg(any(feature = "query", feature = "advanced"))]
+        #[cfg(feature = "query")]
         Kind::Get => Some((
             EntityKind::PendingGet,
             InSession::<crate::get_row::GetRecord>::LAYOUT,
@@ -448,17 +447,11 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
 const QUERIER: Option<Kind> = Some(Kind::Querier);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
 const QUERIER: Option<Kind> = None;
-// An advanced subscriber's gets take rows of the session's pending gets, which these places count,
-// as the program's do, so a build with either has them.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "query", feature = "advanced")
-))]
+// An advanced subscriber's gets keep nothing in a place: the engine's row of each holds its
+// callback, so a build with no get of the program's lays out none.
+#[cfg(all(not(feature = "engine-tokio"), feature = "query"))]
 const GET: Option<Kind> = Some(Kind::Get);
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "query", feature = "advanced"))
-))]
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
 const GET: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "liveliness-get"))]
 const LIVELINESS_GET: Option<Kind> = Some(Kind::LivelinessGet);
@@ -1633,6 +1626,41 @@ mod tests {
             EntityKind::LivelinessSubscriber,
         ] {
             assert!(!placed.contains(&kind), "{kind:?} keeps no place");
+        }
+    }
+
+    /// A place of a pending get is laid out only where the program asks gets (`query`): an advanced
+    /// subscriber's gets keep nothing in a place, so a build of the advanced plane alone lays out
+    /// none. Its session still keeps rows of pending gets, which those gets take: the CONTROL of a
+    /// build with the advanced plane. Turned red by a get's place laid out without `query`, or by
+    /// a build whose rows of pending gets went with the places.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_gets_place_is_laid_out_only_where_the_program_asks_gets() {
+        use wz_capi_port::EntityKind;
+        let placed = BUILT_KINDS
+            .into_iter()
+            .flatten()
+            .filter_map(|kind| Some(entity_place(kind)?.0))
+            .any(|entity| entity == EntityKind::PendingGet);
+        assert_eq!(placed, cfg!(feature = "query"));
+        #[cfg(feature = "advanced")]
+        {
+            use crate::session::{opening_limits, pico_unicast_batch};
+            use wz_capi_coop::arena::{ArenaPlan, PlanShape};
+            let limits = opening_limits();
+            let shape = PlanShape::dial_only(
+                wz_session_core::caps::MAX_STATIC_CONNECT,
+                pico_unicast_batch(&limits),
+                &wz_session_core::policy::SessionPolicy::defaults(),
+            );
+            let rows = ArenaPlan::planned(shape, &limits)
+                .expect("a client of the opening limits lays out")
+                .entities();
+            assert!(
+                rows.of_kind(EntityKind::PendingGet) >= 1,
+                "CONTROL: the advanced subscriber's gets have rows"
+            );
         }
     }
 
