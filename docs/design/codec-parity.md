@@ -273,3 +273,10 @@ red.)
   changes; the codec job's ceiling holds the copies' removal (`ResponseWriter::new`'s 363 B of
   `lent_layout` lines first). `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers`
   and `lent_response::tests` hold the body's bytes as before.
+- **C3.** `multicast_join::encode_join_into_slice` lays the Join out over `Layout::window`,
+  the one output, in place of a `SliceSink`; a datagram past the slice is refused as before
+  (`BufferOverflow`). Test: `multicast_join::tests::the_slice_writer_writes_the_sinks_datagram_and_refuses_one_byte_short`
+  (new; red if the length returned is not the one laid out, `room.wrapping_sub(left)`, or a
+  short slice is answered with a datagram); `encode_join_into_writes_the_datagram_encode_join_writes`,
+  `a_join_of_no_zid_is_refused_where_its_params_are_made`, `it_zenoh_pico_sys` `layer3_join`
+  and `layer3_join_qos` hold the bytes.
