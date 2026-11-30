@@ -364,7 +364,7 @@ use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
 pub(crate) use registry::{registry_bytes, registry_row_bytes, set_peer_bytes};
 use registry::{
-    App, AppHold, Dispatch, FaceId, FaceRow, FaceSets, HeldFace, OtherSets, Registry, RowHold,
+    App, AppHold, Dispatch, FaceId, FaceRow, FaceSets, HeldFace, OtherSets, Peers, RowHold,
     DIAL_FACE,
 };
 #[cfg(all(feature = "queryable", not(wz_lent)))]
@@ -394,16 +394,9 @@ type StateHold = RegionBlock<StateRegion>;
 #[cfg(wz_on_use)]
 type StateHold = OwnBlock<OwnState>;
 
-/// How the session's state holds its registry: by value where the open lent its tables from the
-/// arena or where they take their memory at their first row, and by the handle of the field of the
-/// session's region where the build laid it out (`crate::region`), which drops it in place.
-#[cfg(any(wz_lent, wz_on_use))]
-type RegistryHold = Registry;
-#[cfg(not(any(wz_lent, wz_on_use)))]
-type RegistryHold = RegionField<Registry>;
-
-/// How the session's state holds its application's half, as it holds its registry: by value, or by
-/// the handle of the field of the session's region the build laid it out in.
+/// How the session's state holds its application's half: by value where the open lent its tables
+/// from the arena or where they take their memory at their first row, or by the handle of the field
+/// of the session's region the build laid it out in (`crate::region`), which drops it in place.
 #[cfg(any(wz_lent, wz_on_use))]
 type AppStore = AppHold;
 #[cfg(not(any(wz_lent, wz_on_use)))]
@@ -987,10 +980,9 @@ struct SessionLent {
     #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
     face_rows: usize,
     keys: KeyStore,
-    /// Before the registry, as the session's state lets them go.
+    /// Before the other parts, as the session's state lets them go.
     app: AppStore,
-    registry: RegistryHold,
-    /// What the faces that went owe, which the session's state keeps beside its registry.
+    /// What the faces that went owe, which the session's state keeps beside the faces' records.
     departed: registry::Departed,
     /// What builds each face's set, which the session's state keeps beside the faces' records.
     sets: registry::Sets,
@@ -1162,8 +1154,9 @@ impl SessionRows {
 /// body for every stack and source the open is made over. The plan is made and read here, so the
 /// open's frame never holds or moves it: what the state is sized by is handed back with the tables.
 /// What was lent is written in `lent`, the place the open keeps it in, field by field from the
-/// local each part was made in, and the registry by its maker where the lend keeps it
-/// (`Registry::init_at`), the last of the lend's refusals: a refusal leaves nothing written there.
+/// local each part was made in, and the parts the arena lends their rows by their maker where the
+/// lend keeps them (`PartsAt::init`), the last of the lend's refusals: a refusal leaves nothing
+/// written there.
 #[inline(never)]
 fn lend_session(
     lent: &mut core::mem::MaybeUninit<SessionLent>,
@@ -1394,6 +1387,8 @@ fn lend_session(
         // `SessionLent` and in the session's state, which hold the plane in a field after it.
         #[cfg(feature = "queryable")]
         plane: unsafe { plane.share() },
+        #[cfg(test)]
+        counts: registry::DispatchCounts::default(),
     };
     // The program's watches of what the peers declare: their events wait in the session's round
     // where the build keeps one; a read that hands each record out as it reads it hands them out
@@ -1420,9 +1415,9 @@ fn lend_session(
         feature = "declarations-synced-event"
     )))]
     let decl_watches = NoDeclWatches;
-    // The runtime's place and the engine's, lent before the registry: from the registry on nothing
-    // of the lend refuses, so the registry, written where the lend keeps it, is let go of there by
-    // its maker alone (`Registry::init_at`). Every span an arena lends starts on one alignment, so
+    // The runtime's place and the engine's, lent before the state's parts: from them on nothing of
+    // the lend refuses, so the parts, written where the lend keeps them, are let go of there by
+    // their maker alone (`PartsAt::init`). Every span an arena lends starts on one alignment, so
     // the order they are lent in moves none of the bytes the plan counts.
     #[cfg(not(wz_on_use))]
     let runtime = arena
@@ -1444,22 +1439,21 @@ fn lend_session(
     let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
     // one table set among them, which holds its subscribers and its queryables. The application's
-    // half and the registry are written where the lend keeps them, never in this frame.
+    // half and the state's other parts are written where the lend keeps them, never in this frame.
     // SAFETY: `at` is the place the open keeps the lend in, aligned and valid for writes of one and
     // reached by nothing but this body, so the fields of the two are too; the arena and the key
     // arena their tables are lent from stand until after they are let go of (the lend holds the
     // arena in a field after theirs, and the open's state after the lend).
     #[cfg(wz_lent)]
     let registered = unsafe {
-        Registry::init_at(
-            registry::PartsAt {
-                app: NonNull::new_unchecked(addr_of_mut!((*at).app)),
-                registry: NonNull::new_unchecked(addr_of_mut!((*at).registry)),
-                #[cfg(feature = "query")]
-                gets: NonNull::new_unchecked(addr_of_mut!((*at).gets)),
-                departed: NonNull::new_unchecked(addr_of_mut!((*at).departed)),
-                sets: NonNull::new_unchecked(addr_of_mut!((*at).sets)),
-            },
+        registry::PartsAt {
+            app: NonNull::new_unchecked(addr_of_mut!((*at).app)),
+            #[cfg(feature = "query")]
+            gets: NonNull::new_unchecked(addr_of_mut!((*at).gets)),
+            departed: NonNull::new_unchecked(addr_of_mut!((*at).departed)),
+            sets: NonNull::new_unchecked(addr_of_mut!((*at).sets)),
+        }
+        .init(
             resolve_limits(config),
             arena.arena_mut(),
             keys,
@@ -1474,16 +1468,16 @@ fn lend_session(
     registered.map_err(ArenaRefused::Lend)?;
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
-    // its registry yet; the block is held after the handle (`SessionLent`, then `Core`).
+    // its application's half yet; the block is held after the handle (`SessionLent`, then `Core`).
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    let (app, registry) = unsafe {
+    let app = unsafe {
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             resolve_limits(config),
             &plan.tables(),
         )
     };
-    // SAFETY: as the registry's; the region's legs are the state's gets' part, handed once.
+    // SAFETY: as the half's; the region's legs are the state's gets' part, handed once.
     #[cfg(all(feature = "query", not(any(wz_lent, wz_on_use))))]
     let gets = unsafe { RegistryRegion::gets(StateRegion::registry_at(state.as_ptr())) };
     // The application's tables and the faces', made by value and counted from the rows the plan
@@ -1491,8 +1485,6 @@ fn lend_session(
     // budget; the session's one table set holds its tokens as rows, as above.
     #[cfg(wz_on_use)]
     let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
-    #[cfg(wz_on_use)]
-    let registry = Registry::counted();
     #[cfg(wz_on_use)]
     let departed = registry::Departed::counted(&plan.peers(), resolve_limits(config));
     #[cfg(not(any(wz_lent, wz_on_use)))]
@@ -1507,7 +1499,7 @@ fn lend_session(
     #[cfg(not(feature = "query"))]
     let gets = NoGets;
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
-    // refuses from here, and each field but those the registry's maker wrote above where the lend
+    // refuses from here, and each field but those the parts' maker wrote above where the lend
     // lends them is written once, below, from the local it was made in.
     unsafe {
         addr_of_mut!((*at).transport).write(transport);
@@ -1519,14 +1511,12 @@ fn lend_session(
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).app).write(app);
         #[cfg(not(wz_lent))]
-        addr_of_mut!((*at).registry).write(registry);
-        #[cfg(not(wz_lent))]
         addr_of_mut!((*at).departed).write(departed);
         #[cfg(not(wz_lent))]
         addr_of_mut!((*at).sets).write(sets);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
         addr_of_mut!((*at).delivery).write(delivery);
-        // Where the open lends the legs of the gets, the registry's maker wrote them where the lend
+        // Where the open lends the legs of the gets, the parts' maker wrote them where the lend
         // keeps them, above.
         #[cfg(not(all(feature = "query", wz_lent)))]
         addr_of_mut!((*at).gets).write(gets);
@@ -1558,7 +1548,7 @@ fn lend_session(
     }
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
-    // Each field of the lend is written above, one statement each, or by the registry's maker: a
+    // Each field of the lend is written above, one statement each, or by the parts' maker: a
     // field added and not there fails this pattern.
     let _every_field_is_written = |lent: &SessionLent| {
         let SessionLent {
@@ -1569,7 +1559,6 @@ fn lend_session(
                 face_rows: _,
             keys: _,
             app: _,
-            registry: _,
             departed: _,
             sets: _,
             decl_watches: _,
@@ -4153,7 +4142,6 @@ enum CoopSession {}
 
 impl SessionParts for CoopSession {
     type App = AppStore;
-    type Registry = RegistryHold;
     type Departed = registry::Departed;
     type Sets = registry::Sets;
     type Callbacks = CoopRows;
@@ -5001,6 +4989,9 @@ pub(crate) struct RoundDelivery {
     round: PlacedRef<Round>,
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
+    /// What the tests count of the dispatches that borrow the delivery.
+    #[cfg(test)]
+    counts: registry::DispatchCounts,
 }
 
 impl RoundDelivery {
@@ -5877,9 +5868,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         // What the Pushes before this record put off is done before it, as it was after each.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if self.after_pushes {
-            let _ = self
-                .registry
-                .with(|lent| lent.parts().state.registry.count_drain_within_frame());
+            let _ = self.registry.with(|lent| {
+                lent.parts()
+                    .state
+                    .delivery
+                    .counts
+                    .count_drain_within_frame()
+            });
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -5909,7 +5904,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             }
             hand.flush_pending_replies(face, actions);
             for (rid, qos) in
-                Registry::take_pending_final_rids(&hand.state.matching, hand.faces, face)
+                registry::take_pending_final_rids(&hand.state.matching, hand.faces, face)
             {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     actions.send_response_final(rid, qos);
@@ -5955,9 +5950,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         // What the Pushes before this record put off is done before it, as it was after each.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if self.after_pushes {
-            let _ = self
-                .registry
-                .with(|lent| lent.parts().state.registry.count_drain_within_frame());
+            let _ = self.registry.with(|lent| {
+                lent.parts()
+                    .state
+                    .delivery
+                    .counts
+                    .count_drain_within_frame()
+            });
         }
         self.end_records();
         #[cfg(debug_assertions)]
@@ -7698,11 +7697,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 continue;
             };
             let app: &mut App = &mut self.session.app;
-            let registry: &mut Registry = &mut self.session.registry;
-            let carried = OnThisThread((&mut **row, app, registry));
+            let delivery: &mut RoundDelivery = &mut self.session.delivery;
+            let carried = OnThisThread((&mut **row, app, delivery));
             let settle = move |actions: &LinkActions<C, SinkOf<L>>| {
-                let (set, app, registry) = carried.get();
-                registry::settle_set(app, registry, set, actions);
+                let (set, app, delivery) = carried.get();
+                registry::settle_set(app, delivery, set, actions);
             };
             // The face whose place the caller holds is settled through the wire it holds.
             #[cfg(not(wz_round))]
@@ -7863,10 +7862,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let group = match self.join_group(held, at) {
                 Ok(group) => group,
                 Err(refused) => {
-                    self.session.registry.remove_face(
+                    self.session.departed.remove_face(
                         #[cfg(feature = "query")]
                         &mut self.session.gets,
-                        &mut self.session.departed,
                         &self.session.matching,
                         &mut self.transport.links,
                         held,
@@ -8324,10 +8322,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // What the face's tables owe is kept apart first; the tables go with the face's record,
         // which is dropped where it lies.
         if let Some(id) = self.transport.links.face(at).map(|face| face.row.id) {
-            self.session.registry.remove_face(
+            self.session.departed.remove_face(
                 #[cfg(feature = "query")]
                 &mut self.session.gets,
-                &mut self.session.departed,
                 &self.session.matching,
                 &mut self.transport.links,
                 HeldFace::new(at, id),
@@ -8754,11 +8751,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
-        self.session.registry.faces_ended(
+        self.session.departed.faces_ended(
             #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
             &mut self.session.gets,
-            #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-            &mut self.session.departed,
             &self.session.matching,
         );
         // Each link's task sees its end. The one link a read steps itself is no task: its session
@@ -9531,7 +9526,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).lend).write(RouterLend::over(lent.steps.router.share()));
             let session = addr_of_mut!((*at).session);
             addr_of_mut!((*session).app).write(core::ptr::read(&lent.app));
-            addr_of_mut!((*session).registry).write(core::ptr::read(&lent.registry));
             addr_of_mut!((*session).departed).write(core::ptr::read(&lent.departed));
             addr_of_mut!((*session).sets).write(core::ptr::read(&lent.sets));
             addr_of_mut!((*session).decl_watches).write(core::ptr::read(&lent.decl_watches));
@@ -9667,7 +9661,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 session:
                     SessionState {
                         app: _,
-                        registry: _,
                         departed: _,
                         sets: _,
                         watchers: _,
@@ -9802,7 +9795,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     face_rows: _,
                 keys: _,
                 app: _,
-                registry: _,
                 departed: _,
                 sets: _,
                 decl_watches: _,
@@ -10280,8 +10272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// a closed session reports none.
     pub fn in_place_fallbacks(&self) -> wz_session_core::pubsub::InPlaceFallbacks {
         self.live().map_or_else(Default::default, |core| {
-            let registry = &core.0.session.registry;
-            registry.in_place_fallbacks(&core.0.transport.links)
+            registry::in_place_fallbacks(&core.0.transport.links)
         })
     }
 
@@ -10733,14 +10724,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// sample counts.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
-        self.core.lock().0.session.registry.push_dispatches()
+        self.core.lock().0.session.delivery.counts.push_dispatches()
     }
 
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone
     /// (`Dispatch::dispatch_reply`).
     #[cfg(all(test, feature = "std", feature = "query"))]
     pub(crate) fn reply_dispatches(&self) -> usize {
-        self.core.lock().0.session.registry.reply_dispatches()
+        self.core
+            .lock()
+            .0
+            .session
+            .delivery
+            .counts
+            .reply_dispatches()
     }
 
     /// Whether the session's tables hold a get its answer or its deadline ended that no delivery
@@ -10754,14 +10751,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// frame: what tells a test that a Push and the record after it came in one frame.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn drains_within_frames(&self) -> usize {
-        self.core.lock().0.session.registry.drains_within_frames()
+        self.core
+            .lock()
+            .0
+            .session
+            .delivery
+            .counts
+            .drains_within_frames()
     }
 
     /// How often what a face's peer is owed was settled outside the dispatch of a record
     /// (`Dispatch::settle`): what a test of what a reply owes counts.
     #[cfg(all(test, feature = "std", feature = "query"))]
     pub(crate) fn settles(&self) -> usize {
-        self.core.lock().0.session.registry.settles()
+        self.core.lock().0.session.delivery.counts.settles()
     }
 
     /// Whether the peer of every established link has been told every declaration the session
@@ -11524,8 +11527,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg_attr(wz_face_places, inline(never))]
     #[cfg_attr(not(wz_face_places), inline(always))]
     fn decide_put<'p>(core: &Core<L, C>, put: &PutOn<'p>, first: bool) -> PutGoes<'p> {
-        // The registry itself, not its holder: the filter reads it as what the peers declare.
-        let registry: &Registry = &core.session.registry;
         let row = Self::filter_row(core, put.filter);
         // The send epoch is read once, for a bare put of the row's way where no group the session
         // joined is sent it the general way: the plan stands at it or not, and the first leg plans
@@ -11554,10 +11555,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if first
             && !Self::filters_left_unasked(core)
             && row.is_some_and(|row| {
-                !tables(&core.session.app).write_filter_row_open(
-                    row,
-                    &registry.peers(&core.session.matching, &core.transport.links),
-                )
+                !tables(&core.session.app)
+                    .write_filter_row_open(row, &Peers::of(&core.session, &core.transport.links))
             })
         {
             return PutGoes::Unsent(Answer::HeldBack);
@@ -13438,7 +13437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     #[cfg(feature = "local-queryable")]
                     if opts.allowed_destination.allows_local() {
                         // The session's own request ids are a space of their own: the leg is
-                        // registered in the session's own pending gets (`Registry::local`) and
+                        // registered in the session's own pending gets (`Legs::local`) and
                         // answered under the local generation (`query::LOCAL_QUERY`), so no table
                         // a link's ids reach holds it, and the two counters never meet.
                         let rid = core.session.local_requests.take();
@@ -13771,7 +13770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let gets = &mut core.session.gets;
                 // A face the session no longer holds, or a session with no row for one more leg of
                 // a snapshot, is not asked.
-                if !Registry::asks(&core.transport.links, face) || !gets.snapshots.has_room() {
+                if !registry::asks(&core.transport.links, face) || !gets.snapshots.has_room() {
                     return LegTurn::Skipped;
                 }
                 // The snapshot's row, begun at its first leg: no consolidation and no key gate,
@@ -13909,7 +13908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         } = entry;
         // A leg of a face the session no longer holds, or one the session's legs have no row for,
         // is refused before the get's row is begun.
-        if !Registry::asks(&*hand.faces, face) {
+        if !registry::asks(&*hand.faces, face) {
             return LegHeld::Gone;
         }
         if !hand.state.gets.queries.has_room() {
@@ -14484,9 +14483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// after the lock hands it: after a step that wrote the faces' tables, and after each
     /// declaration of the session's own that may move a verdict.
     fn read_matching(&self, core: &Core<L, C>) {
-        // The registry itself, not its holder: the tables' walk reads it as what the peers declare.
-        let registry: &Registry = &core.session.registry;
-        let peers = registry.peers(&core.session.matching, &core.transport.links);
+        let peers = Peers::of(&core.session, &core.transport.links);
         core.session
             .matching
             .read_at(core.session.matching.written());
@@ -14594,13 +14591,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(handle) = row_of(id) else {
             return false;
         };
-        // The registry itself, not its holder: the filter reads it as what the peers declare.
-        let registry: &Registry = &core.session.registry;
         // What the peers answered is kept by the filter's row until a face's tables are written.
-        let open = tables(&core.session.app).write_filter_open(
-            handle,
-            &registry.peers(&core.session.matching, &core.transport.links),
-        );
+        let open = tables(&core.session.app)
+            .write_filter_open(handle, &Peers::of(&core.session, &core.transport.links));
         open.is_some_and(|open| !open)
     }
 
@@ -14632,7 +14625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// a filtered put counts. Read under the lock, uncounted as a take.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn peer_looks(&self) -> usize {
-        self.core.lock().0.session.registry.peer_looks()
+        self.core.lock().0.session.delivery.counts.peer_looks()
     }
 
     /// Hand out entity ids from `next` on, none with `None`: how a test reaches the end of the
