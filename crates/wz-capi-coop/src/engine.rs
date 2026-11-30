@@ -2128,11 +2128,13 @@ impl Takes {
     }
 
     /// The looks that found a face not quiet, each term that failed with its count, what a
-    /// stalled test prints.
+    /// stalled test of the read task on a host's links prints (`tests::listen_host`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",
-        any(feature = "listen", feature = "group")
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
     ))]
     pub(crate) fn not_quiet_named(&self) -> alloc::string::String {
         direct::NotQuiet::ALL
@@ -14557,10 +14559,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         core.run_tasks();
         drop(guard);
         // Where the read turns each group's row itself, the turn is a read's, made at once with no
-        // wait and the session let go of; one asked from a callback's call finds the rows held and
-        // leaves the JOIN to the next read.
+        // wait and the session let go of; one asked from a callback's call reads nothing, as every
+        // read inside a delivery does, and leaves the JOIN to the next read.
         #[cfg(not(wz_round))]
-        let _ = self.read_faces(false, 0);
+        if !self.deliveries.delivers_here() {
+            let _ = self.read_faces(
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                false,
+                0,
+            );
+        }
         // What the step took from a group is handed out outside the lock, as a read's is.
         self.deliver();
         Ok(asked)
