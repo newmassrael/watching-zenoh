@@ -268,3 +268,8 @@ red.)
   M2, gone from `send_get_parts`, `multicast_tx_reply_parts`, `multicast_tx_request`,
   `write_plain_put` and `write_publication`). `lent_layout::tests::a_laid_out_message_is_stored_in_each_place_a_buffer_offers`
   and the `lent_*` writers' tests hold the store's three places as before.
+- **C2.** `lent_layout::IdentityBody::new` is `#[inline(never)]`: the reply's responder and
+  source info, the publication's and the get's source info are laid out by one body. No behaviour
+  changes; the codec job's ceiling holds the copies' removal (`ResponseWriter::new`'s 363 B of
+  `lent_layout` lines first). `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers`
+  and `lent_response::tests` hold the body's bytes as before.

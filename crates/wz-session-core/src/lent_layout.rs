@@ -305,6 +305,10 @@ impl IdentityBody {
     /// The body for `zid`, `eid` and (for a source info) `sn`. The caller has checked that
     /// `zid` is 1 to 16 bytes, so the array holds the whole body; one that did not would be
     /// refused as `BufferOverflow`, not cut.
+    ///
+    /// Out of line: a reply makes two (its responder and its source info), a publication and a
+    /// get one each, and each inlined copy of the array and its layout cost more than the call.
+    #[inline(never)]
     pub(crate) fn new(zid: &[u8], eid: u32, sn: Option<u32>) -> Result<Self, CodecError> {
         let mut bytes = [0u8; IDENTITY_EXT_BODY_BYTES];
         let mut out = Layout::window(&mut bytes);
