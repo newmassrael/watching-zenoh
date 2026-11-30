@@ -330,7 +330,7 @@ async fn deliver_frames(
 async fn poll_outcomes(
     driver: &mut QueueDriver,
     actions: &Arc<SessionLinkActions>,
-    engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
 ) -> Vec<DriverLoopOutcome> {
     use wz_runtime_tokio::session_glue::IterationEvent;
     let mut outcomes = Vec::new();

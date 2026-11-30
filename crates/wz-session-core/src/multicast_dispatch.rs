@@ -2494,14 +2494,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 watch: _,
         } = self;
         debug_assert_eq!(*members, 0, "a stopped session holds no member that stands");
-        let at: *mut Engine<SessionFsmMulticastPolicy<SessionBinding>> = session;
+        let at: *mut SessionFsmMulticastMachine<SessionBinding> = session;
         // SAFETY: `at` is the dispatcher's whole machine, which nothing else borrows now: it is
         // dropped once and a whole machine is written in its place before it is read again, and
         // nothing between the two can unwind (`new_in_place` builds from constants).
         unsafe {
             core::ptr::drop_in_place(at);
-            Engine::new_in_place(
-                &mut *at.cast::<MaybeUninit<Engine<SessionFsmMulticastPolicy<SessionBinding>>>>(),
+            SessionFsmMulticastMachine::new_in_place(
+                &mut *at.cast::<MaybeUninit<SessionFsmMulticastMachine<SessionBinding>>>(),
                 SessionFsmMulticastPolicy::new_with_checked_session_id(
                     MULTICAST_SESSION_ID,
                     SessionBinding::default(),
