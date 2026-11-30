@@ -14,10 +14,7 @@ use sce_forge_runtime::codec::{CodecError, SceCursor};
     test,
     all(
         feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(feature = "session-unicast", feature = "session-multicast")
     )
 ))]
 use wz_codecs::ext_entry::ExtEntryView;
@@ -27,10 +24,7 @@ use wz_codecs::push::PushView;
     test,
     all(
         feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(feature = "session-unicast", feature = "session-multicast")
     )
 ))]
 use super::PushExts;
@@ -47,10 +41,7 @@ use wz_codecs::push::PushIn;
     test,
     all(
         feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(feature = "session-unicast", feature = "session-multicast")
     )
 ))]
 impl<'f> PushExts<'f> {
@@ -98,10 +89,7 @@ impl<'f> PushExts<'f> {
     test,
     all(
         feature = "rx-push",
-        any(
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        )
+        any(feature = "session-unicast", feature = "session-multicast")
     )
 ))]
 pub(crate) fn read_push<'f>(
