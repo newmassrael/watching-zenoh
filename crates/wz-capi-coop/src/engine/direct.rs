@@ -415,9 +415,6 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     /// staged.
     #[cfg(feature = "queryable")]
     fn dispatch_record(&self, hand: &mut Dispatch<'_>, record: &InPlaceRecord<'_, '_>) {
-        if self.drops(record) {
-            return;
-        }
         let face = self.face;
         // What the declaration watches are told of this record is this face's peer's.
         #[cfg(any(
@@ -492,9 +489,6 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     /// See the build with queryables: one without has no query to owe a Final.
     #[cfg(not(feature = "queryable"))]
     fn dispatch_record(&self, hand: &mut Dispatch<'_>, record: &InPlaceRecord<'_, '_>) {
-        if self.drops(record) {
-            return;
-        }
         // What the declaration watches are told of this record is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -689,77 +683,245 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         self.engine.deliver();
     }
 
-    /// Hand `record`, a record of a frame lent where it lies, to the one plane its kind names, as
-    /// zenoh-pico's dispatch switches on the record's tag once
-    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): each record is read
-    /// for its kind once, and no plane is asked whether the record is its own.
+    /// Hand `record`, a record of a frame lent where it lies, through the one entry its kind names
+    /// (`Self::entry_of`), as zenoh-pico's dispatch switches on the record's tag once
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): the kind is read once, the
+    /// entry reads the record as that kind alone and takes the session at most once for it, and
+    /// what the session owes after it is handed out where the entry says so.
     #[inline(always)]
     fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
         let kind = record.kind();
-        // Handed to its subscribers one at a time (`pinned`), none of it into the round. What its
-        // callbacks left to hand out is handed out with the drains of its run
-        // (`Self::drain_pushes`), once for the run rather than once a Push.
-        if kind == RecordKind::Push {
-            self.engine.hand_lent_push(self.records.face, &record);
-            *self.records.after_pushes = true;
-            return;
+        // What the Pushes before this record put off is done before it, as it was after each. A
+        // Push is one of the run and puts its own drain off.
+        if kind != RecordKind::Push {
+            self.drain_pushes(true);
         }
-        // What the Pushes before this record put off is done before it, as it was after each.
-        self.drain_pushes(true);
-        match kind {
-            // Handed to the get it answers with the session let go of (`replies`), none of it
-            // into the round.
-            #[cfg(feature = "query")]
-            RecordKind::Response => self.engine.hand_lent(&self.records, &record, kind),
-            // A ResponseFinal is read by the pending gets alone. The leg it ends is the session's
-            // own ask and stages nothing for the face's peer, so it owes no drain
-            // (`Dispatch::settle`); the get it ends is handed out by the read's delivery.
-            #[cfg(feature = "query")]
-            RecordKind::ResponseFinal => {
-                if let Some(mut held) = self.engine.live() {
-                    held.0.hand().dispatch_reply(self.records.face, &record);
-                    // The Final may have ended its get: the delivery after the read hands it out.
-                    self.engine.note_ended_gets(&held.0);
-                }
-                return;
-            }
-            // Handed to each queryable it reaches with the session let go of (`queries`), none of
-            // it into the round, a Request the lent form does not represent by its owned
-            // projection.
-            #[cfg(feature = "queryable")]
-            RecordKind::Request => self.engine.hand_lent(&self.records, &record, kind),
-            // A peer's token is handed to each liveliness subscriber it reaches with the session
-            // let go of (`tokens`), an alive token answering a pending liveliness get to that get
-            // as a reply is; the rest of a declaration is dispatched as every record is.
-            #[cfg(feature = "liveliness")]
-            RecordKind::Declare => self.engine.hand_lent(&self.records, &record, kind),
-            // An Interest, and a kind the build hands no plane of its own, is dispatched to the
-            // planes its kind names; a closed session hands nothing.
-            RecordKind::Interest => {
-                if !self.dispatch_under_lock(record) {
-                    return;
-                }
-            }
-            _ => {
-                if !self.dispatch_under_lock(record) {
-                    return;
-                }
-            }
+        #[cfg(test)]
+        let before = self.engine.takes.core.load(Ordering::Relaxed);
+        let handed = Self::entry_of(kind)(self, &record);
+        #[cfg(test)]
+        {
+            let took = self
+                .engine
+                .takes
+                .core
+                .load(Ordering::Relaxed)
+                .wrapping_sub(before);
+            let takes = &self.engine.takes;
+            takes.record_hands[kind as usize].fetch_add(1, Ordering::Relaxed);
+            takes.record_holds[kind as usize].fetch_max(took, Ordering::Relaxed);
         }
-        self.engine.deliver();
+        if handed == RecordHanded::Deliver {
+            self.engine.deliver();
+        }
     }
 
-    /// Dispatch `record` to the planes its kind names under the session's lock: whether the
-    /// session was live.
-    #[inline(always)]
-    fn dispatch_under_lock(&self, record: InPlaceRecord<'_, '_>) -> bool {
+    /// The entry a record of `kind` is handed through, one for each kind, every kind named: a kind
+    /// the build reads into no plane of its own is the general dispatch's (`Self::hand_control`),
+    /// and one no plane reads at all is dropped unread (`Self::drop_record`).
+    fn entry_of(kind: RecordKind) -> KindHand<'a, L, C> {
+        match kind {
+            RecordKind::Push => Self::hand_push,
+            RecordKind::Request => Self::REQUEST,
+            RecordKind::Response => Self::RESPONSE,
+            RecordKind::ResponseFinal => Self::RESPONSE_FINAL,
+            RecordKind::Declare => Self::DECLARE,
+            RecordKind::Interest => Self::hand_interest,
+            // A mesh's topology is the routing host's, which reads it beside the session.
+            RecordKind::Oam => Self::drop_record,
+        }
+    }
+
+    #[cfg(feature = "queryable")]
+    const REQUEST: KindHand<'a, L, C> = Self::hand_request;
+    #[cfg(not(feature = "queryable"))]
+    const REQUEST: KindHand<'a, L, C> = Self::hand_control;
+    #[cfg(feature = "query")]
+    const RESPONSE: KindHand<'a, L, C> = Self::hand_response;
+    #[cfg(not(feature = "query"))]
+    const RESPONSE: KindHand<'a, L, C> = Self::hand_control;
+    #[cfg(feature = "query")]
+    const RESPONSE_FINAL: KindHand<'a, L, C> = Self::hand_response_final;
+    #[cfg(not(feature = "query"))]
+    const RESPONSE_FINAL: KindHand<'a, L, C> = Self::hand_control;
+    #[cfg(feature = "liveliness")]
+    const DECLARE: KindHand<'a, L, C> = Self::hand_declare;
+    #[cfg(not(feature = "liveliness"))]
+    const DECLARE: KindHand<'a, L, C> = Self::hand_control;
+
+    /// A Push: handed to its subscribers one row at a time (`pinned`), none of it into the round.
+    /// What its callbacks left to hand out is handed out with the drains of its run
+    /// (`Self::drain_pushes`), once for the run rather than once a Push.
+    fn hand_push(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        self.engine.hand_lent_push(self.records.face, record);
+        *self.records.after_pushes = true;
+        RecordHanded::Done
+    }
+
+    /// A Request: its query read under the session's lock and handed to each queryable it reaches
+    /// with the lock let go of, its Final owed after (`queries`), none of it into the round. A
+    /// Request no queryable is handed sends what its dispatch owes; one the lent form does not
+    /// represent is handed by its owned projection.
+    #[cfg(feature = "queryable")]
+    fn hand_request(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        let face = self.records.face;
+        let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
         let Some(mut held) = self.engine.live() else {
-            return false;
+            return RecordHanded::Deliver;
+        };
+        // A query by an id of the shared dictionary is kept before any queryable is handed it,
+        // so its replies mirror its key form.
+        super::queries::QueryFace::keep_query_keys(
+            &self.records,
+            &IterationEvent::InPlace(*record),
+        );
+        let mut hand = held.0.hand();
+        let pinned = hand.pin_request(face, record, &mut room);
+        match pinned {
+            // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
+            // call: the frame is lent by the pump the read holds through it, `room` stays in this
+            // frame, and the face's peer and its buffer are neither written nor let go of while it
+            // runs (`queries`).
+            Ok(Some(query)) => {
+                let mut query = unsafe { super::queries::past_the_lock(query, record) };
+                self.engine.hand_query(held, &self.records, &mut query);
+            }
+            Ok(None) => {
+                let core = &mut held.0;
+                self.records
+                    .owe_finals(&mut core.session.registry, &mut core.transport.links);
+            }
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                self.engine
+                    .hand_projected_query(held, &self.records, record);
+            }
+        }
+        RecordHanded::Deliver
+    }
+
+    /// A Response: its reply read under the session's lock and handed to the get it answers with
+    /// the lock let go of (`replies`), none of it into the round; one the lent form does not
+    /// represent is handed by its owned projection.
+    #[cfg(feature = "query")]
+    fn hand_response(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        let face = self.records.face;
+        let mut room = wz_session_core::reply::ReplyRoom::default();
+        let Some(mut held) = self.engine.live() else {
+            return RecordHanded::Deliver;
+        };
+        let mut hand = held.0.hand();
+        let lent = hand.lend_reply(face, record, &mut room);
+        match lent {
+            // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
+            // the pump the read holds through it, `room` stays in this frame, and the face's peer
+            // is neither written nor let go of while it runs (`replies`).
+            Ok(Some(reply)) => {
+                let reply = unsafe { super::reply_past_the_read(reply, record) };
+                self.engine.hand_reply(held, face, &reply);
+            }
+            Ok(None) => {}
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                let projected = held.0.hand().project_reply(face, record);
+                if let Some(reply) = projected {
+                    self.engine.hand_reply(held, face, &reply);
+                }
+            }
+        }
+        RecordHanded::Deliver
+    }
+
+    /// A ResponseFinal, read by the pending gets alone. The leg it ends is the session's own ask
+    /// and stages nothing for the face's peer, so it owes no drain (`Dispatch::settle`); the get
+    /// it ends is handed out by the read's delivery.
+    #[cfg(feature = "query")]
+    fn hand_response_final(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        if let Some(mut held) = self.engine.live() {
+            held.0.hand().dispatch_reply(self.records.face, record);
+            // The Final may have ended its get: the delivery after the read hands it out.
+            self.engine.note_ended_gets(&held.0);
+        }
+        RecordHanded::Done
+    }
+
+    /// A Declare: an alive token answering a pending liveliness get is handed to that get as a
+    /// reply is (`replies`); otherwise the declaration is dispatched under the session's lock and
+    /// its peer token handed to each liveliness subscriber it reaches after it (`tokens`).
+    #[cfg(feature = "liveliness")]
+    fn hand_declare(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        use super::registry::TokenLent;
+        let face = self.records.face;
+        #[cfg(feature = "liveliness-get")]
+        let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
+        let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+        let Some(mut held) = self.engine.live() else {
+            return RecordHanded::Deliver;
+        };
+        let lent = held.0.hand().lend_token(
+            face,
+            record,
+            #[cfg(feature = "liveliness-get")]
+            &mut key,
+            &mut news,
+        );
+        match lent {
+            #[cfg(feature = "liveliness-get")]
+            TokenLent::Token(interest_id) => {
+                let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&key);
+                self.engine.hand_token(held, face, interest_id, key);
+            }
+            TokenLent::News => {
+                self.engine
+                    .tell_declaration(held, &self.records, record, Some(&news));
+            }
+            TokenLent::Nothing => {
+                self.engine
+                    .tell_declaration(held, &self.records, record, None);
+            }
+        }
+        RecordHanded::Deliver
+    }
+
+    /// An Interest: dropped unread, with the session not taken, by a face that answers none
+    /// (`RecordActions::drops_interests`), and otherwise dispatched to the planes that answer it.
+    fn hand_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        if self.records.drops(record) {
+            return RecordHanded::Done;
+        }
+        self.hand_control(record)
+    }
+
+    /// A record dispatched to the planes its kind names under the session's lock, and what that
+    /// staged sent after it. A closed session hands nothing.
+    fn hand_control(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        let Some(mut held) = self.engine.live() else {
+            return RecordHanded::Done;
         };
         self.engine
-            .dispatch_record(&mut held, &self.records, &record);
-        true
+            .dispatch_record(&mut held, &self.records, record);
+        RecordHanded::Deliver
     }
+
+    /// A record no plane of the session reads: handed nowhere, the session not taken.
+    fn drop_record(&mut self, _record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        RecordHanded::Done
+    }
+}
+
+/// How many kinds of record there are (`RecordKind`): what the tests count the hands of each by.
+#[cfg(test)]
+pub(super) const RECORD_KINDS: usize = 7;
+
+/// How the entry of one kind (`DirectSink::entry_of`) hands a record of it.
+type KindHand<'a, L, C> = fn(&mut DirectSink<'a, L, C>, &InPlaceRecord<'_, '_>) -> RecordHanded;
+
+/// What an entry (`DirectSink::entry_of`) left after the record it handed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordHanded {
+    /// Nothing to hand out after it: a record dropped unread, a closed session, a Push whose run
+    /// drains it, or a Final whose get the read's delivery hands out.
+    Done,
+    /// What the session owes the program is handed out after it (`CoopEngine::deliver`).
+    Deliver,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for DirectSink<'_, L, C> {
@@ -4752,90 +4914,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Err(SessionEnded) => {
                 face.read.due.set_life_us(u64::MAX);
                 Err(walk_ended(io.slot.refusal.take()))
-            }
-        }
-    }
-
-    /// The one hand-off of a record of the face `records` reads, lent where its frame lies, of
-    /// the kind `kind` names: read under the session's lock by its kind once
-    /// (`Dispatch::lend_record`), then handed to what it reaches with the lock let go of. A
-    /// Response's reply goes to the get it answers (`replies`); a Request's query to each
-    /// queryable it reaches, its Final owed after (`queries`); a Declare's alive token answering a
-    /// pending liveliness get to that get as a reply is, and otherwise the rest of the declaration
-    /// is dispatched under the lock and its peer token handed to each liveliness subscriber it
-    /// reaches after it (`tokens`). A record the lent form does not represent is handed by its
-    /// owned projection. A Push is handed apart (`pinned`), its room the subscribers'. A closed
-    /// session hands nothing.
-    #[cfg(any(feature = "query", feature = "queryable", feature = "liveliness"))]
-    fn hand_lent<X: RecordActions>(
-        &self,
-        records: &RecordsLent<'_, X>,
-        record: &InPlaceRecord<'_, '_>,
-        kind: RecordKind,
-    ) {
-        use super::registry::{Lent, RecordRoom};
-        let face = records.face;
-        let mut room = RecordRoom::default();
-        let Some(mut held) = self.live() else {
-            return;
-        };
-        // A query by an id of the shared dictionary is kept before any queryable is handed it,
-        // so its replies mirror its key form.
-        #[cfg(feature = "queryable")]
-        if kind == RecordKind::Request {
-            super::queries::QueryFace::keep_query_keys(records, &IterationEvent::InPlace(*record));
-        }
-        let mut hand = held.0.hand();
-        let lent = hand.lend_record(face, record, &mut room);
-        match lent {
-            // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
-            // the pump the read holds through it, `room` stays in this frame, and the face's peer
-            // is neither written nor let go of while it runs (`replies`).
-            #[cfg(feature = "query")]
-            Lent::Reply(reply) => {
-                let reply = unsafe { super::reply_past_the_read(reply, record) };
-                self.hand_reply(held, face, &reply);
-            }
-            // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-            // call: the frame is lent by the pump the read holds through it, `room` stays in this
-            // frame, and the face's peer and its buffer are neither written nor let go of while it
-            // runs (`queries`).
-            #[cfg(feature = "queryable")]
-            Lent::Query(query) => {
-                let mut query = unsafe { super::queries::past_the_lock(query, record) };
-                self.hand_query(held, records, &mut query);
-            }
-            #[cfg(feature = "queryable")]
-            Lent::Unasked => {
-                let core = &mut held.0;
-                records.owe_finals(&mut core.session.registry, &mut core.transport.links);
-            }
-            #[cfg(any(feature = "query", feature = "queryable"))]
-            Lent::Owed => match kind {
-                #[cfg(feature = "query")]
-                RecordKind::Response => {
-                    let projected = held.0.hand().project_reply(face, record);
-                    if let Some(reply) = projected {
-                        self.hand_reply(held, face, &reply);
-                    }
-                }
-                #[cfg(feature = "queryable")]
-                RecordKind::Request => self.hand_projected_query(held, records, record),
-                // Owed by no other kind: the session is let go of.
-                _ => drop(held),
-            },
-            #[cfg(feature = "liveliness-get")]
-            Lent::Token(interest_id) => {
-                self.hand_token(held, face, interest_id, room.token_key());
-            }
-            #[cfg(feature = "liveliness")]
-            Lent::TokenNews => self.tell_declaration(held, records, record, room.news()),
-            Lent::Nothing(_) =>
-            {
-                #[cfg(feature = "liveliness")]
-                if kind == RecordKind::Declare {
-                    self.tell_declaration(held, records, record, None);
-                }
             }
         }
     }

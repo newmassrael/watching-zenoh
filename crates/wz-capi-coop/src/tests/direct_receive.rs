@@ -194,7 +194,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// One session's read hands a peer's reply, a peer's query and a peer's token each to what it
 /// reaches through the one hand-off of a lent record, by the record's kind: the reply to its get,
 /// the query to the queryable, the token to the liveliness subscriber, none to another's plane.
-/// The CONTROL is each count before the records. Turned red by an arm of `CoopEngine::hand_lent`
+/// The CONTROL is each count before the records. Turned red by an entry of `DirectSink::entry_of`
 /// that hands a kind to another kind's plane, or reads one as nothing.
 #[cfg(all(
     feature = "query",
@@ -1997,6 +1997,74 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
             on_held + 1,
             waiting,
             "the read on held input took the session for its wait"
+        );
+    });
+}
+
+/// A peer's reply, its Final and a declaration are each handed by their kind's one entry with one
+/// take of the session's lock, what the read hands out after each record apart. The CONTROL is
+/// the count of the records of each kind handed. Turned red by an entry that takes the session
+/// twice for one record (a read and a dispatch each under a take of its own), or by a record
+/// handed through another kind's entry.
+#[cfg(all(feature = "query", not(wz_round)))]
+#[test]
+fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
+    use wz_session_core::driver_loop::RecordKind;
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        let hands =
+            |kind: RecordKind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
+        let holds =
+            |kind: RecordKind| engine.takes.record_holds[kind as usize].load(Ordering::SeqCst);
+        let declares = hands(RecordKind::Declare);
+        router.send(Command::DeclareSubscriber(1, "demo/s"));
+        let opts = super::get::remote_get().with_consolidation(ConsolidationMode::None);
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        sim.reads_until(&engine, "the reply, its Final and the declaration", || {
+            leg.lock().unwrap().ended && hands(RecordKind::Declare) > declares
+        });
+        for kind in [
+            RecordKind::Response,
+            RecordKind::ResponseFinal,
+            RecordKind::Declare,
+        ] {
+            assert!(hands(kind) >= 1, "CONTROL: no {kind:?} was handed");
+            assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
+        }
+    });
+}
+
+/// An Interest a link answers none of is dropped by its kind's entry with the session not taken,
+/// as a record no plane of the session reads is. The CONTROL is the count of the Interests handed.
+/// Turned red by an entry that takes the session before it reads whether the face drops the
+/// record (`DirectSink::hand_interest`).
+#[cfg(all(wz_interest_answer, not(feature = "interest-answer"), not(wz_round)))]
+#[test]
+fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
+    use wz_session_core::driver_loop::RecordKind;
+
+    const INTEREST: u64 = 41;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let interests =
+            || engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst);
+        let before = interests();
+        router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+        sim.reads_until(&engine, "the Interest to be handed", || {
+            interests() > before
+        });
+        assert_eq!(
+            engine.takes.record_holds[RecordKind::Interest as usize].load(Ordering::SeqCst),
+            0,
+            "an Interest the link drops took the session"
         );
     });
 }
