@@ -107,7 +107,7 @@ fn has(machine: &State, key: &EntityGlobalId) -> bool {
 }
 
 /// The state of the sequenced source `key`, which has a row.
-#[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "advanced-retention", feature = "advanced-history"))]
 fn seq<'a>(machine: &'a State, key: &EntityGlobalId) -> &'a SourceState {
     match &machine.sources[&SourceKey::Sequenced(*key)] {
         SourceRow::Sequenced(state) => state,
