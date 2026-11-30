@@ -3934,33 +3934,22 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// An advanced subscriber's background publisher detection takes no place of the session, its
-    /// row holding the closure, which is let go of by the time the session's close returns; one asked
-    /// for once the session is closed is refused with its closure dropped. Turned red by a detection
-    /// that keeps a place (no handle will give it back), or whose closure the close does not let go
-    /// of.
+    /// An advanced subscriber's background publisher detection lies in its row, which holds the
+    /// closure and is let go of by the time the session's close returns; one asked for once the
+    /// session is closed is refused with its closure dropped. Turned red by a detection whose
+    /// closure the close does not let go of, or one taken on a closed session.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_background_publisher_detections_closure_lies_in_its_row_until_the_close() {
-        use crate::object_slot::{Kind, Slot};
         use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
-            z_session_loan, z_session_loan_mut, z_session_move,
+            listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
+            z_session_move,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
-        // SAFETY: as above.
-        let handle = unsafe { session_handle(loaned) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many places of `kind` `engine` has free: each claimed, then all given back.
-        let free = |engine: &crate::session::EngineHold, kind: Kind| {
-            let claimed: alloc::vec::Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, kind)).collect();
-            claimed.len()
-        };
 
         // SAFETY: a view is plain data, and the text is a live C string.
         let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
@@ -3970,11 +3959,6 @@ mod tests {
         assert_eq!(viewed, Z_OK);
         // SAFETY: the view is live for the rest of the frame.
         let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
-        let detections = free(&engine, Kind::LivelinessSubscriber);
-        assert!(
-            detections > 0,
-            "the session's limit admits liveliness subscribers"
-        );
 
         let kept_drops = AtomicUsize::new(0);
         let mut callback = counted_sample_closure(&kept_drops);
@@ -4003,13 +3987,7 @@ mod tests {
             )
         };
         assert_eq!(code, Z_OK);
-        assert_eq!(
-            free(&engine, Kind::LivelinessSubscriber),
-            detections,
-            "the background detection keeps no place: no handle would give it back"
-        );
         assert_eq!(detect_drops.load(Ordering::SeqCst), 0);
-        drop(engine);
 
         // SAFETY: the session is live and owned here.
         let code = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };

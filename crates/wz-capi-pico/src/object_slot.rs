@@ -36,13 +36,10 @@ pub(crate) enum Kind {
     #[cfg(feature = "engine-tokio")]
     Session = 0,
     Publisher = 1,
-    Subscriber = 2,
-    #[cfg(feature = "queryable")]
-    Queryable = 3,
+    // 2, 3 and 5 were a subscriber's, a queryable's and a liveliness subscriber's, whose handles
+    // are their rows (`crate::entity_handle::EntityHandle`).
     #[cfg(feature = "liveliness")]
     LivelinessToken = 4,
-    #[cfg(feature = "liveliness")]
-    LivelinessSubscriber = 5,
     Sample = 6,
     #[cfg(feature = "query")]
     Reply = 7,
@@ -397,24 +394,10 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
             EntityKind::Publisher,
             InSession::<crate::pubsub::PublisherState>::LAYOUT,
         )),
-        Kind::Subscriber => Some((
-            EntityKind::Subscriber,
-            InSession::<crate::entity_handle::EntityHandle>::LAYOUT,
-        )),
-        #[cfg(feature = "queryable")]
-        Kind::Queryable => Some((
-            EntityKind::Queryable,
-            InSession::<crate::entity_handle::EntityHandle>::LAYOUT,
-        )),
         #[cfg(feature = "liveliness")]
         Kind::LivelinessToken => Some((
             EntityKind::Token,
             InSession::<crate::liveliness::TokenState>::LAYOUT,
-        )),
-        #[cfg(feature = "liveliness")]
-        Kind::LivelinessSubscriber => Some((
-            EntityKind::LivelinessSubscriber,
-            InSession::<crate::entity_handle::EntityHandle>::LAYOUT,
         )),
         #[cfg(feature = "query")]
         Kind::Querier => Some((
@@ -467,17 +450,10 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
     }
 }
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "queryable"))]
-const QUERYABLE: Option<Kind> = Some(Kind::Queryable);
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "queryable")))]
-const QUERYABLE: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "liveliness"))]
-const LIVELINESS: [Option<Kind>; 2] = [
-    Some(Kind::LivelinessToken),
-    Some(Kind::LivelinessSubscriber),
-];
+const TOKEN: Option<Kind> = Some(Kind::LivelinessToken);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "liveliness")))]
-const LIVELINESS: [Option<Kind>; 2] = [None, None];
+const TOKEN: Option<Kind> = None;
 #[cfg(all(not(feature = "engine-tokio"), feature = "query"))]
 const QUERIER: Option<Kind> = Some(Kind::Querier);
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "query")))]
@@ -528,19 +504,20 @@ const ADVANCED: [Option<Kind>; 2] = [
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "advanced")))]
 const ADVANCED: [Option<Kind>; 2] = [None, None];
 
-/// Each kind of entity the build has, `None` for one it has not: the one list the open's places
-/// ([`held_places`]) are laid out from.
+/// Each kind of entity the build keeps a place of, `None` for one it keeps none of: the one list
+/// the open's places ([`held_places`]) are laid out from. A subscriber, a queryable and a
+/// liveliness subscriber keep none: their handles are their rows
+/// ([`crate::entity_handle::EntityHandle`]).
 #[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
-    let [token, liveliness_subscriber] = LIVELINESS;
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
     let [transport_events, link_events] = CONNECTIVITY;
     [
         Some(Kind::Publisher),
-        Some(Kind::Subscriber),
-        QUERYABLE,
-        token,
-        liveliness_subscriber,
+        None,
+        None,
+        TOKEN,
+        None,
         QUERIER,
         GET,
         LIVELINESS_GET,
@@ -1557,7 +1534,7 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// A subscriber's place, its owner let go of while a hold counted in it stands, has its object
+    /// A publisher's place, its owner let go of while a hold counted in it stands, has its object
     /// dropped at once and goes back with the hold's drop; one let go of with nothing held goes back
     /// at once, and a matching listener's place does the same through the one body both kinds
     /// share. Turned red by a release that gives the place back under a hold, never, or to no
@@ -1581,7 +1558,7 @@ mod tests {
             claimed.len()
         };
         let drops = core::cell::Cell::new(0);
-        for kind in [Kind::Subscriber, Kind::MatchingListener] {
+        for kind in [Kind::Publisher, Kind::MatchingListener] {
             let places = free(kind);
             assert!(places > 0, "the session's limit admits the kind");
 
@@ -1638,6 +1615,32 @@ mod tests {
             HeldPlaces::handle(HANDLE),
             "every build has publishers, so some place is held"
         );
+    }
+
+    /// A subscriber, a queryable and a liveliness subscriber keep no place of the session's arena:
+    /// their handles are their rows ([`crate::entity_handle::EntityHandle`]), so the open lays
+    /// none out for them and no kind of the build names their entity kinds. The CONTROL is the
+    /// publisher, which keeps one. Turned red by a place laid out for any of the three.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_kind_whose_handle_is_its_row_keeps_no_place() {
+        use wz_capi_port::EntityKind;
+        let placed: Vec<EntityKind> = BUILT_KINDS
+            .into_iter()
+            .flatten()
+            .filter_map(|kind| Some(entity_place(kind)?.0))
+            .collect();
+        assert!(
+            placed.contains(&EntityKind::Publisher),
+            "CONTROL: a publisher keeps a place"
+        );
+        for kind in [
+            EntityKind::Subscriber,
+            EntityKind::Queryable,
+            EntityKind::LivelinessSubscriber,
+        ] {
+            assert!(!placed.contains(&kind), "{kind:?} keeps no place");
+        }
     }
 
     /// Every kind of entity the build has, whose door it exports, is laid at least one place in
@@ -1734,11 +1737,10 @@ mod tests {
             z_session_move,
         };
 
-        // How many subscriber places `engine` has free: each claimed, then all given back.
+        // How many publisher places `engine` has free: each claimed, then all given back.
         let free = |engine: &crate::session::EngineHold| {
             let claimed: Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Subscriber))
-                    .collect();
+                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Publisher)).collect();
             claimed.len()
         };
         let mut session = listening_on_loopback();
@@ -1746,9 +1748,9 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         let places = free(&engine);
-        assert!(places > 0, "the session's limit admits subscribers");
+        assert!(places > 0, "the session's limit admits publishers");
 
-        let slot = Slot::<u64>::take_entity(&engine, Kind::Subscriber).expect("a place");
+        let slot = Slot::<u64>::take_entity(&engine, Kind::Publisher).expect("a place");
         assert_eq!(free(&engine), places - 1, "the slot holds its place");
         // SAFETY: the refused write writes nothing.
         let refused = unsafe { slot.try_fill_in_place(|_| Err::<(), i32>(7)) };
@@ -1756,7 +1758,7 @@ mod tests {
         assert_eq!(free(&engine), places, "a refused fill gives the place back");
 
         let drops = core::cell::Cell::new(0);
-        let object = Slot::take_entity(&engine, Kind::Subscriber)
+        let object = Slot::take_entity(&engine, Kind::Publisher)
             .expect("a place")
             .fill(Counted(&drops));
         assert_eq!(free(&engine), places - 1, "a filled place stays lent");
