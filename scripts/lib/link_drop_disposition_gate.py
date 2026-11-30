@@ -57,7 +57,7 @@ Nothing here carries a copy of the variant list:
     report green, which is the trap `count_guard_lint.py` had to be taught to
     refuse.
   * the DISPOSITION site is parsed out of `emit_on_link`'s `dispose` closure in
-    `session_actions.rs`, anchored to the closure binding so a match moved
+    `transport_tx.rs` (the transmit state's, since the frames are emitted from it), anchored to the closure binding so a match moved
     elsewhere reads as absent rather than as covered.
   * the WITNESSES are the test functions in
     `crates/wz-runtime-tokio/src/session/tests.rs` that name a variant, found by
@@ -79,7 +79,7 @@ import rust_comments  # noqa: E402  -- after the path insert that finds it
 REPO = Path(__file__).resolve().parents[2]
 
 LINK_RS = REPO / "crates/wz-session-core/src/link.rs"
-ACTIONS_RS = REPO / "crates/wz-session-core/src/session_actions.rs"
+DISPOSE_RS = REPO / "crates/wz-session-core/src/transport_tx.rs"
 TESTS_RS = REPO / "crates/wz-runtime-tokio/src/session/tests.rs"
 
 ENUM_NAME = "LinkDropCause"
@@ -224,7 +224,7 @@ def main() -> int:
 
     failures: list[str] = []
 
-    for path in (LINK_RS, ACTIONS_RS, TESTS_RS):
+    for path in (LINK_RS, DISPOSE_RS, TESTS_RS):
         if not path.is_file():
             failures.append(f"anchor file missing: {path.relative_to(REPO)}")
     if failures:
@@ -242,10 +242,10 @@ def main() -> int:
         )
         return report(failures)
 
-    named, anchored = dispose_arms(ACTIONS_RS, DISPOSE_ANCHOR, variants)
+    named, anchored = dispose_arms(DISPOSE_RS, DISPOSE_ANCHOR, variants)
     if not anchored:
         failures.append(
-            f"disposition anchor not found in {ACTIONS_RS.relative_to(REPO)}: "
+            f"disposition anchor not found in {DISPOSE_RS.relative_to(REPO)}: "
             f"expected the closure binding `{DISPOSE_ANCHOR}`. A match that "
             f"moved is not a match that covers."
         )
