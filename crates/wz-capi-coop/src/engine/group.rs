@@ -1613,7 +1613,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
         self.table().map_or(0, |table| {
             table
-                .members_in_arrival()
+                .members()
                 .filter(|member| member.whatami.is_some())
                 .count()
         })

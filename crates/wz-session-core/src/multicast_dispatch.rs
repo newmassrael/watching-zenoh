@@ -804,6 +804,19 @@ impl<W: WordCell> PeerSlot<W> {
         self.src.is_some()
     }
 
+    /// Whether the row is kept for a member that went while a change of it is untold.
+    fn held_gone(&self) -> bool {
+        #[cfg(all(
+            feature = "face-departures",
+            feature = "alloc",
+            target_has_atomic = "ptr"
+        ))]
+        if self.gone.get() {
+            return true;
+        }
+        false
+    }
+
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
@@ -1712,7 +1725,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         target_has_atomic = "ptr"
     ))]
     pub fn announced_member(&self, at: &mut usize) -> Option<MulticastMember> {
-        for peer in self.in_arrival(|peer| peer.stands() || peer.gone.get()) {
+        for peer in self.in_arrival(true) {
             let member = match peer.untold.get().announced() {
                 Announced::Absent => continue,
                 Announced::As(member) => *member,
@@ -2109,26 +2122,36 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// table keeps (a row a member left is the next one's): what a host lists the group's members
     /// in, as the transports its session reports.
     pub fn members_in_arrival(&self) -> impl Iterator<Item = MulticastMember> + '_ {
-        self.in_arrival(|peer| peer.stands())
-            .filter_map(PeerSlot::as_member)
+        self.in_arrival(false).filter_map(PeerSlot::as_member)
     }
 
-    /// The rows `keep` keeps, in the order their members were admitted
-    /// ([`PeerSlot::admitted`]): each the row of the least admission past the last one read.
-    fn in_arrival<'s>(
-        &'s self,
-        keep: impl Fn(&PeerSlot<W>) -> bool + 's,
-    ) -> impl Iterator<Item = &'s PeerSlot<W>> + 's {
+    /// The rows that hold a member, and with `with_gone` the rows kept for members that went
+    /// ([`PeerSlot::held_gone`]), in the order their members were admitted
+    /// ([`PeerSlot::admitted`]).
+    fn in_arrival(&self, with_gone: bool) -> impl Iterator<Item = &PeerSlot<W>> + '_ {
         let mut last: Option<u32> = None;
         core::iter::from_fn(move || {
-            let next = self
-                .peers
-                .iter()
-                .filter(|&peer| keep(peer) && last.is_none_or(|last| peer.admitted > last))
-                .min_by_key(|peer| peer.admitted)?;
+            let next = self.next_in_arrival(last, with_gone)?;
             last = Some(next.admitted);
             Some(next)
         })
+    }
+
+    /// The row of the least admission past `after` among the rows [`Self::in_arrival`] reads,
+    /// `None` past the last. Out of line: inlined, every reader of the order held a copy of the
+    /// walk.
+    #[inline(never)]
+    fn next_in_arrival(&self, after: Option<u32>, with_gone: bool) -> Option<&PeerSlot<W>> {
+        let mut next: Option<&PeerSlot<W>> = None;
+        for peer in self.peers.iter() {
+            if (peer.stands() || (with_gone && peer.held_gone()))
+                && after.is_none_or(|after| peer.admitted > after)
+                && next.is_none_or(|first| peer.admitted < first.admitted)
+            {
+                next = Some(peer);
+            }
+        }
+        next
     }
 
     /// Number of pool slots currently holding a live peer (the
@@ -4469,6 +4492,38 @@ mod tests {
         );
         let came: std::vec::Vec<SocketAddr> = d.members_in_arrival().map(|m| m.locator).collect();
         assert_eq!(came, [SRC_B, SRC_C, src_d]);
+    }
+
+    /// The arrival cursor answers the row of the least admission past the one it is given, and none
+    /// past the last: the one body every reader of the order calls. The CONTROL is the first read,
+    /// from no admission. Turned red by a cursor that answers an admission at or before the one
+    /// given, or the greatest past it (`MulticastDispatcher::next_in_arrival`).
+    #[test]
+    fn the_arrival_cursor_answers_the_least_admission_past_the_one_given() {
+        let mut d = running_dispatcher::<4>(5_000);
+        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)] {
+            assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
+        }
+        let (first, a) = d
+            .next_in_arrival(None, false)
+            .map(|peer| (peer.src, peer.admitted))
+            .expect("CONTROL: a member came first");
+        assert_eq!(first, Some(SRC_A), "CONTROL: A came first");
+        assert_eq!(
+            d.next_in_arrival(Some(a), false).and_then(|peer| peer.src),
+            Some(SRC_B),
+            "B came next, not C"
+        );
+        assert!(d.close_by_src(SRC_B));
+        let (after, c) = d
+            .next_in_arrival(Some(a), false)
+            .map(|peer| (peer.src, peer.admitted))
+            .expect("C stands past A");
+        assert_eq!(after, Some(SRC_C), "B left, so C is next");
+        assert!(
+            d.next_in_arrival(Some(c), false).is_none(),
+            "none past the last"
+        );
     }
 
     /// A plane watched by a sink that does nothing: what makes a member's change worth holding.
