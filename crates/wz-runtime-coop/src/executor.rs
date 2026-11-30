@@ -2042,6 +2042,44 @@ impl<T> TaskJoin<T> {
         }
     }
 
+    /// End the task now, on the caller's thread, where it is between polls: its future is dropped
+    /// here, before this returns, as a pass's sweep drops it, and the handle answers
+    /// `JoinCancelled` from now on, as after [`Self::abort`]. A task that is over keeps its result.
+    /// `false`, nothing done, for a task its executor is polling or sweeping now, which only a
+    /// caller inside that pass can meet: what such a task holds goes when the pass settles it.
+    pub(crate) fn end_now(&self) -> bool {
+        let Some(cell) = self.cell.filter(|_| !self.taken) else {
+            return true;
+        };
+        /// What the look at the cell found.
+        enum Now {
+            Over,
+            Busy,
+            Sweep(Ops, *mut u8),
+        }
+        let now = cell.with_meta(|meta| match (meta.state, meta.ops) {
+            (State::Live, Some(ops)) => {
+                meta.aborted = true;
+                cell.cancel.store(true, Ordering::Release);
+                meta.state = State::Polling;
+                Now::Sweep(ops, meta.buf)
+            }
+            (State::Polling | State::Spawning, _) => Now::Busy,
+            _ => Now::Over,
+        });
+        match now {
+            Now::Over => true,
+            Now::Busy => false,
+            Now::Sweep(ops, buf) => {
+                // SAFETY: the cell was `Live`, so it holds a future that has not answered; it is
+                // `Polling` now, which keeps every pass off it, and it is dropped once.
+                unsafe { (ops.drop_future)(buf) };
+                crate::cs::with(|cs| ExecutorState::settle(cell, Left::Swept, cs)).carry_out();
+                true
+            }
+        }
+    }
+
     /// True once the task has produced a result, or was aborted, that no poll has
     /// taken yet. Read off the cell's flag, which is written with the bookkeeping that says so,
     /// with no critical section.

@@ -939,6 +939,40 @@ impl<K, N: CountKind> CellClaim<K, N> {
     }
 }
 
+impl<K, N: CountKind> CellClaim<K, N> {
+    /// [`Self::made`] for a maker that may refuse: `make` writes the value in the place it is
+    /// handed and answers a value of its own, or why it left the place unwritten, in which case
+    /// the cell goes back unread.
+    ///
+    /// # Safety
+    /// `make` leaves a whole `K` in the place it is handed when it answers `Ok`; on `Err` what
+    /// it wrote there is let go of unread, so it holds nothing whose drop is owed.
+    pub unsafe fn try_made<U, E>(
+        self,
+        make: impl FnOnce(&mut MaybeUninit<K>) -> Result<U, E>,
+    ) -> Result<(CellRc<K, N>, U), E> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches.
+        let at = unsafe { core::ptr::addr_of_mut!((*slot).value) };
+        // SAFETY: the value's place is aligned for `K`, not yet written and reached by nothing
+        // else, and `MaybeUninit<K>` lays out as a `K`. A refusal returns here, the claim let go
+        // of with it, which gives the cell back without reading its value.
+        let made = make(unsafe { &mut *at.cast::<MaybeUninit<K>>() })?;
+        let head = self.head;
+        core::mem::forget(self);
+        Ok((
+            CellRc {
+                head,
+                // SAFETY: the place of a cell's value, which is never null.
+                value: unsafe { NonNull::new_unchecked(at) },
+                _owns: PhantomData,
+                _count: PhantomData,
+            },
+            made,
+        ))
+    }
+}
+
 impl<K, N: CountKind> Drop for CellClaim<K, N> {
     fn drop(&mut self) {
         // SAFETY: a claim still held is of a cell no handle names, whose value is not written
@@ -1214,6 +1248,25 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
             Some(generation | (word & PLACE_MASK))
         });
         owner
+    }
+
+    /// This owner as one of `U`, the value seen through `as_u`: a trait object of it. The
+    /// generation in the cell's word is the same owner's, so a reference made before reads on.
+    ///
+    /// # Safety
+    /// `as_u` answers a pointer to the same value it is handed (an unsizing coercion), so the owner
+    /// drops the value that was placed, through the cell's `whole`.
+    pub unsafe fn unsize<U: ?Sized>(
+        self,
+        as_u: impl FnOnce(NonNull<T>) -> NonNull<U>,
+    ) -> CellOwner<U, N> {
+        let this = core::mem::ManuallyDrop::new(self);
+        CellOwner {
+            head: this.head,
+            value: as_u(this.value),
+            _owns: PhantomData,
+            _count: PhantomData,
+        }
     }
 
     /// A reference on the value that counts nothing, read only while this owner lives.

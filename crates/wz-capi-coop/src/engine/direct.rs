@@ -5464,7 +5464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 due: None,
                 // Every send of the link's session resolves it through the face's gate, which the
                 // drop of the last link retired.
-                gate: Some(&face.gate.0),
+                gate: &face.gate.0,
                 // The room holds no actions: the last link's went with its parts, dropped by the
                 // drop of the link above or, owed, before this placing was made.
                 actions: face.actions.place(),

@@ -70,6 +70,15 @@ impl<T> CoopLocalJoinHandle<T> {
         self.join.abort();
     }
 
+    /// End the task now, on this thread, where it is between polls: its future, and what it holds,
+    /// is dropped before this returns, and the handle reads as aborted. `false`, nothing done,
+    /// for a task its set is polling now (a caller inside that pass): it goes when the pass
+    /// settles it. What an owner that must outlive its task calls before it lets go of what the
+    /// task reads.
+    pub fn end_now(&self) -> bool {
+        self.join.end_now()
+    }
+
     /// True once the task has produced a result (natural completion or abort)
     /// that no poll has taken yet, and for a spawn the table refused.
     pub fn is_finished(&self) -> bool {
@@ -479,5 +488,72 @@ mod tests {
         assert!(task.is_finished(), "its handle reads the drop");
         let after = local.spawn_local(async { 3u8 });
         assert_eq!(local.block_on_local(after).expect("not cancelled"), 3);
+    }
+}
+
+#[cfg(all(test, not(feature = "session-slot")))]
+mod end_now_tests {
+    use super::*;
+    use alloc::rc::Rc;
+    use core::cell::Cell;
+
+    use crate::{ClockSource, CoopRuntime};
+
+    #[derive(Clone, Copy)]
+    struct Stopped;
+    impl ClockSource for Stopped {
+        fn now_us(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A value that counts its drops.
+    struct Counted(Rc<Cell<u32>>);
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.set(self.0.get().saturating_add(1));
+        }
+    }
+
+    /// A task ended now has what it holds dropped before the call returns, and its handle reads
+    /// as finished; a second end, and a pass after it, drop nothing more. CONTROL: an abort alone
+    /// drops nothing until the set's next pass. Turned red by an end that leaves the future to the
+    /// next pass, or drops it twice.
+    #[test]
+    fn a_task_ended_now_drops_what_it_holds_before_the_call_returns() {
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let drops = Rc::new(Cell::new(0));
+
+        let held = Counted(drops.clone());
+        let aborted = local.spawn_local(async move {
+            let _held = held;
+            core::future::pending::<()>().await;
+        });
+        local.run_until_idle();
+        aborted.abort();
+        assert_eq!(
+            drops.get(),
+            0,
+            "CONTROL: an abort drops nothing before the next pass"
+        );
+        local.run_until_idle();
+        assert_eq!(drops.get(), 1, "CONTROL: the pass after the abort drops it");
+
+        let held = Counted(drops.clone());
+        let ended = local.spawn_local(async move {
+            let _held = held;
+            core::future::pending::<()>().await;
+        });
+        local.run_until_idle();
+        assert!(ended.end_now(), "a task between polls is ended");
+        assert_eq!(drops.get(), 2, "what it held went before the call returned");
+        assert!(ended.is_finished(), "its handle reads as finished");
+        assert!(
+            ended.end_now(),
+            "a task that is over has nothing more to end"
+        );
+        local.run_until_idle();
+        assert_eq!(drops.get(), 2, "nothing is dropped twice");
     }
 }

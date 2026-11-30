@@ -193,10 +193,13 @@ mod tests {
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
+    use wz_runtime_coop::ip_link::OwnedLink;
+    use wz_runtime_coop::link_cells::OneTask;
+    use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, OwnedLinkParts};
     use wz_runtime_coop::session_drive::{
-        spawn_session, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
+        LinkOpenError, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
     };
-    use wz_runtime_coop::session_runtime::new_session_actions;
+    use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
     use wz_runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime};
     use wz_runtime_posix::PosixEntropy;
     use wz_session_core::locality::Locality;
@@ -205,7 +208,7 @@ mod tests {
     use wz_session_core::sink::{BoxedSink, SampleView};
     use wz_session_core::WhatAmI;
     use wz_session_mcu::app_layer::dispatch_to;
-    use wz_session_mcu::memory::{MemoryLinks, MemoryNetwork};
+    use wz_session_mcu::memory::{MemoryEnd, MemoryLinks, MemoryNetwork};
 
     use super::*;
     use crate::tests::params;
@@ -220,6 +223,25 @@ mod tests {
         fn now_us(&self) -> u64 {
             0
         }
+    }
+
+    /// The actions of a session over `opened`, an end the session owns, as `whatami` with zid
+    /// byte `zid`, and what its task keeps of the end.
+    fn owned_session(
+        runtime: &CoopRuntime<Frozen>,
+        opened: Result<OpenedLink<OwnedLink<MemoryEnd, OneTask>>, LinkOpenError>,
+        whatami: WhatAmI,
+        zid: u8,
+    ) -> (
+        SessionHandle<Frozen, MemoryEnd>,
+        OwnedLinkParts<MemoryEnd, Shared>,
+    ) {
+        owned_actions::<Frozen, MemoryEnd, Shared, _>(
+            opened.expect("open the end"),
+            params(whatami, zid),
+            CoopTime::new(runtime),
+        )
+        .expect("the heap has room")
     }
 
     fn config(role: SessionRole) -> SessionDriveConfig {
@@ -239,12 +261,14 @@ mod tests {
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
-        let OpenedLink { sink, pump } = MemoryLinks::new(net.clone(), ACCEPTOR)
-            .open_acceptor(7447)
-            .expect("bind the acceptor's end");
-        let acceptor =
-            new_session_actions(sink, params(WhatAmI::Peer, 0xa1), CoopTime::new(&runtime))
-                .expect("the heap has room");
+        let (acceptor, parts) = owned_session(
+            &runtime,
+            MemoryLinks::new(net.clone(), ACCEPTOR)
+                .owned()
+                .open_acceptor(7447),
+            WhatAmI::Peer,
+            0xa1,
+        );
         let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
         let into = heard.clone();
@@ -258,30 +282,38 @@ mod tests {
                 }),
             )
             .expect("the acceptor's subscriber");
-        let gate = Rc::new(AdmissionGate::new(pump, acceptor.clone()));
-        let _acceptor_task = spawn_session(
+        // The gate stands between the session and the end it owns, and the test keeps a handle
+        // on it to admit the link.
+        let mut kept = None;
+        let parts = parts.wrap_pump(|pump| {
+            let gate = Rc::new(AdmissionGate::new(pump, acceptor.clone()));
+            kept = Some(gate.clone());
+            gate
+        });
+        let gate = kept.expect("the gate around the acceptor's end");
+        let _acceptor_task = spawn_owned_session(
             &local,
-            gate.clone(),
+            parts,
             acceptor.clone(),
-            wz_runtime_coop::session_runtime::SessionEntropy::try_new(PosixEntropy)
-                .expect("the heap has room"),
+            SessionEntropy::try_new(PosixEntropy).expect("the heap has room"),
             CoopTime::new(&runtime),
             config(SessionRole::Acceptor),
             dispatch_to(observer, acceptor.clone()),
         );
 
-        let OpenedLink { sink, pump } = MemoryLinks::new(net, INITIATOR)
-            .open_initiator(Locator::udp(std::net::SocketAddr::from((ACCEPTOR, 7447))))
-            .expect("open the initiator's end");
-        let initiator =
-            new_session_actions(sink, params(WhatAmI::Client, 0xc1), CoopTime::new(&runtime))
-                .expect("the heap has room");
-        let _initiator_task = spawn_session(
+        let (initiator, parts) = owned_session(
+            &runtime,
+            MemoryLinks::new(net, INITIATOR)
+                .owned()
+                .open_initiator(Locator::udp(std::net::SocketAddr::from((ACCEPTOR, 7447)))),
+            WhatAmI::Client,
+            0xc1,
+        );
+        let _initiator_task = spawn_owned_session(
             &local,
-            pump,
+            parts,
             initiator.clone(),
-            wz_runtime_coop::session_runtime::SessionEntropy::try_new(PosixEntropy)
-                .expect("the heap has room"),
+            SessionEntropy::try_new(PosixEntropy).expect("the heap has room"),
             CoopTime::new(&runtime),
             config(SessionRole::Initiator),
             dispatch_to(
@@ -330,24 +362,26 @@ mod tests {
     #[test]
     fn a_gate_and_its_admission_take_no_memory_of_the_heap() {
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let OpenedLink { sink, pump } = MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
-            .open_acceptor(7447)
-            .expect("bind the acceptor's end");
-        let acceptor =
-            new_session_actions(sink, params(WhatAmI::Peer, 0xa1), CoopTime::new(&runtime))
-                .expect("the heap has room");
+        let (acceptor, parts) = owned_session(
+            &runtime,
+            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
+                .owned()
+                .open_acceptor(7447),
+            WhatAmI::Peer,
+            0xa1,
+        );
         let mut made = None;
         let allocations = crate::tests::redial_heap::counted(|| {
-            let gate = AdmissionGate::new(pump, acceptor.clone());
-            gate.grant();
-            made = Some(gate);
+            let parts = parts.wrap_pump(|pump| AdmissionGate::new(pump, acceptor.clone()));
+            parts.pump().grant();
+            made = Some(parts);
         });
         assert_eq!(
             allocations, 0,
             "the gate and its admission allocate nothing"
         );
         assert!(
-            made.is_some_and(|gate| !gate.admitted.shuts(|| true)),
+            made.is_some_and(|parts| !parts.pump().admitted.shuts(|| true)),
             "CONTROL: the gate made is admitted"
         );
     }
@@ -363,13 +397,16 @@ mod tests {
         use wz_session_core::placed::PlacedRef;
 
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let OpenedLink { sink, pump } = MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
-            .open_acceptor(7447)
-            .expect("bind the acceptor's end");
-        let acceptor =
-            new_session_actions(sink, params(WhatAmI::Peer, 0xa1), CoopTime::new(&runtime))
-                .expect("the heap has room");
-        let gate = AdmissionGate::new(pump, acceptor);
+        let (acceptor, parts) = owned_session(
+            &runtime,
+            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
+                .owned()
+                .open_acceptor(7447),
+            WhatAmI::Peer,
+            0xa1,
+        );
+        let parts = parts.wrap_pump(|pump| AdmissionGate::new(pump, acceptor));
+        let gate = parts.pump();
         // SAFETY: the gate outlives the handle, and no `&mut` of it is taken.
         let read = unsafe { PlacedRef::of_place(NonNull::from(gate.admission())) };
         assert!(
@@ -406,12 +443,14 @@ mod tests {
         }
 
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let OpenedLink { sink, .. } = MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
-            .open_acceptor(7447)
-            .expect("bind the acceptor's end");
-        let acceptor =
-            new_session_actions(sink, params(WhatAmI::Peer, 0xa1), CoopTime::new(&runtime))
-                .expect("the heap has room");
+        let (acceptor, _end) = owned_session(
+            &runtime,
+            MemoryLinks::new(MemoryNetwork::new(), ACCEPTOR)
+                .owned()
+                .open_acceptor(7447),
+            WhatAmI::Peer,
+            0xa1,
+        );
         let gate = AdmissionGate::new(Dropping(Cell::new(2)), acceptor);
         assert_eq!(gate.take_rx_dropped(), 2, "the link's drops");
         assert_eq!(gate.take_rx_dropped(), 0, "a take empties the count");

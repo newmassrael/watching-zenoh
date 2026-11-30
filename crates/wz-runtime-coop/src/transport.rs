@@ -38,7 +38,8 @@ mod state;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, ActionsCellOf, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace,
-    RouterOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    RouterOf, StackLinkOf, TaskActionsCell, TaskActionsCellOf, TaskHoldOf, TransportFaces,
+    TransportRouter, TransportState, WireMaking,
 };
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
@@ -301,6 +302,10 @@ pub trait LinkCalls<
     /// them: a handle on their cell of the session's table where they hold the link back, or the
     /// link's own handle where nothing does ([`Self::gate`]).
     type Gate: Clone + 'static;
+    /// What owns the gates where they lie in a cell of their own, which the link's end keeps and
+    /// lets go of after the link's task (`crate::faces::HeldTaskEnd`): `()` where the gates
+    /// own nothing of their own (the link is its own gate, or the gates' cell is counted).
+    type GateOwner: 'static;
     /// The type the pump of a link's session reads the link as behind its gates
     /// ([`Self::gated_link`]): `L` where the link is its own gate, the gates' trait where they
     /// hold it back.
@@ -325,13 +330,13 @@ pub trait LinkCalls<
     /// `actions`, placed in a cell made through `cells` where they hold the link back: `None` when
     /// no cell takes them. Where nothing holds the link back its gate is `pump` itself, which takes
     /// no cell, so every call on the link goes through the link's own table and not first through a
-    /// table of the gates over it.
+    /// table of the gates over it. The gates come with what owns them ([`Self::GateOwner`]).
     fn gate(
         &self,
         pump: H::Of<L, K::LinkCount>,
         actions: &SessionHandle<C, D, K>,
         cells: &<K::LinkCount as CountKind>::Cells,
-    ) -> Option<Self::Gate>;
+    ) -> Option<(Self::GateOwner, Self::Gate)>;
 
     /// The link as it is read behind `gate`: what the pump of its session steps and what its face
     /// waits on.

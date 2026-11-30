@@ -64,7 +64,7 @@ use crate::session_drive::{CountedHandles, DynSink, HandleKind};
 use crate::sync::LockKind;
 use crate::time::{ClockSource, CoopTime};
 #[cfg(not(feature = "session-slot"))]
-use wz_session_core::row_link::RowPlace;
+use wz_session_core::row_link::{RowGate, RowPlace};
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::runtime_cell::WordCell;
 
@@ -311,6 +311,39 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> Drop for Row
         // The gate moves off the link before its cell lets the bytes go; a gate already moved on
         // (the link retired, or the next placed) is left as it is.
         self.place.retire();
+    }
+}
+
+/// A link's owner with its gate's place on it ([`RowCell`]), and a handle on the cell the gate
+/// lies in where that cell is not a row that outlives the hold: a link that runs as a task, a
+/// session whose link one owner holds. There the gate lies beside the actions, in the cell the
+/// last handle on them gives back, and the session's pump holds one of those handles and goes
+/// before the hold; the hold's own handle on the cell keeps the gate where the owner's retire
+/// finds it, whichever of the actions' handles went first. Dropped in the order declared: the
+/// gate retired and the link let go, then the cell's handle.
+#[cfg(not(feature = "session-slot"))]
+pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind = CountedHandles>
+{
+    row: RowCell<D, N, W, H>,
+    /// Held for its drop alone: it keeps the gate's cell until `row`'s retire has found the gate.
+    _gate: Option<CellRc<RowGate<W>, N>>,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, H: HandleKind> GatedHold<D, N, W, H> {
+    /// The hold of `row`, with `gate`, a handle on the cell its gate lies in, or `None` where
+    /// the gate lies in a row that outlives the hold.
+    ///
+    /// # Safety
+    /// `gate`, where given, is a handle on the gate `row`'s place names; where `None`, that gate
+    /// stays where it lies until the hold is dropped.
+    pub unsafe fn new(row: RowCell<D, N, W, H>, gate: Option<CellRc<RowGate<W>, N>>) -> Self {
+        Self { row, _gate: gate }
+    }
+
+    /// The link, as its owner holds it.
+    pub fn link(&self) -> &D {
+        self.row.link()
     }
 }
 
@@ -976,7 +1009,6 @@ mod link_place_tests {
     use core::ptr::NonNull;
     use wz_session_core::link::LinkSendOutcome;
     use wz_session_core::reliability::Reliability;
-    use wz_session_core::row_link::RowGate;
 
     /// A link that sends nothing anywhere: what a place resolves to is all these tests read.
     struct NullDriver;

@@ -1168,6 +1168,49 @@ where
     }
 }
 
+/// The two handles a session holds a link by whose sink owns it, the pump a reference that counts
+/// nothing ([`OwnedHandles`]), for a stack outside the IP stack's closed set (a network stack's own
+/// link type): `whole` handed back when it is not the one handle on its link.
+pub fn owned_link<E, N>(whole: CellRc<E, N>) -> Result<OpenedLink<OwnedLink<E, N>, N>, CellRc<E, N>>
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: CountKind,
+{
+    let owner = CellOwner::of_only(whole)?;
+    Ok(OpenedLink {
+        pump: OwnedLink(owner.reference()),
+        sink: owner,
+    })
+}
+
+/// A link of an open set one owner holds, as it is opened ([`owned_behind_tables`]): the owner
+/// sink behind the driver's table and the reference pump behind the session link's.
+pub type OwnedOpenLink<N> = OpenedLink<OwnedLink<dyn SessionDatagramLink, N>, N>;
+
+/// The two handles a session holds a link of an open set by whose links are owned, `whole` the one
+/// handle on it, made just now: the sink, which owns the link and sends through it behind the
+/// driver's table, and the pump, a reference that counts nothing, read behind the table of
+/// [`SessionDatagramLink`]. `whole` handed back when it is not the one handle on its link.
+pub fn owned_behind_tables<E, N>(whole: CellRc<E, N>) -> Result<OwnedOpenLink<N>, CellRc<E, N>>
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: CountKind,
+{
+    let owner = CellOwner::of_only(whole)?;
+    // SAFETY: each closure is the unsizing coercion of the pointer it is handed.
+    let pump = unsafe {
+        owner
+            .reference()
+            .unsize(|value| -> NonNull<dyn SessionDatagramLink> { value })
+    };
+    // SAFETY: as above; the owner of the trait object drops the value that was placed.
+    let sink = unsafe { owner.unsize(|value| -> NonNull<dyn BoxedLinkDriver> { value }) };
+    Ok(OpenedLink {
+        pump: OwnedLink(pump),
+        sink,
+    })
+}
+
 /// The two handles a session holds a link of a closed set by whose links are owned, `whole` the one
 /// handle on it in its cell: the sink, which owns the link, and the pump, a reference that counts
 /// nothing ([`OwnedHandles`]).
@@ -1298,9 +1341,9 @@ impl<E: SessionDatagramLink + 'static, N: CountKind> SessionDatagramLink for Clo
 /// A link of a closed set whose links are owned, as the stack hands it to the session's pump
 /// ([`ClosedSet`] over [`OwnedHandles`]): a reference that counts nothing on the link its sink
 /// owns, read as the stack's own type.
-pub struct OwnedLink<E: 'static, N: CountKind>(CellRef<E, N>);
+pub struct OwnedLink<E: ?Sized + 'static, N: CountKind>(CellRef<E, N>);
 
-impl<E: 'static, N: CountKind> OwnedLink<E, N> {
+impl<E: ?Sized + 'static, N: CountKind> OwnedLink<E, N> {
     /// The reference on the link the sink owns.
     pub fn reference(&self) -> CellRef<E, N> {
         self.0
@@ -1319,7 +1362,21 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> SharedPum
     }
 }
 
-impl<E: SessionDatagramLink + 'static, N: CountKind> SessionDatagramLink for OwnedLink<E, N> {
+/// A link of an open set whose links are owned: read behind the table of [`SessionDatagramLink`]
+/// and sent through behind the driver's ([`owned_behind_tables`]).
+impl<N: CountKind> SharedPump<N> for OwnedLink<dyn SessionDatagramLink, N> {
+    type Link = dyn SessionDatagramLink;
+    type Sink = dyn BoxedLinkDriver;
+    type Handles = OwnedHandles;
+
+    fn share(self) -> Option<CellRef<dyn SessionDatagramLink, N>> {
+        Some(self.0)
+    }
+}
+
+impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLink
+    for OwnedLink<E, N>
+{
     fn service(&self) {
         self.0.service();
     }

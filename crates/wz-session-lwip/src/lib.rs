@@ -83,6 +83,10 @@ pub mod driver;
 // The lwIP stack's links, as the shell's `SessionLinks` seam: a socket bound on
 // a port for an acceptor, on a free port for an initiator.
 pub mod links;
+// The same links as a closed set whose links one owner holds, for a session spawned over them
+// with nothing counted on its link.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub mod owned_links;
 // R311lt — the MCU multicast drive loop (no_std mirror of the AP
 // wz-runtime-tokio multicast_glue), gated on the transport-multicast capability.
 #[cfg(feature = "transport-multicast")]

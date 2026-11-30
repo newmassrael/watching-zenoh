@@ -639,7 +639,8 @@ reached by every cooperative session that is not a direct face's: the task form'
 (`TransportState::make_wire`), and every session the drive loop spawns over an open set
 (`session_drive::spawn_session`, `LinkSession`): wz-session-mcu's nodes (`admin_node`,
 `client_node`, `dial`, `app_layer`, `slot_host`, `group_drive`), wz-session-lwip,
-wz-mcu-session-acceptor and wz-capi-core's faces. Their stacks are open sets
+wz-mcu-session-acceptor and wz-capi-coop's admission tests. (wz-capi-core's faces are not among
+them: that crate runs on the tokio runtime and names no cooperative session.) Their stacks are open sets
 (`OpenSetLinks`, `D = dyn BoxedLinkDriver`), so the step is not one of this engine's types: each of
 those runtimes holds its link by a counted handle because its session's actions and its task share
 it with no row between them. Closing them is, for each: its stack a closed set of its own type (the
@@ -648,6 +649,24 @@ actions resolve through kept beside the actions, in their cell, which outlives e
 them. That is a change of every node of wz-session-mcu and wz-session-lwip and of the drive loop's
 spawn, measured on the MCU builds rather than the twin (the twin holds no such session), and the
 order between it and the MCU lanes is the main session's to set.
+
+**The closed-set step as built so far** (`f1368e8c3f` to `1cdde10caf`). The spawn seam is
+`owned_session` (wz-runtime-coop): `owned_actions` builds a session's actions in one heap cell
+with the gate they send through (`GatedActions`), over a link its sink owns; `OwnedPump` holds
+the session's pump and the link's hold, pump first, and is only stepped, never lent out, so no
+pump can read a link another hold owns; `spawn_owned_session` is the task that steps one. A
+stack's own link type is owned by `ip_link::owned_link` (checked: a cell two handles share is
+handed back). wz-session-lwip opens its links as a closed set one owner holds
+(`OwnedLwipLinks`, each link the driver and the lwIP link in one cell,
+`LwipOwnedLink`), and wz-mcu-session-acceptor's topology hands the e2e an owned link
+(`AcceptorTopology::acceptor_link`), read once more as the session ends (`session_ended`);
+the Zephyr image moved with it. Tests: `an_owned_pump_steps_its_session_and_lets_its_link_go_once_as_it_is_dropped`,
+`a_link_is_owned_only_as_the_one_handle_on_its_cell` (`owned_session`),
+`an_owned_link_is_let_go_by_its_sink_and_frees_its_port` (`owned_links`),
+`an_acceptor_with_no_room_for_its_link_is_never_established_and_its_peer_is_silent`
+(wz-mcu-session-acceptor). Left: wz-session-mcu's nodes, the task form's links
+(`TransportState::place_link`, its `CoopPlace::Cell` arm) and wz-capi-coop's admission tests;
+`CoopPlace::Cell` goes once the last of them is closed.
 
 **C2, read against the build.** The twin's lock kind is `LinksLent<ManyThreads>`: the port a
 `udp/` listener shares among its peers' links, and a group's handles, are reached from faces on

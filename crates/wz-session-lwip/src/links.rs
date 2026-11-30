@@ -114,7 +114,7 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
 
     /// The socket of a link that dials `peer`, bound on `port`, and the peer as lwIP
     /// names it.
-    fn bind_dialled(
+    pub(crate) fn bind_dialled(
         &self,
         port: u16,
         peer: SocketAddr,

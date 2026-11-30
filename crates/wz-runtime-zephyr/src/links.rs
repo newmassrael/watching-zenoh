@@ -18,6 +18,7 @@
 
 use core::net::{IpAddr, SocketAddr};
 use wz_runtime_coop::group_transport::NoGroups;
+use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
 
 use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto, Locator, OpenedLink, SessionLinks};
@@ -47,7 +48,9 @@ pub type ZephyrStreamLinks<N = OneTask> = wz_runtime_coop::ip_stack::IpLinks<
     N,
 >;
 
-/// The links of a node whose network stack is Zephyr's own.
+/// The links of a node whose network stack is Zephyr's own: a closed set of one type, each link
+/// held by one owner, its session's sink, and read by its pump through a reference that counts
+/// nothing (`wz_runtime_coop::owned_session`).
 pub struct ZephyrLinks {
     local: IpAddr,
     rx_capacity: usize,
@@ -92,10 +95,20 @@ impl ZephyrLinks {
     pub fn local(&self) -> IpAddr {
         self.local
     }
+
+    /// The link over `driver`, made just now in a cell of its own: its sink the cell's owner, its
+    /// pump a reference. The heap with no room for the cell is a link the stack has none of.
+    fn opened(
+        driver: Option<CellRc<ZephyrUdpDriver>>,
+    ) -> Result<OpenedLink<OwnedLink<ZephyrUdpDriver, OneTask>>, LinkOpenError> {
+        let driver = driver.ok_or(LinkOpenError::Exhausted)?;
+        // A cell made just now has no handle but this one, so it is its owner's alone.
+        owned_link(driver).map_err(|_| LinkOpenError::Exhausted)
+    }
 }
 
 impl SessionLinks for ZephyrLinks {
-    type Pump = CellRc<ZephyrUdpDriver>;
+    type Pump = OwnedLink<ZephyrUdpDriver, OneTask>;
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
 
@@ -120,16 +133,11 @@ impl SessionLinks for ZephyrLinks {
         // The peer is whoever opens a session first; the driver is bound by its InitSyn.
         let socket = ZephyrUdpSocket::bind(SocketAddr::new(self.local, port))
             .map_err(bind_refused::<ZephyrUdpSocket>)?;
-        let driver = CellRc::try_boxed(ZephyrUdpDriver::acceptor_with_buffers(
+        Self::opened(CellRc::try_boxed(ZephyrUdpDriver::acceptor_with_buffers(
             socket,
             self.rx_capacity,
             HeapTx::for_link(self.tx_slots, self.tx_capacity, self.rx_capacity),
-        ))
-        .ok_or(LinkOpenError::Exhausted)?;
-        Ok(OpenedLink {
-            sink: driver.clone().into_sink(),
-            pump: driver,
-        })
+        )))
     }
 
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
@@ -144,17 +152,12 @@ impl SessionLinks for ZephyrLinks {
         // Port 0 has the stack choose a free one, one per initiator session.
         let socket = ZephyrUdpSocket::bind(dial_bind(self.local, ip.at))
             .map_err(bind_refused::<ZephyrUdpSocket>)?;
-        let driver = CellRc::try_boxed(ZephyrUdpDriver::initiator_with_buffers(
+        Self::opened(CellRc::try_boxed(ZephyrUdpDriver::initiator_with_buffers(
             socket,
             ip.at,
             self.rx_capacity,
             HeapTx::for_link(self.tx_slots, self.tx_capacity, self.rx_capacity),
-        ))
-        .ok_or(LinkOpenError::Exhausted)?;
-        Ok(OpenedLink {
-            sink: driver.clone().into_sink(),
-            pump: driver,
-        })
+        )))
     }
 }
 

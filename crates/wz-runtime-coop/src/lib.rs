@@ -286,6 +286,15 @@ pub mod app_link;
 ))]
 pub mod either_links;
 
+// A session whose link one owner holds: the drive loop's spawn over a closed set whose links are
+// owned by their sink, its actions sending through a gate beside them. Documented in its own `//!`.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub mod owned_session;
+
 // The multicast group session's seam to the network stack, the twin of
 // `session_drive::SessionDatagramLink`. The trait carries no dependency and no
 // allocator, so it is not feature-gated: a stack's crate names it to supply a
