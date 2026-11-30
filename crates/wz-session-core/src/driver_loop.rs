@@ -2284,11 +2284,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,
+        // A walk the session names no namespace for is admitted by `()`, which keeps every
+        // record: a temporary of the call's own statement, so it outlives the walk.
         #[cfg(feature = "routing-namespace")]
-        match admit.as_deref_mut() {
-            Some(admit) => admit,
-            None => &mut (),
-        },
+        admit.as_deref_mut().unwrap_or(&mut ()),
     );
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
@@ -2926,10 +2925,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             count,
             #[cfg(feature = "routing-namespace")]
-            match admit.as_deref_mut() {
-                Some(admit) => admit,
-                None => &mut (),
-            },
+            admit.as_deref_mut().unwrap_or(&mut ()),
             &mut *sink,
         );
         dropped_by_decode = walked.err();
