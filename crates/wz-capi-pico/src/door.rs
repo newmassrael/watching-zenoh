@@ -8,17 +8,23 @@
 //! `_z_closure_sample_t closure = callback->_this._val;`), and its background door is the owned
 //! door with no out-parameter (`@ return z_declare_subscriber(zs, NULL, keyexpr, callback, options);`).
 //! Here the moves every such door makes are one body, [`declare`], and a door is a
-//! [`DeclareRow`]: whether a closure is moved in, the bytes of the owned block, the kind's one
-//! function, and for a background door the release of its place. The kind's function takes the
-//! door's five values as they came (in registers, with no record of them written for it) and keeps
-//! what differs from kind to kind: what it consumes first, how a closed session meets it, the
-//! place's type and fill, the options it reads and the declaration it asks of the session.
+//! [`DeclareRow`]: whether a closure is moved in, the bytes of the owned block, the kind's
+//! declaration, and for a background door the release of its place. A kind that keeps a place
+//! has one function, which takes the door's five values as they came (in registers, with no record
+//! of them written for it) and keeps what differs from kind to kind. A kind whose handle is its row
+//! of the session's tables is data ([`EntityFacts`]), every such kind declared by one body
+//! ([`declare_by`]) from its facts.
 
 use core::ffi::c_void;
 
+use wz_capi_port::{Declared, EntityOrder, EntityRow, LetGo, OwnPrefix, WireKey};
+use wz_session_core::WhatAmI;
+
 use crate::abi::z_loaned_keyexpr_t;
-use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::z_loaned_session_t;
+use crate::keyexpr::DeclaredKeyexpr;
+use crate::refusal::Door;
+use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
+use crate::session::{z_loaned_session_t, EngineHold};
 
 /// A kind's declaration: what the door was handed moved in and consumed on every path, the session
 /// and the key read and judged, the kind's place taken and filled, the entity declared. Answers
@@ -32,26 +38,71 @@ pub(crate) type DeclareKind = unsafe fn(
     bool,
 ) -> Result<*mut c_void, ZResult>;
 
-/// A kind that keeps no place: its declaration answers the entity's handle, its session's engine
-/// and its row ([`crate::entity_handle::EntityHandle`]), which the door writes into the owned
-/// block, or none for a background door, whose row keeps the closure and lets it go itself. Its
-/// last value says whether the door keeps no handle.
-pub(crate) type DeclareEntity =
-    unsafe fn(
-        *const z_loaned_session_t,
-        *const z_loaned_keyexpr_t,
-        *mut c_void,
-        *const c_void,
-        bool,
-    ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult>;
+/// Whether an entity's retraction names its own key beside its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retraction {
+    /// In every role: a token, whose retraction pico makes on the key it was announced on
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_declaration_t declaration = _z_make_undecl_token(id, &wireexpr);`).
+    #[cfg(feature = "liveliness")]
+    NamingKey,
+    /// In every role but a client's ([`crate::keyexpr::retraction_names_key`]): a subscriber and
+    /// a queryable.
+    ByRole,
+    /// Never: a liveliness subscriber's Interest ends by its id alone.
+    #[cfg(feature = "liveliness")]
+    ById,
+}
+
+impl Retraction {
+    /// Whether the retraction names the key on a session whose role is `role`; `None` for a
+    /// declaration that knows no role of a kind whose retraction reads it, which declares nothing.
+    pub(crate) fn names_key(self, role: Option<WhatAmI>) -> Option<bool> {
+        match self {
+            #[cfg(feature = "liveliness")]
+            Self::NamingKey => Some(true),
+            Self::ByRole => role.map(crate::keyexpr::retraction_names_key),
+            #[cfg(feature = "liveliness")]
+            Self::ById => Some(false),
+        }
+    }
+}
+
+/// A kind's order of the engine, the one move typed by the kind: the moved closure adopted (null
+/// for a kind that takes none), the options read where they lie (null for pico's defaults), the
+/// session's engine, and for a background door the hold its session's close waits on, which the
+/// order's callback lets go of after the closure.
+pub(crate) type OrderOf =
+    unsafe fn(*mut c_void, *const c_void, &EngineHold, Option<LetGo>) -> EntityOrder;
+
+/// What a kind whose handle is its row of the session's tables differs by: every such kind is
+/// declared from its facts by one body ([`declare_by`]), its door by [`declare`]'s.
+pub(crate) struct EntityFacts {
+    /// How much of the key the entity's own declaration covers.
+    pub(crate) own: OwnPrefix,
+    /// Whether it is announced on the caller's key, as pico announces a subscriber; otherwise on
+    /// its own declaration.
+    pub(crate) on_callers_key: bool,
+    /// Whether its retraction names its key.
+    pub(crate) retraction: Retraction,
+    /// Whether its handle lends its key (`z_subscriber_keyexpr`, `z_queryable_keyexpr`): the loan
+    /// is written in the row's own words when it is declared.
+    pub(crate) lends_key: bool,
+    /// The door a refusal is answered at.
+    pub(crate) door: Door,
+    /// The kind's order.
+    pub(crate) order: OrderOf,
+}
 
 /// How a kind's declaration hands the door what its owned block holds.
 pub(crate) enum Declare {
     /// A place of the session's arena, written as the block's handle; for a background door let
     /// go of by the release the row names once declared.
     Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
-    /// An entity's handle, written whole as the block ([`DeclareEntity`]).
-    Entity(DeclareEntity),
+    /// An entity whose handle is its row, declared from its facts; the handle, its session's
+    /// engine and its row ([`crate::entity_handle::EntityHandle`]), is written whole as the
+    /// block, and none for a background door, whose row keeps the closure and lets it go itself.
+    Entity(&'static EntityFacts),
 }
 
 /// One door that declares an entity: its row of the one body [`declare`].
@@ -124,9 +175,9 @@ pub(crate) unsafe fn declare(
                 None => unsafe { out.cast::<*mut c_void>().write(state) },
             }
         }
-        Declare::Entity(kind) => {
-            // SAFETY: the caller's, which the row's kind relies on.
-            match unsafe { kind(zs, keyexpr, callback, options, row.background) } {
+        Declare::Entity(facts) => {
+            // SAFETY: the caller's, for the facts' kind.
+            match unsafe { declare_entity(facts, zs, keyexpr, callback, options, row.background) } {
                 // SAFETY: the caller's: `out` is a writable block at least as large as a handle
                 // (`TypeFacts::of_entity` holds every entity kind's block to it).
                 Ok(Some(handle)) => unsafe {
@@ -139,6 +190,97 @@ pub(crate) unsafe fn declare(
         }
     }
     Z_OK
+}
+
+/// The declaration of a door of a kind whose handle is its row: the session and the key read and
+/// judged, the moved closure consumed on every path as pico's is (adopted by the kind's order, or
+/// dropped with its block nulled when the session refuses first), the entity declared from its
+/// facts ([`declare_by`]), and its handle answered, none for a background door, whose closure
+/// holds its session's count open until its row lets it go.
+///
+/// # Safety
+/// As [`declare`]'s, for a closure and options of the facts' kind.
+unsafe fn declare_entity(
+    facts: &EntityFacts,
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    background: bool,
+) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
+    // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
+    let prologue = unsafe {
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)
+    };
+    let (handle, ke) = match prologue {
+        Ok(found) => found,
+        Err(code) => {
+            // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
+            // block every closure shares.
+            unsafe { crate::abi::closure_drop(callback.cast()) };
+            return Err(code);
+        }
+    };
+    let engine = crate::session::engine_held(handle);
+    // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
+    let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
+    // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
+    let order = unsafe { (facts.order)(callback, options, engine, then) };
+    let announced_on = facts.on_callers_key.then(|| {
+        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
+        unsafe { crate::keyexpr::wire_key_of(keyexpr, EngineHold::as_ref(engine)) }
+    });
+    let declared = declare_by(
+        facts,
+        engine,
+        Some(crate::write_filter::session_mode(handle)),
+        ke,
+        // SAFETY: the caller's: `keyexpr` is a live loan.
+        unsafe { crate::keyexpr::declared_of(keyexpr) },
+        announced_on,
+        order,
+    )?;
+    if background {
+        return Ok(None);
+    }
+    Ok(Some(if facts.lends_key {
+        crate::entity_handle::EntityHandle::declared(engine, declared.id, declared.key)
+    } else {
+        crate::entity_handle::EntityHandle::keyless(engine, declared.id)
+    }))
+}
+
+/// Declare an entity of `facts`' kind on `engine` whose role is `role`, on `keyexpr`
+/// (`existing` when the caller's key is already a declaration, which is shared rather than declared
+/// again), announced on `announced_on` when the facts announce it on the caller's key, the
+/// engine's callback in `order`: one request, which declares the entity's own key and then
+/// records and announces the entity. A refusal answers pico's code for its cause at the facts'
+/// door, the order's callback let go of with it, and so does a declaration that knows no role of a
+/// kind whose retraction reads one.
+pub(crate) fn declare_by(
+    facts: &EntityFacts,
+    engine: &EngineHold,
+    role: Option<WhatAmI>,
+    keyexpr: &str,
+    existing: Option<&DeclaredKeyexpr>,
+    announced_on: Option<WireKey>,
+    order: EntityOrder,
+) -> Result<Declared<EntityRow>, ZResult> {
+    let Some(retracts_naming_key) = facts.retraction.names_key(role) else {
+        return Err(Z_ERR_GENERIC);
+    };
+    let request = wz_capi_port::DeclareRequest {
+        keyexpr,
+        own: facts.own,
+        held: existing.and_then(|existing| existing.held_on(engine)),
+        announced_on,
+        retracts_naming_key,
+        order,
+    };
+    // The session's record holds the declaration the key is announced on from here on, by the
+    // hold the engine's key step took; the key is lent from the record.
+    wz_capi_port::SessionEngine::declare_entity(EngineHold::as_ref(engine), request)
+        .map_err(|refused| crate::refusal::declare_refusal_code(refused, facts.door))
 }
 
 /// The bytes of an owned block of type `T`, as a row states them.
@@ -308,69 +450,199 @@ mod tests {
         assert_eq!(LET_GO.load(Ordering::SeqCst), PLACE);
     }
 
-    /// An entity kind that answers no handle, for a background door, or refuses, for a null
-    /// session.
-    unsafe fn handle_less_kind(
-        zs: *const z_loaned_session_t,
-        _keyexpr: *const z_loaned_keyexpr_t,
+    /// An order no test reaches: a door whose session refuses asks for none.
+    unsafe fn never_ordered(
         _callback: *mut c_void,
         _options: *const c_void,
-        background: bool,
-    ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
-        if zs.is_null() {
-            return Err(crate::result::Z_ERR_GENERIC);
-        }
-        assert!(background, "only the background door is asked here");
-        Ok(None)
+        _engine: &EngineHold,
+        _then: Option<LetGo>,
+    ) -> EntityOrder {
+        unreachable!("a refused session asks the kind for no order")
     }
 
-    /// A door of an entity kind leaves its owned block null when the kind refuses, and a
-    /// background one writes nothing where it was handed no block. Turned red by a body that
-    /// writes a handle for a refusal or for a background door.
+    /// Facts of a kind no session reaches in these tests.
+    static UNREACHED: EntityFacts = EntityFacts {
+        own: OwnPrefix::NonWild,
+        on_callers_key: true,
+        retraction: Retraction::ByRole,
+        lends_key: true,
+        door: Door::Entity,
+        order: never_ordered,
+    };
+
+    static CLOSURE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn count_drop(_context: *mut c_void) {
+        CLOSURE_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn never_called() {}
+
+    /// A door of a kind whose handle is its row, refused by its session (null here) before its
+    /// kind is asked, consumes the moved closure as pico does: its drop runs once and its block is
+    /// left null; the owned block is left null, and a background door, handed none, writes
+    /// nothing. Turned red by a body that asks the kind's order first, leaves the closure the
+    /// caller's, or writes a handle for a refusal.
     #[test]
-    fn an_entity_kind_writes_no_handle_it_was_not_answered() {
+    fn an_entity_door_its_session_refuses_drops_the_closure_and_writes_no_handle() {
         let owned = DeclareRow {
-            takes_closure: false,
+            takes_closure: true,
             out_bytes: out_bytes::<[usize; 3]>(),
-            declare: Declare::Entity(handle_less_kind),
+            declare: Declare::Entity(&UNREACHED),
             background: false,
         };
-        let mut out = [0xAAusize; 4];
-        // SAFETY: a live block of this frame; the kind refuses a null session.
-        let rc = unsafe {
-            declare(
-                &owned,
-                core::ptr::null(),
-                out.as_mut_ptr().cast(),
-                core::ptr::null(),
-                core::ptr::null_mut(),
-                core::ptr::null(),
-            )
-        };
-        assert_eq!(rc, crate::result::Z_ERR_GENERIC);
-        assert_eq!(
-            out,
-            [0, 0, 0, 0xAA],
-            "a refused declaration leaves its block null"
-        );
-
         let background = DeclareRow {
-            takes_closure: false,
+            takes_closure: true,
             out_bytes: out_bytes::<[usize; 3]>(),
-            declare: Declare::Entity(handle_less_kind),
+            declare: Declare::Entity(&UNREACHED),
             background: true,
         };
-        // SAFETY: no block; the kind reads no pointer.
-        let rc = unsafe {
-            declare(
-                &background,
-                SESSION,
-                core::ptr::null_mut(),
-                core::ptr::null(),
-                core::ptr::null_mut(),
-                core::ptr::null(),
-            )
+        for (row, out) in [(&owned, true), (&background, false)] {
+            let drops = CLOSURE_DROPS.load(Ordering::SeqCst);
+            let mut closure = crate::abi::ClosureBlock {
+                context: 0x30 as *mut c_void,
+                call: never_called as unsafe extern "C" fn() as *const c_void,
+                drop: Some(count_drop),
+            };
+            let mut block = [0xAAusize; 4];
+            let out_ptr = if out {
+                block.as_mut_ptr().cast()
+            } else {
+                core::ptr::null_mut()
+            };
+            // SAFETY: a live block and closure of this frame; the session is null.
+            let rc = unsafe {
+                declare(
+                    row,
+                    core::ptr::null(),
+                    out_ptr,
+                    core::ptr::null(),
+                    core::ptr::from_mut(&mut closure).cast(),
+                    core::ptr::null(),
+                )
+            };
+            assert_eq!(rc, Z_ERR_NULL, "a null session is refused");
+            assert_eq!(
+                CLOSURE_DROPS.load(Ordering::SeqCst),
+                drops + 1,
+                "the closure dropped once"
+            );
+            assert!(closure.call.is_null(), "and its block nulled");
+            let expected = if out { [0, 0, 0, 0xAA] } else { [0xAA; 4] };
+            assert_eq!(block, expected, "no handle written");
+        }
+    }
+
+    /// One body declares each kind from its own facts' row: a subscriber's own declaration covers
+    /// its key's non-wild prefix and a liveliness subscriber's the whole key, each counted once by
+    /// the entity's record, so a hold the program takes of the same key is the second. Turned red
+    /// by a body that reads the prefix rule from another kind's facts (the program's hold would
+    /// declare the key anew, a count of one).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness"
+    ))]
+    #[test]
+    fn one_body_declares_each_kind_with_its_own_facts() {
+        use crate::liveliness::z_liveliness_declare_subscriber;
+        use crate::pubsub::{
+            z_closure_sample, z_closure_sample_move, z_declare_subscriber,
+            z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_drop, z_subscriber_move,
         };
-        assert_eq!(rc, Z_OK, "a background door keeps no handle");
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let key = "demo/d1/*";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: owned blocks of zero bits are null.
+        let mut subscriber: z_owned_subscriber_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let mut liveliness: z_owned_subscriber_t = unsafe { core::mem::zeroed() };
+        // SAFETY: every pointer is to a live value of this frame; the closures call nothing; null
+        // options are pico's defaults.
+        unsafe {
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_subscriber(
+                    loaned,
+                    &mut subscriber,
+                    &caller,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    loaned,
+                    &mut liveliness,
+                    &caller,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+        }
+        for (own, by) in [
+            ("demo/d1", "the subscriber's"),
+            (key, "the liveliness subscriber's"),
+        ] {
+            let held =
+                wz_capi_port::SessionEngine::acquire_keyexpr(EngineHold::as_ref(&engine), own)
+                    .expect("room for a hold");
+            // SAFETY: the declaration's row stands while the entity's record holds it, which it
+            // does until the entities are dropped below, after the last read of the count.
+            let count = unsafe { &*(held.row_address() as *const KeyexprCount) };
+            assert_eq!(count.holds(), 2, "{by} record and the program's hold");
+            held.release(EngineHold::as_ref(&engine));
+        }
+        // SAFETY: each declared above, let go of once here.
+        unsafe {
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            z_subscriber_drop(z_subscriber_move(&mut liveliness));
+        }
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The retraction rule of each kind: a token names its key in every role, a liveliness
+    /// subscriber never, a subscriber and a queryable in every role but a client's, and one that
+    /// reads the role is answered none when the declaration knows no role. Turned red by a rule
+    /// that reads the role where its kind does not, or defaults one it lacks.
+    #[test]
+    fn each_retraction_reads_the_role_only_where_its_kind_does() {
+        assert_eq!(
+            Retraction::ByRole.names_key(Some(WhatAmI::Peer)),
+            Some(true)
+        );
+        assert_eq!(
+            Retraction::ByRole.names_key(Some(WhatAmI::Client)),
+            Some(false)
+        );
+        assert_eq!(Retraction::ByRole.names_key(None), None);
+        #[cfg(feature = "liveliness")]
+        for role in [None, Some(WhatAmI::Client), Some(WhatAmI::Peer)] {
+            assert_eq!(Retraction::NamingKey.names_key(role), Some(true));
+            assert_eq!(Retraction::ById.names_key(role), Some(false));
+        }
     }
 }

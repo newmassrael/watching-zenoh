@@ -53,7 +53,7 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use wz_capi_port::{EntityRow, QueryHolder, QueryableSink};
+use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
@@ -62,7 +62,7 @@ use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_view_string_t,
 };
 use crate::ffi::{guarded, CClosure as FfiClosure};
-use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
+use crate::keyexpr::keyexpr_str;
 #[cfg(not(wz_process_pools))]
 use crate::prelude::Box;
 use crate::result::{
@@ -1449,104 +1449,64 @@ impl_handle_ownership7!(
 
 // --- declare / undeclare ---------------------------------------------------
 
-/// The queryable's kind of the declaration body ([`crate::door::declare`]): the moved closure
-/// taken, the session and the key read and checked, the queryable's place (a subscriber's state)
-/// taken, and the queryable declared on the key with its row holding and calling the closure
-/// (`queryable_sink`).
+/// The queryable's order: the moved query closure adopted into the row's sink (`queryable_sink`),
+/// with the session held weakly for a query its callback keeps and a background queryable's
+/// session hold let go of after the closure, and whether it answers completely and whose queries
+/// it answers, from the options.
 ///
-/// Answers the queryable's handle ([`crate::entity_handle::EntityHandle`]), none for a background
-/// door. The moved closure is consumed on EVERY path (pico's contract): `CQueryClosure` owns the C
-/// `drop(context)` from the first line, so any refusal below drops it, and a refused declaration
-/// lets go of the row's callback, which drops it. A background queryable's closure holds its
-/// session's count open until it is let go of.
+/// R311y554 — `allowed_origin` is the caller's with `local-queryable` and `Locality::Remote`
+/// without it: `Z_FEATURE_LOCAL_QUERYABLE` defaults to 0 upstream, so a default pico build has no
+/// local queryable at all and its `z_queryable_options_t` carries no `allowed_origin` field.
 ///
 /// # Safety
-/// As [`crate::door::declare`]'s, for a query closure and queryable options.
-unsafe fn declare_queryable_row(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
+/// `callback` is a valid moved query closure; `options` null or a queryable's options.
+unsafe fn queryable_order(
     callback: *mut c_void,
     options: *const c_void,
-    background: bool,
-) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
-    let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
-    let closure = CQueryClosure::uncounted(owned.context, owned.call, owned.drop);
-    *owned = z_owned_closure_query_t::null_value();
-    // From here a refusal drops the closure, which runs its C drop: a closed session, a key the
-    // gate refuses, a session with no queryable row left.
-    let (handle, ke) =
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
-    let engine = crate::session::engine_held(handle);
-    let options = options.cast::<z_queryable_options_t>();
-    let (complete, allowed_origin) = if options.is_null() {
-        (false, crate::locality::default_locality!("local-queryable"))
-    } else {
-        ((*options).complete, (*options).allowed_origin())
+    engine: &crate::session::EngineHold,
+    then: Option<wz_capi_port::LetGo>,
+) -> wz_capi_port::EntityOrder {
+    // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
+    let closure = unsafe {
+        let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
+        let closure = CQueryClosure::uncounted(owned.context, owned.call, owned.drop);
+        *owned = z_owned_closure_query_t::null_value();
+        closure
     };
-    // The row holds the closure, with the session held weakly for a query its callback keeps; a
-    // refusal drops the sink, which lets the closure go, and the session's hold after it.
-    let then = background.then(|| crate::session::session_let_go(zs));
-    let sink = queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then);
-    let declared = declare_queryable_on(
-        crate::write_filter::PicoSession::of(handle),
-        ke,
-        declared_of(keyexpr),
+    let options = options.cast::<z_queryable_options_t>();
+    // SAFETY: the caller's: null or a queryable's options.
+    let (complete, allowed_origin) = unsafe {
+        if options.is_null() {
+            (false, crate::locality::default_locality!("local-queryable"))
+        } else {
+            ((*options).complete, (*options).allowed_origin())
+        }
+    };
+    wz_capi_port::EntityOrder::Queryable {
         complete,
         allowed_origin,
-        sink,
-    )?;
-    Ok((!background)
-        .then(|| crate::entity_handle::EntityHandle::declared(engine, declared.id, declared.key)))
+        sink: queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
+    }
 }
 
-/// Declare a queryable the way pico's `z_declare_queryable` does, for whatever
-/// answers it: the key's declaration, then the queryable announced on it.
+/// A queryable's facts, for the C doors and for a composite whose answerer is its own (an
+/// advanced publisher's cache, the admin space): what reaches a peer is decided here once, and the
+/// sink is the only thing that differs.
 ///
-/// R311y554 — `allowed_origin` is the caller's with `local-queryable` and
-/// `Locality::Remote` without it: `Z_FEATURE_LOCAL_QUERYABLE` defaults to 0
-/// upstream, so a default pico build has no local queryable at all and its
-/// `z_queryable_options_t` carries no `allowed_origin` field.
-/// R2959 — pico declares the queryable's NON-WILD PREFIX and announces the
-/// queryable ON that declaration, the wild tail as suffix
-/// (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(&q._key, _Z_RC_IN_VAL(zn));`)
-/// — unlike the subscriber, which announces on the caller's key. Measured:
-/// `DeclKexpr = demo/kd/qbl` then `DeclQueryable on K + "/*/x"`.
-///
-/// Shared by the C entry points, whose answerer is a C closure, and by a
-/// composite whose answerer is its own (an advanced publisher's cache): what
-/// reaches a peer is decided here once, and the sink is the only thing that
-/// differs.
-pub(crate) fn declare_queryable_on(
-    session: crate::write_filter::PicoSession<'_>,
-    keyexpr: &str,
-    existing: Option<&DeclaredKeyexpr>,
-    complete: bool,
-    allowed_origin: wz_session_core::locality::Locality,
-    sink: QueryableSink,
-) -> Result<wz_capi_port::Declared<EntityRow>, ZResult> {
-    let request = wz_capi_port::DeclareRequest {
-        keyexpr,
-        own: wz_capi_port::OwnPrefix::NonWild,
-        held: existing.and_then(|existing| existing.held_on(session.engine)),
-        announced_on: None,
-        // A peer or router-hat session retracts the queryable naming its key
-        // (`_z_undeclare_queryable`) — the announced one, for a queryable.
-        retracts_naming_key: crate::keyexpr::retraction_names_key(session.mode),
-        order: wz_capi_port::EntityOrder::Queryable {
-            complete,
-            allowed_origin,
-            sink,
-        },
-    };
-    // The session's record holds the declaration the wire and the retraction name from here on,
-    // by the hold the engine's key step took; the key is lent from the record.
-    wz_capi_port::SessionEngine::declare_entity(
-        crate::session::EngineHold::as_ref(session.engine),
-        request,
-    )
-    .map_err(|refused| crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity))
-}
+/// R2959 — pico declares the queryable's NON-WILD PREFIX and announces the queryable ON that
+/// declaration, the wild tail as suffix (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(&q._key, _Z_RC_IN_VAL(zn));`) —
+/// unlike the subscriber, which announces on the caller's key. Measured: `DeclKexpr =
+/// demo/kd/qbl` then `DeclQueryable on K + "/*/x"`. A peer or router-hat session retracts the
+/// queryable naming its key (`_z_undeclare_queryable`), the announced one.
+static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+    own: wz_capi_port::OwnPrefix::NonWild,
+    on_callers_key: false,
+    retraction: crate::door::Retraction::ByRole,
+    lends_key: true,
+    door: crate::refusal::Door::Entity,
+    order: queryable_order,
+};
 
 /// A pico queryable with no C handle around it, for a composite that answers with something other
 /// than a C closure (an advanced publisher's cache, the admin space). The session's record of the
@@ -1554,7 +1514,7 @@ pub(crate) fn declare_queryable_on(
 /// retracts it there ([`Self::retract`]).
 #[cfg(any(feature = "advanced", feature = "admin-space"))]
 pub(crate) struct PlainQueryable {
-    row: EntityRow,
+    row: wz_capi_port::EntityRow,
 }
 
 #[cfg(any(feature = "advanced", feature = "admin-space"))]
@@ -1563,19 +1523,24 @@ impl PlainQueryable {
     pub(crate) fn declare(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        existing: Option<&DeclaredKeyexpr>,
+        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
         sink: QueryableSink,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
-        let row = declare_queryable_on(
-            session,
+        let row = crate::door::declare_by(
+            &QUERYABLE_FACTS,
+            session.engine,
+            Some(session.mode),
             keyexpr,
             existing,
-            complete,
-            crate::locality::default_locality!("local-queryable"),
-            sink,
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                complete,
+                allowed_origin: crate::locality::default_locality!("local-queryable"),
+                sink,
+            },
         )?
         .id;
         Ok(Self { row })
@@ -1643,7 +1608,7 @@ pub unsafe extern "C" fn z_declare_background_queryable(
 static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
-    declare: crate::door::Declare::Entity(declare_queryable_row),
+    declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),
     background: false,
 };
 
@@ -1652,7 +1617,7 @@ static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     // No handle will undeclare it: the row keeps the closure until the session's close lets it go.
-    declare: crate::door::Declare::Entity(declare_queryable_row),
+    declare: crate::door::Declare::Entity(&QUERYABLE_FACTS),
     background: true,
 };
 
@@ -3320,8 +3285,8 @@ mod tests {
     /// A queryable's door consumes its closure once on every path, as pico's does: a key the door
     /// refuses and a session with no queryable row left each run its C drop once, and so does the
     /// undeclaration of one declared. The CONTROL is the count before the first call. Turned red
-    /// by a refusal of `declare_queryable_row` that leaves the closure with the caller or drops it
-    /// twice.
+    /// by a refusal of the declaration (`crate::door::declare`) that leaves the closure with the
+    /// caller or drops it twice.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {

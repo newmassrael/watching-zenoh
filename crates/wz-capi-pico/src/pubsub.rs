@@ -54,13 +54,13 @@ use crate::result::{
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
-use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t};
+use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, FilteredKey, PicoSession};
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionEngine as _;
-use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink};
+use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, SubscriberSink};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
@@ -3702,7 +3702,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(declare_subscriber_row),
+    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
     background: false,
 };
 
@@ -3710,7 +3710,7 @@ static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(declare_subscriber_row),
+    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
     background: true,
 };
 
@@ -3727,87 +3727,43 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
     closure
 }
 
-/// The subscriber's kind of the declaration body: the moved closure adopted, the closure handed to
-/// its row, the subscription's own key declared and the subscription recorded and announced, and
-/// its handle answered: the session's engine and the row, the key's loan written in the row
-/// ([`crate::entity_handle::EntityHandle`]). A background subscriber keeps no handle: its row
-/// holds its session's count open until it lets the closure go, which the session's close waits
-/// on.
-///
-/// The closure is consumed on every path: any refusal below drops it and runs the C
-/// `drop(context)`, and a refused declaration lets go of the row's callback, which drops it.
-///
-/// Out of line: two rows name it, and a build that inlines the door body at each door keeps one
-/// copy of it.
+/// The subscriber's order: the moved sample closure adopted into the row's sink, which lets a
+/// background subscriber's session hold go after the closure, and whose publications it receives,
+/// from the options.
 ///
 /// # Safety
-/// As [`crate::door::declare`]'s, for a subscriber's closure and options.
-#[inline(never)]
-unsafe fn declare_subscriber_row(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
+/// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
+unsafe fn subscriber_order(
     callback: *mut c_void,
     options: *const c_void,
-    background: bool,
-) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
-    let closure = adopt_sample_closure(callback.cast());
-    // A closed session takes no declaration, and the closure this call consumed runs its drop.
-    let (handle, ke) =
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
-    let engine = engine_held(handle);
-    let session = background.then(|| crate::session::session_let_go(zs));
-    // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
-    // session's hold after it.
-    let sink = subscriber_sink(closure, session);
-    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options.cast(), sink)?;
-    Ok((!background)
-        .then(|| crate::entity_handle::EntityHandle::declared(engine, declared.id, declared.key)))
+    _engine: &crate::session::EngineHold,
+    then: Option<wz_capi_port::LetGo>,
+) -> wz_capi_port::EntityOrder {
+    // SAFETY: the caller's.
+    let closure = unsafe { adopt_sample_closure(callback.cast()) };
+    wz_capi_port::EntityOrder::Subscriber {
+        // SAFETY: the caller's.
+        allowed_origin: unsafe { subscriber_origin(options.cast()) },
+        sink: subscriber_sink(closure, then),
+    }
 }
 
-/// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: one request to
-/// the engine, which declares the subscription's own key and then records and announces the
-/// subscription. A refusal answers pico's code for its cause, `sink` dropped with it.
-///
-/// # Safety
-/// `keyexpr` is a live loan whose key is `ke`; `options` null or valid.
-unsafe fn declare_subscriber_in(
-    handle: &crate::session::PicoSessionHandle,
-    engine: &crate::session::EngineHold,
-    keyexpr: *const z_loaned_keyexpr_t,
-    ke: &str,
-    options: *const crate::session::z_subscriber_options_t,
-    sink: SubscriberSink,
-) -> Result<wz_capi_port::Declared<EntityRow>, ZResult> {
-    // pico's two keys for one subscriber, which are NOT the same one. The subscription's own
-    // key gets its NON-WILD PREFIX declared, and that declaration goes on the wire FIRST
-    // (`vendor/zenoh-pico/src/net/primitives.c` @
-    // `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr),`);
-    // the `DeclSubscriber` is then announced on the CALLER's key, a literal for a view
-    // (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on). A peer or router-hat
-    // session retracts the subscription naming ITS key (`_z_undeclare_subscriber`), the prefix's
-    // declaration and not the caller's key, which the record holds as long as it can retract.
-    let request = wz_capi_port::DeclareRequest {
-        keyexpr: ke,
-        own: wz_capi_port::OwnPrefix::NonWild,
-        held: declared_of(keyexpr).and_then(|existing| existing.held_on(engine)),
-        announced_on: Some(wire_key_of(
-            keyexpr,
-            crate::session::EngineHold::as_ref(engine),
-        )),
-        retracts_naming_key: crate::keyexpr::retraction_names_key(
-            crate::write_filter::session_mode(handle),
-        ),
-        order: wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: subscriber_origin(options),
-            sink,
-        },
-    };
-    // A refused subscriber answers pico's code for the step that refused it; the engine dropped
-    // the sink, so the closure's drop has run.
-    engine.declare_entity(request).map_err(|refused| {
-        crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity)
-    })
-}
+/// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the
+/// subscription's own key gets its NON-WILD PREFIX declared, and that declaration goes on the wire
+/// FIRST (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr),`);
+/// the `DeclSubscriber` is then announced on the CALLER's key, a literal for a view
+/// (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on). A peer or router-hat session
+/// retracts the subscription naming ITS key (`_z_undeclare_subscriber`), the prefix's declaration
+/// and not the caller's key, which the record holds as long as it can retract.
+static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+    own: wz_capi_port::OwnPrefix::NonWild,
+    on_callers_key: true,
+    retraction: crate::door::Retraction::ByRole,
+    lends_key: true,
+    door: crate::refusal::Door::Entity,
+    order: subscriber_order,
+};
 
 // A build without the queryable and the liveliness planes orders a subscriber alone: the port's
 // `EntityOrder::into_subscriber` is there only while no other kind is, so no engine of this library
