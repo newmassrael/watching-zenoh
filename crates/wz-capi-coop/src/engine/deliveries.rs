@@ -151,6 +151,9 @@ pub(super) struct Deliveries {
     active: AtomicUsize,
     /// The let-goes deferred while a delivery was in flight ([`Self::defer`]).
     deferred: Lock<Deferred>,
+    /// Told each time something a wait of the session's calls waits on has been let go of outside
+    /// the session's lock: a periodic job its runner let go of ([`Self::wait_let_go`]).
+    let_go: LetGoNotice,
     /// How often `others` was taken, which the tests of the cost of one sample count.
     #[cfg(all(test, feature = "std"))]
     others_taken: core::sync::atomic::AtomicUsize,
@@ -168,6 +171,14 @@ struct Beside {
 /// The first thread of the list of those delivering beside the owner, null for none.
 #[cfg(feature = "threads")]
 struct Others(*const Beside);
+
+/// What a wait for something let go of outside the session's lock waits on: a gate the waiter
+/// asks under, and the condition it is told by.
+#[cfg(feature = "threads")]
+struct LetGoNotice {
+    gate: os::Mutex<()>,
+    told: os::Condvar,
+}
 
 /// The first let-go deferred while a delivery was in flight, null for none.
 #[cfg(feature = "threads")]
@@ -193,6 +204,10 @@ impl Deliveries {
             others: Lock::new(Others(core::ptr::null())),
             active: AtomicUsize::new(0),
             deferred: Lock::new(Deferred(core::ptr::null_mut())),
+            let_go: LetGoNotice {
+                gate: os::Mutex::new(()),
+                told: os::Condvar::new(),
+            },
             #[cfg(all(test, feature = "std"))]
             others_taken: core::sync::atomic::AtomicUsize::new(0),
         }
@@ -266,6 +281,23 @@ impl Deliveries {
             // SAFETY: the caller's; no delivery is in flight to reach it.
             unsafe { DeferredLetGo::run(node) };
         }
+    }
+
+    /// Wait, with no lock of the session held, while `held` answers `true`: asked again each time
+    /// something is let go of ([`Self::tell_let_go`]). `held` is asked with this wait's gate
+    /// held, which a teller takes only after the lock `held` reads under, so no telling is missed
+    /// between an answer and the wait.
+    pub(super) fn wait_let_go(&self, mut held: impl FnMut() -> bool) {
+        let mut gate = self.let_go.gate.lock();
+        while held() {
+            gate = self.let_go.told.wait(gate);
+        }
+    }
+
+    /// Something a wait may be waiting on has been let go of, with no lock of the session held.
+    pub(super) fn tell_let_go(&self) {
+        let _gate = self.let_go.gate.lock();
+        self.let_go.told.notify_all();
     }
 
     /// The threads beside the owner, held for `f`.
@@ -517,6 +549,29 @@ mod both_forms {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    /// A wait for something let go of waits while it is held and returns once a teller says it
+    /// is gone, with no polling. Turned red by a wait that misses the telling made after its last
+    /// look, or that returns while the thing is still held.
+    #[test]
+    fn a_wait_for_a_let_go_returns_once_told_it_is_gone() {
+        let set = Deliveries::new();
+        let held = std::sync::atomic::AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| set.wait_let_go(|| held.load(Ordering::SeqCst)));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(!waiter.is_finished(), "it waits while the thing is held");
+            set.tell_let_go();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(
+                !waiter.is_finished(),
+                "a telling with the thing still held is not its end"
+            );
+            held.store(false, Ordering::SeqCst);
+            set.tell_let_go();
+            waiter.join().expect("the waiter");
+        });
+    }
 
     /// A let-go deferred by one thread's delivery waits for every delivery in flight on another
     /// thread too, and runs as the last of them returns. Turned red by a list run at the end of

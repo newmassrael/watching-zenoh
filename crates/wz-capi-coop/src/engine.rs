@@ -10894,6 +10894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // Whether or not the session closed meanwhile: a close leaves a running job's row
                 // for its runner to free, so a stop waiting on it returns only now.
                 self.core.lock().0.tickers.let_go(id);
+                #[cfg(feature = "threads")]
+                self.deliveries.tell_let_go();
             }
             next = after;
         }
@@ -14719,12 +14721,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go.
             ticker::Stopped::Taken(tick) => drop(tick),
-            // A run on another thread: waited for until its runner has let the job go, unless
-            // this thread delivers for the session, whose call the run may be waiting for.
+            // A run on another thread: waited for until its runner has let the job go and told so,
+            // unless this thread delivers for the session, whose call the run may be waiting for.
+            // Where every call runs on one thread, a job runs only below this call on its stack.
+            #[cfg(feature = "threads")]
             ticker::Stopped::Running if !self.deliveries.delivers_here() => {
-                while self.core.lock().0.tickers.holds(id) {
-                    sleep_ms(1);
-                }
+                self.deliveries
+                    .wait_let_go(|| self.core.lock().0.tickers.holds(id));
             }
             // Inside its own run, or not held: the run's end lets it go.
             _ => {}
