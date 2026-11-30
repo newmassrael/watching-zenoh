@@ -3832,11 +3832,6 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The links as the last move left them, when it left them settled ([`Self::move_links`]).
     #[cfg(wz_round)]
     links_settled: Option<LinksSettled>,
-    /// When the faces the read steps are next due, on the session's clock in microseconds, as the
-    /// read's wait was given it (`direct`): what bounds that wait ([`Self::idle_wait`]);
-    /// `u64::MAX` for none.
-    #[cfg(not(wz_round))]
-    link_due_us: u64,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
     /// The session's own due as the last hold that read it left it, with what it was read off
@@ -7999,8 +7994,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// and while no link is open, the next dial, for no longer either. zenoh-pico's read waits
     /// the same way, on a socket whose receive timeout is that long (`Z_CONFIG_SOCKET_TIMEOUT`).
     /// Bounded at nothing, the wait is a look of no time where a step reads only what a wait found
-    /// ready, and none elsewhere.
-    fn idle_wait(&mut self, most_ms: u32) -> IdleWait {
+    /// ready, and none elsewhere. `faces_due_us`: when the faces a read steps itself are next due,
+    /// on the session's clock in microseconds, `u64::MAX` for none, as their rows hold it
+    /// (`direct`): the session keeps no copy of it.
+    fn idle_wait(&mut self, #[cfg(not(wz_round))] faces_due_us: u64, most_ms: u32) -> IdleWait {
         // What is due other than input, the earliest of it in milliseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read at the root of the index of the gets' deadlines, so no table is walked and a get
@@ -8024,7 +8021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.tickers.next_due_ms(),
             // The one link the read steps itself, by its life and its session's deadlines.
             #[cfg(not(wz_round))]
-            (self.link_due_us != u64::MAX).then_some(self.link_due_us.div_ceil(1000)),
+            (faces_due_us != u64::MAX).then_some(faces_due_us.div_ceil(1000)),
             #[cfg(feature = "group")]
             if group_took {
                 None
@@ -8990,8 +8987,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).group_pace).write(group_pace);
             #[cfg(wz_round)]
             addr_of_mut!((*at).links_settled).write(None);
-            #[cfg(not(wz_round))]
-            addr_of_mut!((*at).link_due_us).write(u64::MAX);
             addr_of_mut!((*at).ledger).write(ledger);
             #[cfg(all(
                 not(wz_round),
@@ -9106,8 +9101,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     group_pace: _,
                 #[cfg(wz_round)]
                     links_settled: _,
-                #[cfg(not(wz_round))]
-                    link_due_us: _,
                 ledger: _,
                 #[cfg(all(
                     not(wz_round),

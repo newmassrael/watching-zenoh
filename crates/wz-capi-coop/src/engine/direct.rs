@@ -4291,7 +4291,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .map(|face| face.word_due_us(self.direct.epoch_us))
                 .fold(due_us, u64::min)
         };
-        held.0.link_due_us = due_us;
         // Input the link holds is read at once, so no deadline is gathered and the clock is not
         // read for a wait that would be none. What falls due meanwhile is served by the look at
         // the life that follows, which reads the clock whether or not the read waited.
@@ -4303,7 +4302,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Marked as a holder that holds no send, so a droppable publish that finds the session
         // held for the wait tries it again at once (`LinkRooms::for_held`).
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
-        let wait = held.0.idle_wait(most_ms);
+        let wait = held.0.idle_wait(due_us, most_ms);
         #[cfg(feature = "threads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());
         #[cfg(feature = "group")]
@@ -5536,19 +5535,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         (self.faces_due_us(), held)
     }
 
-    /// When the one face is next due, as a read's wait under its slot gives it the session, and
+    /// When the one face is next due, as a read's wait under its slot hands it the session, and
     /// as its row's read half holds it.
     #[cfg(all(test, feature = "std", not(any(feature = "listen", feature = "group"))))]
     pub(crate) fn faces_due_waited_and_held(&self) -> (u64, u64) {
         let held = <CoopForm as LockForm>::try_lock(&self.direct.dial().slot)
             .expect("no read holds the one face's slot between reads");
-        let wait = self.link_wait(self.wait_due(&held.0), NO_STEP_BOUND_MS, None);
-        let mut core = self.live().expect("the session is open");
-        // The wait is handed back unwaited, as a read hands back the one it made.
-        if let Some(read) = wait {
-            core.0.transport.links.waited(read.wait);
-        }
-        (core.0.link_due_us, held.0.due().earliest_us())
+        (self.wait_due(&held.0), held.0.due().earliest_us())
     }
 
     /// The rows of the session's face table, and the faces of them a read turns: the dial
