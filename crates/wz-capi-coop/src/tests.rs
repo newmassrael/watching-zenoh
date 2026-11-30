@@ -5012,6 +5012,18 @@ mod one_thread;
 // The open's handshake, a turn of its own where the read steps each face itself (`direct`).
 #[cfg(not(wz_round))]
 mod open_turn;
+// A link placed while the last link's parts are owed to the dial role's send place: the place is
+// held by the test's thread, which only the direct form with threads keeps apart from the
+// session's lock; a lost link dialled again at once needs no departure told (`connectivity`).
+#[cfg(all(
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    not(feature = "host-sys"),
+    not(wz_round),
+    not(any(feature = "listen", feature = "group", feature = "connectivity"))
+))]
+mod owed_placement;
 mod plain_put;
 mod program_clock;
 #[cfg(feature = "queryable")]

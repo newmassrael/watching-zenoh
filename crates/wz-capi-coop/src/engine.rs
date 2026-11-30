@@ -1970,6 +1970,19 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) after_bring_up: AfterBringUp,
+    /// The handshakes a placement owed its made link, the last link's actions still placed in the
+    /// face's row (`direct`).
+    #[cfg(all(feature = "threads", not(wz_round)))]
+    pub(crate) handshakes_owed: core::sync::atomic::AtomicUsize,
+    /// Of the handshakes owed, those a look begun once the last link's actions went (`direct`).
+    #[cfg(all(feature = "threads", not(wz_round)))]
+    pub(crate) owed_handshakes_begun: core::sync::atomic::AtomicUsize,
+    /// What a test runs once, on the read's thread, before a turn of a face pays a change of the
+    /// face's send place its look owed it, a pay that waits for a send holding the place: where a
+    /// test that holds the place learns, with no clock, that the read reached that wait
+    /// (`direct`).
+    #[cfg(all(feature = "std", feature = "threads", not(wz_round)))]
+    pub(crate) before_owed_pay: AfterBringUp,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -2004,6 +2017,20 @@ impl Takes {
     fn brought_up(&self) {
         let hook = self
             .after_bring_up
+            .lock()
+            .ok()
+            .and_then(|mut hook| hook.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run, once, what a test set to run before a turn pays an owed change of a face's send place
+    /// (`before_owed_pay`), taken out before it runs, as [`Self::brought_up`] does.
+    #[cfg(all(feature = "std", feature = "threads", not(wz_round)))]
+    fn before_owed_pay(&self) {
+        let hook = self
+            .before_owed_pay
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
