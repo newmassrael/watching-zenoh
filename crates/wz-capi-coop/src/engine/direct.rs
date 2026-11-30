@@ -4770,7 +4770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let seat = group.take_seat()?;
                 // The join's replies are tried through the row's send place from its first step.
                 group.seat_row(face);
-                Some((seat, group.send_tx()))
+                Some((seat, group.take_row_tx()?))
             });
             let mut joined = None;
             if let Some((seat, tx)) = seated {
@@ -4950,28 +4950,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// `step` on the batch window of each group the session joined, where the read steps each
-    /// group itself: through each group's row's send place, held first and then the session, as
-    /// every send on the row takes them, for a group whose session has not ended. How many groups'
-    /// windows took it.
+    /// group itself: through each group's row's send place, the one reach of the group's transmit
+    /// state, with the session's lock not taken, for a group whose link is open (a join seated, its
+    /// session not ended). How many groups' windows took it.
     #[cfg(feature = "group")]
-    fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+    pub(super) fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
         if !self.joins_groups {
             return 0;
         }
         let mut stepped = 0usize;
-        for (at, row) in self.direct.group_rows() {
+        for (_, row) in self.direct.group_rows() {
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
             // A row whose place holds no send part is a group no join was seated in yet.
             let Some(mut place) = row.group_place() else {
                 continue;
             };
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            let Some(guard) = self.live() else {
-                break;
-            };
-            let open = wz_runtime_coop::transport::GroupRows::placed(&guard.0.transport.groups)
-                .any(|(placed, group)| placed == at && !group.has_ended());
-            let Some(tx) = place.tx().filter(|_| open) else {
+            let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
                 continue;
             };
             match step {
@@ -4979,7 +4977,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 wz_capi_port::BatchStep::Flush => tx.batch_flush(),
                 wz_capi_port::BatchStep::Stop => tx.batch_stop(),
             }
-            drop(guard);
             stepped = stepped.saturating_add(1);
         }
         stepped
@@ -6353,8 +6350,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The groups' legs of a publish `put` where each face's leg is sent apart
     /// (`Self::put_on_faces`): each group's row's send place held, as a face's leg holds its
-    /// face's, then the session's lock, in the order an operation takes them, and `put` sent
-    /// through the send part the place holds. A droppable put's place is tried, and one another
+    /// face's, and `put` sent through the send part the place holds, the session's lock not taken. A droppable put's place is tried, and one another
     /// holder has is answered on that row alone (`Self::behind_held_place`). A row whose place
     /// holds no send part yet is passed over. What the last group that failed came to, else
     /// `Ok(0)`.
@@ -6371,7 +6367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
                 self.try_group_leg(row, at, put)
             } else {
-                self.wait_group_leg(row, at, put, droppable)
+                self.wait_group_leg(row, at, put)
             };
             if let Some(Err(error)) = sent {
                 outcome = Err(error);
@@ -6389,13 +6385,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         row: &DirectFace<L, C>,
         at: usize,
         put: GroupPut<'_>,
-        droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
         // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
         // before it, and puts nothing into the parts.
         let mut send = unsafe { row.site.hold_send() }?;
         let group = send.tx()?.group()?;
-        Some(self.group_leg_held(group, at, put, droppable))
+        Some(self.group_leg_held(group, at, put))
     }
 
     /// `put` of a droppable publish on the group whose row `row` lies at place `at`: the
@@ -6416,7 +6411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // SAFETY: as in `Self::wait_group_leg`: a shared borrow of the lend, which ends
                 // before it.
                 let group = unsafe { parts.parts_mut() }.tx().group()?;
-                Some(self.group_leg_held(group, at, put, true))
+                Some(self.group_leg_held(group, at, put))
             });
             match lent {
                 Lend::Lent(sent) => return sent,
@@ -6425,44 +6420,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             match self.behind_held_place(at) {
                 Behind::TryAgain => core::hint::spin_loop(),
-                Behind::WaitForSession => return self.wait_group_leg(row, at, put, true),
+                Behind::WaitForSession => return self.wait_group_leg(row, at, put),
                 Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
             }
         }
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place
-    /// the caller holds: under the session's lock, taken now as a publish takes it
-    /// (`Self::live_to_publish`), since the group's transmit state is reached under that lock by
-    /// every path to it; marked at the row's place while it is sent. Nothing is sent to a group
-    /// whose session ended.
+    /// the caller holds, with the session's lock not taken: the place is the one reach of the
+    /// group's transmit state, and the send part answers whether the group's link is open, so a
+    /// group whose session ended is sent nothing (`GroupTx::publish`). Marked at the row's place
+    /// while it is sent. A session that closed sends nothing.
     #[cfg(all(wz_face_places, feature = "group"))]
     fn group_leg_held(
         &self,
         group: &GroupTxOf<L, C>,
         at: usize,
         put: GroupPut<'_>,
-        droppable: bool,
     ) -> Result<usize, FanoutError> {
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-        let core = match self.live_to_publish(droppable, Some(at)) {
-            ToPublish::Live(core) => core,
-            ToPublish::Closed => return Ok(0),
-            ToPublish::DroppedOn { told, .. } => {
-                return if told {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    Ok(0)
-                };
-            }
-        };
-        if core
-            .0
-            .transport
-            .group_at(at)
-            .is_none_or(|joined| joined.has_ended())
-        {
+        if self.closed.load(Ordering::Acquire) {
             return Ok(0);
         }
         let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));

@@ -705,6 +705,30 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     SessionDrive::close(&*member);
 }
 
+/// A put on a group is written with the session free: the group's leg holds the group row's send
+/// place alone, the one reach of the group's transmit state, so the stack, asked as it sends each
+/// datagram of the put whether the session's lock could be taken, finds it free every time. The
+/// CONTROL is that the put reached the stack at all. Turned red by a group's leg that sends under
+/// the session's lock (`CoopEngine::group_leg_held`).
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
+#[test]
+fn a_put_on_a_group_is_written_with_the_session_free() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let asks = member.clone();
+    *network.probe.lock().unwrap() = Some((1, Box::new(move || asks.session_is_free())));
+    put(&member, "demo/group/a", b"with-the-session-free");
+    let seen = network.probed.lock().unwrap().clone();
+    // The probe holds a count of the engine: it goes before the close.
+    *network.probe.lock().unwrap() = None;
+    assert!(!seen.is_empty(), "CONTROL: the put reached the stack");
+    assert!(
+        seen.iter().all(|free| *free),
+        "every datagram of the put left with the session free: {seen:?}"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// An operation reaches each group through the group row's send place its hold keeps: a member
 /// that declares a subscriber tells its group through that place. Turned red by an operation's
 /// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's

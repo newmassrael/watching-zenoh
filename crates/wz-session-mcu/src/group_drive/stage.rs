@@ -22,6 +22,7 @@ use core::cell::{Cell, RefCell};
 use core::marker::PhantomData;
 use core::net::SocketAddr;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_session_core::limits::SessionLimits;
@@ -124,6 +125,7 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
             PushOutcome::Congested | PushOutcome::Held => inner.count_drop(conduit),
             PushOutcome::Refused(_) => {}
         }
+        inner.note_held();
         outcome
     }
 
@@ -296,6 +298,11 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<'_,
 pub struct GroupLinkCell<T> {
     transport: RefCell<T>,
     open: Cell<bool>,
+    /// Whether the session that held the transport ended ([`GroupLink::end`]): written by the
+    /// session's reader as the session ends, with no hold of the half that sends, and read by
+    /// whoever holds that half, which carries nothing from then, though it is let go of only by
+    /// its holder. One word of loads and stores alone, which every target the shell runs on has.
+    ended: AtomicBool,
 }
 
 impl<T: GroupTransport> GroupLinkCell<T> {
@@ -304,7 +311,16 @@ impl<T: GroupTransport> GroupLinkCell<T> {
         Self {
             transport: RefCell::new(transport),
             open: Cell::new(false),
+            ended: AtomicBool::new(false),
         }
+    }
+}
+
+impl<T> GroupLinkCell<T> {
+    /// Whether the transport carries what is sent on it: opened by its session, which has not
+    /// ended.
+    fn carries(&self) -> bool {
+        self.open.get() && !self.ended.load(Ordering::Acquire)
     }
 }
 
@@ -347,7 +363,14 @@ impl<T> GroupLink<T> {
 
     /// Whether the session holds the transport open ([`GroupSender::is_open`]).
     pub fn is_open(&self) -> bool {
-        self.cell().open.get()
+        self.cell().carries()
+    }
+
+    /// The session that held the transport ended: from here on nothing sent on it is carried, and
+    /// [`Self::is_open`] answers so, though the half that sends is let go of (`close`) only by
+    /// its holder. What the session's reader marks as the session ends, with no hold of that half.
+    pub fn end(&self) {
+        self.cell().ended.store(true, Ordering::Release);
     }
 
     /// The side of the transport the group's driver sends through.
@@ -379,7 +402,7 @@ impl<T> GroupSender<T> {
 impl<T: GroupTransport> GroupPort for GroupSender<T> {
     fn send_now(&self, datagram: &[u8]) -> Option<GroupSend> {
         let cell = self.cell();
-        if !cell.open.get() {
+        if !cell.carries() {
             return None;
         }
         let mut transport = cell.transport.try_borrow_mut().ok()?;
@@ -389,10 +412,20 @@ impl<T: GroupTransport> GroupPort for GroupSender<T> {
 }
 
 impl<T: GroupTransport> GroupSender<T> {
-    /// Whether the session holds the transport open: a group whose session let it go is written by
-    /// nothing, so nothing waits for its socket.
+    /// Whether the session holds the transport open: a group whose session let it go, or ended, is
+    /// written by nothing, so nothing waits for its socket.
     pub fn is_open(&self) -> bool {
-        self.cell().open.get()
+        self.cell().carries()
+    }
+}
+
+impl<T: GroupTransport> GroupLink<T> {
+    /// Let the transport go if it was opened and is not let go of yet, whether its session ended
+    /// or not: what the holder of the half that sends does once, however often it is asked.
+    pub fn let_go(&mut self) {
+        if self.cell().open.get() {
+            self.close();
+        }
     }
 }
 
@@ -1046,8 +1079,10 @@ mod tests {
 
     /// The frame the driver holds takes a reply slot: with `MAX_MULTICAST_REPLIES` stated as one,
     /// a reply while a frame is held is dropped and counted, and one after the frame left is sent.
-    /// The JOIN advertises the held frame's number on its lane. Turned red by a quota that does
-    /// not count the held frame, or a JOIN that advertises past a frame still held.
+    /// The JOIN advertises the held frame's number on its lane, and the counts tell a holder that
+    /// sends nothing whether a frame is held. Turned red by a quota that does not count the held
+    /// frame, a JOIN that advertises past a frame still held, or counts not told of the hold
+    /// (`GroupTxCore::note_held`).
     #[cfg(feature = "multicast-send-hold")]
     #[test]
     fn a_held_frame_takes_a_reply_slot_and_its_number_is_advertised() {
@@ -1068,12 +1103,17 @@ mod tests {
         let stage = GroupTxStage::of(&stage_placed.core);
         assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
         assert!(stage.holds(), "the socket refused it");
+        assert!(
+            stage.counts().holds(),
+            "the counts tell a holder that sends nothing of the held frame"
+        );
         assert_eq!(advertised(&stage), 0, "the held frame's number");
         assert!(!stage.answers().has_reply_slot());
         stage.enqueue(put("second"));
         assert_eq!(stage.dropped(), 1);
         wire.borrow_mut().room = 2;
         assert!(!stage.answers().offer_held(), "taken");
+        assert!(!stage.counts().holds(), "and of the frame taken");
         assert_eq!(advertised(&stage), 1);
         stage.enqueue(put("third"));
         assert_eq!(stage.dropped(), 1);
@@ -1194,5 +1234,25 @@ mod tests {
             (counts.drops(Priority::DEFAULT), counts.drops_total()),
             (1, 1)
         );
+    }
+
+    /// A transport whose session ended carries nothing sent on it from then, though the half that
+    /// sends is not let go of yet: a put after the end leaves nothing on the socket, nor a JOIN
+    /// ahead of it, and the link answers that it is not open. The CONTROL is the put before the
+    /// end, which leaves behind the stage's first JOIN. Turned red by a send half that carries
+    /// what is sent past its session's end until it is let go of (`GroupLink::end`).
+    #[test]
+    fn nothing_leaves_a_transport_whose_session_ended() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = GroupTxStage::of(&stage_placed.core);
+        assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
+        assert_eq!(taken(&wire), ["join", "first"], "CONTROL: before the end");
+        let link = stage_placed.link();
+        assert!(link.is_open());
+        link.end();
+        assert!(!link.is_open(), "the ended session's link carries nothing");
+        let _ = push_put(&stage, "second");
+        assert_eq!(taken(&wire), ["join", "first"], "nothing after the end");
     }
 }
