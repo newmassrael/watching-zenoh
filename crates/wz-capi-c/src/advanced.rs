@@ -167,18 +167,8 @@ impl ze_owned_closure_miss_t {
 /// the shared [`crate::ffi::CClosure`] drop-once mechanism.
 pub(crate) type CMissClosure = FfiClosure<ze_closure_miss_callback_t>;
 
-// SAFETY: the same argument `crate::sub` makes for the sample closure, and it
-// has to be made again rather than inherited, because the plane is different.
-//
-// A miss is raised on the session's drive task and nowhere else: the recovery
-// machinery detects a sequence gap while DECODING an inbound sample, so the only
-// caller of `call` is the same single task that dispatches samples. The C
-// application thread never raises one — `ze_advanced_publisher_put` fans out
-// `Locality::Remote` publishes (see `crate::put`), so it stages no loopback fire
-// and drains no callback. `drop` runs only when the last `Arc` is released,
-// which cannot overlap a live `call` because a running callback holds a
-// reference.
-unsafe impl Sync for CMissClosure {}
+// A miss is raised on the session's drive task alone, while an inbound sample is decoded; the
+// closure's contract (`crate::ffi::CClosure`) does not rest on that.
 
 /// Construct a miss closure from its parts (zenoh-c `ze_closure_miss`,
 /// `zenoh_commons.h:5965-5968`).
@@ -1423,10 +1413,10 @@ fn fire_miss(slot: &MissSlot, miss: &Miss) {
     // Called with the set UNLOCKED (`snapshot`), so a listener that undeclares
     // itself from inside its own callback does not deadlock.
     for closure in slot.snapshot() {
-        let Some(call) = closure.call else {
+        let Some(call) = closure.callback() else {
             continue;
         };
-        let ctx = closure.context.0;
+        let ctx = closure.context();
         // SAFETY: `call` is the C callback and `value` is valid for exactly
         // this call. An unwind out of it across `extern "C"` is UB and would
         // tear down the drive thread, so it is caught here.

@@ -122,21 +122,11 @@ fn reply_buffer(
     }
 }
 
-// SAFETY: the same argument as `crate::sub`'s, for the same reason: one
-// queryable's `CQueryClosure` lies in the row's one callback, which every face
-// calls through a shared borrow, so it must be `Sync`. The wrapper only reads its
-// fields, and `drop` runs when the engine lets the row's callback go, which
-// cannot overlap a live `call` because a running call borrows it.
-//
-// `z_declare_queryable` honours the caller's `allowed_origin`, so an in-process
-// `z_get` CAN reach this session's own queryable. R311y554 kept that handler off
-// the C thread by staging the local query's handler for the drive task
-// (`LocalDeliveryDrain::DriveTask`); R3069 withdrew that for this ABI, because the
-// real library runs the handler inside the `z_get`, on the calling thread, and
-// replies from inside it complete before the get returns. The handler therefore
-// runs on the drive task for a peer's query and on the calling thread for this
-// session's own, as it does on the real library.
-unsafe impl Sync for CQueryClosure {}
+// A queryable's `call` runs on the drive task for a peer's query and, for this session's own
+// (`z_declare_queryable` honours `allowed_origin`, so an in-process `z_get` reaches it), on the
+// calling thread inside the `z_get`, as zenoh-c runs it. The closure's contract covers both
+// (`crate::ffi::CClosure`); the row's one callback holds the closure, which every face calls
+// through a shared borrow.
 
 /// One reply the C callback asked for, held until it can be flushed.
 enum PendingReply {
@@ -741,7 +731,7 @@ fn queryable_sink(
 ) -> QueryableSink {
     QueryableSink::shared(
         move |view: &dyn QueryView, out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-            let Some(call) = closure.call else {
+            let Some(call) = closure.callback() else {
                 return;
             };
             // SAFETY: the marshal is dropped at the end of this call, before the borrows of
@@ -752,7 +742,7 @@ fn queryable_sink(
             // Bind AFTER the move out of `new` — final address only here.
             marshal.bind();
             let query_ptr = marshal.as_loaned();
-            let ctx = closure.context.0;
+            let ctx = closure.context();
             // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
             // unwinding OUT of the C callback across this `extern "C"` boundary is
             // UB and would tear down the drive thread, so it is caught here.

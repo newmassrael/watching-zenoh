@@ -52,33 +52,11 @@ use wz_session_core::link_restriction::LinkRestriction;
 /// The Rust-side wrapper a subscription's per-face callbacks share.
 pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;
 
-// SAFETY: sharing one subscription's `CClosure` across per-face callbacks
-// requires `Sync`, so that `Arc<CClosure>` — and therefore each callback — is
-// `Send`. Written for this concrete instantiation rather than blanket, because
-// the argument is specific to the subscriber plane:
-//
-// The wrapper only READS its fields (`call`, `context`) and calls through them;
-// it holds no state a second thread could tear. What the C function does with
-// `context` is the C program's, and zenoh-c's own closure types carry the same
-// `unsafe impl Send` and `Sync` with no promise about which thread calls them.
-//
-// R3069 -- THE PREMISE THIS COMMENT USED TO STATE WAS WZ'S, NOT UPSTREAM'S, and
-// it is withdrawn for this ABI. It said `call` is only ever invoked from the
-// session's single drive task, and R311y554 held that true by staging every local
-// delivery for the drive task (`LocalDeliveryDrain::DriveTask`). Measured on the
-// real library, zenoh-c runs a delivery a session makes to itself INSIDE the call
-// that causes it, on the calling thread: a put's subscriber, a get's queryable and
-// its reply, and a put made from inside a callback all complete before the call
-// returns. So `call` runs on the thread that made the put as well as on the drive
-// thread for what a peer sends, as it does on the real library, and a C program
-// written for zenoh-c already tolerates both. This ABI's open chooses
-// `LocalDeliveryDrain::Caller` for the local plane
-// (`crate::session::open_session`); zenoh-pico's keeps `DriveTask`, because its
-// callbacks are an executor's.
-//
-// `drop` runs only when the last `Arc` is released, which cannot overlap a live
-// `call` because a running callback holds a reference.
-unsafe impl Sync for CClosure {}
+// A subscriber's `call` runs on the drive thread for what a peer sends and, for a delivery the
+// session makes to itself, on the calling thread inside the call that causes it, as zenoh-c runs
+// it (this ABI's open chooses `LocalDeliveryDrain::Caller`, `crate::session::open_session`).
+// The closure's contract covers both (`crate::ffi::CClosure`); `drop` runs when the last `Arc`
+// is released, which no running call can overlap because a call holds a reference.
 
 /// Build the wz-side subscriber callback for ONE face from a shared C closure: a shared
 /// callback, as the C closure of this ABI is (`Sync`), which the face's session calls from the
@@ -95,10 +73,10 @@ pub(crate) fn make_subscriber_callback(
     // time rewrites it; a call that overlaps another builds one of its own.
     let kept = std::sync::Mutex::new(MarshalCache::new());
     move |view: &dyn SampleView| {
-        let Some(call) = closure.call else {
+        let Some(call) = closure.callback() else {
             return;
         };
-        let ctx = closure.context.0;
+        let ctx = closure.context();
         let hand = |sample| {
             // SAFETY: `call` is the C callback and `sample` is valid for exactly
             // this call. A panic unwinding OUT of the C callback across this

@@ -174,10 +174,10 @@ impl Fetching {
     }
 
     fn deliver(&self, sample: *const z_loaned_sample_t) {
-        let Some(call) = self.user.call else {
+        let Some(call) = self.user.callback() else {
             return;
         };
-        let context = self.user.context.0;
+        let context = self.user.context();
         // SAFETY: the C callback owns the call; a panic unwinding across the
         // `extern "C"` boundary is UB, so it is caught as every callback
         // trampoline in this crate does.

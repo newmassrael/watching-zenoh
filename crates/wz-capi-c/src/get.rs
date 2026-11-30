@@ -56,13 +56,9 @@ use wz_capi_port::lodge::Strong;
 /// The Rust-side wrapper a get's per-face reply callbacks share.
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 
-// SAFETY: the same argument as `crate::sub`'s: the wrapper only reads its fields,
-// and what the C function does with its context is the program's. A get's
-// callbacks run on the drive task for what a peer answers and, since R3069,
-// inside the `z_get` for what the session's own queryable answers, as on the
-// real library. `drop` runs when the last `Arc` is released, which cannot
-// overlap a live `call`.
-unsafe impl Sync for CReplyClosure {}
+// A get's `call` runs on the drive task for what a peer answers and inside the `z_get` for what
+// the session's own queryable answers, as zenoh-c runs it; the closure's contract covers both
+// (`crate::ffi::CClosure`).
 
 /// `Z_QUERY_TARGET_BEST_MATCHING` = 0.
 pub const Z_QUERY_TARGET_BEST_MATCHING: c_int = 0;
@@ -484,7 +480,7 @@ pub(crate) struct ReplyGate {
 
 /// Fire the C reply callback for one inbound reply on one face.
 pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &dyn ReplyView) {
-    let Some(call) = closure.call else {
+    let Some(call) = closure.callback() else {
         return;
     };
     // Dropped BEFORE the marshal is built — upstream's callback never sees a
@@ -500,7 +496,7 @@ pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &dyn R
     // Bind AFTER the move out of `new` — final address only here.
     marshal.bind();
     let reply_ptr = &mut marshal as *mut ReplyMarshal as *mut z_loaned_reply_t;
-    let ctx = closure.context.0;
+    let ctx = closure.context();
     // SAFETY: `call` is the C callback and `marshal` outlives it; the borrowed
     // reply is valid only for its duration. A panic unwinding across the C
     // boundary is UB, so it is caught.

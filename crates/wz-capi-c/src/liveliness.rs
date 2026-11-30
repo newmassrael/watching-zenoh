@@ -107,7 +107,7 @@ pub(crate) fn make_liveliness_callback(
     closure: Arc<CClosure>,
 ) -> impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static {
     move |sample: LivelinessSample<'_>| {
-        let Some(call) = closure.call else {
+        let Some(call) = closure.callback() else {
             return;
         };
         // A liveliness sample is a token TRANSITION rather than a published
@@ -124,7 +124,7 @@ pub(crate) fn make_liveliness_callback(
         );
         // Bind AFTER the move out of `new` — see `SampleMarshal::bind`.
         marshal.bind();
-        let ctx = closure.context.0;
+        let ctx = closure.context();
         // SAFETY + panic discipline identical to `make_subscriber_callback`: the
         // marshal outlives the call, the borrowed sample is valid only for its
         // duration, and an unwind out of the C callback across `extern "C"` is UB
