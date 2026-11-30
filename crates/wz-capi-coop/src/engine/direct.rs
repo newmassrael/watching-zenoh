@@ -413,7 +413,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event_to(face, event, planes);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(&mut hand.state.registry, hand.faces);
+        self.owe_finals(&hand.state.matching, hand.faces);
     }
 
     /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
@@ -430,7 +430,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(face, record);
         hand.flush_pending_replies(face, self.answer.sink());
-        self.owe_finals(&mut hand.state.registry, hand.faces);
+        self.owe_finals(&hand.state.matching, hand.faces);
     }
 
     /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
@@ -451,8 +451,8 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     /// Owe the `Final`s the dispatch of the face's records staged
     /// (`Registry::take_pending_final_rids`), each as `Self::owe_final` owes it.
     #[cfg(feature = "queryable")]
-    pub(super) fn owe_finals(&self, registry: &mut Registry, faces: &mut dyn FaceSets) {
-        for (rid, qos) in registry.take_pending_final_rids(faces, self.face) {
+    pub(super) fn owe_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
+        for (rid, qos) in Registry::take_pending_final_rids(matching, faces, self.face) {
             self.owe_final(rid, qos);
         }
     }
@@ -796,7 +796,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             Ok(None) => {
                 let core = &mut held.0;
                 self.records
-                    .owe_finals(&mut core.session.registry, &mut core.transport.links);
+                    .owe_finals(&core.session.matching, &mut core.transport.links);
             }
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 self.engine
@@ -5085,7 +5085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // What the peers declared moved only where a face's tables were written since the
             // listeners were last read.
-            let written = core.session.registry.faces_written();
+            let written = core.session.matching.written();
             if core.session.matching.moved(written) {
                 self.read_matching(core);
             }
@@ -5127,7 +5127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         *turn = LinkTurn {
             #[cfg(feature = "liveliness")]
-            retracts: core.session.registry.retracting(&core.transport.links),
+            retracts: core.session.departed.retracting(&core.transport.links),
             now_us,
             now_ms,
             jobs_due_ms,
@@ -5169,7 +5169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<u64, NotQuiet> {
         settled?;
         #[cfg(feature = "liveliness")]
-        let retracting = core.session.registry.retracting(&core.transport.links);
+        let retracting = core.session.departed.retracting(&core.transport.links);
         #[cfg(not(feature = "liveliness"))]
         let retracting = false;
         let lone_link = core.transport.links.face(slot.at()).is_some_and(|row| {

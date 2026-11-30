@@ -196,7 +196,7 @@ macro_rules! own_wire {
             any(
                 all(test, feature = "alloc"),
                 feature = "session-unicast",
-                all(feature = "session-multicast", not(feature = "alloc"))
+                feature = "session-multicast"
             )
         )
     )
@@ -631,7 +631,7 @@ fn judge_response_chains<E: crate::ext_view::ExtEntryView>(
     any(
         feature = "alloc",
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 fn request_view_admission(
@@ -677,11 +677,7 @@ fn request_view_admission(
     feature = "codec-frame",
     feature = "codec-response",
     feature = "rx-response",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(test, feature = "session-unicast", feature = "session-multicast")
 ))]
 fn response_view_admission(
     response: &wz_codecs::response::ResponseView<'_>,
@@ -1527,7 +1523,7 @@ impl RecordOut for Vec<NetworkMessage> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         ),
         feature = "storage-profile",
         any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -1558,7 +1554,7 @@ pub(crate) struct PushRead<'f> {
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
+            feature = "session-multicast"
         ),
         feature = "storage-profile",
         any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -1861,14 +1857,11 @@ fn put_entries_of<'f>(
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[cfg_attr(
-    not(any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )),
+    not(any(feature = "session-unicast", feature = "session-multicast")),
     allow(dead_code)
 )]
 pub(crate) enum WalkedRecord<'r, 'f> {
@@ -2017,7 +2010,7 @@ pub(crate) fn try_for_each_record<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 pub(crate) fn try_for_each_record_while<'f>(
@@ -2112,7 +2105,7 @@ pub(crate) fn try_for_each_record_while<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     ),
     any(
         all(feature = "codec-push", feature = "rx-push"),
@@ -2142,7 +2135,7 @@ struct Admitting<'c, E> {
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     ),
     any(
         all(feature = "codec-push", feature = "rx-push"),
@@ -2198,7 +2191,7 @@ where
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 trait EachRecord<'f> {
@@ -2252,7 +2245,7 @@ trait EachRecord<'f> {
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 impl<'f, F> EachRecord<'f> for F
@@ -2286,7 +2279,7 @@ where
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2310,7 +2303,7 @@ fn walk_records<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 mod pull;
@@ -2328,7 +2321,7 @@ mod pull;
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     ),
     any(
         all(feature = "codec-push", feature = "rx-push"),
@@ -2369,7 +2362,7 @@ pub(crate) mod push_read;
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 mod request_read;
@@ -2379,11 +2372,7 @@ mod request_read;
     feature = "codec-frame",
     feature = "codec-response",
     feature = "rx-response",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(test, feature = "session-unicast", feature = "session-multicast")
 ))]
 mod response_read;
 
@@ -2406,7 +2395,7 @@ mod response_read;
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2453,7 +2442,7 @@ fn read_push<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2483,7 +2472,7 @@ fn read_request<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2512,7 +2501,7 @@ fn read_response<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2543,7 +2532,7 @@ fn read_response_final<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2592,7 +2581,7 @@ fn read_declare<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -2621,7 +2610,7 @@ fn read_interest<'f>(
             )
         ),
         feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
+        feature = "session-multicast"
     )
 ))]
 #[inline(never)]
@@ -4118,11 +4107,7 @@ where
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(test, feature = "session-unicast", feature = "session-multicast")
 ))]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RecordClass<'k> {
@@ -4136,11 +4121,7 @@ pub(crate) struct RecordClass<'k> {
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(test, feature = "session-unicast", feature = "session-multicast")
 ))]
 impl<'k> RecordClass<'k> {
     /// The key expression the record addresses, an alias resolved through no space, as
@@ -4236,11 +4217,7 @@ impl<'k> RecordClass<'k> {
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-push",
         feature = "rx-push"
     ),
@@ -4248,22 +4225,14 @@ impl<'k> RecordClass<'k> {
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-response",
         feature = "rx-response"
     )
@@ -4284,11 +4253,7 @@ fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-push",
         feature = "rx-push"
     ),
@@ -4296,22 +4261,14 @@ fn zbuf_ext_len_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-request"
     ),
     all(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-response",
         feature = "rx-response"
     )
@@ -4344,11 +4301,7 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-push",
         feature = "rx-push"
     ),
@@ -4356,11 +4309,7 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-response",
         feature = "rx-response"
     ),
@@ -4368,11 +4317,7 @@ fn stats_class_marked_in<E: crate::ext_view::ExtEntryView>(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-request",
         feature = "request-put-del"
     )
@@ -4384,11 +4329,7 @@ const DATA_SHM_MARKER: u8 = crate::ext_header::body_ext_id::SHM | crate::ext_hea
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
+    any(test, feature = "session-unicast", feature = "session-multicast"),
     feature = "codec-push",
     feature = "rx-push"
 ))]
@@ -4438,11 +4379,7 @@ pub fn push_view_stats_class_under(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-response",
         feature = "rx-response"
     ),
@@ -4450,11 +4387,7 @@ pub fn push_view_stats_class_under(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-request",
         feature = "request-put-del"
     ),
@@ -4462,11 +4395,7 @@ pub fn push_view_stats_class_under(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-push",
         feature = "rx-push"
     )
@@ -4513,11 +4442,7 @@ fn put_view_class(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-response",
         feature = "rx-response"
     ),
@@ -4525,11 +4450,7 @@ fn put_view_class(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-request",
         feature = "request-put-del"
     ),
@@ -4537,11 +4458,7 @@ fn put_view_class(
         feature = "transport-stats",
         feature = "alloc",
         feature = "codec-frame",
-        any(
-            test,
-            feature = "session-unicast",
-            all(feature = "session-multicast", not(feature = "alloc"))
-        ),
+        any(test, feature = "session-unicast", feature = "session-multicast"),
         feature = "codec-push",
         feature = "rx-push"
     )
@@ -4568,11 +4485,7 @@ fn del_view_class(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
+    any(test, feature = "session-unicast", feature = "session-multicast"),
     feature = "codec-request"
 ))]
 fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> RecordClass<'f> {
@@ -4595,11 +4508,7 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
+    any(test, feature = "session-unicast", feature = "session-multicast"),
     feature = "codec-request"
 ))]
 fn request_body_class(
@@ -4637,11 +4546,7 @@ fn request_body_class(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
+    any(test, feature = "session-unicast", feature = "session-multicast"),
     feature = "codec-request"
 ))]
 fn query_view_class(
@@ -4669,11 +4574,7 @@ fn query_view_class(
     feature = "transport-stats",
     feature = "alloc",
     feature = "codec-frame",
-    any(
-        test,
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    ),
+    any(test, feature = "session-unicast", feature = "session-multicast"),
     feature = "codec-response",
     feature = "rx-response"
 ))]

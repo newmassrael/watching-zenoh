@@ -46,7 +46,7 @@ pub(super) trait QueryFace {
     /// Keep the key form of each query `event` carries, so a reply on its key mirrors it.
     fn keep_query_keys(&self, event: &IterationEvent<'_, '_>);
     /// Owe the Finals the dispatch of the face's records staged in its set in `faces`.
-    fn owe_staged_finals(&self, registry: &mut Registry, faces: &mut dyn FaceSets);
+    fn owe_staged_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets);
     /// The query `rid` owes its Final, of `qos`.
     fn owe_query_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel);
     /// Hold the replies the face sends until [`Self::release_answers`], and say whether this call
@@ -69,8 +69,8 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
         self.note_requests(event);
     }
 
-    fn owe_staged_finals(&self, registry: &mut Registry, faces: &mut dyn FaceSets) {
-        self.owe_finals(registry, faces);
+    fn owe_staged_finals(&self, matching: &MatchingRead, faces: &mut dyn FaceSets) {
+        self.owe_finals(matching, faces);
     }
 
     fn owe_query_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
@@ -119,7 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let pinned = hand.pin_owned_query(records.face(), request, &mut room);
         let Some(query) = pinned else {
             let core = &mut held.0;
-            records.owe_staged_finals(&mut core.session.registry, &mut core.transport.links);
+            records.owe_staged_finals(&core.session.matching, &mut core.transport.links);
             return;
         };
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this

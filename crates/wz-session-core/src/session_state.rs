@@ -36,10 +36,16 @@ pub trait SessionParts {
     /// it holds. Dropped first of the state's parts, after the faces' records the engine drops
     /// before the state, whose sets read the keys it holds.
     type App;
-    /// What the session keeps of its faces beside their records: where the application's
-    /// deliveries go, what builds each face's set, what the faces that went still owe. It is the
+    /// What the session keeps of its faces beside their records and its other parts. It is the
     /// session's, so it outlives each link: a new link is dispatched to the same registry.
     type Registry;
+    /// What the faces that went still owe the program, kept apart from the faces' records: the
+    /// tokens of a lost link not yet retracted to the liveliness subscribers, in the order the
+    /// faces went.
+    type Departed;
+    /// What builds each face's set where its record lies as the face is made, and how many places
+    /// the faces take: the face table's own part, kept beside the faces' records.
+    type Sets;
     /// The callbacks the rows of the session's tables hold.
     type Callbacks: RowCallbacks;
     /// Where the session's tables keep their rows.
@@ -116,6 +122,10 @@ pub struct SessionState<P: SessionParts> {
     pub app: P::App,
     /// What the session keeps of its faces beside their records.
     pub registry: P::Registry,
+    /// What the faces that went still owe the program ([`SessionParts::Departed`]).
+    pub departed: P::Departed,
+    /// What builds each face's set ([`SessionParts::Sets`]).
+    pub sets: P::Sets,
     /// Where a face coming up or going is reported.
     pub watchers: P::Watchers,
     /// The program's watches of what the peers declare.
@@ -202,14 +212,29 @@ impl LocalRequests {
     }
 }
 
-/// The count of the faces' writes the session's matching listeners were last read at: a verdict
-/// read then holds until the count moves, and a step that finds it moved reads them again.
+/// The count of the faces' writes, and the count the session's matching listeners were last read
+/// at: a verdict read then holds until the count moves, and a step that finds it moved reads them
+/// again. The count moves each time a face's peer tables are handed out to a write that may change
+/// what its peer declared, and each time a face comes or goes; a Push and the drains after a run of
+/// them write no declaration and move it not, so a stream of samples owes the step no bookkeeping.
 #[derive(Debug, Default)]
 pub struct MatchingRead {
+    written: Cell<u64>,
     at: Cell<u64>,
 }
 
 impl MatchingRead {
+    /// A face's peer tables may be written from here on, or a face came or went.
+    pub fn wrote(&self) {
+        self.written.set(self.written.get().wrapping_add(1));
+    }
+
+    /// The count of the faces' writes: an answer read off what the peers declared holds for as
+    /// long as this reads what it read when the answer was taken.
+    pub fn written(&self) -> u64 {
+        self.written.get()
+    }
+
     /// Whether the faces were written since the listeners were last read, `written` being the
     /// count of their writes now.
     pub fn moved(&self, written: u64) -> bool {
@@ -265,6 +290,8 @@ mod tests {
                 type Keys = KeySpace;
                 type Watchers = $watchers;
                 type DeclWatches = ();
+                type Departed = ();
+                type Sets = ();
                 type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
@@ -359,6 +386,8 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Registry = (),
+            Departed = (),
+            Sets = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -380,6 +409,8 @@ mod tests {
         P: SessionParts<
             App = Tables,
             Registry = (),
+            Departed = (),
+            Sets = (),
             DeclWatches = (),
             Delivery = (),
             Entities = (),
@@ -394,6 +425,8 @@ mod tests {
         SessionState {
             app: Tables::default(),
             registry: (),
+            departed: (),
+            sets: (),
             watchers: Default::default(),
             decl_watches: (),
             delivery: (),
@@ -477,6 +510,29 @@ mod tests {
         read.read_at(1);
         assert!(!read.moved(1));
         assert!(read.moved(2));
+    }
+
+    /// The count of the faces' writes moves once for each write and only then, and the listeners
+    /// read at it are current until it moves again. Turned red by a write that moves the count by
+    /// other than one, or a read that does not hold the count it was handed.
+    #[test]
+    fn the_faces_writes_are_counted_where_the_listeners_read_them() {
+        let read = MatchingRead::default();
+        assert_eq!(read.written(), 0, "CONTROL: nothing written since the open");
+        read.wrote();
+        read.wrote();
+        assert_eq!(read.written(), 2);
+        assert!(read.moved(read.written()));
+        read.read_at(read.written());
+        assert!(
+            !read.moved(read.written()),
+            "current once read at the count"
+        );
+        read.wrote();
+        assert!(
+            read.moved(read.written()),
+            "and moved again by the next write"
+        );
     }
 
     /// Locks of one thread, which is all a test needs.

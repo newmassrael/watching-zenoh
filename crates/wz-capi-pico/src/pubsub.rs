@@ -1682,11 +1682,11 @@ impl PlainPublisher {
     /// ([`crate::write_filter::WriteFilter::publish`]). `None` is a put that brings nothing of
     /// its own, which goes the plain way the filter's row keeps. `engine` is the session's the
     /// publisher was declared on, as its owner reaches it.
-    pub(crate) fn publish<'a>(
-        &'a self,
+    pub(crate) fn publish(
+        &self,
         engine: &crate::session::EngineHold,
         payload: &[u8],
-        opts: Option<&mut PublishOptions<'a>>,
+        opts: Option<&mut PublishOptions<'_>>,
     ) -> ZResult {
         // A put or a delete on a publisher whose session was closed answers
         // `_Z_ERR_SESSION_CLOSED`, as pico's do under `Z_FEATURE_SESSION_CHECK` (on by
