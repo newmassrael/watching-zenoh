@@ -78,7 +78,14 @@ impl CloseReason {
     pub const fn word_of(reason: Option<CloseReason>) -> u64 {
         match reason {
             None => 0,
-            Some(reason) => reason as u64 + 1,
+            Some(CloseReason::Generic) => 1,
+            Some(CloseReason::Unsupported) => 2,
+            Some(CloseReason::Invalid) => 3,
+            Some(CloseReason::MaxSessions) => 4,
+            Some(CloseReason::MaxLinks) => 5,
+            Some(CloseReason::Expired) => 6,
+            Some(CloseReason::Unresponsive) => 7,
+            Some(CloseReason::ConnectionToSelf) => 8,
         }
     }
 
