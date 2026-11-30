@@ -15,8 +15,6 @@
 //! out of the session's facts (`inbound_peer_zid`) before the pool is driven,
 //! so the pool's machine never runs under the facts' lock.
 
-use sce_rust_runtime::Engine;
-
 use wz_runtime_core::TimeSource;
 
 use crate::driver_loop::DriverLoopOutcome;
@@ -25,7 +23,9 @@ use crate::lease::LeaseCheckOutcome;
 use crate::link::BoxedLinkDriver;
 use crate::link::SessionRuntime;
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
-use crate::session_fsm_unicast::{SessionFsmUnicastActions, SessionFsmUnicastPolicy};
+use crate::session_fsm_unicast::{
+    SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
+};
 // `InboundFrame` is named by the `Unknown` match arm; the codec-gated arms
 // (`Frame` / `KeepAlive` / `Fragment` / `Init` / `Open` / `Close`) reuse it.
 #[cfg(all(
@@ -3502,7 +3502,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
 ///
 /// R2364 — the alias exists because a driver that wants to STORE the engine
 /// (rather than hold it in a local of an inference-typed `let`) has to write
-/// the type out, and writing it out names `sce_rust_runtime::Engine`. That is
+/// the type out, and writing it out names the generated machine. That is
 /// a dependency the AP profile happens to carry and the MCU session shell
 /// (`wz-session-lwip`) does not: it reaches the engine only through this
 /// crate's factory. Adding the sce dep to a crate that names no other sce
@@ -3513,11 +3513,11 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
 ///
 /// It is also the one name the transport gives its session machine: every function of the receive
 /// takes the machine as this type, and reaches it by the calls a step of any form answers
-/// (`process_event`, `get_current_state`, `is_in_final_state`, `initialize`). A form of the
-/// machine the generator writes as a step over the same actions trait
-/// ([`SessionFsmUnicastActions`], which [`SessionActionsBinding`] implements) replaces this
-/// definition and the two constructors below, and nothing else.
-pub type SessionEngine<R, T> = Engine<SessionFsmUnicastPolicy<SessionActionsBinding<R, T>>>;
+/// (`process_event`, `get_current_state`, `is_in_final_state`, `initialize`). It is the form
+/// the generator prints as the document's own transition body, over the same actions trait
+/// ([`SessionFsmUnicastActions`], which [`SessionActionsBinding`] implements), so what runs is
+/// the compiled machine and not the table engine over the same policy.
+pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R, T>>;
 
 /// Raise `event` on a session's machine, then carry out what the step asked of the link
 /// ([`SessionLinkActions::carry_link_intents`]): the one step a holder of a session takes, so the
@@ -3531,7 +3531,7 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine.policy().actions().carry_link_intents();
 }
 
-/// Build a session [`Engine`] over the generated engine-free
+/// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
 /// [`SessionFsmUnicastPolicy`], parameterised over a [`SessionActionsBinding`]
 /// wrapping a clone of `actions`. Generic over `R: SessionRuntime` so the AP
 /// tokio loop and the lwIP MCU sync loop construct the FSM engine the same way
@@ -3553,7 +3553,7 @@ pub fn new_session_engine<R: SessionRuntime, T: TimeSource>(
     // `SessionActionsBinding.inner` is private to this crate; construct through
     // the pub `::new` constructor (mirrors the AP `new_session_engine`).
     let binding = SessionActionsBinding::new(actions.clone(), entropy);
-    Engine::new(PolicyConstructor::<BINDING_PERFORMS>.build(binding))
+    SessionFsmUnicastMachine::new(PolicyConstructor::<BINDING_PERFORMS>.build(binding))
 }
 
 /// [`new_session_engine`] built inside `slot`: the same engine, written where it will live, so a
@@ -3565,7 +3565,10 @@ pub fn new_session_engine_in<'s, R: SessionRuntime, T: TimeSource>(
     entropy: R::EntropyDraw,
 ) -> &'s mut SessionEngine<R, T> {
     let binding = SessionActionsBinding::new(actions.clone(), entropy);
-    Engine::new_in_place(slot, PolicyConstructor::<BINDING_PERFORMS>.build(binding))
+    SessionFsmUnicastMachine::new_in_place(
+        slot,
+        PolicyConstructor::<BINDING_PERFORMS>.build(binding),
+    )
 }
 
 /// The events that start the session machine in its accepting role: `inbound.start` in a build with
@@ -3913,5 +3916,94 @@ mod walk_admission_tests {
                 "judges {judges}, admits {admits}"
             );
         }
+    }
+}
+
+/// A datagram a link lends as shareable storage hands that storage to every record walked out of
+/// it, so a dispatch takes a range of it rather than a copy.
+#[cfg(all(
+    test,
+    feature = "rx-shared-bytes",
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "session-unicast"
+))]
+mod walk_frame_tests {
+    use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
+    use crate::link::RxBytes;
+
+    /// A host that notes, of each record it is lent, whether it carries `frame` itself.
+    struct Frames<'s> {
+        frame: &'s RxBytes,
+        carried: alloc::vec::Vec<bool>,
+    }
+
+    impl EventSink for Frames<'_> {
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            if let IterationEvent::InPlace(record) = event {
+                self.record(record);
+            }
+        }
+
+        fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+            self.carried.push(
+                record
+                    .frame()
+                    .is_some_and(|held| core::ptr::eq(held, self.frame)),
+            );
+        }
+    }
+
+    /// The records of `payload`, walked as lying in `frame`, into `host`.
+    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+        let carrier = super::RecordCarrier {
+            reliable: true,
+            sn: 0,
+            priority: crate::qos::Priority::DEFAULT,
+            has_ext: false,
+            may_stop: false,
+        };
+        super::walk_records_in_place(
+            payload,
+            carrier,
+            frame,
+            #[cfg(feature = "transport-stats")]
+            &mut |_record: &crate::network_message::RecordClass<'_>| {},
+            #[cfg(feature = "routing-namespace")]
+            &mut (),
+            host,
+        )
+        .expect("the frame walks");
+    }
+
+    /// Each of two Requests walked out of a lent frame reaches the host with that very frame.
+    /// CONTROL: the same bytes walked as lying in no frame lend records with none. Turned red by a
+    /// walk that drops the frame (`LentWalk::with_frame` not reached, or `report_lent_record`
+    /// handing the record on without `lying_in`).
+    #[test]
+    fn each_record_of_a_lent_frame_carries_it() {
+        let key = || crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let mut payload = alloc::vec::Vec::new();
+        for rid in [1, 2] {
+            let request = crate::request_build::build_request_query(rid, key()).expect("request");
+            payload.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+        }
+        let frame = RxBytes::lend(payload);
+        let mut host = Frames {
+            frame: &frame,
+            carried: alloc::vec::Vec::new(),
+        };
+        walk(frame.as_slice(), Some(&frame), &mut host);
+        assert_eq!(host.carried, [true, true], "each record carries the frame");
+        let mut control = Frames {
+            frame: &frame,
+            carried: alloc::vec::Vec::new(),
+        };
+        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        assert_eq!(
+            control.carried,
+            [false, false],
+            "CONTROL: a walk in no frame lends none"
+        );
     }
 }

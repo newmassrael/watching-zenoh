@@ -606,7 +606,9 @@ impl<T> Drop for RwLockWriteGuard<'_, T> {
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "one-thread"))]
     use std::sync::Arc;
+    #[cfg(not(feature = "one-thread"))]
     use std::time::Instant;
 
     /// A take through `with_called` holds the lock for the closure alone: inside it the lock is
@@ -628,6 +630,7 @@ mod tests {
     /// lives, what was written through it is read after, and a thread that waited for it is woken
     /// by its drop. Turned red by a called release that does not let the word go (the last try is
     /// refused) or that wakes no waiter (the test does not end).
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_called_guard_holds_the_lock_until_it_drops_and_wakes_a_waiter() {
         let mutex = Arc::new(Mutex::new(1_u32));
@@ -658,6 +661,7 @@ mod tests {
 
     /// A closure that panics under `with_called` lets the lock go and poisons it, as a guard does.
     #[cfg(feature = "std")]
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_called_take_whose_closure_panics_lets_the_lock_go_poisoned() {
         let mutex = Arc::new(Mutex::new(1_u32));
@@ -753,6 +757,7 @@ mod tests {
     /// `notify_one` and by `notify_all`, and a timed wait no notification ends runs out. Turned
     /// red by a wait that misses a notification (the test does not end) or a timed wait that reads
     /// the time running out as a notification.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_waiter_sees_what_its_notifier_wrote_and_a_timed_wait_runs_out() {
         let shared = Arc::new((Mutex::new(false), Condvar::new()));
@@ -794,6 +799,7 @@ mod tests {
     /// is gone the word is clear. Turned red by a lock that lets a writer in beside a reader (the
     /// first read changes), a waiting writer that sets no mark (the late reader reads 1 or never
     /// waits), or a release that loses a wake (the test does not end).
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn readers_share_and_a_waiting_writer_comes_before_a_later_reader() {
         let lock = Arc::new(RwLock::new(1_u32));
@@ -840,6 +846,7 @@ mod tests {
 
     /// A writer excludes another writer: eight threads add a thousand each, the read and the write
     /// apart with a yield between, and no addition is lost.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn writers_exclude_each_other() {
         let lock = Arc::new(RwLock::new(0_u32));
@@ -888,6 +895,7 @@ mod tests {
     /// waits for its guard marks the word contended, and the guard's drop that finds the mark
     /// wakes it, and it takes the lock. Turned red by a guard's drop that does not wake on the mark
     /// (the waiter never ends) or a take that leaves the word other than held (the control).
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_waiter_on_a_typed_lock_marks_it_and_the_guard_wakes_it() {
         let mutex = Arc::new(Mutex::new(0_u32));
@@ -934,6 +942,7 @@ mod tests {
     /// A lock whose holder panicked reads as poisoned and still hands out the value as the holder
     /// left it; a lock taken by a thread that was already unwinding is not poisoned by it.
     #[cfg(feature = "std")]
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_holder_that_panics_poisons_the_in_place_lock() {
         let mutex = Arc::new(Mutex::new(1_u32));

@@ -1484,6 +1484,7 @@ dependencies = [
  "heapless",
  "hmac",
  "keccak",
+ "libc",
  "log",
  "lz4_flex",
  "portable-atomic",

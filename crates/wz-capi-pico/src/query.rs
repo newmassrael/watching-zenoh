@@ -563,7 +563,7 @@ impl QueryMarshal {
     unsafe fn with_holder(mut self, holder: &dyn QueryHolder) -> Self {
         let lent = NonNull::from(holder);
         // SAFETY: only the lifetime is erased; the caller's contract keeps the pointer inside the
-        // borrow, and an escaped copy does not take it (`Self::deep_copy_deferred`).
+        // borrow, and an escaped copy does not take it (`Self::write_deferred_copy`).
         self.holder = Some(unsafe {
             core::mem::transmute::<NonNull<dyn QueryHolder + '_>, NonNull<dyn QueryHolder>>(lent)
         });
@@ -645,43 +645,63 @@ impl QueryMarshal {
     /// [`crate::pubsub::SampleParts::kept`]). It holds no responder of
     /// the dispatch: its replies go through `held`. `parts` ([`Self::escaped_parts`]) are the
     /// copy's own, made before the hold is taken, so that no room for them holds nothing open.
+    #[cfg(test)]
     fn deep_copy_deferred(&self, held: Deferred, parts: EscapedParts) -> Self {
+        let mut copy = core::mem::MaybeUninit::<Self>::uninit();
+        // SAFETY: the place is a `Self`'s and holds none, and the copy writes it whole.
+        unsafe {
+            self.write_deferred_copy(copy.as_mut_ptr(), held, parts);
+            copy.assume_init()
+        }
+    }
+
+    /// An INDEPENDENT copy bound to a DEFERRED responder, as `z_query_take_from_loaned` hands it
+    /// back, written at `at`, where it stays, so no frame moves it there: each field written once in
+    /// place. Its views stay UNBOUND until [`Self::bind`] runs; it holds no responder of the
+    /// dispatch, its replies going through `held`, and `parts` ([`Self::escaped_parts`]) are its own.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self`, aligned for one and holds none.
+    unsafe fn write_deferred_copy(&self, at: *mut Self, held: Deferred, parts: EscapedParts) {
         let EscapedParts {
             payload,
             attachment,
             encoding,
             texts: (keyexpr, parameters),
         } = parts;
-        Self {
-            keyexpr,
-            parameters,
-            anyke: self.anyke,
-            encoding,
-            source_info: self.source_info,
-            payload,
-            attachment,
-            loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-            loaned_payload: z_loaned_bytes_t {
+        // SAFETY: the caller's: each field is written once through a pointer to it.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).keyexpr).write(keyexpr);
+            core::ptr::addr_of_mut!((*at).parameters).write(parameters);
+            core::ptr::addr_of_mut!((*at).anyke).write(self.anyke);
+            core::ptr::addr_of_mut!((*at).encoding).write(encoding);
+            core::ptr::addr_of_mut!((*at).source_info).write(self.source_info);
+            core::ptr::addr_of_mut!((*at).payload).write(payload);
+            core::ptr::addr_of_mut!((*at).attachment).write(attachment);
+            core::ptr::addr_of_mut!((*at).loaned_keyexpr)
+                .write(z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0));
+            core::ptr::addr_of_mut!((*at).loaned_payload).write(z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
-            },
-            loaned_attachment: z_loaned_bytes_t {
+            });
+            core::ptr::addr_of_mut!((*at).loaned_attachment).write(z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
-            },
-            loaned_encoding: crate::encoding::z_loaned_encoding_t::unbound(),
-            rid: self.rid,
-            qos: self.qos,
+            });
+            core::ptr::addr_of_mut!((*at).loaned_encoding)
+                .write(crate::encoding::z_loaned_encoding_t::unbound());
+            core::ptr::addr_of_mut!((*at).rid).write(self.rid);
+            core::ptr::addr_of_mut!((*at).qos).write(self.qos);
             // The COPY is the escaped end of the chain: it carries the held query, which is what
             // makes it un-escapable ([`clone_query_marshal`]) and what says whether its session
             // has since been closed; the face's holder was lent for the callback alone.
-            holder: None,
-            session: None,
-            is_local: self.is_local,
-            deferred: Some(held),
-            responder: Cell::new(None),
+            core::ptr::addr_of_mut!((*at).holder).write(None);
+            core::ptr::addr_of_mut!((*at).session).write(None);
+            core::ptr::addr_of_mut!((*at).is_local).write(self.is_local);
+            core::ptr::addr_of_mut!((*at).deferred).write(Some(held));
+            core::ptr::addr_of_mut!((*at).responder).write(Cell::new(None));
             // The copy's key holds the bytes this verdict was found of.
-            own_verdict: Cell::new(self.own_verdict.get()),
+            core::ptr::addr_of_mut!((*at).own_verdict).write(Cell::new(self.own_verdict.get()));
         }
     }
 
@@ -1097,7 +1117,8 @@ unsafe fn clone_query_marshal(src: *const z_loaned_query_t) -> Result<*mut c_voi
         Err(no_room) => Err(no_room.code()),
     };
     let (held, parts) = escaped?;
-    let owned = slot.fill(marshal.deep_copy_deferred(held, parts));
+    // SAFETY: the copy writes a whole `QueryMarshal` at the slot's place.
+    let owned = unsafe { slot.fill_in_place(|at| marshal.write_deferred_copy(at, held, parts)) };
     (*owned).bind();
     Ok(owned.cast::<c_void>())
 }

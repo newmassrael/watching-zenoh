@@ -31,12 +31,11 @@
 
 use std::sync::Arc;
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{PublishOptions, SubscribeOptions, TokioSession};
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, drive_session_until_terminal_with_extra_deadline,
@@ -54,7 +53,7 @@ const CAPACITY: usize = 2;
 const BURST: usize = 6;
 const KEYEXPR: &str = "demo/data";
 
-fn established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     engine.process_event(E::InitAckReceived);

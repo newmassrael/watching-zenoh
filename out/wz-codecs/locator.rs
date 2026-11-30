@@ -79,6 +79,77 @@ impl<S: LocatorStorage> Default for LocatorIn<S> {
     }
 }
 
+/// The fields of `Locator` in wire order, read by the runtime's one
+/// walker: the codec is read once per event, not on the per-message path
+/// (docs/adr/0155).
+static LOCATOR_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
+    use ::sce_forge_runtime::codec::{Bits, Derive, Derived, FieldTable, Gate, Read, Row, Source};
+    const ROWS: &[Row] = &[
+        Row { read: Read::Zint { bits: 64 }, gate: Gate::Always },
+        Row { read: Read::Text { len: Bits::whole(Source::Row(0)), max: 255 }, gate: Gate::Always },
+    ];
+    const DERIVED: &[Derive] = &[
+        Derive { into: Bits::whole(Source::Row(0)), from: Derived::Count(1) },
+    ];
+    FieldTable::with_derived(ROWS, DERIVED)
+};
+
+// The stores of `Locator` by the index of each row of LOCATOR_FIELDS.
+impl<'f, S: LocatorFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for LocatorIn<S> {
+    fn number(&mut self, row: usize, value: u64) {
+        if row == 0 {
+                self.locator_len = value;
+        }
+    }
+    fn text(&mut self, row: usize, text: &'f str) -> Result<(), CodecError> {
+        match row {
+            1 => {
+                let stored = match ::sce_forge_runtime::codec::Bounded::new(text) {
+                    Some(value) => value.store::<S, LocatorLocatorField>(),
+                    None => Err(CodecError::LengthOutOfRange),
+                };
+                match stored {
+                    Ok(stored) => {
+                        self.locator = stored;
+                        Ok(())
+                    }
+                    Err(refused) => {
+                        self.locator = Default::default();
+                        Err(refused)
+                    }
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A value of `Locator` as the rows of `LOCATOR_FIELDS` say it, read through
+/// [`LocatorSource`] by the runtime's one writer (docs/adr/0155).
+struct LocatorRows<'s, S: ?Sized>(&'s S);
+
+impl<S: LocatorSource + ?Sized, E: ::core::fmt::Debug> ::sce_forge_runtime::codec::TableSource<E> for LocatorRows<'_, S> {
+
+    fn byte_count(&self, row: usize) -> usize {
+        match row {
+            1 => {
+                self.0.locator().len()
+            }
+            _ => 0,
+        }
+    }
+
+    fn write_bytes(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>) -> Result<(), E> {
+        match row {
+            1 => {
+                let _v = self.0.locator();
+                sink.write_bytes(_v.into_inner().as_bytes())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[allow(dead_code)]
 impl<S: LocatorStorage> LocatorIn<S> {
     /// Construct an instance with every field at its own type's
@@ -129,35 +200,11 @@ impl<S: LocatorStorage> LocatorIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The body is the table of its fields, read by the runtime's one walker
+    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     #[inline(never)]
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: LocatorFrom<'f> {
-        // Streaming decode (SSOT selection: `needs_streaming`).
-        // The positional `raw[byte_off]` path is valid only when every
-        // field's absolute offset is fixed at codegen time; this branch
-        // handles every codec where it is not — present-if-gated fields
-        // (runtime presence), VLE / repeat / TLV-chain / embed fields
-        // (runtime width), string fields (UTF-8 decode), and a fixed field
-        // after a variable-length payload (offset depends on the payload
-        // length). Each field reads its own bytes from the reader and
-        // consumes exactly what it read. Per-field `is_repeat` /
-        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
-        // every other field flows through `present_if_decode_stmt`, whose
-        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let locator_len = cursor.read_vle_u64();
-        let locator = {
-            let _len = locator_len;
-            if _len > 255 {
-                cursor.fail(CodecError::LengthOutOfRange);
-            }
-            let _n = _len as usize;
-            let raw = cursor.take_slice(_n);
-            cursor.settle(core::str::from_utf8(raw).map_err(|_| CodecError::InvalidUtf8))
-        };
-        let locator = cursor.settle(::sce_forge_runtime::codec::Bounded::new(locator).ok_or(CodecError::LengthOutOfRange));
-        let locator = cursor.hold(locator.store::<S, LocatorLocatorField>());
-        _out.locator_len = locator_len;
-        _out.locator = locator;
-
+        ::sce_forge_runtime::codec::read_table(cursor, &LOCATOR_FIELDS, &[], _out);
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -282,11 +329,7 @@ impl LocatorWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: LocatorSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        let _n_d_locator_len_0: usize = src.locator().len();
-        let _d_locator_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_locator_len_0);
-        w.write_vle_u64(_d_locator_len)?;
-        w.write_bytes(src.locator().into_inner().as_bytes())?;
-        Ok(())
+        ::sce_forge_runtime::codec::write_table(w, &LOCATOR_FIELDS, &[], &LocatorRows(src))
     }
 
     /// The bytes [`Self::write_source`] writes for `src`, counted with

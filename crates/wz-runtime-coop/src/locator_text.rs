@@ -31,6 +31,7 @@ use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 #[cfg(feature = "unixpipe")]
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
 use wz_session_core::address_text::{read_port, read_socket_addr_v4, read_socket_addr_v6};
+use wz_session_core::locator_grammar::{read_endpoint, EndpointParts};
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
@@ -194,13 +195,13 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
     if resolves {
         return read_dial_host(endpoint);
     }
-    let (link, rest) = match scheme_of(endpoint) {
+    let (link, parts) = match scheme_of(endpoint) {
         Scheme::Read(read) => return read.map(DialTarget::At),
-        Scheme::Ip(link, rest) => (link, rest),
+        Scheme::Ip(link, parts) => (link, parts),
     };
-    match socket_addr::<true>(rest, false) {
+    match socket_addr::<true>(&parts, false) {
         Ok(at) => Ok(DialTarget::At(link.locator(at))),
-        Err(DialRefused::BadAddress) => match named_host(link, rest) {
+        Err(DialRefused::BadAddress) => match named_host(link, parts.address) {
             None => Err(DialRefused::BadAddress),
             Some(_) if link.names_peer_by_address() => Err(DialRefused::PeerNamedByAddress),
             Some(_) if !resolves => Err(DialRefused::NoResolver),
@@ -228,13 +229,14 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 /// refusal of a link the other end did not take, as a name's is.
 #[cfg(not(feature = "dial-address-reader"))]
 pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
-    let (link, rest) = match scheme_of(endpoint) {
+    let (link, parts) = match scheme_of(endpoint) {
         Scheme::Read(read) => return read.map(DialTarget::At),
-        Scheme::Ip(link, rest) => (link, rest),
+        Scheme::Ip(link, parts) => (link, parts),
     };
-    if rest.bytes().any(|b| b == b'?' || b == b'#') {
+    if parts.tail {
         return Err(DialRefused::Unsupported);
     }
+    let rest = parts.address;
     let colon = rest
         .bytes()
         .rposition(|b| b == b':')
@@ -268,8 +270,8 @@ pub fn read_dial_address(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> 
     read_dial_target(endpoint, false)
 }
 
-/// The host and port of an IP scheme's text after its `<scheme>/`, or `None` for a text that
-/// names none. The port is read by the address reader's own reader of a port.
+/// The host and port of an IP scheme's address, the text after its `<scheme>/`, or `None` for a
+/// text that names none. The port is read by the address reader's own reader of a port.
 fn named_host(link: NamedLink, rest: &str) -> Option<NamedHost<'_>> {
     let colon = rest.bytes().rposition(|b| b == b':')?;
     let host = rest.get(..colon)?;
@@ -342,15 +344,15 @@ fn parse_endpoint<const IPV6: bool>(
 ) -> Result<Locator, DialRefused> {
     match scheme_of(endpoint) {
         Scheme::Read(read) => read,
-        Scheme::Ip(link, rest) => socket_addr::<IPV6>(rest, any_port).map(|at| link.locator(at)),
+        Scheme::Ip(link, parts) => socket_addr::<IPV6>(&parts, any_port).map(|at| link.locator(at)),
     }
 }
 
 /// What the scheme an endpoint's text opens with makes of it: a link reached at a socket address
-/// and the text after its `<scheme>/` ([`Scheme::Ip`]), or the reading of a link of another kind,
-/// or the refusal of a scheme no link here carries ([`Scheme::Read`]).
+/// and the endpoint's parts ([`Scheme::Ip`]), or the reading of a link of another kind, or the
+/// refusal of a scheme no link here carries ([`Scheme::Read`]).
 enum Scheme<'a> {
-    Ip(NamedLink, &'a str),
+    Ip(NamedLink, EndpointParts<'a>),
     Read(Result<Locator, DialRefused>),
 }
 
@@ -370,33 +372,34 @@ fn scheme_of(endpoint: &str) -> Scheme<'_> {
     // (`io/zenoh-links/zenoh-link-ws/src/lib.rs` @ `pub async fn get_ws_addr(`), so its text is
     // read by the same reader. Upstream's link reads no config key and no metadata, so a `#` or
     // `?` part (zenoh-pico's `tout` among them) is refused below as on every IP scheme.
+    // The scheme, the address and whether a tail follows, by the grammar's one reader of an
+    // endpoint.
+    let parts = read_endpoint(endpoint);
     #[cfg(feature = "ws")]
-    if let Some(rest) = endpoint
-        .strip_prefix(wz_session_core::link::LinkKind::Ws.scheme())
-        .and_then(|rest| rest.strip_prefix('/'))
-    {
-        return Scheme::Ip(NamedLink::Ws, rest);
+    if parts.scheme == wz_session_core::link::LinkKind::Ws.scheme() {
+        return Scheme::Ip(NamedLink::Ws, parts);
     }
-    let ip = [LinkProto::Udp, LinkProto::Tcp, LinkProto::Tls]
+    match [LinkProto::Udp, LinkProto::Tcp, LinkProto::Tls]
         .into_iter()
-        .find_map(|proto| {
-            let rest = endpoint.strip_prefix(proto.scheme())?.strip_prefix('/')?;
-            Some(Scheme::Ip(NamedLink::Ip(proto), rest))
-        });
-    let Some(ip) = ip else {
-        return Scheme::Read(Err(DialRefused::Unsupported));
-    };
-    ip
+        .find(|proto| proto.scheme() == parts.scheme)
+    {
+        Some(proto) => Scheme::Ip(NamedLink::Ip(proto), parts),
+        None => Scheme::Read(Err(DialRefused::Unsupported)),
+    }
 }
 
-/// The socket address an IP scheme's text names after its `<scheme>/`, read for a stack that
-/// opens IPv6 links when `IPV6` is true. A port of 0 is taken only where `any_port` says the
-/// stack chooses one.
+/// The socket address an IP scheme's endpoint names, read for a stack that opens IPv6 links when
+/// `IPV6` is true. A `?metadata` or `#config` part, even an empty one, is refused as one no link
+/// here honours. A port of 0 is taken only where `any_port` says the stack chooses one.
 #[inline(always)]
-fn socket_addr<const IPV6: bool>(rest: &str, any_port: bool) -> Result<SocketAddr, DialRefused> {
-    if rest.bytes().any(|b| b == b'?' || b == b'#') {
+fn socket_addr<const IPV6: bool>(
+    parts: &EndpointParts<'_>,
+    any_port: bool,
+) -> Result<SocketAddr, DialRefused> {
+    if parts.tail {
         return Err(DialRefused::Unsupported);
     }
+    let rest = parts.address;
     // The address is a socket address's text, as zenoh resolves a locator's address
     // (`io/zenoh-link-commons/src/lib.rs` @ `pub async fn get_ip_addrs(`): `a.b.c.d:port`, or an
     // IPv6 address in brackets, `[x:y::z]:port` with a numeric `%scope` inside them, which is
@@ -482,6 +485,55 @@ mod tests {
     extern crate std;
 
     use super::*;
+
+    /// Every reader of an IP scheme's text reads it through the grammar's one reader of an
+    /// endpoint and answers as it did: a `?` or `#` part, empty or not, refused as one no link
+    /// honours; a scheme that only opens with a link's name, or a text whose locator names none,
+    /// refused as no link here; a missing port refused as no address; an address and a host name
+    /// each read as before, the dial's reading of a name the same with and without the reader of
+    /// addresses. Turned red by a reader that keeps a tail in the address, takes an empty tail, or
+    /// reads a scheme past the locator.
+    #[test]
+    fn the_readers_of_an_ip_text_answer_through_the_one_grammar() {
+        for (text, why) in [
+            ("tcp/127.0.0.1:7447#", DialRefused::Unsupported),
+            ("tcp/127.0.0.1:7447?", DialRefused::Unsupported),
+            (
+                "udp/127.0.0.1:7447?rel=1#iface=lo;tout=",
+                DialRefused::Unsupported,
+            ),
+            ("tcp/host.example:7447#tout=5", DialRefused::Unsupported),
+            ("tcpx/127.0.0.1:7447", DialRefused::Unsupported),
+            ("tcp127.0.0.1:7447", DialRefused::Unsupported),
+            ("tcp?/127.0.0.1:7447", DialRefused::Unsupported),
+            ("udp/127.0.0.1", DialRefused::BadAddress),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+            std::assert_eq!(parse_listen_locator(text), Err(why), "{text}");
+            std::assert_eq!(read_dial_target(text, true), Err(why), "{text}");
+            std::assert_eq!(read_dial_target(text, false), Err(why), "{text}");
+        }
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        std::assert_eq!(parse_locator("tcp/127.0.0.1:7447"), Ok(Locator::tcp(at)));
+        std::assert_eq!(
+            read_dial_target("udp/127.0.0.1:7447", false),
+            Ok(DialTarget::At(Locator::udp(at)))
+        );
+        let loopback = SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 7447));
+        std::assert_eq!(parse_locator("tls/[::1]:7447"), Ok(Locator::tls(loopback)));
+        std::assert_eq!(
+            parse_locator("tcp/host.example:7447"),
+            Err(DialRefused::BadAddress)
+        );
+        let Ok(DialTarget::Named(name)) = read_dial_target("tcp/host.example:7447", true) else {
+            panic!("a dial reads a host name");
+        };
+        std::assert_eq!((name.host(), name.port()), ("host.example", 7447));
+        std::assert_eq!(
+            read_dial_target("tcp/host.example:7447", false),
+            Err(DialRefused::NoResolver)
+        );
+    }
 
     /// A dial's text is an address where the address reader reads one, and a host name and port
     /// where it reads none and the text is a name; the link and the port carry to every address the

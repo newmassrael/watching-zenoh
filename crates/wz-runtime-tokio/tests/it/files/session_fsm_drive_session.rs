@@ -24,11 +24,10 @@ use std::io;
 use std::sync::{Arc, Mutex};
 // R294 — lease deadline arithmetic migrated to u64 ms via TokioTime
 
-use sce_rust_runtime::Engine;
 use wz_runtime_core::TimeSource;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, BoxedLinkDriver,
@@ -37,6 +36,7 @@ use wz_runtime_tokio::session_glue::{
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver, QueueDriver};
+use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 /// Never-returning `LinkDriver` — `poll_event` resolves to
@@ -63,7 +63,7 @@ impl LinkDriver for HangingDriver {
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     fresh_setup_with_lease_ms(10_000)
 }
@@ -72,7 +72,7 @@ fn fresh_setup_with_lease_ms(
     lease_ms: u64,
 ) -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
 ) {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let mut params = fixture_session_init_params();
@@ -84,7 +84,7 @@ fn fresh_setup_with_lease_ms(
     (actions, engine)
 }
 
-fn drive_to_established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>) {
+fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     engine.process_event(E::InitAckReceived);
@@ -356,11 +356,11 @@ async fn r83_observer_captures_framepayload_and_linklost_in_order() {
     );
 }
 
-// ── R83 Scenario B: observer FnMut captures FramePayload.messages
+// ── R83 Scenario B: observer FnMut reads the frame's records
 //                    structurally (not via Debug string) — proves the
-//                    application-layer consumer can read the decoded
-//                    NetworkMessage batch through the &DriverLoopOutcome
-//                    reference
+//                    application-layer consumer can read each record of the
+//                    frame as the receive hands it: lent, as the receive of
+//                    a unicast session lends every record a frame carries
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r83_observer_reads_framepayload_messages_through_reference() {
     let (actions, mut engine) = fresh_setup();
@@ -377,8 +377,9 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
         },
     ]);
 
-    let payload_record_counts: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
-    let counts_for_observer = payload_record_counts.clone();
+    // Each record handed: `Some(kind)` lent, `None` for an owned message of a FramePayload.
+    let handed: Arc<Mutex<Vec<Option<RecordKind>>>> = Arc::new(Mutex::new(Vec::new()));
+    let handed_for_observer = handed.clone();
     let clock = TokioTime::new();
     let _ = drive_session_until_terminal(
         &mut driver,
@@ -387,20 +388,35 @@ async fn r83_observer_reads_framepayload_messages_through_reference() {
         Some(5),
         &clock,
         &SessionTimeouts::spec_defaults(),
-        |ev| {
-            if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = ev {
-                counts_for_observer.lock().unwrap().push(messages.len());
+        |ev| match ev {
+            IterationEvent::InPlace(record) => {
+                handed_for_observer
+                    .lock()
+                    .unwrap()
+                    .push(Some(record.kind()));
             }
+            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                let mut handed = handed_for_observer.lock().unwrap();
+                for _ in 0..messages.len() {
+                    handed.push(None);
+                }
+            }
+            _ => {}
         },
     )
     .await;
 
-    let counts = payload_record_counts.lock().unwrap();
+    // A build with the namespace strip decodes its records owned (`routing-namespace`).
+    let expected = if cfg!(feature = "routing-namespace") {
+        None
+    } else {
+        Some(RecordKind::Declare)
+    };
+    let handed = handed.lock().unwrap();
     assert_eq!(
-        counts.as_slice(),
-        &[1usize],
-        "observer must read exactly one FramePayload with 1 message; \
-         got {counts:?}"
+        handed.as_slice(),
+        &[expected],
+        "observer must read the frame's one Declare once; got {handed:?}"
     );
 }
 

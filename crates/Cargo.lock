@@ -4599,6 +4599,7 @@ dependencies = [
  "hmac",
  "json5",
  "keccak",
+ "libc",
  "log",
  "lz4_flex",
  "portable-atomic",

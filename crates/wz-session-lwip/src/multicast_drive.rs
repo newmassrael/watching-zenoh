@@ -992,10 +992,10 @@ mod tests {
             &runtime,
             &link,
             &mut member,
-            |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
+            // A build that lends a group's records hands the Push where its datagram lies; any
+            // other hands it in an owned batch.
+            |event| match event {
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
                     if messages
                         .iter()
                         .any(|m| matches!(m, NetworkMessage::Push(_)))
@@ -1003,6 +1003,12 @@ mod tests {
                         saw_push = true;
                     }
                 }
+                IterationEvent::InPlace(record) => {
+                    if record.push().is_some() {
+                        saw_push = true;
+                    }
+                }
+                _ => {}
             },
             || None,
         );
@@ -1096,10 +1102,10 @@ mod tests {
             &runtime,
             &link,
             &mut member,
-            |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
+            // A build that lends a group's records hands the Declare where its datagram lies; any
+            // other hands it in an owned batch.
+            |event| match event {
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
                     for m in messages.iter() {
                         if let NetworkMessage::Declare(d) = m {
                             std::assert_eq!(
@@ -1111,6 +1117,17 @@ mod tests {
                         }
                     }
                 }
+                IterationEvent::InPlace(record) => {
+                    if let Some(d) = record.declare() {
+                        std::assert_eq!(
+                            d.interest_id,
+                            Some(9),
+                            "the DeclFinal terminates interest id 9"
+                        );
+                        saw_declare = true;
+                    }
+                }
+                _ => {}
             },
             || None,
         );
@@ -1473,12 +1490,19 @@ mod tests {
             &runtime,
             &link,
             &mut member,
+            // A build that lends a group's records hands the rejoined Push where its chain lies;
+            // any other hands it in an owned batch.
             |event| match event {
                 IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
                     if messages
                         .iter()
                         .any(|m| matches!(m, NetworkMessage::Push(_)))
                     {
+                        saw_push = true;
+                    }
+                }
+                IterationEvent::InPlace(record) => {
+                    if record.push().is_some() {
                         saw_push = true;
                     }
                 }

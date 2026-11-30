@@ -60,11 +60,10 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::unicast_link::{
-    UnicastLinkActions, UnicastLinkEvent, UnicastLinkPolicy, UnicastLinkState,
+    UnicastLinkActions, UnicastLinkEvent, UnicastLinkMachine, UnicastLinkPolicy, UnicastLinkState,
 };
 
 /// The id the link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
@@ -440,7 +439,7 @@ const FROM_HANDSHAKING: WalkEvents = WalkEvents {
 
 /// The one link of a session that holds one face, with its life's machine.
 pub struct UnicastLink {
-    engine: Engine<UnicastLinkPolicy<LinkBinding>>,
+    engine: UnicastLinkMachine<LinkBinding>,
     data: LinkData,
 }
 
@@ -472,8 +471,8 @@ impl UnicastLink {
                 has_been_up: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
-                .cast::<MaybeUninit<Engine<UnicastLinkPolicy<LinkBinding>>>>();
-            Engine::new_in_place(
+                .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
+            UnicastLinkMachine::new_in_place(
                 engine,
                 UnicastLinkPolicy::new_with_checked_session_id(
                     UNICAST_LINK_SESSION_ID,

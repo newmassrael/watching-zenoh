@@ -46,7 +46,8 @@ use crate::wire_key::{WireKey, WireKeyBuf};
 /// set the keyexpr to a literal
 /// ([`literal_wireexpr`](crate::wireexpr_build::literal_wireexpr)) AND the
 /// header's `N` (suffix-present, `0x20`; zenoh `response::flag::N = 1 << 5`,
-/// `response.rs:43`) bit, which a literal keyexpr always carries. The two MUST
+/// `response.rs:43`) and `M` (the sender's mapping, `0x40`) bits, which a literal keyexpr
+/// always carries. The two MUST
 /// stay in sync — a clear `N` with a suffix-bearing wireexpr offset-shifts the
 /// peer's decode of the following Reply/Err body. The linkstate forwarder calls
 /// this when relaying a routed Query's `Response` back toward the querier, so a
@@ -65,8 +66,8 @@ pub fn set_response_keyexpr_literal(
 }
 
 /// Name a Response's key by `id` and `suffix` in the space `sender_mapping` says, as a reply that
-/// mirrors its query does (`shared-key-ids`): the keyexpr field and the header's `N` bit, which is
-/// set exactly when a suffix follows the id. The response is left as it was when the suffix does
+/// mirrors its query does (`shared-key-ids`): the keyexpr field, the header's `N` bit, which is
+/// set exactly when a suffix follows the id, and its `M` bit, set exactly in the sender's space. The response is left as it was when the suffix does
 /// not fit its field.
 #[cfg(all(feature = "codec-response", feature = "shared-key-ids"))]
 pub fn set_response_keyexpr_aliased(
@@ -80,6 +81,11 @@ pub fn set_response_keyexpr_aliased(
         response.header |= crate::wireexpr_build::NAMED_FLAG;
     } else {
         response.header &= !crate::wireexpr_build::NAMED_FLAG;
+    }
+    if sender_mapping {
+        response.header |= crate::wireexpr_build::MAPPING_FLAG;
+    } else {
+        response.header &= !crate::wireexpr_build::MAPPING_FLAG;
     }
     Ok(())
 }
@@ -246,8 +252,8 @@ pub fn build_response_err(
     )
 }
 
-/// The Response envelope naming `key` around `body`: MID `0x1B` with `N` when text follows the
-/// key's id (`M` is the codec's, from the `Local` arm), and no envelope extension until one is
+/// The Response envelope naming `key` around `body`: MID `0x1B` with `M`, the key being named in the
+/// sender's space, and `N` when text follows the key's id, and no envelope extension until one is
 /// stamped.
 #[cfg(feature = "codec-response")]
 fn response_naming(
@@ -316,9 +322,8 @@ pub fn build_response_err_empty(
 ) -> Result<ResponseOwned, CodecError> {
     // W3: bounded payload copy in, fallible past declared capacity.
     Ok(ResponseOwned {
-        // MID only; N (suffix) clear — the empty keyexpr carries no suffix. M
-        // (0x40) is codegen-derived from the Local arm on encode.
-        header: 0x1B,
+        // MID and M (the Local arm); N (suffix) clear — the empty keyexpr carries no suffix.
+        header: 0x1B | crate::wireexpr_build::MAPPING_FLAG,
         request_id,
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
@@ -1303,6 +1308,89 @@ mod tests {
     // `wz-codecs-test-support/codec-response`, so the `ResponseOwned`
     // impl is in scope.
     use wz_codecs_test_support::TestWire;
+
+    /// A Response built or re-keyed here is the Response its own bytes read back as, header
+    /// included: a reply and an error under an alias and under a literal, the empty-key error, the
+    /// timeout error, one set to a literal and one relayed. Turned red by a builder or a setter whose
+    /// header leaves out a flag its key's writer writes, the `M` flag of a key in the sender's
+    /// mapping among them.
+    #[cfg(feature = "codec-response")]
+    #[test]
+    fn a_built_response_is_the_response_its_bytes_read_back_as() {
+        let read_back = |response: &ResponseOwned| {
+            let bytes = response.encode_to_vec();
+            let view = wz_codecs::response::ResponseView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+            )
+            .expect("its own bytes decode");
+            crate::wire::response_of_view(&view).expect("the owned form")
+        };
+        let alias = WireKey::from_parts(7, None).expect("a key");
+        let literal = WireKey::literal("demo/test").expect("a literal key");
+        let reply = build_response_reply(42, alias, b"v").unwrap();
+        let mut set_literal = reply.clone();
+        set_response_keyexpr_literal(&mut set_literal, "demo/test").unwrap();
+        let responses = [
+            ("reply under an alias", reply.clone()),
+            (
+                "reply under a literal",
+                build_response_reply(42, literal, b"v").unwrap(),
+            ),
+            (
+                "error under an alias",
+                build_response_err(42, alias, b"e").unwrap(),
+            ),
+            (
+                "error under a literal",
+                build_response_err(42, literal, b"e").unwrap(),
+            ),
+            (
+                "empty-key error",
+                build_response_err_empty(42, b"e").unwrap(),
+            ),
+            (
+                "timeout error",
+                build_response_timeout_err(42, &[1, 2, 3]).unwrap(),
+            ),
+            ("set to a literal", set_literal),
+            (
+                "relayed",
+                relay_response(
+                    &reply,
+                    9,
+                    crate::sample::QosLevel::DEFAULT,
+                    Some("demo/test"),
+                )
+                .unwrap(),
+            ),
+        ];
+        for (case, response) in responses {
+            assert_eq!(read_back(&response), response, "{case}");
+        }
+    }
+
+    /// A reply that mirrors its query's key is read back as built in either space. Turned red by an
+    /// `M` bit left set in the receiver's space or clear in the sender's.
+    #[cfg(all(feature = "codec-response", feature = "shared-key-ids"))]
+    #[test]
+    fn an_aliased_response_is_the_response_its_bytes_read_back_as() {
+        for sender_mapping in [true, false] {
+            let mut response =
+                build_response_reply(42, WireKey::from_parts(7, None).expect("a key"), b"v")
+                    .unwrap();
+            set_response_keyexpr_aliased(&mut response, 7, Some("tail"), sender_mapping).unwrap();
+            let bytes = response.encode_to_vec();
+            let view = wz_codecs::response::ResponseView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+            )
+            .expect("its own bytes decode");
+            assert_eq!(
+                crate::wire::response_of_view(&view).expect("the owned form"),
+                response,
+                "sender_mapping {sender_mapping}"
+            );
+        }
+    }
 
     /// R121j-3 — Wire-byte regression gate for
     /// `build_response_reply` of a literal key. The minimal Response(Reply(MsgPut))

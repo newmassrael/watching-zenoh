@@ -30,7 +30,6 @@
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
-use core::cell::Cell;
 use core::ffi::{c_int, c_void};
 use core::mem::size_of;
 
@@ -49,7 +48,7 @@ use wz_session_core::group_locator::sent_by_own;
 use zephyr_sys::socket::{
     bind, getsockname, poll, recvfrom, sendto, setsockopt, socket, IpMreqn, PollFd, SockLen,
     Sockaddr, SockaddrIn, SockaddrIn6, SockaddrStorage, AF_INET, AF_INET6, IPPROTO_IP, IPPROTO_UDP,
-    IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_TTL, POLLIN, SOCK_DGRAM,
+    IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_TTL, MSG_DONTWAIT, POLLIN, SOCK_DGRAM,
 };
 #[cfg(wz_net_ipv6)]
 use zephyr_sys::socket::{
@@ -239,7 +238,7 @@ pub enum ZephyrNetError {
     Send(isize),
     /// `poll` returned this.
     Poll(c_int),
-    /// `recvfrom` returned this although `poll` reported the socket readable.
+    /// `recvfrom` returned this, and `errno` did not say the socket had nothing queued.
     Recv(isize),
     /// `setsockopt` returned this joining or leaving a multicast group. A stack
     /// built without IGMP refuses the join, and so does an interface address no
@@ -446,11 +445,6 @@ pub(crate) fn name_of(
 pub struct ZephyrUdpSocket {
     fd: c_int,
     local: SocketAddr,
-    /// The last [`Self::wait_readable`] returned with a datagram queued, and no receive has taken
-    /// it since: the next [`Self::try_recv`] reads it without asking `poll` again. Only the one
-    /// thread that drives the link touches the socket, so nothing else takes the datagram
-    /// between the wait and the read.
-    readable: Cell<bool>,
     /// A blocking read of this socket gives up after [`SERVICE_WAIT_MS`] (`SO_RCVTIMEO` took), so
     /// [`Self::recv_waiting`] waits for a datagram and takes it in one call, as zenoh-pico's
     /// reads do. False on an image without the option: the wait is then `poll`'s.
@@ -472,7 +466,6 @@ impl ZephyrUdpSocket {
         let mut this = Self {
             fd,
             local: at,
-            readable: Cell::new(false),
             times_out,
             _close: crate::fd::FdClose::new(fd),
         };
@@ -700,9 +693,9 @@ impl ZephyrUdpSocket {
             events: POLLIN,
             revents: 0,
         };
-        // SAFETY: one live `pollfd`; the timeout bounds the wait.
-        let ready = unsafe { poll(&mut pfd, 1, timeout_ms) };
-        self.readable.set(ready > 0 && pfd.revents & POLLIN != 0);
+        // SAFETY: one live `pollfd`; the timeout bounds the wait. The receive that follows reads
+        // whatever the wait found, and says itself when nothing is queued.
+        let _ = unsafe { poll(&mut pfd, 1, timeout_ms) };
     }
 
     /// Whether [`Self::recv_waiting`] can wait: a blocking read of this socket gives up after
@@ -733,43 +726,19 @@ impl ZephyrUdpSocket {
                 src.size_mut(),
             )
         };
-        if got < 0 {
-            // SAFETY: reads the calling thread's `errno`, set by the `recvfrom` above.
-            return if unsafe { wz_net_recv_timed_out() } != 0 {
-                Ok(None)
-            } else {
-                Err(ZephyrNetError::Recv(got))
-            };
-        }
-        received(got, &src).map(Some)
+        // SAFETY: reads the calling thread's `errno`, set by the `recvfrom` above when it failed.
+        let quiet = got < 0 && unsafe { wz_net_recv_timed_out() } != 0;
+        read_outcome(got, quiet, &src)
     }
 
     /// Take one queued datagram into `buf` without blocking: `Ok(None)` when
     /// nothing is queued, else its length and source.
     ///
-    /// Readiness is asked of `poll` with a zero timeout rather than read off
-    /// `recvfrom`'s `EAGAIN`, because `errno` is out of the FFI's reach and
-    /// "nothing yet" must not look like a failure — or a failure like
-    /// "nothing yet".
+    /// One pass through the stack: `recvfrom` asked not to wait (`MSG_DONTWAIT`), its "nothing
+    /// queued" told apart from a failure by `errno`, which the board reads
+    /// (`wz_net_recv_timed_out`). A `poll` of no time before it made every datagram cross the
+    /// socket layer twice, where zenoh-pico's read crosses it once.
     pub fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ZephyrNetError> {
-        // A wait that just reported a datagram has answered the question: the read below cannot
-        // block, and asking `poll` again is a second pass through the stack for nothing. The
-        // flag is spent by this read, so the next receive asks.
-        if !self.readable.replace(false) {
-            let mut pfd = PollFd {
-                fd: self.fd,
-                events: POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one live `pollfd`, zero timeout.
-            let ready = unsafe { poll(&mut pfd, 1, 0) };
-            if ready < 0 {
-                return Err(ZephyrNetError::Poll(ready));
-            }
-            if ready == 0 || pfd.revents & POLLIN == 0 {
-                return Ok(None);
-            }
-        }
         let mut src = RawAddr::empty();
         // SAFETY: `buf` and `src` are live and writable for the lengths given.
         let got = unsafe {
@@ -777,16 +746,33 @@ impl ZephyrUdpSocket {
                 self.fd,
                 buf.as_mut_ptr() as *mut c_void,
                 buf.len(),
-                0,
+                MSG_DONTWAIT,
                 src.as_mut_ptr(),
                 src.size_mut(),
             )
         };
-        if got < 0 {
-            return Err(ZephyrNetError::Recv(got));
-        }
-        received(got, &src).map(Some)
+        // SAFETY: reads the calling thread's `errno`, set by the `recvfrom` above when it failed.
+        let quiet = got < 0 && unsafe { wz_net_recv_timed_out() } != 0;
+        read_outcome(got, quiet, &src)
     }
+}
+
+/// What a `recvfrom` that returned `got` took into `src`: nothing for a -1 that found nothing
+/// queued (`quiet`: `EAGAIN`, a timeout that ran out or a read asked not to wait), a failed receive
+/// for any other -1, else the datagram's length and source.
+fn read_outcome(
+    got: isize,
+    quiet: bool,
+    src: &RawAddr,
+) -> Result<Option<Received>, ZephyrNetError> {
+    if got < 0 {
+        return if quiet {
+            Ok(None)
+        } else {
+            Err(ZephyrNetError::Recv(got))
+        };
+    }
+    received(got, src).map(Some)
 }
 
 /// A datagram of `got` bytes `recvfrom` took from `src`: its length and source. A source in a
@@ -1215,6 +1201,24 @@ mod tests {
             short.to_socket_addr(),
             None,
             "a length short of the family's form names no end"
+        );
+    }
+
+    /// A receive that found nothing queued is nothing, any other failed receive is a failure, and
+    /// one that took a datagram is its length and the source the stack wrote: the one reading of a
+    /// `recvfrom` that waits and of one asked not to.
+    #[test]
+    fn a_quiet_receive_is_nothing_and_any_other_failed_one_is_a_failure() {
+        let from = SocketAddr::from(([10, 0, 2, 2], 7447));
+        let src = RawAddr::of(from).expect("an address Zephyr can name");
+        assert_eq!(read_outcome(-1, true, &src), Ok(None));
+        assert_eq!(read_outcome(-1, false, &src), Err(ZephyrNetError::Recv(-1)));
+        assert_eq!(read_outcome(8, false, &src), Ok(Some((8, from))));
+        assert_eq!(read_outcome(0, false, &src), Ok(Some((0, from))));
+        assert_eq!(
+            read_outcome(8, false, &RawAddr::empty()),
+            Err(ZephyrNetError::Recv(-1)),
+            "a datagram whose source the stack left unwritten names no end"
         );
     }
 }

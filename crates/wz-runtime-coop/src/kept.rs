@@ -66,7 +66,9 @@ impl Kept {
     }
 
     /// Take a count for another holder while one is left, and say whether it was taken: a count
-    /// that reached no holder stays there, so what its last holder dropped is not held again.
+    /// that reached no holder stays there, so what its last holder dropped is not held again. Out
+    /// of line, as [`Self::retain`] is: its exchange is a loop each place would carry whole.
+    #[inline(never)]
     pub fn retain_live(&self) -> bool {
         self.count
             .fetch_update(Ordering::Acquire, Ordering::Relaxed, |held| match held {
@@ -163,6 +165,47 @@ fn box_head(layout: Layout, last: unsafe fn(NonNull<Kept>)) -> Option<NonNull<He
     Some(at)
 }
 
+/// The drop of a held value's type, handed the place the value lies at: `drop_in_place` of that
+/// type itself, so the last holder of each type calls the type's own drop rather than carry a copy
+/// of it in a body of its own.
+type DropValue = unsafe fn(*mut u8);
+
+/// The last holder of a placed value let go: the value `value_at` bytes past its count is dropped
+/// where it lies by `drop_value`, and the count of the memory it held is given back. One body for
+/// every held type.
+///
+/// # Safety
+/// `kept` is the count of a held value [`Shared::placed`] or [`SharedClaim::placed`] wrote,
+/// which no holder is left of; its value lies `value_at` bytes in and `drop_value` is its type's.
+#[inline(never)]
+unsafe fn end_placed(kept: NonNull<Kept>, value_at: usize, drop_value: DropValue) {
+    let head = kept.cast::<Head>().as_ptr();
+    // SAFETY: the caller's: the value is live and dropped once, here; the memory's count is read
+    // before, as the memory may go with it.
+    unsafe {
+        let memory = (*head).memory;
+        drop_value(head.cast::<u8>().add(value_at));
+        give_back(memory);
+    }
+}
+
+/// The last holder of a value of the heap let go: the value `value_at` bytes past its count is
+/// dropped by `drop_value`, and its memory, boxed for `layout`, given back. One body for every
+/// held type.
+///
+/// # Safety
+/// `kept` is the count of a held value [`box_head`] allocated for `layout`, which no holder is
+/// left of; its value lies `value_at` bytes in and `drop_value` is its type's.
+#[inline(never)]
+unsafe fn end_boxed(kept: NonNull<Kept>, value_at: usize, drop_value: DropValue, layout: Layout) {
+    // SAFETY: the caller's: the value is live and dropped once, here, and then its memory is given
+    // back once.
+    unsafe {
+        drop_value(kept.as_ptr().cast::<u8>().add(value_at));
+        free_boxed(kept.cast(), layout);
+    }
+}
+
 /// Give back the memory of the heap a held value of `layout` was boxed in, its value dropped.
 ///
 /// # Safety
@@ -177,7 +220,9 @@ unsafe fn free_boxed(at: NonNull<Head>, layout: Layout) {
 /// back, and the last drops the value and gives its memory back ([`Self::try_boxed`],
 /// [`Self::placed`]).
 pub struct Shared<T> {
-    at: NonNull<Held<T>>,
+    /// Where the value lies, its count `Self::VALUE_AT` bytes before it: a holder reads its
+    /// value with no arithmetic, and only a clone and a drop reach the count.
+    value: NonNull<T>,
 }
 
 // SAFETY: a holder hands out only `&T` and may drop the value on whichever thread lets go last,
@@ -187,6 +232,17 @@ unsafe impl<T: Send + Sync> Send for Shared<T> {}
 unsafe impl<T: Send + Sync> Sync for Shared<T> {}
 
 impl<T> Shared<T> {
+    /// How many bytes past its count a held value lies.
+    const VALUE_AT: usize = core::mem::offset_of!(Held<T>, value);
+
+    /// The drop of a `T`, as the ends are handed it.
+    // SAFETY: `T` is `Sized`, so `*mut T` and `*mut u8` are pointers with no metadata, which the
+    // Rust reference's rules of function pointer ABI compatibility pass alike: a call through the
+    // `unsafe fn(*mut u8)` is a call of `drop_in_place::<T>` with the same address. The ends hand
+    // it the place of a `T` only.
+    const DROP: DropValue =
+        unsafe { core::mem::transmute::<unsafe fn(*mut T), DropValue>(ptr::drop_in_place::<T>) };
+
     /// `value` in memory of the heap, freed with it, or `value` handed back when the heap
     /// refuses its memory.
     pub fn try_boxed(value: T) -> Result<Self, T> {
@@ -194,9 +250,15 @@ impl<T> Shared<T> {
             return Err(value);
         };
         let at = head.cast::<Held<T>>();
-        // SAFETY: the memory holds a `Held<T>` whose head was written; its value is written once.
-        unsafe { ptr::addr_of_mut!((*at.as_ptr()).value).write(value) };
-        Ok(Self { at })
+        // SAFETY: the memory holds a `Held<T>` whose head was written; its value is written once,
+        // at a place inside it, which is not null.
+        unsafe {
+            let place = ptr::addr_of_mut!((*at.as_ptr()).value);
+            place.write(value);
+            Ok(Self {
+                value: NonNull::new_unchecked(place),
+            })
+        }
     }
 
     /// The bytes and alignment [`Self::placed`] writes.
@@ -216,33 +278,36 @@ impl<T> Shared<T> {
         // `Held<T>`, whose head lies at its start and whose value is written once.
         unsafe {
             place_head(at.cast(), memory, Self::last_placed);
-            ptr::addr_of_mut!((*at.as_ptr()).value).write(value);
+            let place = ptr::addr_of_mut!((*at.as_ptr()).value);
+            place.write(value);
+            Self {
+                value: NonNull::new_unchecked(place),
+            }
         }
-        Self { at }
     }
 
     /// The count this value is held by: what a holder that keeps only a pointer to it retains and
     /// releases ([`Kept::retain`], [`Kept::release`]).
     pub fn kept(this: &Self) -> NonNull<Kept> {
-        this.at.cast()
+        // SAFETY: the holder's value lies in a `Held<T>`.
+        unsafe { Self::held_of(this.value) }.cast()
     }
 
     /// The value, where it lies: what a holder that keeps no count names it by, and what
     /// [`Self::retain_live`] and [`Self::from_counted`] are handed back.
     pub fn as_ptr(this: &Self) -> NonNull<T> {
-        // SAFETY: `at` is a live `Held<T>`, so the place of its value is not null.
-        unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*this.at.as_ptr()).value)) }
+        this.value
     }
 
     /// Whether the two hold the same value.
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
-        this.at == other.at
+        this.value == other.value
     }
 
     /// How many holders the value has now, `this` among them.
     pub fn holders(this: &Self) -> usize {
-        // SAFETY: this holder keeps the count alive.
-        unsafe { this.at.as_ref() }
+        // SAFETY: this holder keeps the count alive, and its value lies in a `Held<T>`.
+        unsafe { Self::held_of(this.value).as_ref() }
             .head
             .kept
             .count
@@ -254,10 +319,7 @@ impl<T> Shared<T> {
     /// # Safety
     /// `value` is what [`Self::as_ptr`] answered of a holder of this type.
     unsafe fn held_of(value: NonNull<T>) -> NonNull<Held<T>> {
-        let at = value
-            .as_ptr()
-            .cast::<u8>()
-            .wrapping_sub(core::mem::offset_of!(Held<T>, value));
+        let at = value.as_ptr().cast::<u8>().wrapping_sub(Self::VALUE_AT);
         // SAFETY: the caller's: the value lies at that offset of its `Held<T>`, which is not null.
         unsafe { NonNull::new_unchecked(at.cast::<Held<T>>()) }
     }
@@ -276,7 +338,7 @@ impl<T> Shared<T> {
             .head
             .kept
             .retain_live()
-            .then_some(Self { at })
+            .then_some(Self { value })
     }
 
     /// A holder of the value at `value` that takes over a count already taken of it (by
@@ -286,10 +348,7 @@ impl<T> Shared<T> {
     /// `value` is what [`Self::as_ptr`] answered of a holder of this type, and the caller hands
     /// over one count it holds of it, used by nothing else after.
     pub unsafe fn from_counted(value: NonNull<T>) -> Self {
-        Self {
-            // SAFETY: the caller's.
-            at: unsafe { Self::held_of(value) },
-        }
+        Self { value }
     }
 
     /// The last holder of a value of the heap let go: the value and its memory go.
@@ -297,13 +356,9 @@ impl<T> Shared<T> {
     /// # Safety
     /// `kept` is the count of a `Held<T>` [`Self::try_boxed`] made, which no holder is left of.
     unsafe fn last_boxed(kept: NonNull<Kept>) {
-        let held = kept.cast::<Held<T>>().as_ptr();
-        // SAFETY: the caller's: the value is live and dropped once, here, and then its memory,
-        // which `box_head` allocated for `Self::layout`, is given back once.
-        unsafe {
-            ptr::drop_in_place(ptr::addr_of_mut!((*held).value));
-            free_boxed(kept.cast(), Self::layout());
-        }
+        // SAFETY: the caller's: the value lies `VALUE_AT` bytes in, a `T`, in memory `box_head`
+        // allocated for `Self::layout`.
+        unsafe { end_boxed(kept, Self::VALUE_AT, Self::DROP, Self::layout()) }
     }
 
     /// The last holder of a placed value let go: the value is dropped where it lies, and the count
@@ -312,29 +367,27 @@ impl<T> Shared<T> {
     /// # Safety
     /// `kept` is the count of a `Held<T>` [`Self::placed`] wrote, which no holder is left of.
     unsafe fn last_placed(kept: NonNull<Kept>) {
-        let held = kept.cast::<Held<T>>().as_ptr();
-        // SAFETY: the caller's: the value is live and dropped once, here; the memory's count is
-        // read before, as the memory may go with it.
-        unsafe {
-            let memory = (*held).head.memory;
-            ptr::drop_in_place(ptr::addr_of_mut!((*held).value));
-            give_back(memory);
-        }
+        // SAFETY: the caller's: the value lies `VALUE_AT` bytes in, a `T`.
+        unsafe { end_placed(kept, Self::VALUE_AT, Self::DROP) }
     }
 }
 
+// A clone and a drop are out of line, one small body per held type: what each place that clones
+// or drops a holder keeps is the call, not the reach from the value to its count.
 impl<T> Clone for Shared<T> {
+    #[inline(never)]
     fn clone(&self) -> Self {
-        // SAFETY: this holder keeps the value alive.
-        unsafe { self.at.as_ref() }.head.kept.retain();
-        Self { at: self.at }
+        // SAFETY: this holder keeps the value alive, and its count stands before it.
+        unsafe { Self::kept(self).as_ref() }.retain();
+        Self { value: self.value }
     }
 }
 
 impl<T> Drop for Shared<T> {
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: this holder's count, given back once; nothing is read through it after.
-        unsafe { Kept::release(self.at.cast()) }
+        unsafe { Kept::release(Self::kept(self)) }
     }
 }
 
@@ -343,7 +396,7 @@ impl<T> Deref for Shared<T> {
 
     fn deref(&self) -> &T {
         // SAFETY: this holder keeps the value alive.
-        unsafe { &self.at.as_ref().value }
+        unsafe { self.value.as_ref() }
     }
 }
 
@@ -390,10 +443,10 @@ impl<T> SharedClaim<T> {
     /// # Safety
     /// A whole `T` was written at [`Self::value`].
     pub unsafe fn written(self) -> Shared<T> {
-        let at = self.at;
+        let value = self.value();
         // The memory is the value's from here: the claim's own drop gives none of it back.
         core::mem::forget(self);
-        Shared { at }
+        Shared { value }
     }
 }
 
@@ -574,7 +627,10 @@ mod tests {
         };
         assert_eq!(boxed.0, 3);
         assert_eq!(Shared::as_ptr(&boxed).as_ptr() as usize % 32, 0);
-        assert_eq!(Shared::kept(&boxed).cast::<u8>(), boxed.at.cast::<u8>());
+        assert_eq!(
+            Shared::kept(&boxed).as_ptr() as usize + core::mem::offset_of!(Held<Wide>, value),
+            Shared::as_ptr(&boxed).as_ptr() as usize
+        );
         assert_eq!(Shared::holders(&boxed), 1);
         let mut room = MaybeUninit::<[Wide; 4]>::uninit();
         assert!(Shared::<Wide>::layout().size() <= core::mem::size_of_val(&room));
@@ -592,6 +648,89 @@ mod tests {
         unsafe { Kept::release(memory) };
         // SAFETY: the count gave its place up; the box is taken back once, here.
         drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A value more aligned than its head that records how often it was dropped and where.
+    #[repr(align(64))]
+    struct WideDrop<'a>(&'a Cell<(usize, usize)>);
+
+    impl Drop for WideDrop<'_> {
+        fn drop(&mut self) {
+            let (drops, _) = self.0.get();
+            self.0.set((drops + 1, self as *const Self as usize));
+        }
+    }
+
+    /// The last holder of a value drops it once, at its own place past the head, whether it was
+    /// boxed or placed: the end is handed the value's offset and its type's own drop. Turned red
+    /// by an end handed the head's place, an offset other than the value's, or a drop of another
+    /// type.
+    #[test]
+    fn a_value_aligned_past_its_head_is_dropped_once_where_it_lies() {
+        let seen = Cell::new((0, 0));
+        let Ok(boxed) = Shared::try_boxed(WideDrop(&seen)) else {
+            panic!("the heap has room");
+        };
+        let at = Shared::as_ptr(&boxed).as_ptr() as usize;
+        drop(boxed);
+        assert_eq!(
+            seen.get(),
+            (1, at),
+            "dropped once, where the boxed value lies"
+        );
+        let mut room = MaybeUninit::<[WideDrop<'_>; 4]>::uninit();
+        assert!(Shared::<WideDrop<'_>>::layout().size() <= core::mem::size_of_val(&room));
+        let start = NonNull::from(&mut room).cast::<u8>();
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+        // SAFETY: the room is aligned for a `WideDrop`, which is the `Held`'s alignment, holds
+        // its bytes, and is used by nothing else while the value lives.
+        let placed = unsafe { Shared::placed(start, WideDrop(&seen), memory) };
+        let at = Shared::as_ptr(&placed).as_ptr() as usize;
+        assert_eq!(
+            at - start.as_ptr() as usize,
+            core::mem::offset_of!(Held<WideDrop<'_>>, value),
+            "the value lies past its head"
+        );
+        drop(placed);
+        assert_eq!(
+            seen.get(),
+            (2, at),
+            "dropped once, where the placed value lies"
+        );
+        // SAFETY: the memory is live; its own holder's count is all that is left.
+        assert_eq!(unsafe { memory.as_ref() }.count.load(Ordering::Relaxed), 1);
+        // SAFETY: the memory's own holder lets go, its last.
+        unsafe { Kept::release(memory) };
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
+    /// A holder is the address of its value: the value is read there, and the count its clones and
+    /// drops move is the one its head keeps, before the value. Turned red by a holder that keeps
+    /// its head's address, or by a clone or a drop that counts in another place.
+    #[test]
+    fn a_holder_is_its_values_address_and_counts_in_its_head() {
+        let Ok(first) = Shared::try_boxed(Wide(9)) else {
+            panic!("the heap has room");
+        };
+        assert_eq!(
+            core::mem::size_of::<Shared<Wide>>(),
+            core::mem::size_of::<usize>()
+        );
+        assert_eq!(first.value, Shared::as_ptr(&first));
+        assert!(core::ptr::eq(&*first, Shared::as_ptr(&first).as_ptr()));
+        let kept = Shared::kept(&first);
+        assert_eq!(
+            kept.as_ptr() as usize + core::mem::offset_of!(Held<Wide>, value),
+            Shared::as_ptr(&first).as_ptr() as usize
+        );
+        let second = first.clone();
+        // SAFETY: a holder is left, so the count is live.
+        assert_eq!(unsafe { kept.as_ref() }.count.load(Ordering::Relaxed), 2);
+        drop(first);
+        // SAFETY: as above.
+        assert_eq!(unsafe { kept.as_ref() }.count.load(Ordering::Relaxed), 1);
+        assert_eq!(second.0, 9, "the value is read where it lies");
     }
 
     /// A count taken past its bound is given straight back; one below it is kept, and a count

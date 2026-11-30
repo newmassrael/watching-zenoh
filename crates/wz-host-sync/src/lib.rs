@@ -35,6 +35,14 @@
 //!
 //! [`pages`] maps a block of the system's fresh pages, zero as handed and resident only once
 //! written, for memory whose untouched bytes must read zero without being written.
+//!
+//! A build of one thread (the `one-thread` feature) is a library every call of which comes from
+//! one thread at a time and which starts no thread of its own, as zenoh-pico's single-threaded
+//! build is. There [`RawLock`] is a flag read and written with loads and stores, a take of it
+//! while it is held waits on its own thread for good, as a host lock's take on its holder does,
+//! and a debug build fails there at once; [`RawCondvar`] has no other thread to notify it, so a
+//! notification does nothing and a timed wait sleeps out its deadline; and [`spawn_fn`] refuses
+//! every thread. The word and its layout are the same in both forms.
 
 #![no_std]
 #![cfg(any(unix, windows))]
@@ -182,9 +190,22 @@ impl RawLock {
     /// The lock was held when it was tried: spin a little while its holder has it and nobody
     /// waits, then mark it contended in the same step that takes it if it is free, and otherwise
     /// sleep until the word moves from the mark. Out of line, so a take inlines its exchange alone.
+    ///
+    /// In a build of one thread the holder is the calling thread itself, so the take waits for
+    /// good, as the host's lock taken again by its holder does, and a debug build fails here.
     #[cold]
     #[inline(never)]
     fn lock_contended(&self) {
+        if cfg!(feature = "one-thread") {
+            debug_assert!(
+                self.state.load(Ordering::Relaxed) == UNLOCKED,
+                "a lock of a build of one thread is taken while it is held"
+            );
+            while !self.try_lock() {
+                core::hint::spin_loop();
+            }
+            return;
+        }
         let mut state = self.spin();
         if state == UNLOCKED {
             match self.state.compare_exchange(
@@ -221,20 +242,42 @@ impl RawLock {
         }
     }
 
-    /// Take the lock if no thread holds it, without waiting: whether it was taken.
+    /// Take the lock if no thread holds it, without waiting: whether it was taken. In a build of
+    /// one thread a load and a store; a debug build takes it with an exchange instead, and fails a
+    /// take that raced one on another thread against the build's contract.
     #[inline]
     pub fn try_lock(&self) -> bool {
+        if cfg!(feature = "one-thread") {
+            if self.state.load(Ordering::Acquire) != UNLOCKED {
+                return false;
+            }
+            if cfg!(debug_assertions) {
+                let raced = self.state.swap(LOCKED, Ordering::Acquire);
+                debug_assert!(
+                    raced == UNLOCKED,
+                    "a lock of a build of one thread is taken on two threads at once"
+                );
+            } else {
+                self.state.store(LOCKED, Ordering::Relaxed);
+            }
+            return true;
+        }
         self.state
             .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
     }
 
-    /// Let the lock go, and wake a thread that waits for it, if one may.
+    /// Let the lock go, and wake a thread that waits for it, if one may: in a build of one
+    /// thread none can, and the release is one store.
     ///
     /// # Safety
     /// The calling thread holds the lock.
     #[inline]
     pub unsafe fn unlock(&self) {
+        if cfg!(feature = "one-thread") {
+            self.state.store(UNLOCKED, Ordering::Release);
+            return;
+        }
         if self.state.swap(UNLOCKED, Ordering::Release) == CONTENDED {
             self.wake_waiter();
         }
@@ -370,10 +413,17 @@ impl RawCondvar {
     /// Out of line: the wait sleeps, and a caller that inlined it would carry its release, its
     /// sleep and its take again.
     ///
+    /// In a build of one thread no other thread is left to notify it, so the wait sleeps for good,
+    /// as the host's wait would.
+    ///
     /// # Safety
     /// The calling thread holds `lock`.
     #[inline(never)]
     pub unsafe fn wait(&self, lock: &RawLock) {
+        if cfg!(feature = "one-thread") {
+            self.wait_until(lock, u64::MAX);
+            return;
+        }
         let seen = self.waiting();
         lock.unlock();
         sys::wait(&self.epoch, seen, None);
@@ -384,10 +434,25 @@ impl RawCondvar {
     /// `deadline_ns`: whether a notification came (false: the deadline came first). Out of line,
     /// as [`Self::wait`] is.
     ///
+    /// In a build of one thread no notification can come while the one thread waits: the lock is
+    /// let go, the thread sleeps until the deadline, and the answer is false.
+    ///
     /// # Safety
     /// The calling thread holds `lock`.
     #[inline(never)]
     pub unsafe fn wait_until(&self, lock: &RawLock, deadline_ns: u64) -> bool {
+        if cfg!(feature = "one-thread") {
+            lock.unlock();
+            loop {
+                let now = monotonic_ns();
+                if now >= deadline_ns {
+                    break;
+                }
+                sleep_us(deadline_ns.saturating_sub(now).div_ceil(1_000));
+            }
+            lock.lock();
+            return false;
+        }
         let seen = self.waiting();
         lock.unlock();
         let notified = loop {
@@ -411,9 +476,13 @@ impl RawCondvar {
     }
 
     /// Wake every waiting thread. Nothing is called when none waits: a notification reads the
-    /// word in line, and only one that finds the mark goes to the body that wakes.
+    /// word in line, and only one that finds the mark goes to the body that wakes. In a build of
+    /// one thread no thread can wait while another notifies, and it does nothing.
     #[inline]
     pub fn notify_all(&self) {
+        if cfg!(feature = "one-thread") {
+            return;
+        }
         let seen = self.epoch.load(Ordering::Relaxed);
         if seen & WAITERS != 0 {
             self.notify_marked(seen);
@@ -773,7 +842,14 @@ impl Drop for Thread {
 /// ([`THREADS`]) or the system gave no thread, `body` then dropped here. Nothing is allocated:
 /// the body is moved into the record. A body larger than [`BODY_BYTES`] or aligned past a `u64`
 /// is refused when it is compiled.
+///
+/// A build of one thread refuses every thread, `body` dropped here: its locks are flags that keep
+/// no other thread out.
 pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
+    if cfg!(feature = "one-thread") {
+        drop(body);
+        return None;
+    }
     spawn_in(&PROCESS.pool, body)
 }
 
@@ -834,10 +910,13 @@ pub fn sleep_us(us: u64) {
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "one-thread"))]
     use core::sync::atomic::AtomicUsize;
     use std::boxed::Box;
+    #[cfg(not(feature = "one-thread"))]
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+    #[cfg(not(feature = "one-thread"))]
     use std::vec::Vec;
 
     /// The text the environment holds for a name is handed over whole, and a name it does not hold
@@ -853,15 +932,18 @@ mod tests {
         assert!(!env_var(c"WZ_HOST_SYNC_ENV_NEVER_SET", |value| value.is_some()));
     }
 
+    #[cfg(not(feature = "one-thread"))]
     /// A counter behind a lock, shared by threads.
     struct Counted {
         lock: RawLock,
         count: UnsafeCell<u32>,
     }
 
+    #[cfg(not(feature = "one-thread"))]
     // SAFETY: `count` is read and written only with `lock` held.
     unsafe impl Sync for Counted {}
 
+    #[cfg(not(feature = "one-thread"))]
     /// A flag a thread sets and another waits for.
     struct Flag {
         lock: RawLock,
@@ -869,11 +951,13 @@ mod tests {
         set: UnsafeCell<bool>,
     }
 
+    #[cfg(not(feature = "one-thread"))]
     // SAFETY: `set` is read and written only with `lock` held.
     unsafe impl Sync for Flag {}
 
     /// Eight threads add a thousand each to one counter read and written apart under the lock,
     /// with a yield between the read and the write: no addition is lost, so the lock excluded.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_lock_excludes_across_threads() {
         let shared = Arc::new(Counted {
@@ -925,6 +1009,7 @@ mod tests {
 
     /// A thread that waits on the condition variable wakes when the other thread has set the flag
     /// under the lock and notified, and sees the flag set.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_waiter_wakes_on_the_notification_and_sees_the_write() {
         let flag = Arc::new(Flag {
@@ -961,6 +1046,7 @@ mod tests {
     /// finds the mark wakes it, and it takes the lock. Turned red by a waiter that sleeps without
     /// the mark (the word never reads contended) or a release that does not wake on it (the waiter
     /// never ends).
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_waiter_marks_the_lock_contended_and_its_release_wakes_it() {
         let lock = Arc::new(RawLock::new());
@@ -1033,6 +1119,7 @@ mod tests {
     /// waiter marks the word, and the notification that finds the mark moves the count, clears
     /// the mark and ends the wait. Turned red by a notification that skips a marked word or a
     /// waiter that sleeps unmarked (the wait runs to its five seconds and reads as not notified).
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_notification_moves_the_word_only_when_a_thread_waits() {
         let flag = Arc::new(Flag {
@@ -1088,6 +1175,7 @@ mod tests {
 
     /// A thread whose body waits a little, so a join that did not wait is seen, and writes down
     /// which thread it runs on.
+    #[cfg(not(feature = "one-thread"))]
     fn start_recording(seen: &Arc<AtomicUsize>) -> Thread {
         let seen = seen.clone();
         spawn_fn(move || {
@@ -1114,6 +1202,7 @@ mod tests {
     }
 
     /// A body that runs until `go` is set.
+    #[cfg(not(feature = "one-thread"))]
     fn held_until(go: &Arc<AtomicBool>) -> impl FnOnce() + Send + 'static {
         let go = go.clone();
         move || {
@@ -1125,6 +1214,7 @@ mod tests {
 
     /// A spawned thread runs its body, names itself by the number its spawn gave, which is not
     /// the caller's and not 0, and a join returns after it has run.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_spawned_thread_runs_under_its_own_number_and_join_waits() {
         let seen = Arc::new(AtomicUsize::new(0));
@@ -1142,6 +1232,7 @@ mod tests {
     }
 
     /// A thread dropped unjoined runs on to its end.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_thread_dropped_unjoined_runs_on() {
         let seen = Arc::new(AtomicUsize::new(0));
@@ -1180,6 +1271,7 @@ mod tests {
 
     /// A wake ends a wait, a wake that comes first is kept for the next wait, and it is taken by
     /// it: the wait after that waits again.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_wake_ends_a_wait_and_one_that_comes_first_is_kept() {
         let parker = Arc::new(Parker::new());
@@ -1215,6 +1307,7 @@ mod tests {
 
     /// A wait that nothing ends waits its timeout and says so; a notification after the value
     /// changed ends one early, and the condition is read under the lock.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_timed_condvar_wait_waits_its_timeout_and_a_notification_ends_it() {
         let shared = Arc::new((Mutex::new(false), Condvar::new()));
@@ -1264,6 +1357,7 @@ mod tests {
     /// takes it only once the holder has left every level it entered. Turned red by an `enter` that
     /// takes the lock again on its holder's thread (it waits for itself), or a `leave` that lets it
     /// go at a level that is not the outermost.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_reentrant_lock_is_taken_again_by_its_holder_and_let_go_at_its_outermost_level() {
         static LOCK: ReentrantRawLock = ReentrantRawLock::new();
@@ -1308,6 +1402,7 @@ mod tests {
         assert_eq!(section / PAGE, first_end / PAGE);
     }
 
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_closure_runs_on_a_thread_of_its_own() {
         let seen = Arc::new(AtomicUsize::new(0));
@@ -1339,6 +1434,7 @@ mod tests {
 
     /// A thread reads as running while its body runs and as finished once it has returned, before
     /// it is joined. Turned red by a word never set, or set before the body ran.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_thread_reads_as_finished_only_once_its_body_has_returned() {
         let go = Arc::new(AtomicBool::new(false));
@@ -1361,6 +1457,7 @@ mod tests {
     /// joined thread gives its record back at the join, a thread dropped unjoined when its body
     /// returns, and the records are taken again. CONTROL: both records are free before the first
     /// spawn.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_full_pool_refuses_a_thread_and_its_records_come_back() {
         static POOL: ThreadPool<[ThreadRecord; 2]> = pool();
@@ -1449,6 +1546,7 @@ mod tests {
 
     /// A body as large as the room reaches its thread whole: every byte it was made with. Turned
     /// red by a room that keeps less than `BODY_BYTES` or a move that copies less.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_body_as_large_as_the_room_reaches_its_thread_whole() {
         const FILL: usize = BODY_BYTES - core::mem::size_of::<usize>();
@@ -1575,6 +1673,7 @@ mod tests {
     /// A lock whose holder panicked reads as poisoned and still hands out the value as the holder
     /// left it, whichever form the build chose; one no holder panicked in does not.
     #[cfg(feature = "std")]
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_lock_its_holder_panicked_in_reads_as_poisoned_and_is_handed_out() {
         let mutex = Arc::new(Mutex::new(1_u32));
@@ -1590,5 +1689,104 @@ mod tests {
         assert!(mutex.is_poisoned());
         assert_eq!(*mutex.lock(), 2, "the value as the holder left it");
         assert!(!Mutex::new(0_u32).is_poisoned());
+    }
+
+    /// In a build of one thread a lock is a flag: a take holds it, a try while it is held is
+    /// refused, a release lets it go, and the word reads as the multi-threaded form's does. Turned
+    /// red by a one-thread take that does not set the word or a release that does not clear it.
+    #[cfg(feature = "one-thread")]
+    #[test]
+    fn a_one_thread_lock_is_a_flag_taken_and_let_go() {
+        let lock = RawLock::new();
+        lock.lock();
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            LOCKED,
+            "a take sets the word"
+        );
+        assert!(!lock.try_lock(), "a held lock refuses a try");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            UNLOCKED,
+            "a release clears it"
+        );
+        assert!(lock.try_lock(), "a free lock is taken by a try");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock_called() };
+        lock.lock_called();
+        assert!(
+            !lock.try_lock(),
+            "a called take holds it as an inline one does"
+        );
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+    }
+
+    /// In a build of one thread a second take on the thread that holds the lock goes to the
+    /// contended path, which a debug build fails at once. Turned red by a contended path that
+    /// does not look at the word first.
+    #[cfg(all(feature = "one-thread", debug_assertions))]
+    #[test]
+    #[should_panic(expected = "taken while it is held")]
+    fn a_one_thread_lock_taken_again_by_its_holder_fails_a_debug_build() {
+        let lock = RawLock::new();
+        lock.lock();
+        lock.lock();
+    }
+
+    /// In a build of one thread no notification can reach a waiter: a notification leaves the
+    /// word as it was, and a timed wait lets the lock go, sleeps out its deadline, answers that no
+    /// notification came and holds the lock again. Turned red by a timed wait that returns before
+    /// its deadline, answers notified, or returns with the lock let go.
+    #[cfg(feature = "one-thread")]
+    #[test]
+    fn a_one_thread_condvar_wait_sleeps_out_its_deadline_unnotified() {
+        let lock = RawLock::new();
+        let condvar = RawCondvar::new();
+        condvar.notify_all();
+        condvar.notify_one();
+        assert_eq!(
+            condvar.epoch.load(Ordering::SeqCst),
+            0,
+            "a notification moves nothing"
+        );
+        lock.lock();
+        let started = Instant::now();
+        let deadline = monotonic_ns().saturating_add(20_000_000);
+        // SAFETY: this thread holds the lock.
+        let notified = unsafe { condvar.wait_until(&lock, deadline) };
+        assert!(!notified, "no notification comes in a build of one thread");
+        assert!(monotonic_ns() >= deadline, "the wait ran to its deadline");
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        assert!(!lock.try_lock(), "the wait holds the lock again");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        // A deadline already past answers at once, with the lock held again.
+        lock.lock();
+        // SAFETY: this thread holds the lock.
+        assert!(!unsafe { condvar.wait_until(&lock, 0) });
+        assert!(!lock.try_lock(), "held again after a past deadline");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+    }
+
+    /// In a build of one thread no thread is started: a spawn is refused and its body dropped
+    /// unrun. Turned red by a spawn that starts the thread its locks cannot keep out.
+    #[cfg(feature = "one-thread")]
+    #[test]
+    fn a_one_thread_build_refuses_a_thread_and_drops_its_body() {
+        let witness = std::sync::Arc::new(());
+        let held = witness.clone();
+        assert!(
+            spawn_fn(move || drop(held)).is_none(),
+            "a build of one thread starts no thread"
+        );
+        assert_eq!(
+            std::sync::Arc::strong_count(&witness),
+            1,
+            "the refused body was dropped here"
+        );
     }
 }

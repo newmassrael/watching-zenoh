@@ -115,8 +115,10 @@ impl Drop for Held<'_> {
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "one-thread"))]
     use core::sync::atomic::AtomicUsize;
     use std::sync::Arc;
+    #[cfg(not(feature = "one-thread"))]
     use std::vec::Vec;
 
     #[test]
@@ -131,6 +133,7 @@ mod tests {
     /// Threads that find the cell empty at once make one value between them, and every one reads
     /// that value. Turned red by a cell that lets two makers run, or hands out a value before it
     /// is written.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn racing_callers_make_one_value() {
         let cell = Arc::new(OnceLock::new());

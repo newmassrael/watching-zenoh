@@ -12,11 +12,11 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sce_rust_runtime::{Engine, Hal};
+use sce_rust_runtime::Hal;
 
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastPolicy,
+    SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastMachine,
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch, poll_and_dispatch_one,
@@ -633,7 +633,7 @@ pub async fn establish_capability_pair_between(
 }
 
 /// The state machine of a session of the tokio engine, as `new_session_engine` makes it.
-pub type SessionFsmEngine = Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>;
+pub type SessionFsmEngine = SessionFsmUnicastMachine<SessionActionsBinding>;
 
 /// [`establish_capability_pair_between`], offering nothing, with the responding session's engine,
 /// standing in `Established`: for a test that drives that session's own loop, over a link it

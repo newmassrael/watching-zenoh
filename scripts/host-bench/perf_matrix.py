@@ -78,7 +78,8 @@ committed rows.
     perf_matrix.py --gate RESULT [--table TABLE] [--external-table FILE] [--without-external]
         the gate over a run's perf.json: every cell of W over P held to its row of TABLE (by default the
         committed table of the run's platform, PLATFORMS: deploy/pico_perf_ceiling.json for a run on
-        Linux, deploy/pico_perf_ceiling_windows.json for one on Windows, and a table of another platform,
+        Linux, deploy/pico_perf_ceiling_windows.json for one on Windows x64 and
+        deploy/pico_perf_ceiling_windows_x86.json for one on Windows x86, and a table of another platform,
         or of rows filled from arm W of another engine or another standard library, is refused), and W
         over X to the rows of the table outside the repository
         (--external-table, by default WZ_PERF_EXTERNAL_TABLE) when the run measured arm X. Exit 0 every
@@ -101,6 +102,12 @@ committed rows.
         listener and nothing else (`pico_windows_package.py --build OUT --preset zenoh-pico --with udp-listen`),
         from the same commit, which arm W's udp cells run on, as Wudp runs them on Linux; PACKAGE itself when
         its build has the listener
+    perf_matrix.py windows-counts COUNTS
+        the kernel entries a message of each process of a counted run on Windows (COUNTS, the counts.jsonl
+        `perf_matrix.ps1 -Mode count` writes: one cell an arm traced with the kernel's system-call events and
+        the Winsock AFD provider): each process's system calls, its services and its AFD operations divided by
+        the messages of its own side (COUNT_DIVISORS), printed a process a line
+        (docs/win-budget/win-io-structure.md, W0a); exit 2 when a line is refused
     perf_matrix.py idle-cpus [SECONDS] [PER_SIDE]
         each CPU's busy share over SECONDS (default 5) and its physical core, and a pinning of two sides of
         at least PER_SIDE (default 4) CPUs of whole cores, the least busy first, printed as the words
@@ -2116,9 +2123,10 @@ def cmd_external_record(out: pathlib.Path, why: str) -> int:
 #: ratio read on one says nothing of the other.
 CEILING = ROOT / "deploy" / "pico_perf_ceiling.json"
 CEILING_WINDOWS = ROOT / "deploy" / "pico_perf_ceiling_windows.json"
+CEILING_WINDOWS_X86 = ROOT / "deploy" / "pico_perf_ceiling_windows_x86.json"
 #: The platforms a run is made on (`record.platform`, a table's `platform`), each with its committed table. A
 #: run or a table that names none is Linux's, as every one was before the field.
-PLATFORMS = {"linux": CEILING, "windows-x64": CEILING_WINDOWS}
+PLATFORMS = {"linux": CEILING, "windows-x64": CEILING_WINDOWS, "windows-x86": CEILING_WINDOWS_X86}
 DEFAULT_PLATFORM = "linux"
 #: The most of the pinned CPUs something other than a cell's two processes may take while the cell is read
 #: (`foreign_limit` of a run's record), per platform; a cell over it is run again (`max_runs`). Linux's is
@@ -2128,7 +2136,7 @@ DEFAULT_PLATFORM = "linux"
 #: at most WINDOWS_FOREIGN_LIMIT: 94 of 96 cells of two quiet runs shared 0.17% or less, the other two
 #: 0.48 and 0.55% (docs/c-abi-migration/win-p99.md section 2).
 WINDOWS_FOREIGN_LIMIT = 0.002
-FOREIGN_LIMITS = {"linux": FOREIGN_LIMIT, "windows-x64": WINDOWS_FOREIGN_LIMIT}
+FOREIGN_LIMITS = {"linux": FOREIGN_LIMIT, "windows-x64": WINDOWS_FOREIGN_LIMIT, "windows-x86": WINDOWS_FOREIGN_LIMIT}
 TABLE_SCHEMA = "wz-pico-perf-ceiling/1"
 #: The engines arm W is built on, as `wz_config.PICO_ENGINES` names them: a run records the one it measured
 #: and a table the one its rows were filled from, and the gate refuses a run against another engine's rows.
@@ -2476,6 +2484,37 @@ def limit_said(record: object, platform: str, what: str) -> None:
                       f"at a share of at most {limit}: run it again with a plan of this tree")
 
 
+def resolution_said(record: object, cells: object, platform: str, what: str) -> None:
+    """Refuse a run on Windows that does not state the timer resolution and the power plan its host ran at
+    (`timer_resolution_us`, `power_plan`, read by the runner as the run starts), or in which the cells of one row
+    read more than one resolution (each cell's `timer_resolution_us`, read while its two programs ran): a wait a
+    timeout ends lasts to a tick of the host's timer, so a row whose arms ran at two resolutions compares two
+    hosts (docs/win-budget/win-io-structure.md section 6.1). A run on Linux states neither."""
+    if platform == DEFAULT_PLATFORM:
+        return
+    said = record.get("timer_resolution_us") if isinstance(record, dict) else None
+    if isinstance(said, bool) or not isinstance(said, (int, float)) or said <= 0:
+        raise Refused(f"{what} does not state the timer resolution its host ran at (`timer_resolution_us`): run it "
+                      "again with the runner of this tree")
+    power_plan = record.get("power_plan") if isinstance(record, dict) else None
+    if not isinstance(power_plan, str) or not power_plan.strip():
+        raise Refused(f"{what} does not state the power plan its host ran under (`power_plan`): run it again with "
+                      "the runner of this tree")
+    seen: dict[tuple, set] = {}
+    for cell in cells if isinstance(cells, list) else []:
+        if not isinstance(cell, dict) or cell.get("status") != "measured":
+            continue
+        value = cell.get("timer_resolution_us")
+        if value is None:
+            continue
+        row = (str(cell.get("transport")), bool(cell.get("batching")), str(cell.get("workload")), cell.get("size"))
+        seen.setdefault(row, set()).add(value)
+    split = [f"{t}/{'on' if b else 'off'}/{w}/{s}" for (t, b, w, s), values in seen.items() if len(values) > 1]
+    if split:
+        raise Refused(f"{what}: the cells of {', '.join(sorted(split))} read more than one timer resolution, so "
+                      "their arms waited on two hosts' timers: run the run again")
+
+
 def table_platform(text: str) -> str:
     """The platform a table's rows were filled on."""
     try:
@@ -2610,6 +2649,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
             raise Refused(f"{args.result} does not say which engine arm W was built on")
         platform = platform_named(doc.get("record"), f"the record of {args.result}")
         limit_said(doc.get("record"), platform, args.result)
+        resolution_said(doc.get("record"), cells, platform, args.result)
         stdlib = stdlib_named(doc.get("record"), f"the record of {args.result}")
         preset = preset_named(doc.get("record"), f"the record of {args.result}")
         external = doc.get("record", {}).get("external") or {
@@ -2681,10 +2721,11 @@ def check_table(path: pathlib.Path) -> int:
 # -- a run on Windows ----------------------------------------------------------------------------------------
 
 #: What `windows-plan` writes and scripts/host-bench/windows/perf_matrix.ps1 reads.
-WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/5"
-WINDOWS_PLATFORM = "windows-x64"
-#: The width of Windows a plan is made for, by the package's name for it (pico_windows_package.ARCHES).
-WINDOWS_ARCH = "x64"
+WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/7"
+#: The platform of a run on Windows, by the width of the package it measures (pico_windows_package.ARCHES, the
+#: width the manifest's `target` names). A 32-bit program runs under the 64-bit system's 32-bit layer, which every
+#: kernel entry crosses as well, so each width's rows are filled and judged by its own runs.
+WINDOWS_PLATFORMS = {"x64": "windows-x64", "x86": "windows-x86"}
 #: The files the reference's switches are derived from besides the package's feature list: the declaration,
 #: the feature table of the crate, the pinned pico and the derivation itself. A package built from a commit
 #: where one of them differs from this tree's would be paired with another build of pico than its own.
@@ -2698,10 +2739,12 @@ WINDOWS_NOT_RUN = {
 }
 
 
-def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict, target: str,
+def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict,
                  preset_of: Callable[[str, str], set[str]], preset_digest: str) -> dict:
     """What a run on Windows measures, from a package's manifest and build statement: arm W is the package's
-    library, built for `target` with the features its manifest lists on the engine its statement states and with
+    library, built for the target its manifest names, whose width is the run's platform (WINDOWS_PLATFORMS) and the
+    platform CMake builds arm P for (`pico_windows_package.CMAKE_PLATFORMS`, the compiler's environment
+    `vcvars`), with the features its manifest lists on the engine its statement states and with
     the standard library its manifest states (`pico_windows_package.stdlib_of`: every package is the library
     without `std`, so none is on the tokio engine), and arm P zenoh-pico built as the same build, every switch
     the declaration answers set from those features (`wz_config.pico_reference`), as `reference` derives the
@@ -2712,16 +2755,17 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict, targe
     package whose manifest names the preset is held to it: its features are exactly the ones `preset_of(engine,
     stdlib)` names (`wz_config.preset_features`, the one declaration the Linux arms are built from) and its
     statement's digest is `preset_digest`, the preset's own, so its limits and policies are the preset's too.
-    `table` is the feature table of wz-capi-pico, `decl` the declaration. A package of another width, one that
+    `table` is the feature table of wz-capi-pico, `decl` the declaration. A package of no Windows width, one that
     names a feature the crate lacks, one whose statement's engine is not the one its features run, one whose
     manifest states no standard library, or one its features do not build, one whose manifest states neither a
     profile nor a preset, and one that names a preset it is not the build of, are refused."""
     import pico_windows_package as pwp
     import wz_config
 
-    if manifest.get("target") != target:
-        raise Refused(f"the package is built for {manifest.get('target')!r}, and a run on {WINDOWS_PLATFORM} "
-                      f"links one built for {target}")
+    try:
+        arch = pwp.arch_of_target(str(manifest.get("target")))
+    except pwp.Refusal as why:
+        raise Refused(f"the package's manifest: {why}") from None
     features = manifest.get("features")
     if not isinstance(features, list) or not features or not all(isinstance(f, str) for f in features):
         raise Refused("the package's manifest lists no features of the build")
@@ -2760,7 +2804,9 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict, targe
             raise Refused(f"the package's manifest says it is {named}'s preset, and its build statement "
                           f"({statement.get('digest')}) is not the preset's ({preset_digest}): a limit or a "
                           f"policy differs")
-    return {"wz_features": sorted(features), "wz_engine": engine, "wz_stdlib": stdlib,
+    return {"platform": WINDOWS_PLATFORMS[arch], "wz_arch": arch,
+            "reference_cmake_platform": pwp.CMAKE_PLATFORMS[arch], "vcvars": pwp.ARCHES[arch][1],
+            "wz_features": sorted(features), "wz_engine": engine, "wz_stdlib": stdlib,
             "wz_preset": named,
             "wz_beyond_preset": beyond, "wz_short_of_preset": short,
             "reference_switches": wz_config.pico_reference(decl, enabled)}
@@ -2857,7 +2903,7 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
 
         # The digest names the build alone, not where it was read from, so the derivation's words are none.
         preset_digest = wz_config.resolved_statement(decl, "pico", kconf, {"kind": "presets", "inputs": []})["digest"]
-        plan = windows_plan(manifest, statement, table, decl, pwp.ARCHES[WINDOWS_ARCH][0], preset_of, preset_digest)
+        plan = windows_plan(manifest, statement, table, decl, preset_of, preset_digest)
         udp_plan = windows_udp_plan(manifest, statement, udp_manifest, udp_statement, table)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, pwp.Refusal, Refused, wz_config.PresetError) as why:
         print(f"perf-matrix: windows-plan refused: {why}", file=sys.stderr, flush=True)
@@ -2865,7 +2911,7 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
     status = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
                             capture_output=True, text=True)
     doc = {
-        "schema": WINDOWS_PLAN_SCHEMA, "platform": WINDOWS_PLATFORM,
+        "schema": WINDOWS_PLAN_SCHEMA,
         "tree": first_line(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
         "tree_dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
         "package": {"name": name, "zip": package.name, "sha256": sha256_of(package), "commit": commit,
@@ -2887,15 +2933,93 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "line_keys": {"ping": list(PING_KEYS), "pong": list(PONG_KEYS), "pub": list(PUB_KEYS),
                       "sub": list(SUB_KEYS), "sub_end": list(SUB_END_KEYS), "sub_mark": list(SUB_MARK_KEYS)},
         "stream_transports": list(STREAM_TRANSPORTS), "drain_s": DRAIN_S, "mark_wait_s": MARK_WAIT_S,
-        "foreign_limit": FOREIGN_LIMITS[WINDOWS_PLATFORM], "max_runs": MAX_RUNS, "settle_s": WINDOWS_SETTLE_S,
+        "foreign_limit": FOREIGN_LIMITS[plan["platform"]], "max_runs": MAX_RUNS, "settle_s": WINDOWS_SETTLE_S,
         "pub_tail_s": PUB_TAIL_S, "ready_s": READY_S, "group": GROUP, "schema_of_result": SCHEMA,
-        "no_drop": no_drop_rules(),
+        "no_drop": no_drop_rules(), "counts_schema": WINDOWS_COUNTS_SCHEMA,
     }
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"perf-matrix: the plan of a run on Windows: arm W {name} on the {plan['wz_engine']} engine, "
+    print(f"perf-matrix: the plan of a run on {plan['platform']}: arm W {name} on the {plan['wz_engine']} engine, "
           f"{plan['wz_stdlib']}, its udp cells on {udp_name}, arm P "
           f"zenoh-pico {doc['reference_pin'][:12]} with {len(plan['reference_switches'])} switches set; {out}",
           flush=True)
+    return 0
+
+
+# -- counting a run on Windows ---------------------------------------------------------------------------------
+
+#: What `perf_matrix.ps1 -Mode count` writes, one line a traced process, and `windows-counts` reads.
+WINDOWS_COUNTS_SCHEMA = "wz-pico-perf-windows-counts/1"
+#: What a counted process's kernel entries are divided by, by its role: the messages of its own side over the life
+#: the trace spans, as the runner reads them off the process's own lines (the subscriber's every delivered message,
+#: `total` of its end line; the publisher's puts; the pong's answers; the ping's every round trip, the warm-up's
+#: too, `all_round_trips`). Divided by the other side's, a count would charge a put's entries to deliveries.
+COUNT_DIVISORS = {"sub": "received", "pub": "sent", "pong": "answered", "ping": "round_trips"}
+#: The services each counted process's line names, the most entered first.
+COUNT_SERVICES_SHOWN = 6
+
+
+def count_number(line: dict, key: str, what: str) -> int:
+    """The count `key` of `line`; one that is no count is refused."""
+    value = line.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise Refused(f"{what} states no count {key} ({value!r})")
+    return value
+
+
+def count_rows(lines: list) -> list[dict]:
+    """Each process of a counted run (`perf_matrix.ps1 -Mode count`, docs/win-budget/win-io-structure.md W0a): its
+    kernel entries (the trace's system calls), its AFD operations and each service it entered, divided by the
+    messages of its own side (COUNT_DIVISORS); a cell the runner lost is kept with why. A line of another schema, a
+    role no divisor names, a figure that is no count, and a side that handled no message are refused."""
+    rows = []
+    for at, line in enumerate(lines, 1):
+        what = f"line {at}"
+        if not isinstance(line, dict) or line.get("schema") != WINDOWS_COUNTS_SCHEMA:
+            raise Refused(f"{what} is not a count of schema {WINDOWS_COUNTS_SCHEMA}")
+        cell = {key: line.get(key) for key in ("arm", "transport", "batching", "workload", "size")}
+        if line.get("status") == "lost":
+            rows.append({**cell, "status": "lost", "why": str(line.get("why", ""))})
+            continue
+        role = line.get("role")
+        divisor = COUNT_DIVISORS.get(role) if isinstance(role, str) else None
+        if divisor is None:
+            raise Refused(f"{what} counts a process of the role {role!r}, and a count is divided for one of "
+                          f"{', '.join(COUNT_DIVISORS)}")
+        messages = count_number(line, divisor, what)
+        if messages == 0:
+            raise Refused(f"{what}: the {role} handled no message ({divisor}=0), so its entries are of no message")
+        entries = count_number(line, "syscalls", what)
+        tables = {}
+        for name in ("services", "afd"):
+            table = line.get(name, {})
+            if not isinstance(table, dict):
+                raise Refused(f"{what} states no table of {name}")
+            tables[name] = {key: count_number(table, key, f"{what}'s {name}") / messages for key in table}
+        rows.append({**cell, "status": "counted", "role": role, "messages": messages, "divided_by": divisor,
+                     "entries": entries / messages, "afd": sum(tables["afd"].values()),
+                     "afd_operations": tables["afd"], "services": tables["services"]})
+    return rows
+
+
+def cmd_windows_counts(path: pathlib.Path) -> int:
+    """The kernel entries a message of each process of the counted run at `path`, printed a process a line."""
+    try:
+        lines = [json.loads(text) for text in path.read_text(encoding="utf-8").splitlines() if text.strip()]
+        rows = count_rows(lines)
+    except (OSError, ValueError, Refused) as why:
+        print(f"perf-matrix: windows-counts refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    for row in rows:
+        cell = (f"{row['arm']} {row['transport']}/{'on' if row['batching'] else 'off'}/{row['workload']}/"
+                f"{row['size']}")
+        if row["status"] == "lost":
+            print(f"  {cell}: lost, {row['why']}")
+            continue
+        top = sorted(row["services"].items(), key=lambda item: (-item[1], item[0]))[:COUNT_SERVICES_SHOWN]
+        print(f"  {cell} {row['role']}: {row['entries']:.2f} kernel entries and {row['afd']:.2f} AFD operations a "
+              f"message over {row['messages']} {row['divided_by']}; "
+              + ", ".join(f"{name} {share:.2f}" for name, share in top))
+    print(f"perf-matrix: {len(rows)} process(es) counted; {path}", flush=True)
     return 0
 
 
@@ -3800,15 +3924,16 @@ def cmd_selftest() -> int:
            and run_engine({"wz_engine": "fast"}) is None)
     # The platform: a run states the one it was made on and a table the one its rows were filled on, and a run
     # is judged only against rows of its own platform; one that names none is Linux's.
-    on_windows = dict(no_x, engine="coop", platform=WINDOWS_PLATFORM)
+    on_windows = dict(no_x, engine="coop", platform=WINDOWS_PLATFORMS["x64"], timer_resolution_us=1000.0,
+                      power_plan="Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)")
     expect("a run on Windows is judged against a table of Windows",
            gate(run_cells, on_windows, locked, without=True, table_engine_="coop",
-                table_platform_=WINDOWS_PLATFORM) == 0)
+                table_platform_=WINDOWS_PLATFORMS["x64"]) == 0)
     expect("a run on Windows against a table of Linux is refused, and a run on Linux against one of Windows",
            gate(run_cells, on_windows, locked, without=True, table_engine_="coop") == 2
-           and gate(run_cells, no_x, locked, without=True, table_platform_=WINDOWS_PLATFORM) == 2
+           and gate(run_cells, no_x, locked, without=True, table_platform_=WINDOWS_PLATFORMS["x64"]) == 2
            and gate(run_cells, dict(no_x, platform="linux"), locked, without=True,
-                    table_platform_=WINDOWS_PLATFORM) == 2)
+                    table_platform_=WINDOWS_PLATFORMS["x64"]) == 2)
     expect("a run on Linux that names its platform is judged as one that names none",
            gate(run_cells, dict(no_x, platform="linux"), locked, without=True) == 0
            and gate(run_cells, no_x, locked, without=True, table_platform_="linux") == 0)
@@ -3817,13 +3942,31 @@ def cmd_selftest() -> int:
            and gate(run_cells, no_x, locked, without=True, table_platform_="plan9") == 2)
     expect("a run on Windows read under a looser foreign-use limit than Windows' is refused, one under it judged",
            gate(run_cells, dict(on_windows, foreign_limit=FOREIGN_LIMIT), locked, without=True,
-                table_engine_="coop", table_platform_=WINDOWS_PLATFORM) == 2
+                table_engine_="coop", table_platform_=WINDOWS_PLATFORMS["x64"]) == 2
            and gate(run_cells, dict(on_windows, foreign_limit=WINDOWS_FOREIGN_LIMIT), locked, without=True,
-                    table_engine_="coop", table_platform_=WINDOWS_PLATFORM) == 0
+                    table_engine_="coop", table_platform_=WINDOWS_PLATFORMS["x64"]) == 0
            and gate(run_cells, dict(no_x, foreign_limit=FOREIGN_LIMIT), locked, without=True) == 0)
+    # The timer resolution: a run on Windows states the one its host ran at and its power plan, and the cells of a
+    # row read one resolution; a run on Linux states neither.
+    windows_table = {"table_engine_": "coop", "table_platform_": WINDOWS_PLATFORMS["x64"]}
+    unresolved = {k: v for k, v in on_windows.items() if k != "timer_resolution_us"}
+    expect("a run records its timer resolution: a run on Windows that states none or no power plan is refused",
+           gate(run_cells, on_windows, locked, without=True, **windows_table) == 0
+           and gate(run_cells, unresolved, locked, without=True, **windows_table) == 2
+           and gate(run_cells, dict(on_windows, timer_resolution_us=0), locked, without=True, **windows_table) == 2
+           and gate(run_cells, {k: v for k, v in on_windows.items() if k != "power_plan"}, locked, without=True,
+                    **windows_table) == 2
+           and gate(run_cells, no_x, locked, without=True) == 0)
+    at_one = [dict(c, timer_resolution_us=1000.0) for c in run_cells]
+    at_two = [dict(c, timer_resolution_us=500.0 if c["arm"] == "W" else 1000.0) for c in run_cells]
+    expect("a run on Windows whose arms of a row read two timer resolutions is refused",
+           gate(at_one, on_windows, locked, without=True, **windows_table) == 0
+           and gate(at_two, on_windows, locked, without=True, **windows_table) == 2)
     expect("each platform's runs are judged by default against its own committed table",
-           PLATFORMS[DEFAULT_PLATFORM] == CEILING and PLATFORMS[WINDOWS_PLATFORM] == CEILING_WINDOWS
-           and set(PLATFORMS) == {DEFAULT_PLATFORM, WINDOWS_PLATFORM})
+           PLATFORMS[DEFAULT_PLATFORM] == CEILING and PLATFORMS[WINDOWS_PLATFORMS["x64"]] == CEILING_WINDOWS
+           and PLATFORMS[WINDOWS_PLATFORMS["x86"]] == CEILING_WINDOWS_X86
+           and set(PLATFORMS) == {DEFAULT_PLATFORM, *WINDOWS_PLATFORMS.values()}
+           and set(FOREIGN_LIMITS) == set(PLATFORMS))
     # The standard library: a run states the one arm W was built with and a table the one its rows were filled
     # from, and a run is judged only against rows of its own form; a reading that names none was built with std.
     bare_run = dict(no_x, engine="coop", stdlib="nostd")
@@ -3893,8 +4036,7 @@ def cmd_selftest() -> int:
     def narrower_preset(engine, stdlib):
         return {"os-host", "zenoh-pico-only"}
 
-    planned = windows_plan(package_manifest, package_statement, feature_table, switch_rows, x64, package_preset,
-                           digest)
+    planned = windows_plan(package_manifest, package_statement, feature_table, switch_rows, package_preset, digest)
     expect("a plan pairs the package's library with pico built with the switches its features answer",
            planned["reference_switches"] == {"Z_FEATURE_ADVANCED_PUBLICATION": 1, "Z_FEATURE_MATCHING": 1,
                                              "Z_FEATURE_RAWETH_TRANSPORT": 0}
@@ -3903,12 +4045,11 @@ def cmd_selftest() -> int:
     expect("a package whose manifest names zenoh-pico's preset, and that is its build, is planned as that build",
            planned["wz_preset"] == PRESETS[0] and planned["wz_beyond_preset"] == []
            and planned["wz_short_of_preset"] == [])
-    other = windows_plan(profile_manifest, package_statement, feature_table, switch_rows, x64, narrower_preset,
-                         digest)
+    other = windows_plan(profile_manifest, package_statement, feature_table, switch_rows, narrower_preset, digest)
     expect("a package of a profile is planned as no preset, with what it has beyond the preset and lacks",
            other["wz_preset"] is None and other["wz_beyond_preset"] == ["advanced", "app-transport"]
            and other["wz_short_of_preset"] == ["zenoh-pico-only"])
-    same = windows_plan(profile_manifest, package_statement, feature_table, switch_rows, x64, package_preset, digest)
+    same = windows_plan(profile_manifest, package_statement, feature_table, switch_rows, package_preset, digest)
     expect("a package of a profile is planned as no preset even when its features are the preset's",
            same["wz_preset"] is None and same["wz_beyond_preset"] == [] and same["wz_short_of_preset"] == [])
     every_cell = {f"{a}/{t}": why for (a, t), why in NOT_APPLICABLE.items()}
@@ -3942,7 +4083,7 @@ def cmd_selftest() -> int:
 
     def plan_refused(manifest, statement, preset_of=package_preset):
         try:
-            windows_plan(manifest, statement, feature_table, switch_rows, x64, preset_of, digest)
+            windows_plan(manifest, statement, feature_table, switch_rows, preset_of, digest)
         except Refused:
             return True
         return False
@@ -3957,9 +4098,25 @@ def cmd_selftest() -> int:
            and plan_refused(dict(package_manifest, profile="p"), package_statement)
            and plan_refused(dict(package_manifest, preset="zenoh-c"), package_statement))
 
-    expect("a package of another width, or one that lists no features, is refused",
-           plan_refused(dict(package_manifest, target="i686-pc-windows-msvc"), {"engine": "coop"})
+    expect("a package of no Windows width, or one that lists no features, is refused",
+           plan_refused(dict(package_manifest, target="aarch64-pc-windows-msvc"), {"engine": "coop"})
+           and plan_refused({k: v for k, v in package_manifest.items() if k != "target"}, {"engine": "coop"})
            and plan_refused(dict(package_manifest, features=[]), {"engine": "coop"}))
+    x86_planned = windows_plan(dict(package_manifest, target="i686-pc-windows-msvc"), package_statement,
+                               feature_table, switch_rows, package_preset, digest)
+    on_x86 = dict(on_windows, platform=WINDOWS_PLATFORMS["x86"])
+    expect("an x86 package is planned as windows-x86 and judged by its table",
+           x86_planned["platform"] == "windows-x86" and x86_planned["wz_arch"] == "x86"
+           and x86_planned["reference_cmake_platform"] == "Win32" and x86_planned["vcvars"] == "x86"
+           and planned["platform"] == "windows-x64" and planned["reference_cmake_platform"] == "x64"
+           and planned["vcvars"] == "x64"
+           and gate(run_cells, on_x86, locked, without=True, table_engine_="coop",
+                    table_platform_=WINDOWS_PLATFORMS["x86"]) == 0)
+    expect("a reading of one width is refused against the other width's table",
+           gate(run_cells, on_x86, locked, without=True, table_engine_="coop",
+                table_platform_=WINDOWS_PLATFORMS["x64"]) == 2
+           and gate(run_cells, on_windows, locked, without=True, table_engine_="coop",
+                    table_platform_=WINDOWS_PLATFORMS["x86"]) == 2)
     expect("a package that names a feature the crate does not have is refused",
            plan_refused(dict(package_manifest, features=["os-host", "gone"]), {"engine": "coop"}))
     expect("a package on the tokio engine is refused, as every package is the C library without std",
@@ -3973,13 +4130,51 @@ def cmd_selftest() -> int:
            plan_refused({k: v for k, v in package_manifest.items() if k != "stdlib"}, {"engine": "coop"})
            and plan_refused(dict(package_manifest, stdlib="std"), {"engine": "coop"})
            and plan_refused(dict(package_manifest, stdlib="alloc"), {"engine": "coop"}))
+    # The counts of a traced cell: each process's kernel entries are divided by the messages of its own side.
+    counted = {"schema": WINDOWS_COUNTS_SCHEMA, "arm": "W", "transport": "multicast", "batching": False,
+               "workload": "thr", "size": 8, "status": "counted"}
+    sub_count = dict(counted, role="sub", pid=11, syscalls=5000, received=1000, sent=4000,
+                     services={"NtWaitForMultipleObjects": 1000, "NtDeviceIoControlFile": 3000},
+                     afd={"Microsoft-Windows-Winsock-AFD/AfdReceiveFrom/Info": 2000})
+    pub_count = dict(counted, role="pub", pid=12, syscalls=3000, sent=1000, received=4000, services={}, afd={})
+    pong_count = dict(counted, workload="rtt", role="pong", pid=13, syscalls=4000, answered=1000, round_trips=500,
+                      services={}, afd={})
+    ping_count = dict(counted, workload="rtt", role="ping", pid=14, syscalls=4000, round_trips=2000, answered=1000,
+                      services={}, afd={})
+    rows = count_rows([sub_count, pub_count, pong_count, ping_count])
+    expect("a count record is divided by the messages of its side",
+           [row["entries"] for row in rows] == [5.0, 3.0, 4.0, 2.0]
+           and [row["divided_by"] for row in rows] == ["received", "sent", "answered", "round_trips"]
+           and rows[0]["afd"] == 2.0 and rows[0]["services"]["NtDeviceIoControlFile"] == 3.0)
+    lost_count = dict(counted, status="lost", why="ping did not finish in 60 s")
+    expect("a counted cell the runner lost is kept with why, and divides nothing",
+           count_rows([lost_count]) == [{"arm": "W", "transport": "multicast", "batching": False, "workload": "thr",
+                                         "size": 8, "status": "lost", "why": "ping did not finish in 60 s"}])
+
+    def count_refused(line):
+        try:
+            count_rows([line])
+        except Refused:
+            return True
+        return False
+
+    expect("a count of another schema, of no role, of a side that handled nothing or with no count is refused",
+           count_refused(dict(sub_count, schema="wz-other/1"))
+           and count_refused(dict(sub_count, role="relay"))
+           and count_refused(dict(sub_count, received=0))
+           and count_refused({k: v for k, v in sub_count.items() if k != "received"})
+           and count_refused(dict(sub_count, syscalls=-1))
+           and count_refused(dict(sub_count, afd={"AfdReceive": True}))
+           and count_refused(dict(sub_count, services=[])))
     expect("a run on Windows leaves out only the transport perf_probe.c does not build there",
            set(WINDOWS_NOT_RUN) == {"program"})
     # The plan reads the package by the packager's own names, called from `cmd_windows_plan` alone, so a
     # rename there would surface only when a plan is made.
     import pico_windows_package as pwp
-    expect("the packager still names the width, the files and the readers a plan is made from",
-           pwp.ARCHES[WINDOWS_ARCH][0] == x64 and isinstance(pwp.MANIFEST, str) and isinstance(pwp.STATEMENT, str)
+    expect("the packager still names the widths, the files and the readers a plan is made from",
+           set(WINDOWS_PLATFORMS) == set(pwp.ARCHES) == set(pwp.CMAKE_PLATFORMS) and pwp.ARCHES["x64"][0] == x64
+           and callable(getattr(pwp, "arch_of_target", None))
+           and isinstance(pwp.MANIFEST, str) and isinstance(pwp.STATEMENT, str)
            and callable(getattr(pwp, "extract_zip", None)) and callable(getattr(pwp, "verify_findings", None)))
     import wz_config
     expect("the engines a table names are the ones a bench builds on", ENGINES == wz_config.PICO_ENGINES)
@@ -4012,6 +4207,8 @@ def main(argv: list[str]) -> int:
         return cmd_external_record(pathlib.Path(argv[2]), argv[3] if len(argv) == 4 else "")
     if len(argv) == 5 and argv[1] == "windows-plan":
         return cmd_windows_plan(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
+    if len(argv) == 3 and argv[1] == "windows-counts":
+        return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":
         try:
             print(pico_sys_include(pathlib.Path(argv[2]).read_text(encoding="utf-8").splitlines()))

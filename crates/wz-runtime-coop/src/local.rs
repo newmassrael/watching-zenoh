@@ -31,7 +31,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::kept::{Kept, Shared};
+use crate::kept::{Kept, Shared, SharedClaim};
 
 use crate::atomic::{AtomicBool, Ordering};
 use crate::executor::{flag_waker, ClaimedPlace, SpawnRefusal, SpawnRefused, TaskJoin};
@@ -222,14 +222,19 @@ impl<C: ClockSource> CoopLocalSet<C> {
         at: NonNull<u8>,
         memory: NonNull<Kept>,
     ) -> Self {
-        let owner = SetOwner {
-            set: runtime.inner.executor.new_local_set(),
-            runtime: runtime.clone(),
+        // SAFETY: the caller's contract, which is the placing's.
+        let claim = unsafe { SharedClaim::<SetOwner<C>>::placed(at, memory) };
+        let place = claim.value().as_ptr();
+        // SAFETY: the claim's place holds no owner yet, and each field is written once through a
+        // pointer to it, where it stays, so no frame moves the owner there.
+        let owner = unsafe {
+            core::ptr::addr_of_mut!((*place).set).write(runtime.inner.executor.new_local_set());
+            core::ptr::addr_of_mut!((*place).runtime).write(runtime.clone());
+            claim.written()
         };
         Self {
             runtime: runtime.clone(),
-            // SAFETY: the caller's contract, which is the placing's.
-            owner: unsafe { Shared::placed(at, owner, memory) },
+            owner,
             local: PhantomData,
         }
     }

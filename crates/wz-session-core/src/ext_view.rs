@@ -54,6 +54,16 @@ pub trait ExtEntryView {
     /// QoS reader of a received chain needs (`crate::sample::extract_qos_in`),
     /// on the owned chain and on one read where its frame lies alike.
     fn zint(&self) -> Option<u64>;
+
+    /// The parts of a Query's value this entry carries: its encoding's packed id, the encoding's
+    /// schema and the payload. An entry whose codec reads the value as its fields (a Query's own
+    /// entry) answers them; a generic entry is a plain ZBuf whose bytes are the encoding then the
+    /// payload, split here. `None` for any other entry, a value that is a list of slices, and an
+    /// encoding that does not decode.
+    #[cfg(feature = "storage-profile")]
+    fn value_parts(&self) -> Option<crate::encoding::ValueParts<'_>> {
+        crate::encoding::split_value_body_parts(self.plain_zbuf()?)
+    }
 }
 
 /// The entry of `extensions` a reader reads for the extension whose identity is `eid`: the LAST
@@ -122,6 +132,11 @@ impl<T: ExtEntryView + ?Sized> ExtEntryView for &T {
     fn zint(&self) -> Option<u64> {
         (**self).zint()
     }
+
+    #[cfg(feature = "storage-profile")]
+    fn value_parts(&self) -> Option<crate::encoding::ValueParts<'_>> {
+        (**self).value_parts()
+    }
 }
 
 /// An entry whose plain ZBuf bytes outlive the value that answers for them: [`ExtEntryView::plain_zbuf`]
@@ -132,6 +147,12 @@ impl<T: ExtEntryView + ?Sized> ExtEntryView for &T {
 pub trait ExtEntryBytes<'c>: ExtEntryView {
     /// [`ExtEntryView::plain_zbuf`], for as long as `'c`.
     fn plain_zbuf_in(&self) -> Option<&'c [u8]>;
+
+    /// [`ExtEntryView::value_parts`], for as long as `'c`.
+    #[cfg(feature = "storage-profile")]
+    fn value_parts_in(&self) -> Option<crate::encoding::ValueParts<'c>> {
+        crate::encoding::split_value_body_parts(self.plain_zbuf_in()?)
+    }
 }
 
 impl<'c, T: ExtEntryView + ?Sized> ExtEntryBytes<'c> for &'c T {
@@ -139,6 +160,12 @@ impl<'c, T: ExtEntryView + ?Sized> ExtEntryBytes<'c> for &'c T {
         // `self` is a `&&'c T`; the inner reference is `Copy` and outlives this call.
         let entry: &'c T = self;
         entry.plain_zbuf()
+    }
+
+    #[cfg(feature = "storage-profile")]
+    fn value_parts_in(&self) -> Option<crate::encoding::ValueParts<'c>> {
+        let entry: &'c T = self;
+        entry.value_parts()
     }
 }
 
@@ -316,19 +343,23 @@ mod query {
     use super::{
         ExtEntryBytes, ExtEntryOwned, ExtEntryOwnedVariant, ExtEntryStorage, ExtEntryView,
     };
-    use sce_forge_runtime::codec::{HoldsBytes, UnknownTag};
-    use wz_codecs::ext_zbuf::ExtZbufValueField;
+    use sce_forge_runtime::codec::{CodecError, UnknownTag};
+    use wz_codecs::query_ext_body::{
+        QueryExtBodyOwned, QueryExtBodyUnknownTag, QueryExtBodyVariantIn, QueryExtBodyViewVariant,
+    };
     use wz_codecs::query_ext_entry::{
-        QueryExtEntryOwned, QueryExtEntryOwnedVariant, QueryExtEntryStorage,
-        QueryExtEntryUnknownTag,
+        QueryExtEntryDefaultArm, QueryExtEntryOwned, QueryExtEntryOwnedVariant,
+        QueryExtEntryStorage, QueryExtEntryUnknownTag, QueryExtEntryViewVariant,
     };
-    use wz_codecs::query_value_zbuf::{
-        QueryValueZbufAfterShm, QueryValueZbufOwned, QueryValueZbufValueField,
-    };
+    use wz_codecs::query_value_zbuf::{QueryValueZbufAfterShm, QueryValueZbufOwned};
 
     /// A Query's entry at any storage profile, the lent one included
     /// (`QueryExtEntry<'_>`), which the receive path that dispatches a Request
     /// without copying it reads the Query's chain through.
+    ///
+    /// The value (its identity's own arm) is read as its fields, an encoding and a payload
+    /// ([`ExtEntryView::value_parts`]), and is no plain ZBuf; every other identity is read by its
+    /// encoding under the arm no identity names, where a ZBuf is plain.
     impl<S: QueryExtEntryStorage> ExtEntryView for QueryExtEntryOwned<S> {
         fn header(&self) -> u8 {
             self.header
@@ -344,23 +375,78 @@ mod query {
 
         fn plain_zbuf(&self) -> Option<&[u8]> {
             match &self.body {
-                // `value` is on the plain shape only: the sliced shape has an
-                // encoding and a list of slices instead.
-                QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
-                    QueryValueZbufAfterShm::NotAfterShm { value } => {
-                        Some(value.as_bytes().into_inner())
+                QueryExtEntryOwnedVariant::Default(arm) => match &arm.body().body {
+                    QueryExtBodyVariantIn::CodecZenohExtZbuf(z) => {
+                        Some(z.value.as_bytes().into_inner())
                     }
-                    QueryValueZbufAfterShm::AfterShm { .. } => None,
+                    _ => None,
                 },
-                _ => None,
+                QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(_) => None,
             }
         }
 
         fn zint(&self) -> Option<u64> {
             match &self.body {
-                QueryExtEntryOwnedVariant::CodecZenohExtZint(z) => Some(z.value),
-                _ => None,
+                QueryExtEntryOwnedVariant::Default(arm) => match &arm.body().body {
+                    QueryExtBodyVariantIn::CodecZenohExtZint(z) => Some(z.value),
+                    _ => None,
+                },
+                QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(_) => None,
             }
+        }
+
+        #[cfg(feature = "storage-profile")]
+        fn value_parts(&self) -> Option<crate::encoding::ValueParts<'_>> {
+            match &self.body {
+                // The plain shape only: the sliced one is an encoding and a list of slices.
+                QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
+                    QueryValueZbufAfterShm::NotAfterShm { value } => {
+                        Some(crate::encoding::ValueParts {
+                            packed_id: value.encoding.packed_id,
+                            schema: value
+                                .encoding
+                                .schema
+                                .as_ref()
+                                .map(|schema| schema.as_bytes().into_inner()),
+                            payload: value.payload.as_bytes().into_inner(),
+                        })
+                    }
+                    QueryValueZbufAfterShm::AfterShm { .. } => None,
+                },
+                QueryExtEntryOwnedVariant::Default(_) => None,
+            }
+        }
+    }
+
+    /// The bytes of a plain ZBuf entry of a Query's chain read where its frame lies: an entry under
+    /// the arm no identity names, read by its encoding.
+    fn view_plain_zbuf<'a>(body: &QueryExtEntryViewVariant<'a>) -> Option<&'a [u8]> {
+        match body {
+            QueryExtEntryViewVariant::Default(arm) => match &arm.body().body {
+                QueryExtBodyViewVariant::CodecZenohExtZbuf(z) => Some(z.value.into_inner()),
+                _ => None,
+            },
+            QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_) => None,
+        }
+    }
+
+    /// The parts of a Query's value read where its frame lies, the plain shape alone.
+    #[cfg(feature = "storage-profile")]
+    fn view_value_parts<'a>(
+        body: &QueryExtEntryViewVariant<'a>,
+    ) -> Option<crate::encoding::ValueParts<'a>> {
+        match body {
+            QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
+                QueryValueZbufAfterShm::NotAfterShm { value } => {
+                    Some(crate::encoding::ValueParts {
+                        packed_id: value.encoding.packed_id,
+                        schema: value.encoding.schema.map(|schema| schema.into_inner()),
+                        payload: value.payload.into_inner(),
+                    })
+                }
+                QueryValueZbufAfterShm::AfterShm { .. } => None,
+            },
+            QueryExtEntryViewVariant::Default(_) => None,
         }
     }
 
@@ -380,45 +466,42 @@ mod query {
         }
 
         fn plain_zbuf(&self) -> Option<&[u8]> {
-            use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
-            match &self.body {
-                // As on the owned entry: only the plain shape has `value`.
-                QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
-                    QueryValueZbufAfterShm::NotAfterShm { value } => Some(value.into_inner()),
-                    QueryValueZbufAfterShm::AfterShm { .. } => None,
-                },
-                _ => None,
-            }
+            view_plain_zbuf(&self.body)
         }
 
         fn zint(&self) -> Option<u64> {
-            use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
             match &self.body {
-                QueryExtEntryViewVariant::CodecZenohExtZint(z) => Some(z.value),
-                _ => None,
+                QueryExtEntryViewVariant::Default(arm) => match &arm.body().body {
+                    QueryExtBodyViewVariant::CodecZenohExtZint(z) => Some(z.value),
+                    _ => None,
+                },
+                QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_) => None,
             }
+        }
+
+        #[cfg(feature = "storage-profile")]
+        fn value_parts(&self) -> Option<crate::encoding::ValueParts<'_>> {
+            view_value_parts(&self.body)
         }
     }
 
     impl<'a> ExtEntryBytes<'a> for wz_codecs::query_ext_entry::QueryExtEntryView<'a> {
         fn plain_zbuf_in(&self) -> Option<&'a [u8]> {
-            use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
-            match &self.body {
-                QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
-                    QueryValueZbufAfterShm::NotAfterShm { value } => Some(value.into_inner()),
-                    QueryValueZbufAfterShm::AfterShm { .. } => None,
-                },
-                _ => None,
-            }
+            view_plain_zbuf(&self.body)
+        }
+
+        #[cfg(feature = "storage-profile")]
+        fn value_parts_in(&self) -> Option<crate::encoding::ValueParts<'a>> {
+            view_value_parts(&self.body)
         }
     }
 
     /// How many payload bytes the VALUE of a Query carries, as upstream counts
     /// them (`commons/zenoh-protocol/src/network/request.rs` @
     /// `q.ext_body.as_ref().map_or(0, |b| b.payload.len())`), and `0` for a
-    /// Query that has none: the bytes after the encoding when the value is a
-    /// plain run of bytes, and the length of the buffer each slice names when it
-    /// is a list of slices, which is how a sliced Put's payload is counted
+    /// Query that has none: the payload the value's codec reads after its encoding
+    /// when the value is a plain run of bytes, and the length of the buffer each slice
+    /// names when it is a list of slices, which is how a sliced Put's payload is counted
     /// ([`crate::put_payload::slices_len`]). The statistics and the low-pass
     /// size limit both ask this, so a value in shared memory is as large to one
     /// as to the other.
@@ -431,92 +514,95 @@ mod query {
             match &ext.body {
                 QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(z) => match &z.after_shm {
                     QueryValueZbufAfterShm::NotAfterShm { value } => {
-                        crate::encoding::split_value_body(value.as_bytes().into_inner())
-                            .map_or(0, |(_, payload)| payload.len())
+                        value.payload.as_bytes().into_inner().len()
                     }
                     QueryValueZbufAfterShm::AfterShm { slices, .. } => {
                         crate::put_payload::slices_len(SceList::as_slice(slices.inner()))
                     }
                 },
-                _ => 0,
+                QueryExtEntryOwnedVariant::Default(_) => 0,
             }
         })
     }
 
-    /// [`query_value_payload_len`] for a Query read as its view, where its frame lies: the bytes
-    /// after the encoding of a plain value, or the buffers its slices name.
+    /// [`query_value_payload_len`] for a Query read as its view, where its frame lies: the payload
+    /// of a plain value, or the buffers its slices name.
     #[cfg(feature = "alloc")]
     pub fn query_view_value_len(query: &wz_codecs::query::QueryView<'_>) -> usize {
-        use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
         super::last_by_eid_in(
             super::walked(query.extensions.as_deref()),
             crate::ext_header::body_eid::QUERY_VALUE,
         )
         .map_or(0, |ext| match &ext.body {
             QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(zbuf) => match &zbuf.after_shm {
-                QueryValueZbufAfterShm::NotAfterShm { value } => {
-                    crate::encoding::split_value_body(value.into_inner())
-                        .map_or(0, |(_, payload)| payload.len())
-                }
+                QueryValueZbufAfterShm::NotAfterShm { value } => value.payload.into_inner().len(),
                 QueryValueZbufAfterShm::AfterShm { slices, .. } => slices
                     .inner()
                     .iter()
                     .map(|slice| crate::put_payload::slice_len(&slice))
                     .sum(),
             },
-            _ => 0,
+            QueryExtEntryViewVariant::Default(_) => 0,
         })
     }
 
-    /// A generic extension entry as the entry of a Query's chain. The three
-    /// entries a Query is built with (the value, the source info, the
-    /// attachment) are all plain, so a ZBuf body becomes the plain shape of the
-    /// Query's own ZBuf body, with the length and the bytes it had and no
-    /// encoding and no slices; the unit and z64 arms and an unknown encoding
-    /// carry over unchanged.
+    /// A generic extension entry as the entry of a Query's chain. The entry at the value's
+    /// identity is the value read as its fields from the ZBuf's bytes, its encoding then its
+    /// payload, which every value built here is (`crate::query_value_ext`); every other entry is
+    /// the body of an identity no arm names, its unit, z64 or ZBuf carried over unchanged.
     ///
-    /// The ZBuf body moves across as it is, so the profile holds both bodies'
-    /// bytes in one container: true of every profile wz stores at, the heap, the
-    /// receive-side one and a node's deployment, which gives both the same
-    /// capacity.
-    pub fn query_ext_from_generic<S>(ext: ExtEntryOwned<S>) -> QueryExtEntryOwned<S>
+    /// Refused with the value codec's error for a value whose bytes do not read as an encoding,
+    /// and with `InconsistentSource` for an entry whose header's encoding is not its body's.
+    pub fn query_ext_from_generic<S>(
+        ext: ExtEntryOwned<S>,
+    ) -> Result<QueryExtEntryOwned<S>, CodecError>
     where
         S: ExtEntryStorage
             + QueryExtEntryStorage
-            + HoldsBytes<
-                QueryValueZbufValueField,
-                Bytes = <S as HoldsBytes<ExtZbufValueField>>::Bytes,
-            >,
+            + for<'x> wz_codecs::query_value::QueryValueFrom<'x>,
     {
+        let tag = ext.header & !crate::ext_header::EXT_FLAG_Z;
         let body = match ext.body {
-            ExtEntryOwnedVariant::CodecZenohExtUnit(unit) => {
-                QueryExtEntryOwnedVariant::CodecZenohExtUnit(unit)
-            }
-            ExtEntryOwnedVariant::CodecZenohExtZint(zint) => {
-                QueryExtEntryOwnedVariant::CodecZenohExtZint(zint)
-            }
-            ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => {
+            ExtEntryOwnedVariant::CodecZenohExtZbuf(z)
+                if tag == crate::ext_header::body_eid::QUERY_VALUE =>
+            {
+                let mut bytes =
+                    sce_forge_runtime::codec::SceCursor::new(z.value.as_bytes().into_inner());
+                let value = wz_codecs::query_value::QueryValueOwned::<S>::decode(&mut bytes)?;
                 QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(QueryValueZbufOwned {
-                    after_shm: QueryValueZbufAfterShm::NotAfterShm { value: z.value },
+                    after_shm: QueryValueZbufAfterShm::NotAfterShm { value },
                     slice_count: None,
                 })
             }
-            ExtEntryOwnedVariant::Default { tag, body } => {
-                // The two entries read the same two-bit tag and name the same arms, so a tag the
-                // generic entry's default arm holds is one the Query's holds. The conversion
-                // proves it at compile time: it builds only when the target admits every tag the
-                // source can hold, so a codec change that gives the two different arms stops the
-                // build here.
-                QueryExtEntryOwnedVariant::Default {
-                    tag: QueryExtEntryUnknownTag::from_unknown(tag),
-                    body,
-                }
+            other => {
+                let body = match other {
+                    ExtEntryOwnedVariant::CodecZenohExtUnit(unit) => {
+                        QueryExtBodyVariantIn::CodecZenohExtUnit(unit)
+                    }
+                    ExtEntryOwnedVariant::CodecZenohExtZint(zint) => {
+                        QueryExtBodyVariantIn::CodecZenohExtZint(zint)
+                    }
+                    ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => {
+                        QueryExtBodyVariantIn::CodecZenohExtZbuf(z)
+                    }
+                    // The two bodies read the same two-bit encoding and name the same arms, so a
+                    // tag the generic entry's default arm holds is one the Query's body holds. The
+                    // conversion builds only when the target admits every tag the source can hold.
+                    ExtEntryOwnedVariant::Default { tag, body } => QueryExtBodyVariantIn::Default {
+                        tag: QueryExtBodyUnknownTag::from_unknown(tag),
+                        body,
+                    },
+                };
+                let arm = QueryExtEntryUnknownTag::new(tag)
+                    .and_then(|tag| QueryExtEntryDefaultArm::new(tag, QueryExtBodyOwned { body }))
+                    .ok_or(CodecError::InconsistentSource)?;
+                QueryExtEntryOwnedVariant::Default(arm)
             }
         };
-        QueryExtEntryOwned {
+        Ok(QueryExtEntryOwned {
             header: ext.header,
             body,
-        }
+        })
     }
 }
 
@@ -524,3 +610,65 @@ mod query {
 pub use query::query_ext_from_generic;
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
 pub use query::{query_value_payload_len, query_view_value_len};
+
+/// A generic entry moved into a Query's chain: the value read as its fields, every other identity
+/// a body read by its encoding, and the entries no Query entry can hold refused.
+#[cfg(all(test, feature = "codec-request", feature = "alloc"))]
+mod query_entry_tests {
+    use super::{query_ext_from_generic, ExtEntryView};
+    use crate::ext_header::body_eid;
+    use crate::wire::WireStorage;
+    use sce_forge_runtime::codec::CodecError;
+    use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
+    use wz_codecs::ext_zbuf::ExtZbufOwned;
+
+    /// A generic ZBuf entry of `header` holding `bytes`.
+    fn zbuf(header: u8, bytes: &[u8]) -> ExtEntryOwned<WireStorage> {
+        ExtEntryOwned {
+            header,
+            body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
+                value_len: bytes.len() as u64,
+                value: crate::codec_owned::owned_bytes(bytes).expect("a short body fits"),
+            }),
+        }
+    }
+
+    /// The value's identity is read as an encoding and a payload, and is no plain ZBuf; an
+    /// attachment is a plain ZBuf and no value. Turned red by the value's arm taken for another
+    /// identity (the `tag == body_eid::QUERY_VALUE` guard), or the value's payload read with its
+    /// encoding still in front of it.
+    #[test]
+    fn the_value_is_read_as_its_fields_and_another_zbuf_as_plain_bytes() {
+        let value = query_ext_from_generic(zbuf(body_eid::QUERY_VALUE, &[0x00, b'p', b'l']))
+            .expect("an encoding and a payload are a value");
+        assert_eq!(value.plain_zbuf(), None, "the value is not a plain ZBuf");
+        assert_eq!(
+            value.value_parts(),
+            Some(crate::encoding::ValueParts {
+                packed_id: 0,
+                schema: None,
+                payload: &b"pl"[..],
+            })
+        );
+        let attachment =
+            query_ext_from_generic(zbuf(body_eid::QUERY_ATTACHMENT, b"att")).expect("a ZBuf");
+        assert_eq!(attachment.plain_zbuf(), Some(&b"att"[..]));
+        assert_eq!(attachment.value_parts(), None, "an attachment is no value");
+        assert_eq!(attachment.eid(), body_eid::QUERY_ATTACHMENT);
+    }
+
+    /// A value whose bytes do not read as an encoding is refused, as the codec refuses it on the
+    /// wire, and so is an entry whose header names another encoding than its body has. Turned red
+    /// by the value read without its codec, or the default arm built without its check
+    /// (`QueryExtEntryDefaultArm::new`).
+    #[test]
+    fn a_value_that_is_no_encoding_and_a_header_its_body_belies_are_refused() {
+        // A ZInt that never ends is no encoding.
+        assert!(query_ext_from_generic(zbuf(body_eid::QUERY_VALUE, &[0x80])).is_err());
+        // Id 1 under the z64 encoding (0x21) with a ZBuf body.
+        assert_eq!(
+            query_ext_from_generic(zbuf(0x21, b"x")).err(),
+            Some(CodecError::InconsistentSource)
+        );
+    }
+}

@@ -85,6 +85,70 @@ impl<S: OpenBodyStorage> Default for OpenBodyIn<S> {
     }
 }
 
+/// The fields of `OpenBody` in wire order, read by the runtime's one
+/// walker: the codec is read once per event, not on the per-message path
+/// (docs/adr/0155).
+static OPEN_BODY_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
+    use ::sce_forge_runtime::codec::{Bits, FieldTable, Gate, Read, Row, Source};
+    const ROWS: &[Row] = &[
+        Row { read: Read::Zint { bits: 64 }, gate: Gate::Always },
+        Row { read: Read::Zint { bits: 64 }, gate: Gate::Always },
+        Row { read: Read::Zint { bits: 64 }, gate: Gate::Clear(Bits::range(Source::Input(0), 0, 1)) },
+        Row { read: Read::Bytes { len: Bits::whole(Source::Row(2)), max: u64::MAX }, gate: Gate::Clear(Bits::range(Source::Input(0), 0, 1)) },
+    ];
+    FieldTable::new(ROWS)
+};
+
+// The stores of `OpenBody` by the index of each row of OPEN_BODY_FIELDS.
+impl<'f, S: OpenBodyFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for OpenBodyIn<S> {
+    fn number(&mut self, row: usize, value: u64) {
+        match row {
+            0 => {
+                self.lease = value;
+            }
+            1 => {
+                self.initial_sn = value;
+            }
+            2 => {
+                self.cookie_len = Some(value);
+            }
+            _ => {},
+        }
+    }
+    fn bytes(&mut self, row: usize, bytes: &'f [u8]) -> Result<(), CodecError> {
+        match row {
+            3 => {
+                let stored = match ::sce_forge_runtime::codec::Bounded::new(bytes) {
+                    Some(value) => value.store::<S, OpenBodyCookieField>(),
+                    None => Err(CodecError::LengthOutOfRange),
+                };
+                match stored {
+                    Ok(stored) => {
+                        self.cookie = Some(stored);
+                        Ok(())
+                    }
+                    Err(refused) => {
+                        self.cookie = None;
+                        Err(refused)
+                    }
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+    fn absent(&mut self, row: usize) {
+        match row {
+            2 => {
+                self.cookie_len = None;
+            }
+            3 => {
+                self.cookie = None;
+            }
+            _ => {},
+        }
+    }
+}
+
 #[allow(dead_code)]
 impl<S: OpenBodyStorage> OpenBodyIn<S> {
     /// Construct an instance with every field at its own type's
@@ -135,46 +199,11 @@ impl<S: OpenBodyStorage> OpenBodyIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The body is the table of its fields, read by the runtime's one walker
+    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     #[inline(never)]
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self, a: u8) where S: OpenBodyFrom<'f> {
-        // Declared-but-unconsumed flag inputs: defensive suppress per declared
-        // `<sce:flag-input>` so codecs that haven't (yet) consumed an
-        // input via `present-if` compile cleanly. The validator enforces
-        // declaration; consumption is a per-codec design choice.
-        let _ = a;
-        // Streaming decode (SSOT selection: `needs_streaming`).
-        // The positional `raw[byte_off]` path is valid only when every
-        // field's absolute offset is fixed at codegen time; this branch
-        // handles every codec where it is not — present-if-gated fields
-        // (runtime presence), VLE / repeat / TLV-chain / embed fields
-        // (runtime width), string fields (UTF-8 decode), and a fixed field
-        // after a variable-length payload (offset depends on the payload
-        // length). Each field reads its own bytes from the reader and
-        // consumes exactly what it read. Per-field `is_repeat` /
-        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
-        // every other field flows through `present_if_decode_stmt`, whose
-        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let lease = cursor.read_vle_u64();
-        let initial_sn = cursor.read_vle_u64();
-        let cookie_len = if (a & 0x01u8) == 0 {
-            let _v = cursor.read_vle_u64();
-            Some(_v)
-        } else {
-            None
-        };
-        let cookie = if let Some(_len) = cookie_len {
-            let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
-        } else {
-            None
-        };
-        let cookie = cursor.settle(cookie.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
-        let cookie = cursor.hold(cookie.map(|_v| _v.store::<S, OpenBodyCookieField>()).transpose());
-        _out.lease = lease;
-        _out.initial_sn = initial_sn;
-        _out.cookie_len = cookie_len;
-        _out.cookie = cookie;
-
+        ::sce_forge_runtime::codec::read_table(cursor, &OPEN_BODY_FIELDS, &[u64::from(a)], _out);
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the

@@ -1925,12 +1925,12 @@ pub(crate) struct Takes {
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `read_pass`, `HandBack`).
-    #[cfg(feature = "threads")]
+    /// (`direct`'s `read_pass`, `HandBack`): a form that keeps the round has no such read.
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
     /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
     /// bound.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
@@ -3852,8 +3852,9 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     wake: Option<StackWake>,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
     /// so a subscriber that keeps its payload takes a share of the buffer (`Core::payload_cell`).
-    /// None where the links take their buffers on use.
-    #[cfg(not(wz_on_use))]
+    /// None where the links take their buffers on use. Held only by the form that hands a lent
+    /// Push to its subscribers one at a time (`pinned`), the one that names the buffer.
+    #[cfg(all(not(wz_round), not(wz_on_use)))]
     rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
@@ -5370,8 +5371,10 @@ impl wz_session_core::plane_lock::LockFamily for CoopLocks {
         unsafe { os::mutex_in(place, make) }
     }
 
+    // A called take: the planes' locks are taken at a connectivity event, a get's final or a queue
+    // found holding something, never per sample, so each site carries a call and not the take.
     fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut lock.lock())
+        f(&mut lock.lock_called())
     }
 }
 
@@ -5406,6 +5409,21 @@ mod plane_lock_tests {
         assert_eq!(CoopLocks::with(lock, |value| (value[0], value[63])), (7, 7));
         // SAFETY: the lock was made in the place and is dropped once, there.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// A plane's `with` hands `f` the value under the lock and lets the lock go as it returns: what
+    /// `f` wrote is there for the next take, and a try finds the lock free between the two. Turned
+    /// red by a `with` whose guard outlives `f`, or that hands `f` a copy of the value.
+    #[test]
+    fn a_planes_with_lets_the_lock_go_when_it_returns() {
+        let lock = Mutex::new(0u32);
+        let written = CoopLocks::with(&lock, |value| {
+            *value += 1;
+            *value
+        });
+        assert_eq!(written, 1);
+        assert!(lock.try_lock().is_some(), "free once `with` returned");
+        assert_eq!(CoopLocks::with(&lock, |value| *value), 1, "what `f` wrote");
     }
 }
 
@@ -7618,7 +7636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// take a share of the buffer rather than copy it: named only while the pool keeps another
     /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
     /// payload or one that lies in no buffer of the pool.
-    #[cfg(not(wz_on_use))]
+    #[cfg(all(not(wz_round), not(wz_on_use)))]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
         let pool = self.rx_shares.as_ref()?;
         if payload.is_empty() || pool.in_use() >= pool.capacity() {
@@ -8183,18 +8201,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 *clock_now.get_or_insert_with(|| self.now_us()),
             ),
             None => bound,
-        };
-        // A count a step with no look moved (`direct`'s quiet step: a peer's declaration it read)
-        // is the next look's to settle, which the read after it makes with no wait.
-        #[cfg(all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
-        let most = if self.ledger.counts_moved(self.seen()) {
-            0
-        } else {
-            most
         };
         // A group's burst waits for nothing: the move that ends it has each link read again
         // (`LinkSupervisor::links_moved`).
@@ -8925,7 +8931,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // read out of where it lies once, below, into the part of the engine that keeps it, the
         // links' tables first, or let go of there.
         let lent = held.let_go();
-        #[cfg(not(wz_on_use))]
+        #[cfg(all(not(wz_round), not(wz_on_use)))]
         let rx_shares = {
             use wz_runtime_coop::link_storage::BufferSource;
             lent.transport
@@ -9114,7 +9120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .write(RegistryLend::over(lent.steps.registry.share()));
             #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
             addr_of_mut!((*at).wake).write(wake);
-            #[cfg(not(wz_on_use))]
+            #[cfg(all(not(wz_round), not(wz_on_use)))]
             addr_of_mut!((*at).rx_shares).write(rx_shares);
             addr_of_mut!((*at).entropy).write(entropy);
             addr_of_mut!((*at).config).write(config);
@@ -9229,7 +9235,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     registry_lend: _,
                 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
                     wake: _,
-                #[cfg(not(wz_on_use))]
+                #[cfg(all(not(wz_round), not(wz_on_use)))]
                     rx_shares: _,
                 entropy: _,
                 config: _,
@@ -9853,8 +9859,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Each row of the session's face table that holds a group: its place, the place its group's
-    /// tables name, and whether the row holds no link of the faces' with its life `Idle`.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    /// tables name, and whether the row holds no link of the faces' with its life `Idle`. Compiled
+    /// where its readers are, the tests of members stepped by their read tasks (`tests::group`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn group_face_rows(&self) -> Vec<(usize, usize, bool)> {
         self.live().map_or_else(Vec::new, |core| {
             core.0
@@ -9872,8 +9885,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Whether every group the session joined waits with the session's one pace, which the open
-    /// made, and none with one its join made.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    /// made, and none with one its join made. Compiled where its readers are, as
+    /// [`Self::group_face_rows`] is.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn groups_wait_with_the_sessions_pace(&self) -> bool {
         self.live().is_some_and(|core| {
             core.0.transport.joins_groups()
@@ -12450,12 +12470,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if let Some(held) = unwatched.held {
                     core.let_go_of_keyexpr(held, tx);
                 }
-                // A listener's own filter asked no group; a filter's Interest, read off its row,
-                // ends on each group it asked.
+                // A listener's own filter asked no group; a filter's Interest on each group it
+                // asked ends by the id its row spent, which the groups were asked by whether or not
+                // the links were asked an Interest by it.
                 #[cfg(feature = "group")]
-                if let (WatchedRow::Filter(_), Some(interest)) = (what, unwatched.interest_final) {
+                if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
                     for group in core.transport.groups() {
-                        group.end_filter(u64::from(interest));
+                        group.end_filter(u64::from(spent));
                     }
                 }
                 unwatched.row

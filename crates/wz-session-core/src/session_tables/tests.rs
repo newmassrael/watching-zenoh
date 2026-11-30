@@ -7623,6 +7623,55 @@ fn a_filter_and_a_listener_go_by_one_unwatch() {
     assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
 }
 
+/// A write filter's undeclaration hands back the id it spent, which the session's groups were
+/// asked by: its Interest's where it asked the peers one, the id it spent where it asked nothing,
+/// and none where nothing named it on the wire. Only the first has an Interest to end.
+///
+/// # Control
+///
+/// An undeclaration that read the spent id off the Interest alone reds `spent`; one that ended
+/// an Interest no peer was asked reds `no Interest`; a quiet filter's row that kept an id reds
+/// `quiet`.
+#[test]
+fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
+    let mut tables = Tables::new();
+    let filter = |ask| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask,
+    };
+    let asking = tables
+        .declare_entity(
+            "demo/a",
+            KeyForm::default(),
+            filter(Some(InterestName::whole("demo/a"))),
+        )
+        .unwrap();
+    let handle: WriteFilterHandle = asking.row.handle().unwrap();
+    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    assert_eq!(
+        gone.interest_final,
+        Some(asking.id),
+        "CONTROL: its Interest ends"
+    );
+    assert_eq!(gone.spent, Some(asking.id));
+
+    let spending = tables
+        .declare_entity("demo/s", KeyForm::default(), filter(None))
+        .unwrap();
+    let handle: WriteFilterHandle = spending.row.handle().unwrap();
+    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    assert_eq!(gone.interest_final, None, "no Interest");
+    assert_eq!(gone.spent, Some(spending.id), "spent");
+
+    let quiet = tables
+        .declare_write_filter_as(Plane::Subscribers, "demo/q", false, None, None)
+        .unwrap();
+    let gone = tables.undeclare_write_filter_quietly(quiet.handle).unwrap();
+    assert_eq!(gone.interest_final, None);
+    assert_eq!(gone.spent, None, "quiet");
+}
+
 /// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
 /// until the last call ended and the row was let go: the one wait every kind's undeclaration
 /// reads.

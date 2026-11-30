@@ -46,14 +46,19 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # need a host's lock, clock or threads, and the links over the host's own sockets, ttys and FIFOs.
 # The image's set builds the library alone (`clippy-targets`): its tests are a host's programs, and
 # a host links no test of the image, whose lock, threads and tick rate are the board's
-# (`wz_os_*` of `deploy/zephyr-common/wz_os_zephyr.c`, `WZ_TICKS_PER_SEC`).
+# (`wz_os_*` of `deploy/zephyr-common/wz_os_zephyr.c`, `WZ_TICKS_PER_SEC`). `single-thread` is
+# refused beside `multi-thread` and the tokio engine, so the host's arm of one thread is a set of
+# its own, which gives up the tokio engine, the image and `multi-thread`, and every other set gives
+# it up.
 [package.metadata.wz-docs]
 feature-sets = [
-    { name = "tokio", except = ["os-host", "os-zephyr"] },
-    { name = "host", except = ["engine-tokio", "os-zephyr"] },
+    { name = "tokio", except = ["os-host", "os-zephyr", "single-thread"] },
+    { name = "host", except = ["engine-tokio", "os-zephyr", "single-thread"] },
+    { name = "host-single-thread", except = ["engine-tokio", "os-zephyr", "multi-thread"] },
     { name = "zephyr", except = [
         "engine-tokio",
         "os-host",
+        "single-thread",
         "scout",
         "advanced",
         "admin-space",
@@ -202,7 +207,9 @@ os-zephyr = [
 # SHAKE128 of them: zenoh-pico draws that origin from its random source, so the derivation is no
 # part of this ABI's contract, and the Keccak permutation is not linked. Its one SHA-256, the
 # acceptor's cookie MAC, is compiled small (`sha256-compact`): the same digest, a handshake's few
-# compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1).
+# compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
+# library's, written by `inet_ntop` and read by `inet_pton` (`host-address-text`), as zenoh-pico's
+# links write and read theirs.
 os-host = [
     "dep:wz-capi-coop",
     "dep:wz-host-sync",
@@ -213,6 +220,7 @@ os-host = [
     "wz-capi-port/os-sys",
     "wz-session-core/initial-sn-compact",
     "wz-session-core/sha256-compact",
+    "wz-session-core/host-address-text",
     "wz-session-core/limits-lent-at-open",
     "wz-session-core/session-fixed-storage",
     "wz-session-core/session-keeps-keyexprs",
@@ -926,6 +934,14 @@ gossip = ["engine-tokio", "peer", "wz-capi-core/gossip"]
 # read task in the multi-threaded one, so this selects no engine; it gives the cooperative one its
 # read task (`wz-capi-coop`'s `threads`).
 multi-thread = ["wz-capi-core?/multi-thread", "wz-capi-coop?/threads"]
+# `single-thread`: the single-threaded arm, stated. A library of it is entered by one thread at a
+# time and starts no thread, as zenoh-pico's single-threaded build is, so the host's locks it is
+# built over (`wz-host-sync`, beside `os-host`) are flags and their notifications nothing, and a
+# thread the library would start is refused (`wz-host-sync`'s `one-thread`). A build with neither
+# this nor `multi-thread` is the single-threaded arm over the host's locks as they are. It is
+# refused beside `multi-thread` and beside the tokio engine, which runs threads of its own
+# (`src/lib.rs`). In a Zephyr image it changes nothing: the locks there are the kernel's.
+single-thread = ["wz-host-sync?/one-thread"]
 # The two switches of the tokio engine's drive, which a build of that engine names beside it (the
 # `tokio` option of the engine axis in deploy/wz-config.toml); see wz-capi-core's features of these
 # names. They mean nothing on the cooperative engine and leave with the tokio engine (phase P5).

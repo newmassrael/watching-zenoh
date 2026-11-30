@@ -2262,7 +2262,9 @@ pub(crate) enum BodyRule {
     /// `let Some(len) = header.len.checked_sub(start - end) else {`): an `Encoding` that fits the
     /// body, a ZInt id of at most 32 bits and, when its low bit says so, a schema of the length its
     /// ZInt gives, as zenoh-pico reads it (`vendor/zenoh-pico/src/protocol/codec.c` @ `_Z_RETURN_IF_ERR(_z_zint32_decode(&id, zbf));`).
-    /// Whether the schema is one is [`AddedRules::schema`].
+    /// Whether the schema is one is [`AddedRules::schema`]. A Query's own entry reads its value as
+    /// its fields by the codec, which refuses what this reader refuses; the rule judges a value
+    /// held as a plain ZBuf.
     QueryValue,
 }
 

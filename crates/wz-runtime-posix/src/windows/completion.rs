@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The I/O completion port a session's read task waits on (docs/win-budget/win-io-structure.md
+//! section 4.1): made once a read task, each socket the task reads associated with it under the key
+//! of the row that reads the socket, a wake posted to it as a packet no row's key names, and one
+//! dequeue taking every completion that is ready.
+//!
+//! A receive posted on an associated socket that completes in the call that posts it queues a packet
+//! all the same, unless the socket is set to skip it (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`); then
+//! its bytes are the caller's at once and the port is not asked for them. The skip is set only where
+//! every provider of the socket's protocol hands out handles of the file system
+//! (`XP1_IFS_HANDLES`): a layered provider that does not may still queue the packet, which a row that
+//! read its bytes in place would then read again.
+
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Networking::WinSock as ws;
+use windows_sys::Win32::Storage::FileSystem::SetFileCompletionNotificationModes;
+use windows_sys::Win32::System::WindowsProgramming::{
+    FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE,
+};
+use windows_sys::Win32::System::IO::{
+    CreateIoCompletionPort, GetQueuedCompletionStatusEx, PostQueuedCompletionStatus,
+    OVERLAPPED_ENTRY,
+};
+
+/// The key of a wake's packet. A row's key is its place in the session's table, which is far below
+/// it on either width.
+pub const WAKE_KEY: usize = usize::MAX;
+
+/// The modes an associated socket is given where its providers allow: a completion in place
+/// queues no packet, and sets no event of the socket's handle, which no wait reads.
+const SKIP_IN_PLACE: u8 =
+    (FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | FILE_SKIP_SET_EVENT_ON_HANDLE) as u8;
+
+/// How many providers of one protocol are read. A host with more is one whose sockets are not
+/// given the skip: their completions in place are read off the port as any other.
+const PROVIDERS_READ: usize = 8;
+
+/// What a socket associated with the port does with a receive that completes in the call that
+/// posts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InPlace {
+    /// It queues no packet: the call's answer is the completion, and the row reads its bytes then.
+    Skipped,
+    /// It queues a packet, as a receive that completes later does.
+    Queued,
+}
+
+/// An I/O completion port: the one wait of a read task, over every socket associated with it and the
+/// wakes posted to it.
+pub struct CompletionPort {
+    port: HANDLE,
+}
+
+// SAFETY: the port is a kernel object; associating, posting to and dequeuing from one port are
+// calls the system makes safe from any thread, and the handle is closed once, by the drop.
+unsafe impl Send for CompletionPort {}
+// SAFETY: as for `Send`: every method takes `&self` and is one system call on the handle.
+unsafe impl Sync for CompletionPort {}
+
+impl CompletionPort {
+    /// A port of its own, dequeued by one thread at a time: the system's error code when it makes
+    /// none.
+    pub fn new() -> Result<Self, u32> {
+        // SAFETY: no file and no port are named; the call makes a port.
+        let port =
+            unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, core::ptr::null_mut(), 0, 1) };
+        if port.is_null() {
+            // SAFETY: reads the calling thread's own error slot.
+            return Err(unsafe { GetLastError() });
+        }
+        Ok(Self { port })
+    }
+
+    /// Associate `socket`, of `protocol` (`IPPROTO_TCP` or `IPPROTO_UDP`), with the port: every
+    /// overlapped call on it completes to the port under `key` from here on, for as long as the
+    /// socket lives. A completion in place is skipped where every provider of the protocol allows
+    /// it; where the system refuses the skip the socket is associated still and its completions in
+    /// place are queued. The system's error code when it refuses the association.
+    pub fn associate(&self, socket: ws::SOCKET, key: usize, protocol: i32) -> Result<InPlace, u32> {
+        // SAFETY: a socket is a kernel handle the call takes by value, and the port is live.
+        let joined = unsafe { CreateIoCompletionPort(socket as HANDLE, self.port, key, 0) };
+        if joined.is_null() {
+            // SAFETY: reads the calling thread's own error slot.
+            return Err(unsafe { GetLastError() });
+        }
+        if !skips_for(protocol) {
+            return Ok(InPlace::Queued);
+        }
+        // SAFETY: a socket is a kernel handle the call takes by value.
+        if unsafe { SetFileCompletionNotificationModes(socket as HANDLE, SKIP_IN_PLACE) } == 0 {
+            return Ok(InPlace::Queued);
+        }
+        Ok(InPlace::Skipped)
+    }
+
+    /// Post a wake: the next dequeue, or the one waiting now, ends with a packet of [`WAKE_KEY`]
+    /// that names no receive. `false` when the system refuses the packet.
+    pub fn wake(&self) -> bool {
+        // SAFETY: a packet with no `OVERLAPPED`, posted to a live port.
+        unsafe { PostQueuedCompletionStatus(self.port, 0, WAKE_KEY, core::ptr::null()) != 0 }
+    }
+
+    /// Take every completion and wake that is ready, up to the length of `into`, in one call,
+    /// waiting up to `timeout_ms` milliseconds for the first: the entries taken, written to the
+    /// front of `into`, none when the time ran out. The wait is not alertable.
+    pub fn dequeue<'e>(
+        &self,
+        into: &'e mut [OVERLAPPED_ENTRY],
+        timeout_ms: u32,
+    ) -> &'e [OVERLAPPED_ENTRY] {
+        #[cfg(test)]
+        DEQUEUES.with(|dequeues| dequeues.set(dequeues.get() + 1));
+        let asked = u32::try_from(into.len()).unwrap_or(u32::MAX);
+        let mut removed: u32 = 0;
+        // SAFETY: `into` is live and writable for `asked` entries, and `removed` is a live `u32`
+        // the call writes.
+        let taken = unsafe {
+            GetQueuedCompletionStatusEx(
+                self.port,
+                into.as_mut_ptr(),
+                asked,
+                &mut removed,
+                timeout_ms,
+                0,
+            )
+        };
+        if taken == 0 {
+            return &[];
+        }
+        let removed = usize::try_from(removed).unwrap_or(0);
+        into.get(..removed).unwrap_or_default()
+    }
+}
+
+impl Drop for CompletionPort {
+    fn drop(&mut self) {
+        // SAFETY: the port's own handle, closed once.
+        unsafe { CloseHandle(self.port) };
+    }
+}
+
+/// The dequeues [`CompletionPort::dequeue`] made on this thread, which the tests count.
+#[cfg(test)]
+fn dequeues() -> usize {
+    DEQUEUES.with(core::cell::Cell::get)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static DEQUEUES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Whether the providers of a protocol have not been asked yet, all allow the skip, or not all do.
+const UNASKED: u8 = 0;
+const ALLOWED: u8 = 1;
+const REFUSED: u8 = 2;
+
+/// The answer of [`providers_take_the_skip`] for the two protocols a session's sockets have, asked
+/// once a process.
+static TCP_SKIPS: AtomicU8 = AtomicU8::new(UNASKED);
+static UDP_SKIPS: AtomicU8 = AtomicU8::new(UNASKED);
+
+/// Whether a socket of `protocol` is given the skip.
+fn skips_for(protocol: i32) -> bool {
+    let answer = match protocol {
+        ws::IPPROTO_TCP => &TCP_SKIPS,
+        ws::IPPROTO_UDP => &UDP_SKIPS,
+        _ => return providers_take_the_skip(protocol),
+    };
+    match answer.load(Ordering::Relaxed) {
+        ALLOWED => true,
+        REFUSED => false,
+        _ => {
+            let allowed = providers_take_the_skip(protocol);
+            answer.store(if allowed { ALLOWED } else { REFUSED }, Ordering::Relaxed);
+            allowed
+        }
+    }
+}
+
+/// Whether every provider the system lists for `protocol` hands out handles of the file system: no
+/// when the system lists none, more than [`PROVIDERS_READ`], or refuses the call.
+fn providers_take_the_skip(protocol: i32) -> bool {
+    let asked = [protocol, 0];
+    let mut listed = [ws::WSAPROTOCOL_INFOW::default(); PROVIDERS_READ];
+    let Ok(mut length) = u32::try_from(core::mem::size_of_val(&listed)) else {
+        return false;
+    };
+    // SAFETY: `asked` is a list of protocols ended by a zero, `listed` is live and writable for
+    // `length` bytes, and `length` is a live `u32` the call writes.
+    let count = unsafe { ws::WSAEnumProtocolsW(asked.as_ptr(), listed.as_mut_ptr(), &mut length) };
+    // `SOCKET_ERROR`, a negative count, is a refusal; `WSAENOBUFS` among them is a host with more.
+    let Ok(count) = usize::try_from(count) else {
+        return false;
+    };
+    providers_allow(
+        listed
+            .get(..count)
+            .unwrap_or_default()
+            .iter()
+            .map(|provider| provider.dwServiceFlags1),
+    )
+}
+
+/// Whether providers of the service flags `flags` (each one's `dwServiceFlags1`) allow a completion
+/// in place to be skipped: there is one at least, and each hands out handles of the file system.
+fn providers_allow(flags: impl IntoIterator<Item = u32>) -> bool {
+    let mut any = false;
+    for provider in flags {
+        if provider & ws::XP1_IFS_HANDLES == 0 {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::net::{Ipv4Addr, SocketAddr};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    use crate::windows::{close, last_error, name_of, open_socket, poll_readable, RawAddr};
+
+    /// A datagram socket bound to a port of the loopback the system picks, and that address.
+    fn bound_datagram_socket() -> (ws::SOCKET, SocketAddr) {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let socket = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a socket");
+        let local = RawAddr::of(at);
+        // SAFETY: `local` is a live socket address of the length passed.
+        assert_eq!(unsafe { ws::bind(socket, local.as_ptr(), local.size()) }, 0);
+        let bound = name_of(socket, ws::getsockname).expect("its address");
+        (socket, bound)
+    }
+
+    /// A wake ends one dequeue at once, as a packet of the wake's key that names no receive, and a
+    /// second dequeue waits its time out. Turned red by a wake that posts two packets, or a dequeue
+    /// that leaves the packet it took on the port.
+    #[test]
+    fn a_posted_wake_ends_one_dequeue_and_no_second() {
+        let port = CompletionPort::new().expect("a port");
+        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        assert!(port.wake());
+        let started = Instant::now();
+        let woken = port.dequeue(&mut entries, 10_000);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the wake ended it"
+        );
+        assert_eq!(woken.len(), 1);
+        assert_eq!(
+            woken.first().map(|entry| entry.lpCompletionKey),
+            Some(WAKE_KEY)
+        );
+        assert!(
+            woken
+                .first()
+                .is_some_and(|entry| entry.lpOverlapped.is_null()),
+            "a wake names no receive"
+        );
+        let started = Instant::now();
+        assert!(
+            port.dequeue(&mut entries, 50).is_empty(),
+            "one wake ends one dequeue"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(40),
+            "the second dequeue waited its time"
+        );
+    }
+
+    /// Three packets ready are taken by one dequeue. Turned red by a dequeue of one entry a call
+    /// (`GetQueuedCompletionStatus`), which takes one, or by one that loops over such calls, which
+    /// takes three in three.
+    #[test]
+    fn a_dequeue_takes_every_packet_ready_in_one_call() {
+        let port = CompletionPort::new().expect("a port");
+        for _ in 0..3 {
+            assert!(port.wake());
+        }
+        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        let before = dequeues();
+        assert_eq!(
+            port.dequeue(&mut entries, 1_000).len(),
+            3,
+            "every packet ready"
+        );
+        assert_eq!(dequeues() - before, 1, "in one call");
+        assert!(port.dequeue(&mut entries, 0).is_empty(), "nothing is left");
+    }
+
+    /// The skip is allowed only where every provider of the protocol hands out handles of the file
+    /// system, and a socket is associated with it exactly where this host's providers allow it: a
+    /// receive posted with a datagram queued completes in the call, and queues a packet only on a
+    /// socket that was not given the skip. Turned red by the check of `XP1_IFS_HANDLES` dropped
+    /// from `providers_allow`, or by an association that skips with no check.
+    #[test]
+    fn a_socket_is_associated_with_completion_in_place_skipped_only_where_its_providers_allow() {
+        let ifs = ws::XP1_IFS_HANDLES;
+        assert!(providers_allow([ifs, ifs | ws::XP1_CONNECTIONLESS]));
+        assert!(
+            !providers_allow([ifs, ws::XP1_CONNECTIONLESS]),
+            "one provider hands out handles of its own"
+        );
+        assert!(
+            !providers_allow(core::iter::empty()),
+            "no provider is listed"
+        );
+
+        let port = CompletionPort::new().expect("a port");
+        let (socket, at) = bound_datagram_socket();
+        let (sender, _) = bound_datagram_socket();
+        let said = port
+            .associate(socket, 7, ws::IPPROTO_UDP)
+            .expect("the socket is associated");
+        assert_eq!(
+            said == InPlace::Skipped,
+            providers_take_the_skip(ws::IPPROTO_UDP),
+            "skipped exactly where this host's providers allow it"
+        );
+        let dest = RawAddr::of(at);
+        // SAFETY: the bytes and `dest` are live for the call, lengths match.
+        let sent = unsafe { ws::sendto(sender, b"one".as_ptr(), 3, 0, dest.as_ptr(), dest.size()) };
+        assert_eq!(sent, 3);
+        assert!(poll_readable(socket, 5_000), "the datagram is queued");
+
+        let mut bytes = [0u8; 16];
+        let buffer = ws::WSABUF {
+            len: 16,
+            buf: bytes.as_mut_ptr(),
+        };
+        let mut overlapped = OVERLAPPED::default();
+        let mut from = RawAddr::empty();
+        let mut flags: u32 = 0;
+        let mut got: u32 = 0;
+        // SAFETY: the buffer, the source's storage and length, the counts and the `OVERLAPPED` live
+        // until this test has dequeued the receive's completion or closed the socket and drained it.
+        let rc = unsafe {
+            ws::WSARecvFrom(
+                socket,
+                &buffer,
+                1,
+                &mut got,
+                &mut flags,
+                from.as_mut_ptr(),
+                from.size_mut(),
+                &mut overlapped,
+                None,
+            )
+        };
+        let pending = rc != 0 && last_error() == ws::WSA_IO_PENDING;
+        let mut entries = [OVERLAPPED_ENTRY::default(); 4];
+        let queued = port
+            .dequeue(&mut entries, if pending { 5_000 } else { 100 })
+            .len();
+        close(socket);
+        close(sender);
+        // A receive still posted completes as aborted once its socket is closed; it is taken before
+        // the buffer it names goes.
+        port.dequeue(&mut entries, if pending && queued == 0 { 5_000 } else { 0 });
+        assert!(
+            !pending,
+            "a receive posted with a datagram queued completes in the call"
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(got, 3);
+        assert_eq!(bytes.get(..3), Some(&b"one"[..]));
+        assert_eq!(
+            queued,
+            usize::from(said == InPlace::Queued),
+            "a packet for a completion in place only where the skip was not given"
+        );
+    }
+}

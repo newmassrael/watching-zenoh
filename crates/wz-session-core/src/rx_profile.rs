@@ -209,7 +209,7 @@ rx_holders!(RxSharedBytes =>
     #[cfg(feature = "codec-request")]
     wz_codecs::query::QueryParametersField,
     #[cfg(feature = "codec-request")]
-    wz_codecs::query_value_zbuf::QueryValueZbufValueField,
+    wz_codecs::query_value::QueryValuePayloadField,
     #[cfg(feature = "codec-scout")]
     wz_codecs::scout::ScoutZidField,
     #[cfg(feature = "transport-link-serial")]

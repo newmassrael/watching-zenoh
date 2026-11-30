@@ -32,6 +32,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 mod oracle_store;
+mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
@@ -39,6 +40,7 @@ pub use oracle_store::{
     oracle_store_root, oracle_store_root_in, sce_codegen_store_entry, toolchain_channel,
     ORACLE_STORE_ENV, SCE_CODEGEN_RECIPE,
 };
+pub use scratch::ScratchDir;
 pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal};
 pub use zenohd_oracle::{
     assert_zenohd_at_pin, zenohd_binary, zenohd_pin_in, zenohd_pin_verdict, zenohd_version_in,
@@ -632,14 +634,11 @@ impl Codegen {
     /// imported document's included, is the listing of that directory and none is missed by
     /// the strip.
     pub fn emit_algorithm_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) {
-        let staging = std::env::temp_dir().join(format!(
-            "wz-codegen-set-{}-{}",
-            std::process::id(),
+        let scratch = ScratchDir::new(&format!(
+            "wz-codegen-set-{}",
             stems.first().copied().unwrap_or("empty")
         ));
-        let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging)
-            .unwrap_or_else(|e| panic!("create {}: {e}", staging.display()));
+        let staging = scratch.path();
         let documents: Vec<PathBuf> = stems
             .iter()
             .map(|stem| resource_dir.join(format!("{stem}.scxml")))
@@ -657,7 +656,7 @@ impl Codegen {
         if let Err(refusal) = self.codegen.run(args) {
             panic!("sce-codegen generate --with-imports for {stems:?}: {refusal}");
         }
-        let written = std::fs::read_dir(&staging)
+        let written = std::fs::read_dir(staging)
             .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
         for entry in written {
             let from = entry
@@ -672,7 +671,6 @@ impl Codegen {
             std::fs::copy(&from, &to)
                 .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
         }
-        let _ = std::fs::remove_dir_all(&staging);
     }
 
     /// Codegen one `sce:kind="event-schema"` document into `$OUT_DIR/{stem}.rs`, stripping

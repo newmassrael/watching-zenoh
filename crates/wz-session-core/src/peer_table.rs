@@ -29,11 +29,10 @@
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
-use sce_rust_runtime::Engine;
-
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::peer_connection::{
-    PeerConnectionActions, PeerConnectionEvent, PeerConnectionPolicy, PeerConnectionState,
+    PeerConnectionActions, PeerConnectionEvent, PeerConnectionMachine, PeerConnectionPolicy,
+    PeerConnectionState,
 };
 use sce_rust_runtime::helpers::session_id::SessionId;
 
@@ -194,7 +193,7 @@ impl PeerConnectionActions for PeerBinding {
 /// One peer and its machine.
 struct PeerEntry<K> {
     key: K,
-    engine: Engine<PeerConnectionPolicy<PeerBinding>>,
+    engine: PeerConnectionMachine<PeerBinding>,
 }
 
 impl<K> PeerEntry<K> {
@@ -213,8 +212,8 @@ impl<K> PeerEntry<K> {
         let entry = unsafe {
             addr_of_mut!((*at).key).write(key);
             let engine = &mut *addr_of_mut!((*at).engine)
-                .cast::<MaybeUninit<Engine<PeerConnectionPolicy<PeerBinding>>>>();
-            Engine::new_in_place(
+                .cast::<MaybeUninit<PeerConnectionMachine<PeerBinding>>>();
+            PeerConnectionMachine::new_in_place(
                 engine,
                 PeerConnectionPolicy::new_with_checked_session_id(
                     PEER_CONNECTION_SESSION_ID,

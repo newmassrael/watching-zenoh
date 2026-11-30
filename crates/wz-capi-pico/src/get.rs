@@ -221,7 +221,7 @@ pub struct z_loaned_reply_err_t {
 /// The owned marshal behind a borrowed `z_loaned_reply_t` during one callback.
 ///
 /// Its sample reads the reply's parts where the wz [`ReplyView`] holds them, and a kept reply
-/// copies them ([`Self::deep_copy`]). The Ok arm reuses [`SampleMarshal`] because `z_reply_ok` must hand back a
+/// copies them ([`Self::deep_copy_into`]). The Ok arm reuses [`SampleMarshal`] because `z_reply_ok` must hand back a
 /// `z_loaned_sample_t` — so the sample accessors serve this plane unchanged.
 ///
 /// Valid for exactly the duration of one `call`, the same scope pico gives its
@@ -246,7 +246,7 @@ impl ReplyMarshal {
     /// Build the marshal for one inbound reply, cached views still UNBOUND —
     /// [`Self::bind`] must run at the final address (see [`SampleMarshal::write_over`]). Its
     /// payload and attachment are read where the view holds them, as a subscriber's sample's are;
-    /// what is kept past the call is copied when it is kept ([`Self::deep_copy`]).
+    /// what is kept past the call is copied when it is kept ([`Self::deep_copy_into`]).
     ///
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
@@ -320,17 +320,37 @@ impl ReplyMarshal {
     /// callback with. Cached views stay UNBOUND until [`Self::bind`] runs at
     /// the copy's final address — see [`SampleParts::kept`]. Refused when there is no
     /// room for the bytes the view lent.
+    #[cfg(test)]
     fn deep_copy(&self) -> Result<Self, crate::bytes::NoRoom> {
-        Ok(Self {
-            is_ok: self.is_ok,
-            sample: SampleMarshal::unbound(),
-            parts: SampleParts::kept(&self.sample)?,
-            err_payload: self.err_payload.try_clone()?,
-            loaned_err_payload: z_loaned_bytes_t {
+        let mut copy = core::mem::MaybeUninit::<Self>::uninit();
+        // SAFETY: the place is a `Self`'s and holds none; written whole when the copy answers `Ok`.
+        unsafe {
+            self.deep_copy_into(copy.as_mut_ptr())?;
+            Ok(copy.assume_init())
+        }
+    }
+
+    /// An INDEPENDENT copy written at `at`, where it stays, so no frame moves it there: the parts
+    /// that can be refused are made first, so a refusal leaves nothing written and lets go of what
+    /// was made, and then each field is written once in place.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self`, aligned for one and holds none.
+    unsafe fn deep_copy_into(&self, at: *mut Self) -> Result<(), crate::bytes::NoRoom> {
+        let parts = SampleParts::kept(&self.sample)?;
+        let err_payload = self.err_payload.try_clone()?;
+        // SAFETY: the caller's: each field is written once through a pointer to it.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).is_ok).write(self.is_ok);
+            core::ptr::addr_of_mut!((*at).sample).write(SampleMarshal::unbound());
+            core::ptr::addr_of_mut!((*at).parts).write(parts);
+            core::ptr::addr_of_mut!((*at).err_payload).write(err_payload);
+            core::ptr::addr_of_mut!((*at).loaned_err_payload).write(z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
-            },
-        })
+            });
+        }
+        Ok(())
     }
 }
 
@@ -366,8 +386,10 @@ fn keep_reply_copy(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let copy = marshal.deep_copy().map_err(crate::bytes::NoRoom::code)?;
-    let owned = slot.fill(copy);
+    // SAFETY: the copy writes a whole `ReplyMarshal` at the slot's place when it answers `Ok`,
+    // and nothing when it is refused, which gives the place back.
+    let owned = unsafe { slot.try_fill_in_place(|at| marshal.deep_copy_into(at)) }
+        .map_err(crate::bytes::NoRoom::code)?;
     // SAFETY: the slot was filled with the copy just now, at the place it keeps.
     unsafe { (*owned).bind() };
     Ok(owned.cast::<c_void>())

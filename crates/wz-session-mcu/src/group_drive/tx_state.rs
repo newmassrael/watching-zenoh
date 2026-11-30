@@ -273,8 +273,13 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         let _ = (conduit, count);
     }
 
-    /// One message of the session dropped on `conduit`.
-    #[cfg(feature = "codec-push")]
+    /// One message of the session dropped on `conduit`. Counted by the stage the host's producers
+    /// push onto (`stage`), and built where it is.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "codec-push"
+    ))]
     pub(super) fn count_drop(&self, conduit: Priority) {
         if let Some(drops) = self.drops.get(usize::from(conduit.wire_byte())) {
             drops.set(drops.get().saturating_add(1));

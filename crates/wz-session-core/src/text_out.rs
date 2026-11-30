@@ -32,7 +32,7 @@
 //! and a refusal surfaces there as `fmt::Error` too.
 
 use core::fmt;
-use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::net::{IpAddr, SocketAddr};
 
 /// A sink for hand-written text. See the module documentation.
 ///
@@ -68,10 +68,13 @@ pub trait TextOut: fmt::Write {
     }
 
     /// Append `ip` as `{ip}` prints it, without going through `core::fmt`: dotted decimal for
-    /// IPv4, and for IPv6 the RFC 5952 text `Ipv6Addr`'s `Display` writes (lowercase hexadecimal
-    /// groups, the first longest run of two or more zero groups as `::`, an IPv4-mapped address
-    /// as `::ffff:a.b.c.d`). A link names its ends in this text, and zenoh names them with that
-    /// `Display`, so the two read the same. One write of the whole text (`address_text`).
+    /// IPv4, and for IPv6 the RFC 5952 text (lowercase hexadecimal groups, the first longest run
+    /// of two or more zero groups as `::`, an IPv4-mapped address as `::ffff:a.b.c.d`). Where
+    /// the build names `host-address-text` the text is the host C library's `inet_ntop`'s, as
+    /// zenoh-pico's links write theirs; otherwise the core's own writer, which writes
+    /// `Ipv6Addr`'s `Display` text, the one zenoh names its links' ends with. The two differ on
+    /// an IPv4-compatible address alone (`::a.b.c.d`, deprecated by RFC 4291), which a C library
+    /// writes as dotted decimal. One write of the whole text (`address_text`).
     fn push_ip(&mut self, ip: IpAddr) {
         let mut text = [0u8; SOCKET_ADDR_TEXT_LEN];
         self.push_str(address_text(ip, None, &mut text));
@@ -96,10 +99,10 @@ pub trait TextOut: fmt::Write {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddrText<A>(pub A);
 
-/// The longest text [`TextOut::push_socket_addr`] writes: an IPv6 end with every group written
-/// out, the widest scope and the widest port.
+/// The longest text [`TextOut::push_socket_addr`] writes: an IPv6 end of the longest text an
+/// address takes ([`IP_TEXT_LEN`]), the widest scope and the widest port.
 const SOCKET_ADDR_TEXT_LEN: usize =
-    "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535".len();
+    "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%4294967295]:65535".len();
 
 impl fmt::Display for AddrText<SocketAddr> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -111,7 +114,7 @@ impl fmt::Display for AddrText<SocketAddr> {
 
 impl fmt::Display for AddrText<IpAddr> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut text: FixedText<IPV6_TEXT_LEN> = FixedText::new();
+        let mut text: FixedText<IP_TEXT_LEN> = FixedText::new();
         text.push_ip(self.0);
         f.write_str(text.finish().map_err(|_| fmt::Error)?)
     }
@@ -120,9 +123,10 @@ impl fmt::Display for AddrText<IpAddr> {
 /// `ip` as [`TextOut::push_ip`] writes it, or, with `end` (a port and a scope), as
 /// [`TextOut::push_socket_addr`] writes a socket address: an IPv6 one in brackets with its scope
 /// after `%` when it names one, then the port after `:`. Written at the front of `text`: the
-/// text. One body for every sink, out of line, as [`ipv6_text`] is: composed through a sink's own
-/// writes, the octets, the brackets and the port were a copy of the address's writer in each sink
-/// an image writes an address to, and a sink too short for the address held a piece of it.
+/// text. One body for every sink, out of line: composed through a sink's own writes, the address,
+/// the brackets and the port were a copy of the address's writer in each sink an image writes an
+/// address to, and a sink too short for the address held a piece of it. The address's own text is
+/// the host library's where the build names `host-address-text` and the core's otherwise.
 #[inline(never)]
 fn address_text(
     ip: IpAddr,
@@ -134,19 +138,12 @@ fn address_text(
     if bracketed {
         len = put_ascii(text, len, b"[");
     }
-    match ip {
-        IpAddr::V4(v4) => len = put_ipv4(text, len, v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => {
-                len = put_ascii(text, len, b"::ffff:");
-                len = put_ipv4(text, len, v4);
-            }
-            None => {
-                let mut groups = [0u8; IPV6_TEXT_LEN];
-                len = put_ascii(text, len, ipv6_text(v6.segments(), &mut groups).as_bytes());
-            }
-        },
-    }
+    let mut held = [0u8; IP_TEXT_ROOM];
+    #[cfg(feature = "host-address-text")]
+    let ip_text = crate::address_text::host::write_ip(ip, &mut held);
+    #[cfg(not(feature = "host-address-text"))]
+    let ip_text = own_ip_text(ip, &mut held);
+    len = put_ascii(text, len, ip_text.as_bytes());
     if let Some((port, scope)) = end {
         if bracketed {
             if scope != 0 {
@@ -161,8 +158,48 @@ fn address_text(
     ascii(text.get(..len))
 }
 
+/// `n` in decimal copied into `text` at `len`: the length after it.
+fn put_decimal(text: &mut [u8], len: usize, n: u64) -> usize {
+    let mut digits = [0u8; 20];
+    put_ascii(text, len, decimal(n, &mut digits).as_bytes())
+}
+
+/// The longest text [`TextOut::push_ip`] writes: `INET6_ADDRSTRLEN` less its NUL, the longest
+/// text a C library's `inet_ntop` may write, six groups of four digits before an IPv4 address.
+/// The core's own writer writes at most 39 bytes (eight groups of four digits), so a
+/// [`FixedText`] of this many bytes holds the text of any address in either form.
+pub const IP_TEXT_LEN: usize = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255".len();
+
+/// The bytes an address's text is written into before it is copied to its sink: the longest text
+/// and the NUL the C library ends it with.
+pub(crate) const IP_TEXT_ROOM: usize = 46;
+
+const _: () = assert!(IP_TEXT_ROOM > IP_TEXT_LEN);
+
+/// `ip` as the core's own writer writes it, at the front of `text`: dotted decimal for IPv4, and
+/// for IPv6 `Ipv6Addr`'s `Display` text (an IPv4-mapped address as `::ffff:a.b.c.d`, the
+/// groups of any other). The writer of a build with no C library (an MCU's), and of one whose
+/// links name their ends as zenoh does; a build with `host-address-text` compiles it for its tests
+/// alone, which hold the two forms to one corpus.
+#[cfg(any(test, not(feature = "host-address-text")))]
+#[inline(never)]
+fn own_ip_text(ip: IpAddr, text: &mut [u8; IP_TEXT_ROOM]) -> &str {
+    let len = match ip {
+        IpAddr::V4(v4) => put_ipv4(text, 0, v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => {
+                let len = put_ascii(text, 0, b"::ffff:");
+                put_ipv4(text, len, v4)
+            }
+            None => put_ipv6_groups(text, v6.segments()),
+        },
+    };
+    ascii(text.get(..len))
+}
+
 /// `a.b.c.d` copied into `text` at `len`: the length after it.
-fn put_ipv4(text: &mut [u8], mut len: usize, ip: Ipv4Addr) -> usize {
+#[cfg(any(test, not(feature = "host-address-text")))]
+fn put_ipv4(text: &mut [u8], mut len: usize, ip: core::net::Ipv4Addr) -> usize {
     for (at, octet) in ip.octets().into_iter().enumerate() {
         if at > 0 {
             len = put_ascii(text, len, b".");
@@ -172,24 +209,12 @@ fn put_ipv4(text: &mut [u8], mut len: usize, ip: Ipv4Addr) -> usize {
     len
 }
 
-/// `n` in decimal copied into `text` at `len`: the length after it.
-fn put_decimal(text: &mut [u8], len: usize, n: u64) -> usize {
-    let mut digits = [0u8; 20];
-    put_ascii(text, len, decimal(n, &mut digits).as_bytes())
-}
-
-/// The longest text [`TextOut::push_ip`] writes: an IPv6 address of eight groups of four digits
-/// and seven colons. An IPv4 address and an IPv4-mapped one are shorter, so a [`FixedText`] of this
-/// many bytes holds the text of any address.
-pub const IPV6_TEXT_LEN: usize = 39;
-
-/// The groups of an IPv6 address that is not IPv4-mapped, as [`TextOut::push_ip`] writes them,
-/// written at the front of `text`: the text of the address. One body for every sink, out of line,
-/// as [`decimal`] is: written through a sink's own `push_str`, the eight groups, their separators
-/// and the `::` were a copy of the sink's write at each, some 1.5 KB of an image that names its
-/// links' ends.
-#[inline(never)]
-fn ipv6_text(groups: [u16; 8], text: &mut [u8; IPV6_TEXT_LEN]) -> &str {
+/// The groups of an IPv6 address that is not IPv4-mapped, as the core's writer writes them,
+/// copied to the front of `text`: the length of the text. Written into one buffer and not through
+/// a sink's own `push_str`, where the eight groups, their separators and the `::` were a copy of
+/// the sink's write at each, some 1.5 KB of an image that names its links' ends.
+#[cfg(any(test, not(feature = "host-address-text")))]
+fn put_ipv6_groups(text: &mut [u8], groups: [u16; 8]) -> usize {
     // The first longest run of two or more zero groups, which `::` stands for: a later run of the
     // same length keeps the first, as `Display` keeps it.
     let (mut best_at, mut best_len, mut run_at, mut run_len) = (0usize, 0usize, 0usize, 0usize);
@@ -231,11 +256,11 @@ fn ipv6_text(groups: [u16; 8], text: &mut [u8; IPV6_TEXT_LEN]) -> &str {
             hexadecimal(u128::from(group), &mut nibbles).as_bytes(),
         );
     }
-    ascii(text.get(..len))
+    len
 }
 
 /// Copy `bytes` into `text` at `len`: the length after them. Bytes past the end of `text` are
-/// not written, which the bounds of [`ipv6_text`] and [`address_text`] keep from happening.
+/// not written, which the bounds of the address writers keep from happening.
 fn put_ascii(text: &mut [u8], len: usize, bytes: &[u8]) -> usize {
     let end = len.saturating_add(bytes.len());
     match text.get_mut(len..end) {
@@ -545,6 +570,7 @@ impl TextOut for SliceText<'_> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::net::Ipv4Addr;
 
     /// The address adapter writes what `core::net`'s `Display` writes, the longest addresses
     /// whole. Turned red by a buffer under the longest text, which the adapter refuses.
@@ -587,62 +613,65 @@ mod tests {
         }
     }
 
-    /// Every shape `Display` gives an address: each zero-run case of RFC 5952 (none, one group
-    /// alone, a run at either end, two runs of which the first or the longer wins), the
-    /// unspecified, loopback and IPv4-mapped forms, and a scope.
+    /// Every address of the corpus (each IPv4 class, each zero-run case of RFC 5952, the
+    /// IPv4-mapped and -translated forms, a scope and the widest port) is written as the corpus
+    /// says, by the writer the build links and, where the build names `host-address-text`, by the
+    /// core's own writer too. Turned red by a writer that compresses a lone zero group, keeps a
+    /// later run of equal length, or writes a mapped address as groups.
     #[test]
-    fn every_shape_of_an_address_is_written_as_the_formatter_writes_it() {
-        use core::net::{Ipv6Addr, SocketAddrV6};
-        let v6 = [
-            Ipv6Addr::UNSPECIFIED,
-            Ipv6Addr::LOCALHOST,
-            Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
-            Ipv6Addr::new(0xfe80, 0, 0, 0, 0x0211, 0x22ff, 0xfe33, 0x4455),
-            Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1),
-            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 1, 0, 0, 1),
-            Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 1, 1, 1, 1),
-            Ipv6Addr::new(1, 0, 0, 0, 0, 0, 0, 0),
-            Ipv6Addr::new(1, 2, 3, 4, 5, 6, 0, 0),
-            Ipv6Addr::new(0, 0, 1, 2, 3, 4, 5, 6),
-            Ipv6Addr::new(1, 0, 2, 3, 4, 5, 6, 7),
-            Ipv6Addr::new(1, 0, 0, 2, 0, 0, 3, 4),
-            Ipv6Addr::new(1, 0, 0, 2, 0, 0, 0, 3),
-            Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0xc000, 0x0280),
-            Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc000, 0x0280),
-            Ipv6Addr::new(
-                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
-            ),
-        ];
-        for ip in v6 {
-            let mut t: FixedText<64> = FixedText::new();
-            t.push_ip(IpAddr::V6(ip));
-            assert_eq!(t.finish(), Ok(std::format!("{ip}").as_str()), "{ip:?}");
+    fn every_address_of_the_corpus_is_written_as_the_corpus_says() {
+        for &(ip, text) in crate::address_text::corpus::ADDRESSES {
+            let mut held = [0u8; IP_TEXT_ROOM];
+            assert_eq!(
+                own_ip_text(ip, &mut held),
+                text,
+                "the core's writer, {ip:?}"
+            );
+            let mut t: FixedText<IP_TEXT_LEN> = FixedText::new();
+            t.push_ip(ip);
+            assert_eq!(t.finish(), Ok(text), "the linked writer, {ip:?}");
         }
-        let at = [
-            SocketAddr::from(([0, 0, 0, 0], 0)),
-            SocketAddr::from(([192, 168, 1, 50], 7447)),
-            SocketAddr::from(([255, 255, 255, 255], 65535)),
-            SocketAddr::from((Ipv6Addr::LOCALHOST, 7447)),
-            SocketAddr::V6(SocketAddrV6::new(
-                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
-                7446,
-                0,
-                3,
-            )),
-            SocketAddr::V6(SocketAddrV6::new(
-                Ipv6Addr::new(
-                    0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
-                ),
-                65535,
-                0,
-                u32::MAX,
-            )),
-        ];
-        for at in at {
-            let mut t: FixedText<64> = FixedText::new();
+        for &(at, text) in crate::address_text::corpus::SOCKET_ADDRESSES {
+            let mut t: FixedText<SOCKET_ADDR_TEXT_LEN> = FixedText::new();
             t.push_socket_addr(at);
-            assert_eq!(t.finish(), Ok(std::format!("{at}").as_str()), "{at:?}");
+            assert_eq!(t.finish(), Ok(text), "{at:?}");
         }
+    }
+
+    /// The host library writes every address of the corpus as the corpus says, so a link's end
+    /// reads the same whichever form the build links. Turned red by a host writer handed the
+    /// wrong family number or the address's bytes in the wrong order.
+    #[cfg(feature = "host-address-text")]
+    #[test]
+    fn the_host_writes_every_address_of_the_corpus_as_the_corpus_says() {
+        for &(ip, text) in crate::address_text::corpus::ADDRESSES {
+            let mut held = [0u8; IP_TEXT_ROOM];
+            assert_eq!(
+                crate::address_text::host::write_ip(ip, &mut held),
+                text,
+                "{ip:?}"
+            );
+        }
+    }
+
+    /// The one address the two forms write differently: an IPv4-compatible one, which the GNU
+    /// C library writes as `::a.b.c.d` and the core as `Ipv6Addr`'s `Display` does, in groups.
+    /// Read back, each text is the same address.
+    #[cfg(all(feature = "host-address-text", target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn an_ipv4_compatible_address_is_the_one_the_two_forms_write_apart() {
+        let ip = IpAddr::V6(core::net::Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0xc000, 0x0280));
+        let (mut own, mut host) = ([0u8; IP_TEXT_ROOM], [0u8; IP_TEXT_ROOM]);
+        assert_eq!(own_ip_text(ip, &mut own), "::c000:280");
+        assert_eq!(
+            crate::address_text::host::write_ip(ip, &mut host),
+            "::192.0.2.128"
+        );
+        assert_eq!(crate::address_text::read_ip_addr(b"::c000:280"), Some(ip));
+        assert_eq!(
+            crate::address_text::read_ip_addr(b"::192.0.2.128"),
+            Some(ip)
+        );
     }
 
     /// An address is one write of its whole text: a fixed sink too short for it keeps none of it

@@ -249,15 +249,10 @@ unsafe fn write_into(writer: *mut c_void, bytes: &[u8]) -> ZResult {
     }
 }
 
-/// Append a moved payload's bytes (pico `z_bytes_writer_append`), consuming it.
-///
-/// **NAMED DIVERGENCE.** pico's `z_owned_bytes_t` is a LIST of slices, so
-/// appending three payloads leaves three slices a program can walk with
-/// `z_bytes_get_slice_iterator`. wz's C bytes are one contiguous buffer, so the
-/// appended content is concatenated and the boundaries are lost. The BYTES are
-/// identical either way — every wire path, every `z_bytes_to_string`, every
-/// reader read sees the same octets — and only slice-boundary introspection can
-/// tell the two apart. Carried as an open item rather than papered over.
+/// Append a moved payload's bytes (pico `z_bytes_writer_append`), consuming it: its bytes are
+/// written after the writer's in one copy and its slices kept as slices of the writer
+/// (`ByteBuf::append_segments`), so three payloads appended are three slices a program walks
+/// with `z_bytes_get_slice_iterator`, as pico's list of slices is.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_writer_append(
     writer: *mut z_loaned_bytes_writer_t,

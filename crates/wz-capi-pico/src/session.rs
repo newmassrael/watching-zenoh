@@ -385,7 +385,7 @@ fn compose_snapshots(
 /// hands as [`Stated::OPENING`]: the policies its doors state over the build's, returned, and the
 /// limits they state written over `stated`, as `compose_snapshots` composes both, and over them
 /// the counts its [`ZEXT_CONFIG_LIMITS_KEY`] states, which a build with `config-limits` reads, the
-/// held values the process pools reserve at the first open among them;
+/// held values an open is judged against the process pools by among them;
 /// `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of it, and then what was written is no
 /// resolution, which the caller drops.
 ///
@@ -1639,15 +1639,11 @@ unsafe fn open_request(
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
-    // The first open reserves the process pools it has not found reserved and fixes them, so
-    // nothing of the process is reserved after an open; a later open that states more of a held
-    // value than they hold is refused here, before it takes anything.
+    // The process pools are one region the open reserves nothing of; an open that states more of
+    // a held value than it holds is refused here, by name and counted, before it takes anything.
     #[cfg(wz_process_pools)]
-    {
-        if !crate::process_pool::reserve_at_open(&stated.limits, &stated.held) {
-            return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        }
-    }
+    crate::process_pool::admit_open(&stated.held)
+        .map_err(crate::process_pool::OpenRefusal::code)?;
     #[cfg(not(feature = "engine-tokio"))]
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "shared-key-ids")]

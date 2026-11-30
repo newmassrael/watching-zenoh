@@ -129,6 +129,169 @@ impl<'f, S: QueryFrom<'f>> ::sce_forge_runtime::codec::ChainRule<'f, QueryExtEnt
     }
 }
 
+/// The fields of `Query` in wire order, read by the runtime's one
+/// walker: the codec is read once per event, not on the per-message path
+/// (docs/adr/0155).
+static QUERY_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
+    use ::sce_forge_runtime::codec::{Bits, Derive, Derived, FieldTable, Gate, Read, Row, Source};
+    const ROWS: &[Row] = &[
+        Row { read: Read::Uint { bytes: 1, big: true }, gate: Gate::Always },
+        Row { read: Read::Zint { bits: 64 }, gate: Gate::Set(Bits::range(Source::Row(0), 5, 1)) },
+        Row { read: Read::Zint { bits: 64 }, gate: Gate::Set(Bits::range(Source::Row(0), 6, 1)) },
+        Row { read: Read::Bytes { len: Bits::whole(Source::Row(2)), max: u64::MAX }, gate: Gate::Set(Bits::range(Source::Row(0), 6, 1)) },
+        Row { read: Read::Body { inputs: &[Bits::whole(Source::Row(0))] }, gate: Gate::Always },
+    ];
+    const DERIVED: &[Derive] = &[
+        Derive { into: Bits::range(Source::Row(0), 5, 1), from: Derived::Present(1) },
+        Derive { into: Bits::range(Source::Row(0), 6, 1), from: Derived::Present(3) },
+        Derive { into: Bits::range(Source::Row(0), 7, 1), from: Derived::Present(4) },
+        Derive { into: Bits::whole(Source::Row(2)), from: Derived::Count(3) },
+    ];
+    FieldTable::with_derived(ROWS, DERIVED)
+};
+
+// The stores of `Query` by the index of each row of QUERY_FIELDS.
+impl<'f, S: QueryFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for QueryIn<S> {
+    fn number(&mut self, row: usize, value: u64) {
+        match row {
+            0 => {
+                self.header = value as u8;
+            }
+            1 => {
+                self.consolidation = Some(value);
+            }
+            2 => {
+                self.parameters_len = Some(value);
+            }
+            _ => {},
+        }
+    }
+    fn bytes(&mut self, row: usize, bytes: &'f [u8]) -> Result<(), CodecError> {
+        match row {
+            3 => {
+                let stored = match ::sce_forge_runtime::codec::Bounded::new(bytes) {
+                    Some(value) => value.store::<S, QueryParametersField>(),
+                    None => Err(CodecError::LengthOutOfRange),
+                };
+                match stored {
+                    Ok(stored) => {
+                        self.parameters = Some(stored);
+                        Ok(())
+                    }
+                    Err(refused) => {
+                        self.parameters = None;
+                        Err(refused)
+                    }
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+    fn read(&mut self, row: usize, cursor: &mut SceReader<'f>, inputs: &[u64]) -> u64 {
+        let _ = inputs;
+        let _out = self;
+        match row {
+            4 => {
+                let header: u8 = inputs.first().copied().unwrap_or(0) as u8;
+                let _ = header;
+                if (header & 0x80u8) != 0 {
+            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill_from((), |_vec| {
+                ::sce_forge_runtime::codec::read_chain_into::<QueryExtensionsChain, _, 1>(cursor, _vec, [0], &mut [])
+            }));
+        } else {
+            _out.extensions = None;
+        }
+                0
+            }
+            _ => 0,
+        }
+    }
+    fn absent(&mut self, row: usize) {
+        match row {
+            1 => {
+                self.consolidation = None;
+            }
+            2 => {
+                self.parameters_len = None;
+            }
+            3 => {
+                self.parameters = None;
+            }
+            _ => {},
+        }
+    }
+}
+
+/// A value of `Query` as the rows of `QUERY_FIELDS` say it, read through
+/// [`QuerySource`] by the runtime's one writer (docs/adr/0155).
+struct QueryRows<'s, S: ?Sized>(&'s S);
+
+impl<S: QuerySource + ?Sized, E: ::core::fmt::Debug> ::sce_forge_runtime::codec::TableSource<E> for QueryRows<'_, S> {
+    fn number(&self, row: usize) -> u64 {
+        match row {
+            0 => {
+                u64::from(self.0.header())
+            }
+            1 => {
+                self.0.consolidation().map_or(0, u64::from)
+            }
+            _ => 0,
+        }
+    }
+
+    fn present(&self, row: usize) -> bool {
+        match row {
+            1 => {
+                self.0.consolidation().is_some()
+            }
+            3 => {
+                self.0.parameters().is_some()
+            }
+            4 => {
+                self.0.extensions().is_some()
+            }
+            _ => true,
+        }
+    }
+
+    fn byte_count(&self, row: usize) -> usize {
+        match row {
+            3 => {
+                self.0.parameters().map_or(0, |_v| _v.len())
+            }
+            _ => 0,
+        }
+    }
+
+    fn write_bytes(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>) -> Result<(), E> {
+        match row {
+            3 => {
+                match self.0.parameters() {
+                    Some(_v) => _v.write_to(sink),
+                    None => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn write(&self, row: usize, sink: &mut dyn ::sce_forge_runtime::codec::SceSink<Error = E>, inputs: &[u64]) -> Result<(), E> {
+        let _ = inputs;
+        let src = self.0;
+        let w = &mut ::sce_forge_runtime::codec::DynSink(sink);
+        if row == 4 {
+                let _h_header: u8 = inputs.first().copied().unwrap_or(0) as u8;
+                let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+                if let Some(_v) = src.extensions() {
+                    for (_i, _e) in _v.into_iter().enumerate() {
+                        super::query_ext_entry::QueryExtEntryWire::write_source_in(&_e, w, &super::query_ext_entry::QueryExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
+                    }
+                }
+        }
+        Ok(())
+    }
+}
+
 #[allow(dead_code)]
 impl<S: QueryStorage> QueryIn<S> {
     /// Construct an instance with every field at its own type's
@@ -179,56 +342,11 @@ impl<S: QueryStorage> QueryIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The body is the table of its fields, read by the runtime's one walker
+    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     #[inline(never)]
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: QueryFrom<'f> {
-        // Streaming decode (SSOT selection: `needs_streaming`).
-        // The positional `raw[byte_off]` path is valid only when every
-        // field's absolute offset is fixed at codegen time; this branch
-        // handles every codec where it is not — present-if-gated fields
-        // (runtime presence), VLE / repeat / TLV-chain / embed fields
-        // (runtime width), string fields (UTF-8 decode), and a fixed field
-        // after a variable-length payload (offset depends on the payload
-        // length). Each field reads its own bytes from the reader and
-        // consumes exactly what it read. Per-field `is_repeat` /
-        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
-        // every other field flows through `present_if_decode_stmt`, whose
-        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let header = {
-            let raw = cursor.take_array::<1>();
-            raw[0]
-        };
-        let consolidation = if (header & 0x20u8) != 0 {
-            let _v = cursor.read_vle_u64();
-            Some(_v)
-        } else {
-            None
-        };
-        let parameters_len = if (header & 0x40u8) != 0 {
-            let _v = cursor.read_vle_u64();
-            Some(_v)
-        } else {
-            None
-        };
-        let parameters = if let Some(_len) = parameters_len {
-            let _n = cursor.settle(usize::try_from(_len).map_err(|_| CodecError::NeedMoreBytes));
-            Some(cursor.take_slice(_n))
-        } else {
-            None
-        };
-        let parameters = cursor.settle(parameters.map(|_v| ::sce_forge_runtime::codec::Bounded::new(_v).ok_or(CodecError::LengthOutOfRange)).transpose());
-        let parameters = cursor.hold(parameters.map(|_v| _v.store::<S, QueryParametersField>()).transpose());
-        if (header & 0x80u8) != 0 {
-            cursor.hold_with(|cursor| _out.extensions.get_or_insert_with(Default::default).refill_from((), |_vec| {
-                ::sce_forge_runtime::codec::read_chain_into::<QueryExtensionsChain, _, 1>(cursor, _vec, [0], &mut [])
-            }));
-        } else {
-            _out.extensions = None;
-        }
-        _out.header = header;
-        _out.consolidation = consolidation;
-        _out.parameters_len = parameters_len;
-        _out.parameters = parameters;
-
+        ::sce_forge_runtime::codec::read_table(cursor, &QUERY_FIELDS, &[], _out);
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -465,33 +583,7 @@ impl QueryWire {
     /// [`Self::encode_source`] without the guard a parent has already made.
     #[doc(hidden)]
     pub fn write_source<S: QuerySource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
-        let _p_header_c_0: bool = src.consolidation().is_some();
-        let _p_header_p_0: bool = src.parameters().is_some();
-        let _p_header_z_0: bool = src.extensions().is_some();
-        let _n_d_parameters_len_0: usize = match src.parameters() {
-            Some(_v) => _v.len(),
-            None => 0,
-        };
-        let _f_d_parameters_len: Option<usize> = if src.parameters().is_some() { Some(_n_d_parameters_len_0) } else { None };
-        let _d_parameters_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_parameters_len.unwrap_or(0));
-        let _c_header: u8 = (((((src.header() & !0x20) | (u8::from(_p_header_c_0) << 5)) & !0x40) | (u8::from(_p_header_p_0) << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        if let Some(_v) = src.consolidation() {
-            w.write_vle_u64(_v)?;
-        }
-        if (_c_header & 0x40) != 0 {
-            w.write_vle_u64(_d_parameters_len)?;
-        }
-        if let Some(_v) = src.parameters() {
-            _v.write_to(w)?;
-        }
-        if let Some(_v) = src.extensions() {
-            for (_i, _e) in _v.into_iter().enumerate() {
-                super::query_ext_entry::QueryExtEntryWire::write_source_in(&_e, w, &super::query_ext_entry::QueryExtEntryOverrides::header_z(_i + 1 < _k_extensions))?;
-            }
-        }
-        Ok(())
+        ::sce_forge_runtime::codec::write_table(w, &QUERY_FIELDS, &[], &QueryRows(src))
     }
 
     /// The bytes [`Self::write_source`] writes for `src`, counted with

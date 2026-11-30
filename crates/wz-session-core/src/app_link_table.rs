@@ -37,9 +37,8 @@ use alloc::vec::Vec;
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
-use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkPolicy, AppLinkState};
+use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
 
 mod remainder;
 use crate::duty_outbox::DutyOutbox;
@@ -570,8 +569,8 @@ fn remainder_capacity(kind: AppLinkKind, queue: Quota) -> usize {
 
 /// A link's machine, entered: the W3C SCXML 3.3 entry of the initial `Opening` leaf records no
 /// duty.
-fn new_machine() -> Engine<AppLinkPolicy<LinkDuties>> {
-    let mut machine = Engine::new(AppLinkPolicy::new_with_checked_session_id(
+fn new_machine() -> AppLinkMachine<LinkDuties> {
+    let mut machine = AppLinkMachine::new(AppLinkPolicy::new_with_checked_session_id(
         APP_LINK_SESSION_ID,
         LinkDuties {
             duties: DutyOutbox::default(),
@@ -584,7 +583,7 @@ fn new_machine() -> Engine<AppLinkPolicy<LinkDuties>> {
 
 struct Link {
     kind: AppLinkKind,
-    machine: Engine<AppLinkPolicy<LinkDuties>>,
+    machine: AppLinkMachine<LinkDuties>,
     rx: RxRing,
     /// The bytes the program handed in and the session has not read: what the bound counts, the
     /// datagrams' heads and locators left out.

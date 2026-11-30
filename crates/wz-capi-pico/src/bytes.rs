@@ -859,34 +859,59 @@ impl ByteBuf {
         self.as_slice().get(start..end)
     }
 
-    /// Append another payload AS ITS OWN SEGMENTS (pico
-    /// `z_bytes_writer_append`, which moves the source's slice list in). Refused, the payload is
-    /// as it was.
-    ///
-    /// The first append on a buffer that already holds unsegmented bytes has to
-    /// close that implicit segment first, or the existing content would silently
-    /// merge into the newly appended one. An empty payload brings no segment, and
-    /// closing the buffer's bytes alone would change no segment a reader sees, so it
-    /// writes nothing.
+    /// Append another payload AS ITS OWN SEGMENTS (pico `z_bytes_writer_append`, which moves the
+    /// source's slice list in). Refused, the payload is as it was ([`Self::append`]).
+    #[inline]
     pub(crate) fn append_segments(&mut self, other: &ByteBuf) -> Result<(), NoRoom> {
-        let brought = other.segments();
-        if brought == 0 {
+        self.append(other.as_slice(), Some(other))
+    }
+
+    /// Append raw bytes to the CURRENT segment (pico `z_bytes_writer_write_all`, which writes into
+    /// the buffer rather than adding a slice). Refused, the payload is as it was
+    /// ([`Self::append`]).
+    #[inline]
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
+        self.append(bytes, None)
+    }
+
+    /// The writer's one append: `bytes` written after the payload's, and with them the segment
+    /// ends of `segments`, the payload they are, when it is named, or else none, the bytes then
+    /// growing the payload's last segment. The room of every byte and end it writes is taken
+    /// before anything is written ([`Self::reserve`], called here alone), so a refusal leaves the
+    /// payload as it was. Out of line: the write and the append are its two callers, and each
+    /// inlined at its door carried the reserve and the copy of its own.
+    ///
+    /// An append of segments to a payload that holds bytes and keeps no end closes that implicit
+    /// segment first, or its bytes would merge into the first one appended. An empty payload
+    /// brings no segment, and closing the payload's bytes alone would change no segment a reader
+    /// sees, so it writes nothing.
+    #[inline(never)]
+    fn append(&mut self, bytes: &[u8], segments: Option<&ByteBuf>) -> Result<(), NoRoom> {
+        // A payload brings a segment exactly when it has bytes, so no bytes write nothing.
+        if bytes.is_empty() {
             return Ok(());
         }
+        let brought = segments.map_or(0, ByteBuf::segments);
         let had = self.ends();
-        let close = !self.is_segmented() && self.size() != 0;
-        // The room of every byte and end this append writes, taken before anything is written:
-        // one end for each of the other's segments and one to close this payload's own.
-        self.reserve(other.size(), brought.saturating_add(usize::from(close)))?;
-        // The other's segments follow one another and its last ends at its last byte (a write
-        // grows the last), so its bytes are written in one copy and each of its ends is moved up
-        // by the bytes before them.
+        let close = segments.is_some() && !self.is_segmented() && self.size() != 0;
+        self.reserve(bytes.len(), brought.saturating_add(usize::from(close)))?;
         let before = self.size();
-        self.put_after(other.as_slice());
-        let theirs = other.end_table();
+        self.put_after(bytes);
         let Some(block) = &self.block else {
             return Ok(());
         };
+        let Some(other) = segments else {
+            if had != 0 {
+                // SAFETY: the last of the payload's ends lies `had` words down from the top of the
+                // block of its own that `reserve` left it, of one holder.
+                unsafe { block.top().sub(had).write(self.size()) };
+            }
+            return Ok(());
+        };
+        // The other's segments follow one another and its last ends at its last byte (a write
+        // grows the last), so its bytes were written in one copy and each of its ends is moved up
+        // by the bytes before them.
+        let theirs = other.end_table();
         // SAFETY: `reserve` left a block of the payload's own, of one holder, with the words of
         // `had` ends, of their count and of every end written here free at its top, above the
         // payload's bytes. The other's table, when it keeps one, holds `brought` ends in the
@@ -911,24 +936,6 @@ impl ByteBuf {
             top.write(count);
         }
         self.extent |= SEGMENTED;
-        Ok(())
-    }
-
-    /// Append raw bytes to the CURRENT segment (pico
-    /// `z_bytes_writer_write_all`, which writes into the buffer rather than
-    /// adding a slice). Refused, the payload is as it was.
-    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        self.reserve(bytes.len(), 0)?;
-        self.put_after(bytes);
-        let ends = self.ends();
-        if let Some(block) = self.block.as_ref().filter(|_| ends != 0) {
-            // SAFETY: the last of the payload's ends lies `ends` words down from the top of the
-            // block of its own that `reserve` left it, of one holder.
-            unsafe { block.top().sub(ends).write(self.size()) };
-        }
         Ok(())
     }
 }
@@ -2804,6 +2811,89 @@ mod block_tests {
         assert_eq!(writer.segment(1), None);
     }
 
+    /// Three payloads appended to an empty writer are read back as three slices through the slice
+    /// iterator, and a write after them grows the last; a payload's own bytes, held when the first
+    /// append came, are its first slice. Turned red by an append that merges a payload into the
+    /// one before it, or a write that opens a slice of its own or leaves the last end short.
+    #[test]
+    fn appended_payloads_are_slices_and_a_write_grows_the_last() {
+        let mut writer = ByteBuf::new();
+        for part in [&b"ab"[..], b"c", b"def"] {
+            writer
+                .append_segments(&ByteBuf::copy_of(part).expect("room"))
+                .expect("room");
+        }
+        writer.write_all(b"gh").expect("room");
+        assert_eq!(
+            walk(writer),
+            [b"ab".to_vec(), b"c".to_vec(), b"defgh".to_vec()]
+        );
+        let mut held = ByteBuf::copy_of(b"x").expect("room");
+        held.write_all(b"y").expect("room");
+        held.append_segments(&ByteBuf::copy_of(b"z").expect("room"))
+            .expect("room");
+        assert_eq!(walk(held), [b"xy".to_vec(), b"z".to_vec()]);
+    }
+
+    /// An append to a writer whose block is shared copies the block first: the other holder
+    /// reads the bytes and the slices it held, and the writer the slices it now has. Turned red by
+    /// an append that writes into a block another holder reads.
+    #[test]
+    fn an_append_to_a_shared_block_copies_it_and_leaves_the_other_holder() {
+        let mut writer = ByteBuf::copy_of(b"ab").expect("room");
+        writer
+            .append_segments(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        let held = writer.try_clone().expect("a share takes no room");
+        writer
+            .append_segments(&ByteBuf::copy_of(b"ef").expect("room"))
+            .expect("room");
+        assert_ne!(
+            start_of(&held),
+            start_of(&writer),
+            "the writer has a block of its own"
+        );
+        assert_eq!(held.as_slice(), b"abcd");
+        assert_eq!(walk(held), [b"ab".to_vec(), b"cd".to_vec()]);
+        assert_eq!(
+            walk(writer),
+            [b"ab".to_vec(), b"cd".to_vec(), b"ef".to_vec()]
+        );
+    }
+
+    /// An append or a write refused for room leaves the writer as it was, its bytes, its block and
+    /// its slices, and its door answers pico's out of memory. The refusal is reached by a count of
+    /// ends no table could hold, set for the two calls and set back before the writer is read.
+    /// Turned red by an append that writes a byte or an end before its room is taken.
+    #[test]
+    fn an_append_refused_for_room_leaves_the_writer_as_it_was() {
+        let mut writer = ByteBuf::copy_of(b"ab").expect("room");
+        writer
+            .append_segments(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        let top = writer
+            .end_table()
+            .expect("a writer of slices keeps its ends");
+        let (extent, start) = (writer.extent, writer.start);
+        // SAFETY: the count of the writer's ends lies in the top word of a block of its own, of one
+        // holder; it is set back before any reader of the ends runs.
+        let count = unsafe {
+            let count = top.read();
+            top.write(usize::MAX / 2);
+            count
+        };
+        let refused = (
+            writer.append_segments(&ByteBuf::copy_of(b"ef").expect("room")),
+            writer.write_all(b"gh"),
+        );
+        // SAFETY: as above.
+        unsafe { top.write(count) };
+        assert_eq!(refused, (Err(NoRoom), Err(NoRoom)));
+        assert_eq!((writer.extent, writer.start), (extent, start));
+        assert_eq!(NoRoom.code(), crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(walk(writer), [b"ab".to_vec(), b"cd".to_vec()]);
+    }
+
     /// A push within the room reserved puts the value while there is room and refuses it, the items
     /// as they were, once there is none, where a growing push would have taken more. Turned red by a
     /// `push_within` that grows the items.
@@ -2892,35 +2982,38 @@ mod block_tests {
         assert_eq!(writer.segment(40), None);
     }
 
+    /// The slices a program reads of `buf` through the slice iterator, after which the iterator
+    /// stays at its end.
+    fn walk(buf: ByteBuf) -> Vec<Vec<u8>> {
+        let mut owned = z_owned_bytes_t::null_value();
+        let mut seen = Vec::new();
+        // SAFETY: a value this test owns, dropped once; each view is copied while it lives.
+        unsafe {
+            assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+            let mut iter = z_bytes_get_slice_iterator(z_bytes_loan(&owned));
+            let mut view = z_view_slice_t {
+                _start: core::ptr::null(),
+                _len: 0,
+                _pad: [0; 2],
+            };
+            while z_bytes_slice_iterator_next(&mut iter, &mut view) {
+                seen.push(core::slice::from_raw_parts(view._start, view._len).to_vec());
+            }
+            assert!(
+                !z_bytes_slice_iterator_next(&mut iter, &mut view),
+                "the iterator stays at its end"
+            );
+            z_bytes_drop(z_bytes_move(&mut owned));
+        }
+        seen
+    }
+
     /// Through the exports, the slice iterator walks each segment a writer's appends left, in
     /// order, and stays at its end; a payload that keeps no ends is walked as its one segment and
     /// an empty one as none. Turned red by a segment read that starts anywhere but at the end
     /// before it, or that reads an end past the count of them.
     #[test]
     fn the_slice_iterator_walks_each_segment_and_stays_at_its_end() {
-        fn walk(buf: ByteBuf) -> Vec<Vec<u8>> {
-            let mut owned = z_owned_bytes_t::null_value();
-            let mut seen = Vec::new();
-            // SAFETY: a value this test owns, dropped once; each view is copied while it lives.
-            unsafe {
-                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
-                let mut iter = z_bytes_get_slice_iterator(z_bytes_loan(&owned));
-                let mut view = z_view_slice_t {
-                    _start: core::ptr::null(),
-                    _len: 0,
-                    _pad: [0; 2],
-                };
-                while z_bytes_slice_iterator_next(&mut iter, &mut view) {
-                    seen.push(core::slice::from_raw_parts(view._start, view._len).to_vec());
-                }
-                assert!(
-                    !z_bytes_slice_iterator_next(&mut iter, &mut view),
-                    "the iterator stays at its end"
-                );
-                z_bytes_drop(z_bytes_move(&mut owned));
-            }
-            seen
-        }
         let mut writer = ByteBuf::copy_of(b"abc").expect("room");
         let parts: [&[u8]; 2] = [b"de", b"f"];
         for part in parts {

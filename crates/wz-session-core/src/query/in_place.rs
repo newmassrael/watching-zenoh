@@ -780,6 +780,103 @@ mod tests {
         assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
     }
 
+    /// A Request lent with the shareable storage its unit lies in shows a queryable its value and
+    /// its attachment as ranges of that storage, as the owned form a frame decodes to shows them:
+    /// a queryable that keeps the query takes a second reference to the frame, not a copy.
+    /// CONTROLS: the same record lent with no frame, with a frame of owned bytes, and with a
+    /// shareable frame it does not lie in shows neither. Turned red by a lent dispatch that leaves
+    /// the shareable forms `None` (`in_frame` not reached, or not reading the frame).
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        feature = "query-value",
+        feature = "query-attachment"
+    ))]
+    #[test]
+    fn a_lent_querys_value_and_attachment_are_ranges_of_its_shared_frame() {
+        use crate::link::RxBytes;
+        type Held = Option<(bool, Vec<u8>)>;
+        fn held(bytes: Option<&RxBytes>) -> Held {
+            bytes.map(|bytes| (bytes.is_shared(), bytes.as_slice().to_vec()))
+        }
+        // What the queryable is shown as shareable of the Request `frame` holds, the record lent
+        // with `lent_with`.
+        fn lent(frame: &RxBytes, lent_with: Option<&RxBytes>) -> (Held, Held) {
+            let mut registry = Registry::new();
+            let seen = Arc::new(Mutex::new(None));
+            let into = seen.clone();
+            registry
+                .register("demo/**", move |view, _out| {
+                    *into.lock().expect("not poisoned") =
+                        Some((held(view.payload_shared()), held(view.attachment_shared())));
+                })
+                .expect("no quota is stated on this table");
+            let decoded = read_of(frame.as_slice());
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let record = record.lying_in(lent_with);
+            let peer = peer();
+            let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+            QueryPeer::default().dispatch_iteration_event(
+                &mut registry,
+                &mut (),
+                IterationEvent::InPlace(record),
+                &peer,
+                &mut replies,
+                &mut finals,
+            );
+            let shown = seen.lock().expect("not poisoned").take();
+            shown.expect("the queryable ran")
+        }
+        let wire = RequestQueryBuilder::new(
+            21,
+            crate::wire_key::WireKey::literal("demo/kept").expect("a literal key"),
+        )
+        .query_attachment(b"att")
+        .query_value(
+            b"value",
+            EncodingHint {
+                packed_id: 0x0B,
+                schema: None,
+            },
+        )
+        .build()
+        .expect("build")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+        let frame = RxBytes::lend(wire.clone());
+        assert_eq!(
+            lent(&frame, Some(&frame)),
+            (
+                Some((true, b"value".to_vec())),
+                Some((true, b"att".to_vec()))
+            ),
+            "the value and the attachment are ranges of the frame"
+        );
+        assert_eq!(
+            lent(&frame, None),
+            (None, None),
+            "CONTROL: no frame was lent with the record"
+        );
+        let owned = RxBytes::from(wire.clone());
+        assert!(!owned.is_shared());
+        assert_eq!(
+            lent(&owned, Some(&owned)),
+            (None, None),
+            "owned bytes have no storage to share"
+        );
+        let elsewhere = RxBytes::lend(wire);
+        assert_eq!(
+            lent(&frame, Some(&elsewhere)),
+            (None, None),
+            "a frame the record does not lie in lends none of it"
+        );
+    }
+
     /// A Query whose chain carries its source info, its value and its attachment twice each is
     /// shown each by its LAST entry, as the owned path shows it, from the one walk of the chain the
     /// lent dispatch makes. Turned red by a walk that keeps the first entry of an identity, or by
@@ -810,6 +907,7 @@ mod tests {
                     value,
                 }),
             })
+            .expect("a test's entry is an entry of the Query's chain")
         };
         let source_info = |n: u8| {
             crate::source_info_ext::encode_source_info_ext_body(

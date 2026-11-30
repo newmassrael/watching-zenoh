@@ -28,10 +28,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use sce_rust_runtime::Engine;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
+    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
     decode_accept_cookie, encode_accept_cookie, new_session_actions, new_session_engine,
@@ -67,7 +66,7 @@ use wz_session_wire_fixtures::{
 /// have to choose between for no reason.
 fn fresh_setup_recording() -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
     Arc<RecordingOutboundDriver>,
 ) {
     fresh_setup_recording_with(fixture_session_init_params())
@@ -79,7 +78,7 @@ fn fresh_setup_recording_with(
     params: SessionInitParams,
 ) -> (
     Arc<SessionLinkActions>,
-    Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+    SessionFsmUnicastMachine<SessionActionsBinding>,
     Arc<RecordingOutboundDriver>,
 ) {
     let recording = Arc::new(RecordingOutboundDriver::default());
@@ -479,7 +478,7 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     /// rather than the wire.
     async fn acceptor_at_sent_init_ack() -> (
         Arc<SessionLinkActions>,
-        Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+        SessionFsmUnicastMachine<SessionActionsBinding>,
         Vec<u8>,
     ) {
         use wz_runtime_tokio::runtime_impl::TokioRuntime;
@@ -575,7 +574,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     /// slot no matter what the wire carried.
     async fn handshake_to_sent_init_ack(
         actions: &Arc<SessionLinkActions>,
-        engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+        engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
         recording: &Arc<RecordingOutboundDriver>,
     ) -> (usize, Option<Vec<u8>>) {
         let before = recording.sent.lock().unwrap().len();

@@ -47,9 +47,8 @@ wz-capi-coop:clock_moves_tests:::0a17fd74 20  # wz-capi-coop --features <1> cloc
 wz-capi-coop:engine::decl_watch:::6863d900 21  # wz-capi-coop --features <3> engine::decl_watch::
 wz-capi-coop:engine::decl_watch:::f9ff2633 22  # wz-capi-coop --features <6> engine::decl_watch::
 wz-capi-coop:engine::group::side_tests:::65bc6508 19  # wz-capi-coop --features <2> engine::group::side_tests::
-wz-capi-coop:engine::group::told_tests:::7d3386d5 0  # wz-capi-coop --features <3> engine::group::told_tests::
 wz-capi-coop:engine::member_key_tests:::65bc6508 18  # wz-capi-coop --features <2> engine::member_key_tests::
-wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_until_its_set_is_given_back:b68839c6 24  # wz-capi-coop --features <5> engine::registry::tests::a_groups_face_holds_its_members_aliases_until_its_set_is_given_back
+wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 24  # wz-capi-coop --features <5> engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers
 wz-capi-coop:engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send:65bc6508 16  # wz-capi-coop --features <2> engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send
 wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a 24  # wz-capi-coop --features <2> form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack
 wz-capi-coop:host_group:::14795f1d 21  # wz-capi-coop --features <3> host_group::
@@ -64,7 +63,6 @@ wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_
 wz-capi-coop:tests::congestion::the_sessions_message_reading_counts_what_its_link_received:6ad5a2e4 20  # wz-capi-coop --features <3> tests::congestion::the_sessions_message_reading_counts_what_its_link_received
 wz-capi-coop:tests::decl_watch:::6863d900 13  # wz-capi-coop --features <3> tests::decl_watch::
 wz-capi-coop:tests::direct_receive:::74c98ed0 18  # wz-capi-coop --features <7> tests::direct_receive::
-wz-capi-coop:tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg:65bc6508 1  # wz-capi-coop --features <2> tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg
 wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 16  # wz-capi-coop --features <3> tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built
 wz-capi-coop:tests::entity_tables::a_key_expression_the_link_refuses_is_not_declared:34595c67 23  # wz-capi-coop --features <3> tests::entity_tables::a_key_expression_the_link_refuses_is_not_declared
 wz-capi-coop:tests::face_order:::6788cc2e 6  # wz-capi-coop --features <1> tests::face_order::

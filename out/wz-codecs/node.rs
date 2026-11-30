@@ -192,11 +192,13 @@ impl ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField> f
     type List<T> = ::sce_forge_runtime::heapless::Vec<T, 8> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
 
-// `query_value_zbuf`
+// `query_value`
 #[cfg(feature = "codec-request")]
-impl ::sce_forge_runtime::codec::HoldsBytes<super::query_value_zbuf::QueryValueZbufValueField> for Node {
+impl ::sce_forge_runtime::codec::HoldsBytes<super::query_value::QueryValuePayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<32, ::sce_forge_runtime::portable::Inline>;
 }
+
+// `query_value_zbuf`
 #[cfg(feature = "codec-request")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
     type List<T> = ::sce_forge_runtime::heapless::Vec<T, 4> where T: Default + ::core::fmt::Debug + Clone + PartialEq;

@@ -2658,12 +2658,13 @@ layer_c0_test_discipline() {
     # the matrix, the stack reader and the rule, over synthetic outputs. The ELF half is Layer Qzk's.
     _runci_leg pico_ceiling_gate.selftest -- python3 scripts/lib/pico_ceiling_gate.py --selftest
     # The gate of the pico ABI performance matrix (docs/pico-perf-matrix.md section 5, upstream-parity D10):
-    # its reading and its rules over synthetic runs, and the committed tables of W over P (of Linux, of Windows)
+    # its reading and its rules over synthetic runs, and the committed tables of W over P (of Linux, of each Windows width)
     # held to the rows of the default matrix, so a cell cannot join or leave either unseen. The runs it judges are a quiet host's
     # (`scripts/pico-compare.sh perf` judges each of its own); no hosted runner pins two sides of four CPUs.
     _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
     _runci_leg perf_matrix.table --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling.json
     _runci_leg perf_matrix.table_windows --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows.json
+    _runci_leg perf_matrix.table_windows_x86 --after perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --check-table deploy/pico_perf_ceiling_windows_x86.json
     # The launcher the parity runs read a program's peak resident set through (fork_rss.c), built with cc
     # and read from a runner that holds 200 MiB: the figure is the program's own, whether it ended or was
     # stopped, a launcher killed hard leaves no program, and a program started without it has no figure.
@@ -13292,10 +13293,12 @@ layer_c1cf_reduced_features() {
 # total. Each byte goes to the source file the line table names for it, inlined code included, read
 # from the first leg's own builds: every case and reference is built once with its line tables and
 # measured with its debug information taken off, the file that ships, whose executable sections the
-# first leg holds to the build's. It builds nothing the first leg did not (the same commands, target
-# directory and reference directory), reads each case only on the shard the first leg deals that
-# case to, and checks the ledger itself on every shard. The two legs are independent: a red case of
-# the first does not hide the ledger's verdict.
+# first leg holds to the build's. Its `heap` area compares wz's no-heap cells with the allocator
+# zenoh-pico's image links (docs/design/size-boundary-and-job-ratchets.md), which it compiles beside
+# each reference with that reference's flags. Beyond that allocator it builds nothing the first leg
+# did not (the same commands, target directory and reference directory), reads each case only on
+# the shard the first leg deals that case to, and checks the ledger itself on every shard. The two
+# legs are independent: a red case of the first does not hide the ledger's verdict.
 #
 # The third leg holds the outlining (docs/c-abi-migration/base-sessions.md section 6):
 # `inline_copies_gate.py` reads each case of `deploy/inline_copies.json` per inlined function

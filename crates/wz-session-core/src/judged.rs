@@ -713,7 +713,13 @@ fn attachment_len<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     }
 }
 
-#[cfg(all(test, feature = "codec-push", feature = "pubsub-put"))]
+// A Push is read where its frame lies only by a build that reads one off the wire (`rx-push`).
+#[cfg(all(
+    test,
+    feature = "codec-push",
+    feature = "pubsub-put",
+    feature = "rx-push"
+))]
 mod tests {
     use super::*;
     use alloc::boxed::Box;

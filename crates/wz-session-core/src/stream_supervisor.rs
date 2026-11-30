@@ -51,11 +51,10 @@
 //! generated `tick_elapsed` ([`crate::wrapping_ticks`]).
 
 use sce_rust_runtime::helpers::session_id::SessionId;
-use sce_rust_runtime::Engine;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::stream_activation::{
-    StreamActivationActions, StreamActivationEvent, StreamActivationPolicy,
+    StreamActivationActions, StreamActivationEvent, StreamActivationMachine, StreamActivationPolicy,
 };
 use crate::wrapping_ticks::{elapsed, MAX_TIMEOUT_TICKS};
 
@@ -228,7 +227,7 @@ pub struct StreamSupervisor<'a> {
     cell: usize,
     capacity: usize,
     count: usize,
-    engine: Engine<StreamActivationPolicy<ActivationBinding>>,
+    engine: StreamActivationMachine<ActivationBinding>,
     start_delay: u32,
     delay_from: u32,
     condition: bool,
@@ -272,12 +271,13 @@ impl<'a> StreamSupervisor<'a> {
             }
         };
         slots.fill(StreamSlot::EMPTY);
-        let mut engine = Engine::new(StreamActivationPolicy::new_with_checked_session_id(
-            ACTIVATION_SESSION_ID,
-            ActivationBinding {
-                duties: DutyOutbox::default(),
-            },
-        ));
+        let mut engine =
+            StreamActivationMachine::new(StreamActivationPolicy::new_with_checked_session_id(
+                ACTIVATION_SESSION_ID,
+                ActivationBinding {
+                    duties: DutyOutbox::default(),
+                },
+            ));
         // W3C SCXML 3.3: enter the initial `Unclocked` leaf, which asks for nothing.
         engine.initialize().unwrap_or_else(|never| match never {});
         let _ = engine.policy().actions().duties.take();
