@@ -57,10 +57,11 @@ mod c_heap {
     // SAFETY: every block is the C library's, of at least the layout's size and alignment, and is
     // released by the call that matches the one that took it (`malloc_fits` reads the same answer
     // from the same layout at both ends).
-    // In line, each method is the call of the C library's own and the test of the layout, which a
-    // site whose layout is known at build folds away; what `malloc` does not promise (an alignment
-    // past its own, a block moved to keep one) is one body out of line that every site calls.
+    // Each method is one body out of line, the test of the layout inside it: the image allocates at
+    // hundreds of sites, and a method in line was its test and its call of the C library at each,
+    // where a site keeps a call, as zenoh-pico's sites keep their call of `malloc`.
     unsafe impl GlobalAlloc for CHeap {
+        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             if malloc_fits(&layout) {
                 libc::malloc(layout.size()).cast()
@@ -69,6 +70,7 @@ mod c_heap {
             }
         }
 
+        #[inline(never)]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             if malloc_fits(&layout) {
                 libc::calloc(1, layout.size()).cast()
@@ -77,11 +79,13 @@ mod c_heap {
             }
         }
 
+        #[inline(never)]
         unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
             // `posix_memalign`'s blocks are `free`'s too, so either kind is released alike.
             libc::free(ptr.cast());
         }
 
+        #[inline(never)]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
             if malloc_fits(&layout) && malloc_fits(&new_layout) {
@@ -212,19 +216,25 @@ mod process_heap {
     // SAFETY: every block is the process heap's, of at least the layout's size and alignment, and
     // is released from the address `HeapAlloc` gave (`heap_fits` reads the same answer from the
     // same layout at both ends).
+    // Each method is one body out of line, the test of the layout inside it, as the C library's
+    // heap's methods are.
     unsafe impl GlobalAlloc for ProcessHeap {
+        #[inline(never)]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             Self::take(&layout, HEAP_NONE)
         }
 
+        #[inline(never)]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             Self::take(&layout, HEAP_ZERO_MEMORY)
         }
 
+        #[inline(never)]
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             HeapFree(GetProcessHeap(), HEAP_NONE, Self::base_of(ptr, &layout));
         }
 
+        #[inline(never)]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             if heap_fits(&layout) {
                 return HeapReAlloc(GetProcessHeap(), HEAP_NONE, ptr.cast::<c_void>(), new_size)
@@ -404,6 +414,37 @@ mod tests {
                         Layout::from_size_align(new_size, layout.align()).expect("a layout"),
                     );
                 }
+            }
+        }
+    }
+
+    /// A resize that crosses the line between the heap's own block and an aligned one, either way
+    /// (a block smaller than its alignment grown past it, a block of an alignment past the heap's
+    /// shrunk under it), keeps its bytes and its alignment and is released by the layout it ends
+    /// with. Turned red by a resize that hands the heap's own resize a block it did not take, or
+    /// keeps the alignment of only one side.
+    #[test]
+    fn a_resize_across_the_heaps_own_alignment_keeps_its_bytes() {
+        for (size, align, new_size) in [(4usize, 8usize, 64usize), (64, 32, 16), (8, 4096, 9000)] {
+            let layout = Layout::from_size_align(size, align).expect("a layout");
+            // SAFETY: a layout of a non-zero size; each block is written within its layout and
+            // released once with the layout it has then.
+            unsafe {
+                let block = Heap.alloc(layout);
+                assert!(!block.is_null(), "{layout:?}");
+                for i in 0..size {
+                    *block.add(i) = (i as u8) ^ 0x5a;
+                }
+                let resized = Heap.realloc(block, layout, new_size);
+                assert!(!resized.is_null(), "{layout:?} to {new_size}");
+                assert_eq!(resized as usize % align, 0, "{layout:?} to {new_size}");
+                for i in 0..size.min(new_size) {
+                    assert_eq!(*resized.add(i), (i as u8) ^ 0x5a, "{layout:?} at {i}");
+                }
+                Heap.dealloc(
+                    resized,
+                    Layout::from_size_align(new_size, align).expect("a layout"),
+                );
             }
         }
     }
