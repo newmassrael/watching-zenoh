@@ -5545,6 +5545,13 @@ mod udp_multicast_config_tests {
         );
     }
 
+    /// The datagram crosses this host's own stack, so the two host facts it needs are stated
+    /// rather than left to the host: the sender is a link's send half, which leaves by the
+    /// interface the link's membership was installed on (both take upstream's chosen interface),
+    /// and both ends name the `multicast-loopback` policy `on`. A send-only socket that is not a
+    /// link leaves by the kernel's route for the group, which on a host with several interfaces
+    /// need not be the interface the membership is on, and the loopback is the operating system's
+    /// setting, which is not on everywhere.
     #[tokio::test]
     async fn an_extra_join_makes_a_second_group_readable_on_one_socket() {
         // THE POINT OF `join`, and the only assertion that distinguishes a real
@@ -5553,20 +5560,24 @@ mod udp_multicast_config_tests {
         const EXTRA: std::net::Ipv4Addr = std::net::Ipv4Addr::new(239, 255, 91, 33);
         let port = 47_446u16;
         let joins = [std::net::IpAddr::V4(EXTRA)];
+        let looped = McastSocketConfig {
+            loopback: MulticastLoopback::On,
+            ..defaults()
+        };
         let rx = UdpDriver::bind_multicast(
             GROUP,
             port,
             McastSocketConfig {
                 extra_joins: &joins,
-                ..defaults()
+                ..looped
             },
         )
         .await
         .expect("bind with an extra join");
 
-        let tx = UdpDriver::bind_multicast_tx(EXTRA, port, defaults())
+        let tx = UdpDriver::bind_multicast_tx_at(std::net::IpAddr::V4(EXTRA), port, looped, true)
             .await
-            .expect("bind a sender");
+            .expect("bind a link's send half");
         let sock = rx.socket.as_ref().expect("bound");
         tx.socket
             .as_ref()
