@@ -278,7 +278,8 @@ impl TimestampHint {
 ///
 /// uhlc's `Timestamp` derives `Ord` over `(time: NTP64, id: ID)`
 /// (`uhlc-0.8.1/src/timestamp.rs:33-38`), and `ID` is a `[u8; 16]`
-/// (`#[repr(transparent)]`, `id.rs:56-59`) holding the id's FULL
+/// (`#[repr(transparent)]`, `uhlc-0.8.2/src/id.rs`
+/// @ `pub struct ID([u8; ID::MAX_SIZE]);`) holding the id's FULL
 /// little-endian bytes, zero-padded — so uhlc compares the whole 16-byte
 /// array. wz's wire/[`TimestampHint`] `zid` is the same LE bytes but
 /// length-TRIMMED (zenoh-pico `_z_id_len` drops trailing zero high bytes).

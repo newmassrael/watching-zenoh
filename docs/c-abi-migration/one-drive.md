@@ -20,13 +20,13 @@ zenoh-pico at the pin runs every periodic and blocking job of a session as a fut
 the job table: the read, the lease, the keep-alive, the accept, the JOIN beacon, the reopen and the
 advanced subscriber's periodic query.
 
-- **The job table.** `vendor/zenoh-pico/src/runtime/executor.c @ _z_executor_status_t _z_executor_spin(`
+- **The job table.** `vendor/zenoh-pico/src/runtime/executor.c` @ `_z_executor_status_t _z_executor_spin(`
   (557 B, with 772 B of the deque and priority queue templates inlined) takes the next ready future,
   or the earliest timed one from a priority queue, and calls its one function pointer;
   `_z_executor_get_next_fut` 438, `_z_executor_spawn` 188. A future answers `continue`,
   `wake_up_after(ms)`, `suspend` or `ready`: a timer is a future that answers a wake.
   `src/runtime/background_executor.c` (3,160 B) is the same table run on a thread of its own.
-- **The read.** `vendor/zenoh-pico/src/transport/unicast/read.c @ _z_fut_fn_result_t _zp_unicast_read_task_fn(`
+- **The read.** `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(`
   (1,460 B of transport, 132 of driver): a client reads its one socket
   (`_z_unicast_client_read`, the stream's two-byte length read in place, `case Z_LINK_CAP_FLOW_STREAM:`)
   and hands the batch to `_z_unicast_process_messages` (332); a peer waits on every peer's socket at
@@ -34,17 +34,17 @@ advanced subscriber's periodic query.
   iterator over the peer list, no copy of it), then `_zp_unicast_process_peer_event` reads every
   peer marked pending, under the peer mutex, a whole batch and what follows it, and drops a closed
   peer. The read looks at no lease and no deadline.
-- **The lease and the keep-alive.** `vendor/zenoh-pico/src/transport/unicast/lease.c @ _z_fut_fn_result_t _zp_unicast_lease_task_fn(`
+- **The lease and the keep-alive.** `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(`
   (546 + 177 B): every lease period, a client checks its peer's `_received` word and closes on a
   silent one (`_zp_unicast_failed_result`, 419); a peer extracts every expired peer. 
   `_zp_unicast_keep_alive_task_fn` (339 + 162 B): every lease over the factor, a KeepAlive where
   nothing was transmitted. Multicast's are the same shape: `src/transport/multicast/lease.c`
   (lease 561 + 101, JOIN 276 + 98, keep-alive 269 + 96), `src/transport/multicast/read.c` (618).
 - **The accept.** `_zp_unicast_accept_task_fn` (204 B): a future of the same table.
-- **The platform.** `vendor/zenoh-pico/src/system/unix/system.c` (2,655 B, 52 bodies): each mutex,
+- **The platform.** `vendor/zenoh-pico/src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_mutex_init(m, NULL));` (2,655 B, 52 bodies): each mutex,
   condition variable, task, sleep and clock call is one out-of-line function over pthread or libc
   (`_z_mutex_rec_init` 132, `_z_condvar_init` 101, `z_sleep_ms` 105); a call site carries a call.
-  `vendor/zenoh-pico/src/system/unix/network.c @ z_result_t _z_socket_wait_readable(` (396 B): one
+  `vendor/zenoh-pico/src/system/unix/network.c` @ `z_result_t _z_socket_wait_readable(` (396 B): one
   `select` over the iterator's sockets. The heap is `z_malloc`, one function.
 
 So zenoh-pico's drive is one job table, one wait over the peer list, one read body per transport
@@ -219,7 +219,7 @@ What the stack duplicates, and its one-row form:
   forwards each entry to the variant (`crates/wz-runtime-coop/src/ip_link.rs @ macro_rules!
   on_variant`). The one-row form is one driver whose socket is the closed set (`udp`, `tcp`,
   `tls`) and whose receive branches on whether it is streamed, as zenoh-pico's read does
-  (`vendor/zenoh-pico/src/transport/unicast/read.c @ case Z_LINK_CAP_FLOW_STREAM:`). What it takes
+  (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `case Z_LINK_CAP_FLOW_STREAM:`). What it takes
   out: the sum's forwarders (about 500 of the client's 740), the second copy of the shared entries
   (about 300), and one of the two placements in the dial (about 400): about 1,200 B in the client
   and 2,000 in the twin (est.). The stream half keeps what a stream alone does (a batch cut across
