@@ -1399,9 +1399,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// stage and framed after it. `false` when nothing was queued: the key names none, or the
     /// query cannot be written.
     #[cfg(feature = "query")]
-    pub(super) fn ask(
+    pub(super) fn ask<P: GroupPush + ?Sized>(
         &self,
-        push: &dyn GroupPush,
+        push: &P,
         rid: RequestId,
         keyexpr: &str,
         wire: &WireKey,
@@ -1670,7 +1670,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`multicast_tx_group_announcement`, written from its parts) and pushed onto the group's
     /// stage. Best effort, as a put on the group is: a key past the codec's bound is announced
     /// nowhere, and a group whose session ended is told nothing.
-    pub(super) fn announce(&self, push: &dyn GroupPush, entity: GroupEntity<'_>) {
+    pub(super) fn announce<P: GroupPush + ?Sized>(&self, push: &P, entity: GroupEntity<'_>) {
         if self.has_ended() {
             return;
         }
@@ -1694,7 +1694,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// ended, is told nothing. A member told the retraction of an entity it was not announced
     /// (one declared before this join of the group) has nothing to retract, as a zenoh-pico peer
     /// that hears an undeclaration of an id it never heard does not.
-    pub(super) fn retract(&self, push: &dyn GroupPush, entity: GroupEntity<'_>) {
+    pub(super) fn retract<P: GroupPush + ?Sized>(&self, push: &P, entity: GroupEntity<'_>) {
         let told = self.declarations;
         if self.has_ended() || !told.retracts() {
             return;
@@ -1712,9 +1712,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`GroupDeclarations::asks_for_liveliness`), as the tokio engine's group asks: zenoh-pico
     /// sends the subscriber's `Interest` over whatever transport it holds (`liveliness`).
     #[cfg(feature = "liveliness")]
-    pub(super) fn ask_liveliness(
+    pub(super) fn ask_liveliness<P: GroupPush + ?Sized>(
         &self,
-        push: &dyn GroupPush,
+        push: &P,
         id: EntityId,
         keyexpr: &str,
         wire: &WireKey,
@@ -1740,7 +1740,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// `id`: its `Interest(Final)`, as zenoh-pico sends one when it undeclares the subscriber
     /// (`liveliness`).
     #[cfg(feature = "liveliness")]
-    pub(super) fn end_liveliness_ask(&self, push: &dyn GroupPush, id: EntityId) {
+    pub(super) fn end_liveliness_ask<P: GroupPush + ?Sized>(&self, push: &P, id: EntityId) {
         if self.has_ended() || !self.declarations.asks_for_liveliness() {
             return;
         }
@@ -1750,7 +1750,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Tell the group the keyexpr the session declared as `id`, when it is told the session's
     /// keyexprs (`GroupDeclarations::declares_keyexprs`), as the tokio engine's group is told it,
     /// and hold it for the members that ask for it.
-    pub(super) fn announce_keyexpr(&self, push: &dyn GroupPush, id: ExprId, keyexpr: &str) {
+    pub(super) fn announce_keyexpr<P: GroupPush + ?Sized>(
+        &self,
+        push: &P,
+        id: ExprId,
+        keyexpr: &str,
+    ) {
         let Some(declared) = core::num::NonZero::new(id) else {
             return;
         };
@@ -1772,7 +1777,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Retract from the group the keyexpr [`Self::announce_keyexpr`] told it as `id`.
-    pub(super) fn retract_keyexpr(&self, push: &dyn GroupPush, id: ExprId) {
+    pub(super) fn retract_keyexpr<P: GroupPush + ?Sized>(&self, push: &P, id: ExprId) {
         if self.has_ended() || !self.declarations.declares_keyexprs() {
             return;
         }
@@ -1796,7 +1801,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// zenoh-pico asks when it opens its multicast transport
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
-    pub(super) fn ask_keyexprs(&self, push: &dyn GroupPush, interest_id: u64) {
+    pub(super) fn ask_keyexprs<P: GroupPush + ?Sized>(&self, push: &P, interest_id: u64) {
         if let Ok(interest) = interest_exact(
             interest_id,
             InterestKinds::KEYEXPRS,
@@ -1815,9 +1820,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`).
     /// The filter's row keeps the id, which [`Self::end_filter`] is handed as the row goes.
-    pub(super) fn ask_filter(
+    pub(super) fn ask_filter<P: GroupPush + ?Sized>(
         &self,
-        push: &dyn GroupPush,
+        push: &P,
         interest_id: u64,
         plane: FilterPlane,
         keyexpr: &str,
@@ -1848,7 +1853,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`GroupDeclarations::asks_for_filters`). The group keeps no list of what asked it; a member
     /// told the end of an Interest it was not asked (one asked before this join of the group) has
     /// nothing to end.
-    pub(super) fn end_filter(&self, push: &dyn GroupPush, interest_id: u64) {
+    pub(super) fn end_filter<P: GroupPush + ?Sized>(&self, push: &P, interest_id: u64) {
         if self.has_ended() || !self.declarations.asks_for_filters() {
             return;
         }

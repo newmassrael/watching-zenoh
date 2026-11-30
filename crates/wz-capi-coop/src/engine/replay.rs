@@ -837,11 +837,9 @@ impl Retract<'_> {
     /// row before the row goes (`retract_from_group`), an Interest's Final is told no group, and a
     /// liveliness subscriber's ask of the groups is ended apart.
     #[cfg(feature = "group")]
-    fn tell_group<K, C, G>(
-        self,
-        group: &super::group::GroupFace<K, C, G>,
-        push: &dyn super::group::GroupPush,
-    ) where
+    fn tell_group<K, C, G, P>(self, group: &super::group::GroupFace<K, C, G>, push: &P)
+    where
+        P: super::group::GroupPush + ?Sized,
         K: ?Sized + DynSink,
         C: ClockSource + 'static,
         G: wz_runtime_coop::group_transport::SplitGroup + 'static,
@@ -857,12 +855,13 @@ impl Retract<'_> {
 /// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
 /// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
 #[cfg(feature = "group")]
-fn tell_group<K, C, G>(
+fn tell_group<K, C, G, P>(
     tables: &super::CoopTables,
     group: &super::group::GroupFace<K, C, G>,
-    push: &dyn super::group::GroupPush,
+    push: &P,
     declared: DeclaredRow,
 ) where
+    P: super::group::GroupPush + ?Sized,
     K: ?Sized + DynSink,
     C: ClockSource + 'static,
     G: wz_runtime_coop::group_transport::SplitGroup + 'static,
@@ -882,12 +881,13 @@ fn tell_group<K, C, G>(
 /// before the row goes, as the group's declarations tell it (`GroupFace::retract`). A row of no
 /// entity a group is told of tells it nothing.
 #[cfg(feature = "group")]
-pub(super) fn retract_from_group<K, C, G>(
+pub(super) fn retract_from_group<K, C, G, P>(
     tables: &super::CoopTables,
     group: &super::group::GroupFace<K, C, G>,
-    push: &dyn super::group::GroupPush,
+    push: &P,
     declared: DeclaredRow,
 ) where
+    P: super::group::GroupPush + ?Sized,
     K: ?Sized + DynSink,
     C: ClockSource + 'static,
     G: wz_runtime_coop::group_transport::SplitGroup + 'static,

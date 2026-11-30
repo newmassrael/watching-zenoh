@@ -4722,22 +4722,28 @@ type WireOf<C, L> = Wire<C, SinkOf<L>>;
 type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
 
 /// Hand `tell` the send part of `group` as `tx`, what an operation holds of the faces' places,
-/// reaches it: through the group's row's send place where the read steps each face itself
-/// (`direct::FaceTx::tell_group`), and as the group's join holds it where each face's session is
-/// a task, which keeps no row's place.
-#[cfg(feature = "group")]
+/// reaches it where the read steps each face itself: through the group's row's send place
+/// (`direct::FaceTx::tell_group`), behind the hold's table of the faces it keeps, which names no
+/// stack's type.
+#[cfg(all(feature = "group", not(wz_round)))]
 fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static>(
     group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
     tx: LinkTxOf<'_, C, L>,
     tell: impl FnOnce(&dyn group::GroupPush),
 ) {
-    #[cfg(not(wz_round))]
     tx.tell_group(group.at(), tell);
-    #[cfg(wz_round)]
-    {
-        let _ = tx;
-        tell(&group.send_tx());
-    }
+}
+
+/// Hand `tell` the send part of `group` where each face's session is a task, which keeps no
+/// row's place: as the group's join holds it, of its own type.
+#[cfg(all(feature = "group", wz_round))]
+fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+    tx: LinkTxOf<'_, C, L>,
+    tell: impl FnOnce(&group::GroupTx<SinkOf<L>, C, GroupOf<L>>),
+) {
+    let _ = tx;
+    tell(&group.send_tx());
 }
 
 /// What an operation that holds a face's send place sends through under the session's lock,
