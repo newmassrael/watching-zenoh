@@ -6,8 +6,8 @@
 //! needs in statics the image declares and this crate linking no `alloc`.
 //!
 //! The heap form takes an `AcceptorTopology`-like pair of ends, builds the session
-//! with `new_session_actions` into an `Rc` and drives a `SessionPump` it owns on its
-//! stack. This one claims what the session needs from [`AcceptorStatics`]: a socket of
+//! over a link it owns (`wz::runtime_coop::owned_session::owned_actions`) and steps the
+//! `OwnedPump` that holds the link on its stack. This one claims what the session needs from [`AcceptorStatics`]: a socket of
 //! a static pool for the listener, a slot of the session table, a cell of the pump
 //! table, a cell of the task table, and runs the pump as a task of a static runtime.
 //! The acceptor is the profile's: a [`SessionListener`] over one socket reads the

@@ -154,8 +154,8 @@ const FIXTURE_COOKIE_NONCE: u64 = 0x5A5A_5A5A_5A5A_5A5A;
 /// DEMONSTRATED installing a constant — and a board copying the demo inherited
 /// one cookie per zid for its whole service life. The constant now reaches the
 /// slot through the same port a real board plugs its TRNG into
-/// (`new_session_actions` of `wz::runtime_coop::session_runtime`), so what a
-/// deploy copies is the seam, and what it replaces is this type.
+/// (`SessionEntropy` of `wz::runtime_coop::session_runtime`, which the session's pump
+/// draws from), so what a deploy copies is the seam, and what it replaces is this type.
 ///
 /// It deliberately does NOT satisfy the port's stated contract — the bytes are
 /// predictable — which is what the name says out loud. It is admissible here
@@ -712,9 +712,9 @@ where
         return Run::new(data_mode).report(false, 0, 0);
     };
     let clock = CoopTime::new(&runtime);
-    // R311y819 — through the MCU CONSTRUCTION SEAM, which draws the cookie
-    // nonce from the supplied `EntropySource`, the way the AP's
-    // `new_session_actions` draws from `getrandom`.
+    // R311y819 — the session draws its cookie nonce from the supplied
+    // `EntropySource`, handed to its pump below, as an AP session draws
+    // from `getrandom`.
     let mut entropy = entropy;
     let params = acceptor_params(&mut entropy, &resolve_policy(), &resolve_limits());
     // A link or a bundle there is no room for runs no session: the acceptor is never
