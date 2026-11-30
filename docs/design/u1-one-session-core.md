@@ -527,6 +527,28 @@ its sessions hold their link in a row of the same shape.
 | K4e | the trait item and its implementations | `SessionRuntime::link_driver`, `LinkSink` where nothing names it |
 
 
+**The main session's decisions on K4**, each by P2 (a sans-I/O core, one owner of each fact, one
+shape for every engine):
+
+1. *Intents.* The step's link actions (open, close, send) become intents the step hands out; the
+   holder of the send place carries them out with the row's `LinkRef` resolved, and a stale handle's
+   `WriterGone` is fed back to the core as an input. No SCE codegen feature is needed for this: the
+   bodies of the statechart's link actions are wz's own (`session_actions.rs` @
+   `fn link_driver_open(&mut self) {` and the close beside it, which today call
+   `a.link_driver().open_blocking()` and `.close_blocking()`); the generated machine only calls
+   them. They record the intent in the bundle's outbox, which the holder drains after the step.
+2. *Facts copied at placement.* The link's negotiated facts are the row's from the link's placement
+   on, written once where the link is placed and read under the session's lock with no fallible
+   path; the driver is not asked again. Two of them are borrowed from the driver today and need an
+   owned form in the row: `link_ends` (`LinkEnds<'_>`, whose `LinkEnd::Named` borrows the driver's
+   text) and, on the heap profile, `link_subject` (`Option<&LinkSubject>`); `peer_credential_zid`
+   is a value already and joins them. A reconnect is a placement, so it writes them again.
+3. *tokio on a one-row `RowLink`.* The tokio engine holds each session's link in a `RowLink` of the
+   same shape; `SwappableLink`'s forwarding is deleted, not kept as a second mechanism.
+
+The steps K4a to K4e above stand, in that order, one commit each, each deleting the `link_driver`
+calls it moves.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
