@@ -1838,8 +1838,11 @@ pub struct LinkState<R: SessionRuntime> {
     /// transition sets one, and again after
     /// [`SessionLinkActions::reset_for_reopen`], so a reader can tell a
     /// close this transport staged from none. Read it through
-    /// [`SessionLinkActions::close_reason`].
-    pub close_reason: R::Mutex<Option<CloseReason>>,
+    /// [`SessionLinkActions::close_reason`]. A word of the runtime's
+    /// ([`CloseReason::word_of`]) and not a lock: the step that stages it and a close of the
+    /// program's, under another hold, each write it whole, and a read takes no lock, as the
+    /// read of the link's facts at every step of its pump does.
+    close_reason: R::Word,
     /// Whether this link's loop has taken the session's deleted transport
     /// ([`OutOfBandState::transport_deleted`]): set once the loop has raised it,
     /// and by the link the session-scope Close arrived on, which ends by that
@@ -2180,6 +2183,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
 }
 
 impl<R: SessionRuntime> LinkState<R> {
+    /// The reason staged for this link's Close frame (`Self::set_close_reason`), `None` while
+    /// none is: one load of its word.
+    #[inline]
+    pub fn close_reason(&self) -> Option<CloseReason> {
+        CloseReason::of_word(crate::runtime_cell::WordCell::load(
+            &self.close_reason,
+            Ordering::Acquire,
+        ))
+    }
+
+    /// Stage `reason` for this link's Close frame, `None` to stage none: one store of its word.
+    #[inline]
+    pub fn set_close_reason(&self, reason: Option<CloseReason>) {
+        crate::runtime_cell::WordCell::store(
+            &self.close_reason,
+            CloseReason::word_of(reason),
+            Ordering::Release,
+        );
+    }
+
     /// Have the link's due read anew at the next step, once a write that may have brought a
     /// deadline earlier is written: a reader that sees the re-arm sees the write.
     #[inline]
@@ -3782,7 +3805,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-keepalive")]
                 keepalive_armed: core::sync::atomic::AtomicBool::new(false),
                 lease_armed: core::sync::atomic::AtomicBool::new(false),
-                close_reason: R::new_mutex(None),
+                close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
+                    None,
+                )),
                 #[cfg(feature = "transport-multilink")]
                 transport_deletion_taken: R::new_mutex(false),
                 #[cfg(feature = "transport-multilink")]
@@ -8853,7 +8878,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// or `None` when this transport has run none (a peer close, a link loss,
     /// an accept that timed out silently, or nothing yet).
     pub fn close_reason(&self) -> Option<CloseReason> {
-        R::with_mutex_mut(&self.link.close_reason, |reason| *reason)
+        self.link.close_reason()
     }
 
     /// Initiator-side inbound dispatch — parse the wire bytes, and if
@@ -15862,7 +15887,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.link.tx.settle_compression(false);
             // The close reason is the closed transport's; the replacement
             // has staged none.
-            R::with_mutex_mut(&self.link.close_reason, |reason| *reason = None);
+            self.link.set_close_reason(None);
             // A transport the peer deleted is the closed transport's, as its
             // close reason is: the replacement starts with none to take.
             #[cfg(feature = "transport-multilink")]
@@ -16579,7 +16604,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     fn stage_close_reason(&self, reason: CloseReason) {
         self.inner
             .note_action(|t| t.set_close_reason_count = t.set_close_reason_count.saturating_add(1));
-        R::with_mutex_mut(&self.link().close_reason, |slot| *slot = Some(reason));
+        self.link().set_close_reason(Some(reason));
     }
 }
 
@@ -17181,7 +17206,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         {
             // Every transition into Closing stages a reason first; the
             // wire's own default answers an entry driven without one.
-            let staged = R::with_mutex_mut(&self.link().close_reason, |r| *r);
+            let staged = self.link().close_reason();
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner

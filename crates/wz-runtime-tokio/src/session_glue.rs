@@ -8546,9 +8546,9 @@ mod reconnect_tx_tests {
         actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
         actions.link.set_keepalive_armed(true);
-        TokioRuntime::with_mutex_mut(&actions.link.close_reason, |reason| {
-            *reason = Some(wz_session_core::close_reason::CloseReason::Generic)
-        });
+        actions
+            .link
+            .set_close_reason(Some(wz_session_core::close_reason::CloseReason::Generic));
         assert!(actions.is_established());
 
         actions.reset_for_reopen();

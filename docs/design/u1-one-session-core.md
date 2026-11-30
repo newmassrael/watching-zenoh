@@ -746,6 +746,33 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   locks inside `LinkTx` come out, each field the step writes is listed against its hold, and the
   session's kernel likewise; a field both holds write stays a word. Without `threads` both holds
   are the confined form's cells already.
+- **TL4's field split, the inventory (read on `02a2916bcc`).** Every lock of a link's two halves
+  that the direct form reaches, with its writers (`session_actions.rs` `sa:`, `transport_tx.rs`
+  `tt:`) and the hold each writer runs under there: the read slot (the pump's step, the handshake,
+  the look), the send place (a send of the program's, a replay's turn) or the session's lock (a
+  placement, an aggregate's join). The hold is read off the caller's role in the direct engine and
+  is to be confirmed at each code step by the step's own test.
+
+  | field | writers | holds | split |
+  |---|---|---|---|
+  | `LinkState::transport_deletion_taken` (`R::Mutex<bool>`) | `peer_deleted_transport` sa:9357, `reset_for_reopen` sa:15870; read by `take_transport_deleted`, `out_of_band_signalled`, `out_of_band_owed` | read slot | a word, the read's |
+  | `LinkState::close_reason` (`R::Mutex<Option<CloseReason>>`) | `stage_close_reason` sa:16582 (the machine's duty), `send_close_frame_with_reason` sa:17184, `reset_for_reopen` sa:15865 | read slot, and the send place where the program closes | a word: two holds write it (built: \`LinkState::close_reason\` and \`set_close_reason\` over \`CloseReason::word_of\`) |
+  | `LinkState::link_lease` (`R::Mutex<Option<LinkLease>>`) | `install_link_admission` sa:9503, `install_placed_link_admission` sa:9516; read by the admission checks sa:9529 to sa:9610 | session's lock, at the placement, before any step | a fact of the placement, as `PlacedFacts` |
+  | `LinkState::declared_reliability`, `priority_range` (`transport-multilink`) | `set_link_reliability` sa:6975, `set_link_priority_range` sa:6985; read by `reliability` sa:2301 and `TxRoute::select_link` tt:1091 | read slot, at establishment, before the send gate opens | facts written before the gate opens; not in the twin's build |
+  | `LinkState::shm_rx` (`session-extshm`) | `acknowledge_shm_slice` sa:8485 (a receive), the Open handshake sa:8782, sa:8815, `withdraw_shm_rx` sa:8711; `shm_take_handoff_update` sa:8833 (a send) | read slot and send place | stays a lock: one value both halves move |
+  | `LinkTx::shm_tx` (`session-extshm`) | `keep_declared_handoff` sa:8758 (the Open sent); read by `shm_tx_over` sa:11672 for each send | read slot, during the handshake, before the gate opens | a fact of the handshake |
+  | `LinkTx::stats_slot` (`transport-stats`) | `add_link` sa:7054, `del_link` sa:7089 | session's lock, at an aggregate's join | a fact of the placement and the join |
+  | `TransportTx::conduits` (`R::Mutex<BatchTx>` a priority) | `push` tt:1815 (a send), `drain_conduits` tt:1495 and `send_open_lent_batches` tt:1535 (a send's flush and the step's), `abort_lent_batches` sa:4591 and `move_lent_batches_off` sa:4621 (a loss, at the look) | send place, read slot, session's lock | the send place's: the step's flush and a loss take the place for that write, as a send does |
+  | `TransportTx::fragment_credit`, `lanes`, `metrics` | `set_fragment_credit` tt:210 (establishment), `take_fragment_credit` tt:243 (a send); `shape_lanes` tt:276 (placement); `metrics` tt:310 from sends, receives and the stats doors | establishment and the send place; placement; every hold | credit: the send place's once the gate opens; lanes: a fact; metrics: a lock (every hold records) |
+
+  The session's kernel (`SessionCore`: `facts`, `held_answer`, the four handshake chains, `auth`,
+  `egress_reply_gate`, `declaration_cache`, `declaration_sync`, `node_ids`, `OutOfBandState`) is
+  read the same way at the step that takes its locks out. The first code step made
+  `close_reason` a word: the read's tell of a link's facts at every step of its pump took its
+  lock (`DirectSlot::tell_facts`, `SessionLinkActions::close_reason`). `transport_deletion_taken`
+  is `transport-multilink`'s, not the twin's, and follows with the multilink facts. Next are
+  the conduits under the send place, whose test is a step's flush that finds the place held by a
+  send waiting for it rather than writing beside it.
 
 The commits still to write, in this order:
 
