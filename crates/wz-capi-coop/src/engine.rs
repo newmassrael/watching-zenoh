@@ -12864,6 +12864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// there, and dropped after the lock.
     fn let_go_of_drained<R>(&self, mut take: impl FnMut(&mut CoopTables, &mut usize) -> Option<R>) {
         let mut cursor = 0;
+        let mut let_go = false;
         loop {
             let taken = {
                 let mut guard = self.core.lock();
@@ -12876,7 +12877,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(row);
             // Only now is the row's drop over, which a waiting undeclaration reads.
             drop(releasing);
+            let_go = true;
         }
+        // Told once the walk's drops are over, with no lock held: an undeclaration that waits
+        // for one of these rows reads them gone and settled.
+        #[cfg(feature = "threads")]
+        if let_go {
+            self.deliveries.tell_let_go();
+        }
+        #[cfg(not(feature = "threads"))]
+        let _ = let_go;
     }
 
     /// Let go of the rows of `table` whose last call ended ([`Self::let_go_of_drained`]): one
@@ -13245,10 +13255,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Every call runs on this thread: one that runs now is below on this stack and lets the
         // row go as the delivery it is inside of ends (the delivery here is then none), and with
         // none running the delivery here ends every call the round owes and lets the rows go.
-        if !<CoopForm as ThreadForm>::OTHER_THREADS {
+        #[cfg(not(feature = "threads"))]
+        {
+            let _ = held;
             self.deliver();
-            return;
         }
+        #[cfg(feature = "threads")]
         self.wait_for_let_go(held);
     }
 
@@ -13257,27 +13269,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// row taken out of its table is under way.
     // Out of line: the undeclaration of every kind of row waits through this one body, its kind
     // read through `held`, where a body of each kind repeated the whole wait.
+    #[cfg(feature = "threads")]
     #[inline(never)]
     fn wait_for_let_go(&self, held: &dyn Fn(&CoopTables) -> bool) {
         if self.deliveries.delivers_here() {
             return;
         }
-        loop {
-            // A round sealed and handed out by no delivery yet, or a query queued, may owe the row
-            // a call: handed out here, the call hands nothing to an undeclared entity and is
-            // ended, and the rows whose last call ended are let go of.
-            self.deliver();
+        // A round sealed and handed out by no delivery yet, or a query queued, may owe the row a
+        // call: handed out here, the call hands nothing to an undeclared entity and is ended, and
+        // the rows whose last call ended are let go of. A call that runs on another thread ends
+        // in that thread's delivery, whose let-go of the row tells this wait
+        // ([`Self::let_go_of_drained`]).
+        self.deliver();
+        self.deliveries.wait_let_go(|| {
             let still_held = {
                 let guard = self.core.lock();
                 held(tables(&guard.0.session.app))
             };
             // Out of its table, the row is dropped by whoever took it, after the lock: settled,
             // no drop is under way.
-            if !still_held && self.releases().settled() {
-                return;
-            }
-            sleep_ms(1);
-        }
+            still_held || !self.releases().settled()
+        });
     }
 
     /// Let go of the rows of the session's own declarations, which its close emptied: each row is
