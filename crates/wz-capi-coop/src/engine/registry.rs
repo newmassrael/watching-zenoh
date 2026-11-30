@@ -253,11 +253,26 @@ impl Legs {
         self.snapshots.let_go_of(&mut gone);
     }
 
-    /// Hold a leg of the query `get` on `face`, found in `faces` (or the session's own queryables
-    /// for `LOCAL_FACE`), under `rid`, owing `finals` Finals: whether it was held, `false` for a
-    /// face the table does not hold and where no row is free.
-    pub(super) fn hold_query(
+    /// Whether one more leg of a get of `kind` may be held: a row of its relation free. A build that
+    /// asks for no snapshot holds none.
+    pub(super) fn has_room(&self, kind: GetKind) -> bool {
+        match kind {
+            GetKind::Query => self.queries.has_room(),
+            #[cfg(feature = "liveliness-get")]
+            GetKind::Snapshot => self.snapshots.has_room(),
+            #[cfg(not(feature = "liveliness-get"))]
+            GetKind::Snapshot => false,
+        }
+    }
+
+    /// Hold a leg of the get `get` of `kind` on `face`, found in `faces` (or the session's own
+    /// queryables for `LOCAL_FACE`, which a query alone asks), under `rid` (a query's request id, a
+    /// snapshot's Interest id), owing `finals` Finals: whether it was held, `false` for a face the
+    /// table does not hold and where no row is free. One body for both kinds, the relation and the
+    /// head of the face's chain picked by the kind.
+    pub(super) fn hold(
         &mut self,
+        kind: GetKind,
         faces: &mut dyn FaceSets,
         face: FaceId,
         rid: wz_session_core::wire_id::RequestId,
@@ -266,33 +281,53 @@ impl Legs {
     ) -> bool {
         #[cfg(feature = "local-queryable")]
         if face == LOCAL_FACE {
-            return self
-                .queries
-                .hold_owing(&mut self.local, face, rid, get, finals);
+            return kind == GetKind::Query
+                && self
+                    .queries
+                    .hold_owing(&mut self.local, face, rid, get, finals);
         }
-        match face_legs(faces, face) {
-            Some(legs) => self
+        let Some(legs) = face_legs(faces, face) else {
+            return false;
+        };
+        match kind {
+            GetKind::Query => self
                 .queries
                 .hold_owing(&mut legs.queries, face, rid, get, finals),
-            None => false,
+            #[cfg(feature = "liveliness-get")]
+            GetKind::Snapshot => {
+                self.snapshots
+                    .hold_owing(&mut legs.snapshots, face, rid, get, finals)
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            GetKind::Snapshot => false,
         }
     }
 
-    /// Let go of the leg of the query `get` on `face` alone, found as [`Self::hold_query`] finds
-    /// it, whose request did not go out: how many there were, at most one.
-    pub(super) fn forget_query_on(
+    /// Let go of the leg of the get `get` of `kind` on `face` alone, found as [`Self::hold`] finds
+    /// it, whose request or Interest did not go out: how many there were, at most one.
+    pub(super) fn forget_on(
         &mut self,
+        kind: GetKind,
         faces: &mut dyn FaceSets,
         face: FaceId,
         get: PendingGetHandle,
     ) -> usize {
         #[cfg(feature = "local-queryable")]
         if face == LOCAL_FACE {
-            return self.queries.forget_on(&mut self.local, get);
+            return match kind {
+                GetKind::Query => self.queries.forget_on(&mut self.local, get),
+                GetKind::Snapshot => 0,
+            };
         }
-        match face_legs(faces, face) {
-            Some(legs) => self.queries.forget_on(&mut legs.queries, get),
-            None => 0,
+        let Some(legs) = face_legs(faces, face) else {
+            return 0;
+        };
+        match kind {
+            GetKind::Query => self.queries.forget_on(&mut legs.queries, get),
+            #[cfg(feature = "liveliness-get")]
+            GetKind::Snapshot => self.snapshots.forget_on(&mut legs.snapshots, get),
+            #[cfg(not(feature = "liveliness-get"))]
+            GetKind::Snapshot => 0,
         }
     }
 
@@ -310,37 +345,6 @@ impl Legs {
         rid: wz_session_core::wire_id::RequestId,
     ) -> Option<PendingGetHandle> {
         self.queries.end_leg(&mut self.local, rid)
-    }
-
-    /// Hold the leg of the snapshot `get` on `face`, found in `faces`, under the Interest `id`
-    /// names, owing the face's one DeclFinal: whether it was held.
-    #[cfg(feature = "liveliness-get")]
-    pub(super) fn hold_snapshot(
-        &mut self,
-        faces: &mut dyn FaceSets,
-        face: FaceId,
-        id: wz_session_core::wire_id::RequestId,
-        get: PendingGetHandle,
-    ) -> bool {
-        match face_legs(faces, face) {
-            Some(legs) => self.snapshots.hold(&mut legs.snapshots, face, id, get),
-            None => false,
-        }
-    }
-
-    /// Let go of the leg of the snapshot `get` on `face` alone, whose Interest did not go out:
-    /// how many there were, at most one.
-    #[cfg(feature = "liveliness-get")]
-    pub(super) fn forget_snapshot_on(
-        &mut self,
-        faces: &mut dyn FaceSets,
-        face: FaceId,
-        get: PendingGetHandle,
-    ) -> usize {
-        match face_legs(faces, face) {
-            Some(legs) => self.snapshots.forget_on(&mut legs.snapshots, get),
-            None => 0,
-        }
     }
 }
 
@@ -3404,7 +3408,7 @@ mod leg_tests {
         let legs = held_legs();
         let id = wz_session_core::wire_id::request_id_at(1, 0);
         assert!(
-            !legs.hold_query(&mut NoFaces, DIAL_FACE, id, get(1), 1),
+            !legs.hold(GetKind::Query, &mut NoFaces, DIAL_FACE, id, get(1), 1),
             "no row holds the face's chain"
         );
         assert!(legs.queries.is_empty());
@@ -3414,10 +3418,53 @@ mod leg_tests {
                 Registry::asks(&NoFaces, LOCAL_FACE),
                 "the session's own queryables are always asked"
             );
-            assert!(legs.hold_query(&mut NoFaces, LOCAL_FACE, id, get(1), 1));
+            assert!(legs.hold(GetKind::Query, &mut NoFaces, LOCAL_FACE, id, get(1), 1));
             assert_eq!(legs.local_get_of(id), Some(get(1)));
             assert_eq!(legs.end_local_leg(id), Some(get(1)));
             assert_eq!(legs.local_get_of(id), None, "its one Final ended it");
+        }
+    }
+
+    /// A leg is held in the relation of its get's kind, by the one hold of both: a face the table
+    /// does not hold holds neither kind, the session's own queryables hold a query's leg and no
+    /// snapshot's, and each relation answers its own room. Turned red by a hold or a forget that
+    /// reads the other kind's relation (a snapshot's leg held, or let go of, among the queries').
+    #[test]
+    fn a_leg_is_held_in_the_relation_of_its_kind() {
+        let legs = held_legs();
+        let id = wz_session_core::wire_id::request_id_at(1, 0);
+        assert!(legs.has_room(GetKind::Query));
+        assert_eq!(
+            legs.has_room(GetKind::Snapshot),
+            cfg!(feature = "liveliness-get"),
+            "a build that asks for no snapshot has no room for one"
+        );
+        assert!(!legs.hold(GetKind::Snapshot, &mut NoFaces, DIAL_FACE, id, get(1), 1));
+        assert_eq!(
+            legs.forget_on(GetKind::Snapshot, &mut NoFaces, DIAL_FACE, get(1)),
+            0
+        );
+        #[cfg(feature = "local-queryable")]
+        {
+            assert!(
+                !legs.hold(GetKind::Snapshot, &mut NoFaces, LOCAL_FACE, id, get(2), 1),
+                "the session's own queryables answer no snapshot"
+            );
+            assert!(legs.queries.is_empty());
+            assert!(
+                legs.hold(GetKind::Query, &mut NoFaces, LOCAL_FACE, id, get(1), 1),
+                "CONTROL: they answer a query"
+            );
+            assert_eq!(
+                legs.forget_on(GetKind::Snapshot, &mut NoFaces, LOCAL_FACE, get(1)),
+                0,
+                "a snapshot's forget leaves the query's leg"
+            );
+            assert_eq!(
+                legs.forget_on(GetKind::Query, &mut NoFaces, LOCAL_FACE, get(1)),
+                1
+            );
+            assert!(legs.queries.is_empty());
         }
     }
 }
