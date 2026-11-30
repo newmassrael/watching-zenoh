@@ -82,8 +82,9 @@ pub type LentDriver = GroupLinkDriver<LentPort, AtOnce, LentStore>;
 /// state reads only its types.
 pub type LentRuntime<C> = CoopRuntime<C, LentDriver>;
 
-/// The sink a [`GroupTransmit`]'s walk sends through: a counted handle on the driver's cell of
-/// the heap, or on the fixed-memory profile on the driver's place.
+/// The sink a [`GroupTransmit`]'s walk sends through on the fixed-memory profile: a handle on the
+/// driver's place. Elsewhere none is handed: the walk sends through the row the state's typed
+/// hold keeps the driver in (`LentCore`).
 pub type LentSink<C> = <LentRuntime<C> as SessionRuntime>::LinkSink;
 
 /// The place of fixed size a [`GroupTransmit`]'s driver lies in on the fixed-memory profile: a

@@ -58,7 +58,7 @@ use crate::session_drive::{
     SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{
-    CoopActions, CoopPlace, EntropyCount, GatedHold, RowCell, SessionEntropy, SessionHandle,
+    CoopActions, EntropyCount, GatedHold, RowCell, SessionEntropy, SessionHandle,
 };
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
@@ -695,7 +695,7 @@ impl<T: TransportFaces> TransportState<T> {
                 // reference to their field, which the owner keeps where it lies, and drops, only
                 // once every handle on the actions is let go of.
                 let handle = unsafe {
-                    write_actions::<T>(at, CoopPlace::Row(place), params, clock, due);
+                    write_actions::<T>(at, place, params, clock, due);
                     CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(
                         core::ptr::addr_of_mut!((*at).actions),
                     )))
@@ -722,7 +722,7 @@ impl<T: TransportFaces> TransportState<T> {
                         let place = (*gate).place(NonNull::from(&*sink));
                         write_actions::<T>(
                             core::ptr::addr_of_mut!((*at).cell),
-                            CoopPlace::Row(place),
+                            place,
                             params,
                             clock,
                             None,

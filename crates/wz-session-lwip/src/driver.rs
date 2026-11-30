@@ -46,10 +46,8 @@ pub const LENT_MAX: usize = 1;
 /// takes a SHARED borrow, because `recv_with` holds one across the dispatch
 /// of the datagram it lends and the dispatch sends replies; only the dequeue
 /// takes the exclusive one, and never while a datagram is lent. `Rc` (not
-/// `Arc`) because the profile is `!Send`: this matches
-/// [`wz_session_core::link::SessionRuntime::LinkSink`] = `Rc<dyn
-/// BoxedLinkDriver>` on the lwIP MCU profile, so no atomic refcount traffic
-/// is incurred on a profile that never crosses threads.
+/// `Arc`) because the profile is `!Send`, so no atomic refcount traffic is
+/// incurred on a profile that never crosses threads.
 ///
 /// Under `session-slot` (fixed-memory step S5) it is not shared by pointer at all:
 /// the driver holds its socket by value, and the one driver is what the drive

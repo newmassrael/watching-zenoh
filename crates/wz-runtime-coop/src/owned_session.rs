@@ -17,7 +17,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent};
 use wz_session_core::link::{BoxedLinkDriver, HeapRefused, ShareValues};
-use wz_session_core::row_link::RowGate;
+use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 
@@ -27,9 +27,7 @@ use crate::session_drive::{
     DefaultRouter, DynSink, HeldLink, OpenedLink, OwnedHandles, RxPathCounts, SessionDatagramLink,
     SessionDriveConfig, SessionLinks, SessionPump, SharedPump,
 };
-use crate::session_runtime::{
-    CoopActions, CoopPlace, EntropyOf, GatedHold, RowCell, SessionHandle,
-};
+use crate::session_runtime::{CoopActions, EntropyOf, GatedHold, RowCell, SessionHandle};
 use crate::sync::LockKind;
 use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 
@@ -115,10 +113,7 @@ pub type OwnedSession<C, D, K, P> = (SessionHandle<C, D, K>, OwnedLinkParts<D, K
 
 /// A link placed in a row of its own, as [`row_placed`] places it: the place a transmit half keeps
 /// on it, and the hold that owns the link.
-pub type PlacedLink<D, K> = (
-    CoopPlace<D, <K as LockKind>::LinkCount, <K as LockKind>::Word>,
-    OwnedLinkHold<D, K>,
-);
+pub type PlacedLink<D, K> = (RowPlace<D, <K as LockKind>::Word>, OwnedLinkHold<D, K>);
 
 /// `owner`'s link placed in a row of its own: the place a transmit half keeps on it, and the hold
 /// that owns the link and retires the row's gate before it lets the link go, the gate in a cell of
@@ -136,7 +131,7 @@ where
     let row = unsafe { gate.place(NonNull::from(&*owner)) };
     // SAFETY: `gate` is a handle on the gate `row` was placed on.
     let hold = unsafe { GatedHold::new(RowCell::new(row, owner), Some(gate)) };
-    Some((CoopPlace::Row(row), hold))
+    Some((row, hold))
 }
 
 /// A link of the type `X` held by one owner of the sink type `D`, the type a session's walk sends
@@ -161,10 +156,7 @@ impl<X: ?Sized + 'static, D: ?Sized + DynSink, K: LockKind> core::ops::Deref
 
 /// A link held beside a stack's, placed in a row of its own ([`place_held`]): the place a transmit
 /// half keeps on it, and the typed hold on it.
-pub type PlacedTyped<X, D, K> = (
-    CoopPlace<D, <K as LockKind>::LinkCount, <K as LockKind>::Word>,
-    TypedHold<X, D, K>,
-);
+pub type PlacedTyped<X, D, K> = (RowPlace<D, <K as LockKind>::Word>, TypedHold<X, D, K>);
 
 /// `held`, a link a sink type holds beside a stack's (`HoldsLink::hold`): its owner and a
 /// reference on it as its own type, placed in a row of its own ([`row_placed`]), the place a
@@ -215,14 +207,13 @@ where
             // SAFETY: the gate lies in the cell, which stays where it lies longer than the link
             // it gates: the link's hold retires the gate before the owner lets the link go.
             let row = (*gate).place(NonNull::from(&*sink));
-            let actions =
-                SessionLinkActions::build_placed(CoopPlace::Row(row), params, clock, |halves| {
-                    let (link, kernel) = halves.into_values();
-                    Ok::<_, HeapRefused>((
-                        <CoopRuntime<C, D, K> as ShareValues>::share(link)?,
-                        <CoopRuntime<C, D, K> as ShareValues>::share(kernel)?,
-                    ))
-                })?;
+            let actions = SessionLinkActions::build_placed(row, params, clock, |halves| {
+                let (link, kernel) = halves.into_values();
+                Ok::<_, HeapRefused>((
+                    <CoopRuntime<C, D, K> as ShareValues>::share(link)?,
+                    <CoopRuntime<C, D, K> as ShareValues>::share(kernel)?,
+                ))
+            })?;
             addr_of_mut!((*at).actions).write(actions);
             Ok::<_, HeapRefused>(row)
         })?
