@@ -57,7 +57,7 @@ use crate::session_drive::{
     PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole,
     SharedPump, WaitOn,
 };
-use crate::session_runtime::{EntropyCount, SessionEntropy, SessionHandle};
+use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::caps;
@@ -521,14 +521,18 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // SAFETY: `write` leaves a whole cell's value at its place, and the part is the actions'
         // field of the value it is handed, which lives as long as the value does.
-        let actions: LinkHandle<T> = unsafe {
-            CellRc::<ActionsCellOf<T>, CountOf<T>>::part_in_of(
-                &self.actions_cells,
-                write,
-                |whole| NonNull::new_unchecked(core::ptr::addr_of_mut!((*whole.as_ptr()).actions)),
-            )
-        }
-        .ok_or_else(|| self.cells_exhausted(endpoint))?;
+        let actions: LinkHandle<T> = CoopActions::Cell(
+            unsafe {
+                CellRc::<ActionsCellOf<T>, CountOf<T>>::part_in_of(
+                    &self.actions_cells,
+                    write,
+                    |whole| {
+                        NonNull::new_unchecked(core::ptr::addr_of_mut!((*whole.as_ptr()).actions))
+                    },
+                )
+            }
+            .ok_or_else(|| self.cells_exhausted(endpoint))?,
+        );
         #[cfg(feature = "link-admission")]
         actions
             .install_placed_link_admission(self.admission, matches!(role, SessionRole::Initiator));

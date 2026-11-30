@@ -64,6 +64,7 @@ use wz_runtime_coop::faces::{
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::session_drive::LinkOpenError;
+use wz_runtime_coop::session_runtime::CoopActions;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
@@ -332,7 +333,7 @@ pub(super) type LinkRecords<C, D> = FaceRecords<LinkHandle<C, D>>;
 // link's actions is: the alias's handle is a projection, out of which an impl's header cannot
 // read `C`.
 impl<C: ClockSource + 'static, D: ?Sized + DynSink>
-    FaceRecords<CellRc<LinkActions<C, D>, LinkCount>>
+    FaceRecords<CoopActions<LinkActions<C, D>, LinkCount>>
 {
     /// What the link whose records these are says of its peer once its handshake completed
     /// (`UpFacts`), read off the records' own handle on the link's actions.
@@ -5280,7 +5281,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             slot.input_on = input;
         }
         #[cfg(feature = "resource-snapshot")]
-        let count = KernelCount(CellRc::clone(&wire.actions));
+        let count = KernelCount(wire.actions.clone());
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, and what was owed to the last link is let go of
         // (`FaceSite::hold`).

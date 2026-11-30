@@ -3866,7 +3866,7 @@ mod wake_budget_tests {
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let made = Rc::new(core::cell::Cell::new(0u32));
-        let before = crate::link_cells::CellRc::handles(&actions);
+        let before = crate::session_runtime::CoopActions::handles(&actions);
         let task = spawn_session_with_router(
             &local,
             PumpFields {
@@ -3898,13 +3898,13 @@ mod wake_budget_tests {
             !link.budgets.borrow().is_empty(),
             "the pump built in the task stepped its link"
         );
-        let running = crate::link_cells::CellRc::handles(&actions);
+        let running = crate::session_runtime::CoopActions::handles(&actions);
         assert!(running > before, "the pump holds the handle to its session");
         task.abort();
         local.run_until_idle();
         assert_eq!(made.get(), 1, "a dropped task makes nothing more");
         assert!(
-            crate::link_cells::CellRc::handles(&actions) < running,
+            crate::session_runtime::CoopActions::handles(&actions) < running,
             "the pump, and the handles it held, went with its task"
         );
     }
@@ -3924,7 +3924,7 @@ mod wake_budget_tests {
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let made = Rc::new(core::cell::Cell::new(0u32));
-        let before = crate::link_cells::CellRc::handles(&actions);
+        let before = crate::session_runtime::CoopActions::handles(&actions);
         let now_ms = clock.now_monotonic_ms();
         let mut place = alloc::boxed::Box::new(MaybeUninit::uninit());
         let pump = place_session_with_router(
@@ -3961,13 +3961,13 @@ mod wake_budget_tests {
             !pump.take_input_now(now_ms, &mut |_event: IterationEvent<'_, '_>| {}),
             "a link with nothing gave a unit"
         );
-        let running = crate::link_cells::CellRc::handles(&actions);
+        let running = crate::session_runtime::CoopActions::handles(&actions);
         assert!(running > before, "the pump holds the handle to its session");
         // SAFETY: the pump was written in the place by `place_session_with_router`, and the
         // borrow of it it handed back is not used again.
         unsafe { place.assume_init_drop() };
         assert!(
-            crate::link_cells::CellRc::handles(&actions) < running,
+            crate::session_runtime::CoopActions::handles(&actions) < running,
             "the pump, and the handle it held, went with its place"
         );
         assert_eq!(made.get(), 1, "a dropped pump makes nothing more");
@@ -4129,7 +4129,7 @@ mod wake_budget_tests {
             new_session_actions(sink, params(), clock.clone()).expect("the heap has room");
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let made = Rc::new(core::cell::Cell::new(0u32));
-        let before = crate::link_cells::CellRc::handles(&actions);
+        let before = crate::session_runtime::CoopActions::handles(&actions);
         let refused = spawn_session_with_router(
             &local,
             PumpFields {
@@ -4157,7 +4157,7 @@ mod wake_budget_tests {
             "the maker went with the refusal"
         );
         assert_eq!(
-            crate::link_cells::CellRc::handles(&actions),
+            crate::session_runtime::CoopActions::handles(&actions),
             before,
             "the fields, and the handle to the session they held, went with it"
         );
