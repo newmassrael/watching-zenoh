@@ -175,6 +175,12 @@ ASSIGNED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\S*$")
 #: Prose by language. `.json` is here because the atomic store is a ledger of
 #: sentences; see the header.
 ALL_PROSE_SUFFIX = (".md", ".txt", ".json")
+#: CMake scripts are code whose comments open with `#`. `CMakeLists.txt` ends in `.txt`, so the
+#: suffix read it as prose throughout and its code lines never carried a name: a Kconfig symbol a
+#: Zephyr build hands to cargo as `${CONFIG_..}` (deploy/zephyr-admin-node/CMakeLists.txt) was
+#: refused as named by nothing. The file's NAME decides before its suffix does.
+CMAKE_NAMES = ("CMakeLists.txt",)
+CMAKE_SUFFIX = (".cmake",)
 HASH_SUFFIX = (".sh", ".yml", ".yaml", ".toml", ".cfg")
 SLASH_SUFFIX = (".rs", ".c", ".h", ".cpp", ".hpp")
 
@@ -459,6 +465,8 @@ def prose_lines(rel: str, text: str) -> set[int]:
     suffix = os.path.splitext(rel)[1]
     if suffix == ".py":
         return python_prose(text)
+    if os.path.basename(rel) in CMAKE_NAMES or suffix in CMAKE_SUFFIX:
+        return {n for n, line in enumerate(body, 1) if line.lstrip().startswith("#")}
     if suffix in ALL_PROSE_SUFFIX:
         return set(range(1, len(body) + 1))
     if suffix in HASH_SUFFIX or (rel.startswith(".githooks/") and suffix == ""):
@@ -1011,6 +1019,37 @@ WZ_SELFTEST_ONLY_REQUIRE=1 echo hello
         },
         True,
     ),
+    # A Kconfig symbol a CMake script hands to the build in code is carried; the same symbol in
+    # a CMake COMMENT is prose and carries nothing, which is the control that keeps the CMake
+    # reading from turning the whole file into code.
+    "cmake-carried": (
+        {
+            "scripts/run.sh": """\
+#!/usr/bin/env bash
+# The build sizes its rings by `CONFIG_WZ_SELFTEST_ONLY_ROWS`.
+echo hello
+""",
+            "deploy/n/CMakeLists.txt": (
+                "# The rows the image keeps.\n"
+                "list(APPEND env WZ_ROWS=${CONFIG_WZ_SELFTEST_ONLY_ROWS})\n"
+            ),
+        },
+        True,
+    ),
+    "cmake-comment-only": (
+        {
+            "scripts/run.sh": """\
+#!/usr/bin/env bash
+# The build sizes its rings by `CONFIG_WZ_SELFTEST_ONLY_ROWS`.
+echo hello
+""",
+            "deploy/n/CMakeLists.txt": (
+                "# The rows the image keeps (CONFIG_WZ_SELFTEST_ONLY_ROWS).\n"
+                "list(APPEND env WZ_ROWS=4)\n"
+            ),
+        },
+        False,
+    ),
     "md-does-not-rescue": (
         {
             "scripts/run.sh": """\
@@ -1156,6 +1195,7 @@ FIXTURE_ABSENT: dict[str, dict[str, tuple[str, str | None, tuple[str, ...]]]] = 
 #: not an assertion about anything.
 FIXTURE_REASON = {
     "claim": "SELFTEST_ONLY_ALPHA",
+    "cmake-comment-only": "CONFIG_WZ_SELFTEST_ONLY_ROWS",
     "empty": "no code span in any tooling prose",
     "ledger-rescue": "SELFTEST_ONLY_ALPHA",
     "md-does-not-rescue": "WZ_SELFTEST_ONLY_REQUIRE",
