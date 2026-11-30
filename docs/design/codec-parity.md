@@ -313,3 +313,23 @@ red.)
   whose fields a table states is read and written by the runtime's walker (SCE ADR 0155), the rest
   printed and named by the generator with its reason. No document changes. Held by the regen-diff
   lane, the `wz-codecs` document vectors, `it_zenoh_pico_sys` and the receive window row.
+- **C4, measured (needs a regeneration).** Main's explain of the client
+  (`pico-client-coop-nostd`) at the lane's tip with the codecs regenerated on SCE 29239346e58,
+  against 6a816b6cd1 on 9f512361c4c: the codec job went from 32,316 to 38,635 B (0.912 to 1.090
+  of zenoh-pico's 35,440, the locked WIN lost); the api image's from 64,308 to 75,629 (2.060, over
+  its 1.9598). By who wrote it: generated 8,759 to 10,848, SCE runtime 9,120 to 13,606,
+  hand-written 13,120 to 12,323. The tables did not pay at any count of codecs:
+  - the walker is a fixed cost the client links whole: `read_table` 2,549 B, `write_table` 2,093,
+    `Gate::open` 244 (by body), for the init and open bodies it reads and the handshake messages,
+    the declarations, the interest body and the fragment header it writes;
+  - each table's own code is larger than the printed body it replaces: `init_body` 453 to 710,
+    `open_body` 208 to 375, `decl_kexpr` 275 to 480, `decl_subscriber` 314 to 444,
+    `transport_init`'s `TransportInitRows` alone 308. A `TableSource` is four row matches
+    (`number`, `present`, `said`, `write`) per codec and source type, and its `write` row
+    writes a nested codec through `DynSink`, a second instance of every nested writer
+    (`ExtEntryWire::write_parts_in` and `write_source_in` over `DynSink`);
+  - the language runtime inlined into the job rose 7,231 to 9,159 B.
+  So `xtask` keeps the hot roots and generates the cold codecs printed (`ColdCodecs::Printed`):
+  their fields go through the runtime's out-of-line forms (ADR 0173 decision 3, C10), no table
+  and no walker. Tables come back per codec only when SCE's table form of a codec is smaller than
+  its printed form, which is asked of SCE as SR7. Held as C4 was.
