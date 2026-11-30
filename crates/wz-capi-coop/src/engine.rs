@@ -1987,6 +1987,14 @@ pub(crate) struct Takes {
     /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
+    /// The steps of a group's session at its due, each of which waited for the group's row's send
+    /// place for its own sends before it took the session (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
+    /// The leaves of a group's session, each of which waited for the group's row's send place for
+    /// its stop's own sends before it took the session (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
@@ -8175,8 +8183,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// `step` on the batch window of each group the session joined, under the session's lock,
-    /// which a group's stage is written under: how many groups' windows took it.
-    #[cfg(feature = "group")]
+    /// which a group's stage is written under where each group's session is a task: how many
+    /// groups' windows took it.
+    #[cfg(all(feature = "group", wz_round))]
     fn batch_groups(&self, step: BatchStep) -> usize {
         self.transport
             .groups()
@@ -13808,9 +13817,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // group's JOINs admitted, as the tokio engine's group counts them. A member that leaves
         // before its Final is not taken off the count, there as here: the leg ends at its
         // deadline.
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", wz_round))]
         let mut asked = None;
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", wz_round))]
         loop {
             // A get the tables refused to begin is asked of no group either, and a snapshot of
             // none at all.
@@ -13876,8 +13885,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     break;
                 }
             };
-            // Asked through the join's own send part until a get's leg holds the group's row's
-            // send place.
             if !group.ask(&group.send_tx(), rid, keyexpr, wire, request) {
                 // Nothing was queued: the leg goes, and with it its count on the get's row.
                 forget_unsent_leg(Dispatch::over(&mut core.session), GetKind::Query, face, get);
@@ -13887,6 +13894,105 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             issued = issued.saturating_add(1);
             if self.cut_short(fan, *ask.get) {
                 return Ok(issued);
+            }
+        }
+        // Where the read steps each group itself, each group's row is walked in the order of the
+        // face table, its send place held first and then the session, as every send on the row
+        // takes them, and the leg written through the send part that place holds. A snapshot asks
+        // no group.
+        #[cfg(all(feature = "group", not(wz_round)))]
+        if let (Some(opts), Some(request)) = (asked_for.opts, request) {
+            for (at, row) in self.direct.group_rows() {
+                // A get the tables refused to begin is asked of no group either.
+                if unbegun.is_some() {
+                    break;
+                }
+                // A row whose place holds no send part is a group no join was seated in yet.
+                let Some(mut place) = row.group_place() else {
+                    continue;
+                };
+                #[cfg(test)]
+                self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+                let Some(mut guard) = self.live() else {
+                    return issued_so_far(issued);
+                };
+                let core = &mut guard.0;
+                // The groups are read by their field, apart from the face table the leg is held in.
+                let Some(group) =
+                    wz_runtime_coop::transport::GroupRows::placed(&core.transport.groups)
+                        .find(|(placed, _)| *placed == at)
+                        .map(|(_, group)| group)
+                        .filter(|group| remote && group.declarations().asks_queries())
+                else {
+                    continue;
+                };
+                let face = group.id();
+                let finals = opts.remote_finals(group.member_count());
+                // A group that holds no member reaches nobody, as zenoh-pico's get with no peer
+                // does.
+                if finals == 0 {
+                    continue;
+                }
+                // Held before the query is written, as a link's leg is before it is sent, under
+                // the get's own request id, which a member's answer names. A group's leg is never
+                // known to be the get's last in its hold: the asker's own leg ends in the hold
+                // after the walk, which finds no group left.
+                let (rid, get) = match self.hold_leg(
+                    Dispatch::over(&mut core.session, &mut core.transport.links),
+                    &mut core.ledger,
+                    &mut ask,
+                    LegEntry {
+                        face,
+                        rid: LegRid::OfGet,
+                        finals,
+                        last: false,
+                    },
+                ) {
+                    LegHeld::Held { rid, get } => (rid, get),
+                    LegHeld::Gone => continue,
+                    LegHeld::NoRoom => {
+                        unheld = unheld.saturating_add(1);
+                        continue;
+                    }
+                    LegHeld::Refused { table_full, row } => {
+                        unheld = unheld.saturating_add(usize::from(table_full));
+                        unbegun = Some(row);
+                        break;
+                    }
+                };
+                let written = place
+                    .tx()
+                    .is_some_and(|tx| group.ask(tx, rid, keyexpr, wire, request));
+                if !written {
+                    // Nothing was queued: the leg goes, and with it its count on the get's row.
+                    forget_unsent_leg(
+                        Dispatch::over(&mut core.session, &mut core.transport.links),
+                        GetKind::Query,
+                        face,
+                        get,
+                    );
+                    continue;
+                }
+                drop(guard);
+                drop(place);
+                issued = issued.saturating_add(1);
+                if self.cut_short(fan, *ask.get) {
+                    return Ok(issued);
+                }
+            }
+            // The groups' legs are the get's last where the session's own queryables are not
+            // asked after them: the asker's own leg ends in the hold that finds no group left.
+            if unbegun.is_none() {
+                #[cfg(feature = "local-queryable")]
+                let groups_last = own.is_none();
+                #[cfg(not(feature = "local-queryable"))]
+                let groups_last = true;
+                if groups_last && ends_in_hold {
+                    let Some(mut guard) = self.live() else {
+                        return issued_so_far(issued);
+                    };
+                    self.end_asker_in(&mut guard.0, &mut *ask.get);
+                }
             }
         }
         // Nor of the session's own queryables, which a query alone asks.
@@ -15662,10 +15768,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 return 0;
             };
             let take = self.mark_faces_up(&core.0);
-            #[cfg(feature = "group")]
-            let groups = core.0.batch_groups(step);
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
             drop(core);
             let mut links = 0usize;
             let _ = self.on_face_legs(
@@ -15681,27 +15783,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     Ok(0)
                 },
             );
+            #[cfg(all(feature = "group", not(wz_round)))]
+            let groups = self.batch_group_rows(step);
+            #[cfg(not(all(feature = "group", not(wz_round))))]
+            let groups = 0;
             links.saturating_add(groups)
         }
-        // The one link's place is taken before the session, as every send on it takes them.
+        // The one link's place is taken before the session, as every send on it takes them; the
+        // groups' rows after both are let go of, each row's place before the session again.
         #[cfg(not(wz_face_places))]
         {
-            self.live_on_link(|core, tx| {
-                let links = core
-                    .up_wires_at()
-                    .filter(|(_, wire)| {
-                        send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                            batch_link(actions, step)
-                        }) == Some(true)
-                    })
-                    .count();
-                #[cfg(feature = "group")]
-                let groups = core.batch_groups(step);
-                #[cfg(not(feature = "group"))]
-                let groups = 0;
-                links.saturating_add(groups)
-            })
-            .unwrap_or(0)
+            let links = self
+                .live_on_link(|core, tx| {
+                    let links = core
+                        .up_wires_at()
+                        .filter(|(_, wire)| {
+                            send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                                batch_link(actions, step)
+                            }) == Some(true)
+                        })
+                        .count();
+                    #[cfg(all(feature = "group", wz_round))]
+                    let groups = core.batch_groups(step);
+                    #[cfg(not(all(feature = "group", wz_round)))]
+                    let groups = 0;
+                    links.saturating_add(groups)
+                })
+                .unwrap_or(0);
+            #[cfg(all(feature = "group", not(wz_round)))]
+            let groups = self.batch_group_rows(step);
+            #[cfg(not(all(feature = "group", not(wz_round))))]
+            let groups = 0;
+            links.saturating_add(groups)
         }
     }
 
@@ -15875,8 +15988,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         // closed.
         #[cfg(feature = "threads")]
         let _ = self.stop_reader();
-        let mut guard = self.core.lock();
         self.closed.store(true, Ordering::Release);
+        // Each group's session leaves from its row before the groups' faces go with the links,
+        // its row's send place held before the session's lock, as every send on the row takes
+        // them.
+        #[cfg(all(not(wz_round), feature = "group"))]
+        self.leave_group_rows();
+        let mut guard = self.core.lock();
         // A session a step ended is closed already, and still holds its row and its links: the
         // close lets them go all the same, whoever said the session closed first.
         if core::mem::replace(&mut guard.0.released, true) {
@@ -15890,10 +16008,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.session.app).close_keyexpr_counts();
-        // Each group's session leaves from its row, with the session's lock held, before the
-        // groups' faces go with the links.
-        #[cfg(all(not(wz_round), feature = "group"))]
-        self.direct.leave_groups();
         core.end_links();
         // The rows of the session's own declarations, and the callbacks they hold, go after the
         // lock is let go of, one row at a time (`Self::let_go_of_rows`).
