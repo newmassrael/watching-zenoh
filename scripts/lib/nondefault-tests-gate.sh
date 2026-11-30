@@ -2308,6 +2308,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # MEASURED.
     "wz-session-core|hook|sha256-compact|signing_key::tests::"
     "wz-session-core|hook|sha256-compact|credential_identity::tests::"
+    # An address's text through the host C library (`host-address-text`, which the pico ABI's
+    # `os-host` selects): its writer and reader held to the corpus the core's own are held to, and
+    # the one address the two forms write apart. Its tests are gated on the feature, so no default
+    # build reaches them; the two rows share one feature set and so one build, each filter its
+    # module's path. NOT YET MEASURED.
+    "wz-session-core|hook|host-address-text|address_text::tests::"
+    "wz-session-core|hook|host-address-text|text_out::tests::"
     # Open-debt item 900 — `session-unicast-open` and `session-unicast-accept`
     # join. 88fe33b9 added both features and the four `two_session_tests::`
     # (gated on them with `transport-multicast` and `codec-push`) and widened

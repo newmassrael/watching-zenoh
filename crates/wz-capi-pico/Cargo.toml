@@ -202,7 +202,9 @@ os-zephyr = [
 # SHAKE128 of them: zenoh-pico draws that origin from its random source, so the derivation is no
 # part of this ABI's contract, and the Keccak permutation is not linked. Its one SHA-256, the
 # acceptor's cookie MAC, is compiled small (`sha256-compact`): the same digest, a handshake's few
-# compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1).
+# compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
+# library's, written by `inet_ntop` and read by `inet_pton` (`host-address-text`), as zenoh-pico's
+# links write and read theirs.
 os-host = [
     "dep:wz-capi-coop",
     "dep:wz-host-sync",
@@ -213,6 +215,7 @@ os-host = [
     "wz-capi-port/os-sys",
     "wz-session-core/initial-sn-compact",
     "wz-session-core/sha256-compact",
+    "wz-session-core/host-address-text",
     "wz-session-core/limits-lent-at-open",
     "wz-session-core/session-fixed-storage",
     "wz-session-core/session-keeps-keyexprs",
