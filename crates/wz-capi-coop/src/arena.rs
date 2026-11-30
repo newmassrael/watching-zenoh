@@ -560,10 +560,6 @@ const OBSERVER_ROWS: usize = cfg!(wz_lent) as usize;
 /// holds them otherwise. A get, its callback and the replies it holds back are rows of the
 /// session's tables (`ENTITY_ROWS`).
 const GET_ROWS: usize = cfg!(all(feature = "query", wz_lent)) as usize;
-/// The faces' sets where the arena lends them (`wz_lent`), and the index of the held ones where
-/// the build takes faces beside its dial role's (`TAKES_FACES`): a session of that face alone knows
-/// it holds the first set, and one whose tables take their memory on use counts both.
-const FACE_ROWS: usize = cfg!(wz_lent) as usize * (1 + TAKES_FACES as usize);
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]), and their places, one
 /// for each set of face tables, where the arena lends them (`wz_lent`); a region holds its
 /// one set's place otherwise.
@@ -627,7 +623,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + HANDED_ROWS
     + OBSERVER_ROWS
     + GET_ROWS
-    + FACE_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + OWED_ROWS
