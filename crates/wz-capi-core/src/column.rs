@@ -28,6 +28,18 @@ struct Held {
     holder: AtomicUsize,
 }
 
+std::thread_local! {
+    /// How many columns' locks the calling thread holds: a hand-out runs under its column's.
+    static HANDING: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Whether the calling thread hands on a column's outs now: a callback the hand-out reached runs
+/// below on its stack, and a wait for a call of the column, which waits for that lock, would wait
+/// for itself.
+pub fn handing_here() -> bool {
+    HANDING.with(|handing| handing.get() != 0)
+}
+
 /// A thread's hold of a column's lock, its word let go of before the lock is.
 struct Turn<'a> {
     holder: &'a AtomicUsize,
@@ -38,6 +50,7 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         // This body runs before the guard field is dropped, so the word goes before the lock.
         self.holder.store(0, Ordering::Release);
+        HANDING.with(|handing| handing.set(handing.get().saturating_sub(1)));
     }
 }
 
@@ -74,6 +87,7 @@ impl Held {
         let _turn = (self.holder.load(Ordering::Acquire) != me).then(|| {
             let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
             self.holder.store(me, Ordering::Release);
+            HANDING.with(|handing| handing.set(handing.get().saturating_add(1)));
             Turn {
                 holder: &self.holder,
                 _guard: guard,

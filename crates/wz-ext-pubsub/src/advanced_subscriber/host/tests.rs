@@ -13,6 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::CancellableFan;
+use wz_capi_port::column::{Ask, Column, Entry, Handed, Staged};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -26,10 +27,11 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
-use wz_session_core::sample::{Sample, SourceInfo};
+use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::super::options::{
@@ -114,6 +116,43 @@ struct Script {
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
     pause_now: Mutex<Option<Arc<Barrier>>>,
+    /// The columns attached, by the row's word: walked under the column's own lock, as an engine
+    /// with no round walks them.
+    columns: Mutex<Vec<(u64, Arc<ScriptColumn>)>>,
+}
+
+/// A column the script holds: the machine, the lock its walks and hand-outs are made under, and
+/// the thread that holds it.
+struct ScriptColumn {
+    column: Column,
+    lock: Mutex<()>,
+    holder: Mutex<Option<std::thread::ThreadId>>,
+}
+
+impl ScriptColumn {
+    /// Whether the calling thread walks or hands on this column now.
+    fn held_here(&self) -> bool {
+        *self.holder.lock().unwrap() == Some(std::thread::current().id())
+    }
+}
+
+/// What the script's walk stages: everything left to the machine, which the walk's hand-out hands
+/// on, as an engine with no round does.
+struct KeepAll;
+
+impl Staged for KeepAll {
+    fn hand_entry(&mut self) -> bool {
+        false
+    }
+    fn hand_held(&mut self, _at: usize) -> bool {
+        false
+    }
+    fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
+        false
+    }
+    fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
 }
 
 impl Script {
@@ -502,7 +541,58 @@ impl SessionEngine for Script {
     }
     /// The script forgets each leg of the owner's gets, dropping its callback after letting go of
     /// its own lock; waiting, it returns once no call of them holds a share of a callback.
+    fn attach_column(&self, row: EntityRow, column: Column) -> Result<(), Refusal> {
+        self.columns.lock().unwrap().push((
+            row.bits(),
+            Arc::new(ScriptColumn {
+                column,
+                lock: Mutex::new(()),
+                holder: Mutex::new(None),
+            }),
+        ));
+        Ok(())
+    }
+    fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {
+        let found = self
+            .columns
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(bits, _)| *bits == row.bits())
+            .map(|(_, column)| Arc::clone(column));
+        let Some(held) = found else {
+            return;
+        };
+        let lent = match &entry {
+            Entry::Sample(sample) => Some(*sample),
+            _ => None,
+        };
+        let nested = held.held_here();
+        let _guard = (!nested).then(|| {
+            let guard = held.lock.lock().unwrap();
+            *held.holder.lock().unwrap() = Some(std::thread::current().id());
+            guard
+        });
+        // SAFETY: the walks of the column are made one at a time under its lock, or inside this
+        // thread's hold of it.
+        unsafe {
+            held.column.walk(entry, &mut KeepAll);
+            held.column.hand_out(Handed::Kept(lent));
+        }
+        if !nested {
+            *held.holder.lock().unwrap() = None;
+        }
+    }
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
+        // a get waits for the column this thread holds.
+        let held_here = self
+            .columns
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, column)| column.column.at() == owner && column.held_here());
+        let wait = wait && !held_here;
         self.cancels.lock().unwrap().push(wait);
         let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
             let gets = self.gets.lock().unwrap();
@@ -931,6 +1021,44 @@ fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
     assert_eq!(*delivered.lock().unwrap(), [10, 12]);
     assert!(script.gets_over());
     assert!(part.is_closing());
+}
+
+/// A program whose sample callback puts, asks a get and undeclares the subscriber on its own
+/// session has its call back: the callback runs as a hand-out of the machine's column, with no
+/// lock of the engine held and no lock of the machine's own, so each call into the session is made
+/// as from anywhere, and the teardown waits for no call of the column it is inside of. Turned red
+/// by a hand-out made with the machine held (the put or the get re-entering it), or a teardown
+/// that waits for the hand-out it runs in: the call never returns.
+#[test]
+fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
+    let script = Script::new(1);
+    let session = engine(&script);
+    let (delivered, part) = undeclaring(&script, 10, move |subscriber| {
+        let opts = PublishOptions::put();
+        let put = session.publish_on_wire_all("demo/data", &WireKey::literal(), &[1], &opts);
+        assert!(put.is_ok(), "the put is made from inside the callback");
+        let get = session.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/other",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&QueryOptions::get()),
+            },
+            None,
+            ReplyCallback::shared(|_| {}),
+        );
+        assert!(get.is_ok(), "the get is asked from inside the callback");
+        drop(subscriber);
+    });
+    let mut live = script.callback(0);
+    assert!(
+        returns(move || live(&sample(0, 10))),
+        "the delivery whose callback calls its own session returns"
+    );
+    assert_eq!(*delivered.lock().unwrap(), [10]);
+    assert!(
+        part.is_closing(),
+        "the callback's undeclare took the subscriber down"
+    );
 }
 
 /// A reply that passed its first look at the closing before a teardown made inside another
@@ -1818,18 +1946,21 @@ fn shared_on_key(
             super::Shared::write_in(
                 place,
                 handle,
-                // Written in its lock as the host writes it: retransmitting, the startup get in
-                // flight, no bound on the samples held back for it.
-                |cell| {
+                // Written as the host writes it: retransmitting, the startup get in flight, no
+                // bound on the samples held back for it.
+                |cell, span| {
                     State::write_in(
                         cell,
-                        on_sample,
+                        span,
+                        OnSample::none(),
                         MissHandlers::default(),
                         true,
                         1,
                         usize::MAX,
                     )
                 },
+                on_sample,
+                MissHandlers::default(),
                 base_keyexpr,
                 Locality::SessionLocal,
                 1_000,
@@ -1837,7 +1968,14 @@ fn shared_on_key(
         }
     };
     // SAFETY: `make` makes the whole shared part in the place it is handed.
-    unsafe { Strong::try_boxed_own_in(make) }.expect("the test's heap")
+    let shared = unsafe { Strong::try_boxed_own_in(make) }.expect("the test's heap");
+    // The machine is the column of a row of the script's, as a declaration makes it.
+    let row = EntityRow::by_id(u32::try_from(script.take_id()).expect("a small id"));
+    shared.row.store(row.bits(), Ordering::SeqCst);
+    script
+        .attach_column(row, super::column_of(&shared))
+        .expect("the script holds columns");
+    shared
 }
 
 /// A get's end runs the finish the tag its row kept names, which reads the same finish back for
@@ -1938,8 +2076,10 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
-    assert!(
-        shared.lock().handle_live(&sample(0, 10), 1).is_none(),
+    shared.walk(Entry::Sample(&SampleRef::of(&sample(0, 10))));
+    assert_eq!(
+        script.get_count(),
+        0,
         "a live sample during the history asks nothing"
     );
     assert!(
@@ -2083,8 +2223,10 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let shared = shared_on_key(&script, &delivered, &base);
     let mut live = sample(0, 10);
     live.keyexpr = base.clone();
-    assert!(
-        shared.lock().handle_live(&live, 1).is_none(),
+    shared.walk(Entry::Sample(&SampleRef::of(&live)));
+    assert_eq!(
+        script.get_count(),
+        0,
         "a live sample during the history asks nothing"
     );
     assert!(

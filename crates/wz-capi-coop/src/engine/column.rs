@@ -19,9 +19,9 @@ use portable_atomic::AtomicUsize;
 #[cfg(all(not(wz_round), feature = "threads"))]
 use wz_capi_port::os;
 
-use wz_capi_port::column::{Ask, Column, Staged};
 #[cfg(wz_round)]
-use wz_capi_port::column::{AskOn, ColumnOut};
+use wz_capi_port::column::ColumnOut;
+use wz_capi_port::column::{Ask, Column, Staged};
 #[cfg(wz_round)]
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::sample::EntityGlobalId;
@@ -193,11 +193,6 @@ impl Staged for RoundStaged<'_, '_> {
     }
 
     fn ask(&mut self, ask: Ask) -> bool {
-        // The entry's key is lent for the walk alone: the machine keeps it for a later round.
-        if matches!(ask.on, AskOn::Entry) {
-            self.owed = true;
-            return false;
-        }
         self.offer(ColumnOut::Ask(ask))
     }
 }

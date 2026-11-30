@@ -15,9 +15,9 @@ pub enum AskOn {
     History,
     /// One source's cache.
     Source(EntityGlobalId),
-    /// The key of the entry walked, a liveliness token's own: asked by the walk's caller as the
-    /// walk returns, while the entry is still lent, and never held for a later round.
-    Entry,
+    /// A key the machine keeps as a record of its span, at this place, a liveliness token's own:
+    /// kept until the get is asked.
+    Key(usize),
 }
 
 /// A get a subscriber's machine asks: where, the range of sequence numbers it asks for (none for a

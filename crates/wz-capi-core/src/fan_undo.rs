@@ -139,6 +139,10 @@ pub fn cancel_owned(owner: *const core::ffi::c_void, wait: bool) {
     for fan in fans {
         fan.cancel();
     }
+    // From inside a hand-out of one of the owner's columns, a call of its get waits for the
+    // column this thread holds: the call ends the get as it ends.
+    #[cfg(feature = "advanced")]
+    let wait = wait && !crate::column::handing_here();
     if !wait {
         return;
     }
