@@ -623,8 +623,14 @@ enum Held<C: RoundCalls> {
     /// What a peer declared or retracted, for the sinks of the declaration watches it reached.
     DeclWatch(<C::Watches as Presence>::Record<HeldWatch>),
     /// What a subscriber's machine hands on, for the call of its row: no bytes of the table.
-    Column(<C::Columns as Presence>::Record<ColumnOut>),
+    Column(<C::Columns as Presence>::Record<HeldColumn>),
 }
+
+/// What a subscriber's machine staged, as a record of the round holds it: packed, since what it
+/// stages carries words aligned wider than the spans every record is aligned as.
+#[derive(Clone, Copy)]
+#[repr(C, packed)]
+struct HeldColumn(ColumnOut);
 
 /// What a peer declared or retracted as a record of the round holds it: where the key of a
 /// declaration lies, and the peer it came from.
@@ -2317,7 +2323,7 @@ impl<C: RoundCalls> Round<C> {
     pub unsafe fn offer_column(&self, call: C::Subscriber, out: ColumnOut) -> bool {
         // SAFETY: the caller's contract.
         let table = unsafe { self.writable() };
-        let record = <C::Columns as Presence>::record(out);
+        let record = <C::Columns as Presence>::record(HeldColumn(out));
         let (Some(table), Some(record)) = (table, record) else {
             self.released.end(call);
             return false;
@@ -2879,9 +2885,9 @@ impl<C: RoundCalls> Round<C> {
                     }
                 }
                 Held::Column(out) => {
-                    let out = <C::Columns as Presence>::read::<ColumnOut>(out);
+                    let out: ColumnOut = <C::Columns as Presence>::read::<HeldColumn>(out).0;
                     for call in owed.iter().filter_map(Owed::subscriber) {
-                        call.hand_out(out);
+                        call.hand_out(&out);
                     }
                 }
             }
