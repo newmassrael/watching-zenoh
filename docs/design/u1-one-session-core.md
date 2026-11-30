@@ -271,7 +271,7 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 |---|---|---|---|---:|---:|
 | **K1** | the session state owns its tables: `SessionParts::Registry` is the tables and the faces' heads, no registry type around them | `RegistryOf`'s wrapper (H6/D7 of `arch-l3-rows.md`), `App`'s per-kind registries as a second holder | one-receive-walk S3, entity-machine E4 (written on top of both, 5.1) | -4,000 to -8,000 | -300 to -800 |
 | **K2** | a get's legs a relation chained by face | `FaceTables::gets`, `Gets`, `Requesters` per face, `Registry::end_legs_of`, `all_gets` | K1; H7c2b/H7c2c of `arch-l3-rows.md` (the same seam: done as one) | -3,000 to -6,000 | 0 (no query) |
-| **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
+| **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core (split K3a, K3b in 5.5) | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
 | **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into this lane when K4 is written) | to be read | to be read |
 | **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
 | **P1** | the core's inherent declare, undeclare, put, get and key holds; the pico doors call them | the engine's per-door bodies and the `impl SessionEngine for CoopEngine` in a build without `advanced` and `engine-tokio` | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | -4,000 to -7,000 | -300 to -800 |
@@ -393,6 +393,41 @@ whole at the open (`GetTables::legs`), so a face's set is lent no row of gets.
 - Not yet: the chain by face of section 3.2. A face's walks (its loss, a Final's find) read the
   relation's rows, at most the gets times the holders; the chain head is a column of the face row,
   which K3 makes, so it lands with K3 rather than as a second table of heads here.
+
+### 5.5 K3 read to the line, and why it stops here
+
+K3's row of section 5 deletes two kinds of state the code keeps apart by lock:
+
+- **The session half**, under the session's lock: the engine's face record (`engine.rs` @
+  `struct Face<C: ClockSource + 'static, L: CoopLinks + 'static>`: `id`, `life`, `replay`,
+  `facts`, `departed`, `untold`, `set`), a row of L0's `LinkSupervisor`, which reads `id` and
+  `life` through `FaceRecord` (`wz-runtime-coop/src/faces.rs` @ `pub trait FaceRecord`); its
+  `set` is `FaceTables` (`peer`, `replies`, `retracting`), every field a session core type.
+- **The read half**, under the face's read slot or read with no lock at all:
+  `DirectFace::holds_face`, `holds_group`, `rests`, `due_us`, `quiet` (atomics the read's walk
+  loads with no session lock, `engine/direct.rs` @ `for face in self.direct.walked() {` and
+  `fn faces_all_quiet`) and `DirectSlot::life_due_us`, `pump_due_us` (under the read slot, which
+  the read holds while it waits, `fn due_us(&self) -> u64`).
+
+Section 3.3 puts `kind` and the life's due in the session half. Today's read skips a row by
+`holds_face` and `rests` and waits on `DirectSlot::due_us` without taking the session's lock;
+moving those into the session half before the read itself moves (S1's pump, which reads them
+from `FaceRead` and the row under the step's own lock order) either takes the session's lock in
+every walk of the read (a receive cost the plan does not price, and the lock order of 3.3 broken
+for the quiet read) or keeps the atomics as mirrors of the row, which is the second holder the
+rule forbids. The read half's columns are S1's to delete, with `DirectSlot` and `DirectFaces`.
+
+So K3 is two steps:
+
+| step | change | deletes | waits on |
+|---|---|---|---|
+| K3a | the session half one type of the session core, `face_row::FaceRow<P>` (`id`, `life`, the face's set columns `peer`, `replies`, `retracting`, the told mark); the engine's record holds it beside its link and replay, `FaceRecord::life` reads it, every registry dispatch takes it where it takes `FaceTables` | `FaceTables` as a type, the record's own `id` and `life` fields | K1, K2 |
+| K3b | the read half's columns (`kind`, `rests`, the pump's due, the quiet mark) the read half of the row, `FaceRead` of section 3.3 | `holds_face`, `holds_group`, `rests`, `quiet`, `due_us` of `DirectFace`; `life_due_us`, `pump_due_us` of `DirectSlot` | S1 (it is S1's read half; done as one with S1) |
+
+K4 needs the row's L0 column alone (the place holder that resolves `row_link::LinkRef`), which
+the face table's row already is (`DirectFace::site`, the record's `link`), so K4 waits on K3a,
+not on K3b. This lane stops at K3a for the main session's word on the split: it is the step whose
+lock question the design did not settle.
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
