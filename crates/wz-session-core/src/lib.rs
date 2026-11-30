@@ -845,6 +845,10 @@ pub mod get_legs;
 // tables ([`peer_tables`]) and the life ([`link_life`]) are.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod face_row;
+// The session's table of faces: a place for each face it may hold, its row and what its watchers
+// are still to be told, and the kind of face each place holds, the places laid out by a store of
+// the session's form (arena spans, a region's array, allocations made on use).
+pub mod face_table;
 
 // The session's round of deliveries: what the session hands its callbacks under its lock, held
 // until the lock is let go and handed to them after it, with the calls it owes and the kinds of
