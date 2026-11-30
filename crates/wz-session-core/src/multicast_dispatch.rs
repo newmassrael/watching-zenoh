@@ -112,7 +112,13 @@ use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPe
 pub use crate::multicast_peer_rows::GrowingTable;
 pub use crate::multicast_peer_rows::{FixedTable, TableGrowth};
 use crate::multicast_peer_rows::{PeerRows, RowIndex};
-#[cfg(all(feature = "reassembly", feature = "storage-profile"))]
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
 use crate::reassembly_dispatch::Fragment as ReassemblyFragment;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
