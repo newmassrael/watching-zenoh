@@ -1692,10 +1692,23 @@ pub(crate) fn is_transport_mid(mid: u8) -> bool {
 /// stops it after that record, and is the walk's answer. What a receive path
 /// needs when handing a record over can itself fail (the owned extension chain
 /// of the `Frame` it came in, made only when an owned record needs it).
-// Its test readers are the record walk's, which are the heap profile's (`record_walk_tests`).
+// Its test readers are the heap profile's: the record walk's (`record_walk_tests`, which reads
+// control records) and `for_each_record`'s, which a build of a Push or of a Request and its
+// Response reads.
 #[cfg(all(
     feature = "codec-frame",
-    any(all(test, feature = "alloc"), feature = "session-unicast")
+    any(
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast"
+    )
 ))]
 pub(crate) fn try_for_each_record<'f>(
     payload: &'f [u8],
@@ -1723,12 +1736,20 @@ pub(crate) fn try_for_each_record<'f>(
 /// record is received does not depend on whether the build counts it. An owned record is not
 /// handed to `counted`: its consumer counts it from the owned message it is handed.
 // Its test readers are the heap profile's (`record_walk_tests` and the chain tests), as
-// `try_for_each_record`'s are, so a test build with neither an allocator nor a session has no
-// reader of the walk, and every item the walk alone reads carries the same term.
+// `try_for_each_record`'s are, so a test build with no allocator, or none of the kinds those tests
+// walk, has no reader of the walk, and every item the walk alone reads carries the same term.
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1776,7 +1797,15 @@ pub(crate) fn try_for_each_record_while<'f>(
     feature = "codec-frame",
     feature = "routing-namespace",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1792,7 +1821,15 @@ struct Admitting<'c, E> {
     feature = "codec-frame",
     feature = "routing-namespace",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1834,7 +1871,15 @@ where
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1862,7 +1907,15 @@ trait EachRecord<'f> {
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1889,7 +1942,15 @@ where
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1906,7 +1967,15 @@ fn walk_records<'f>(
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -1917,7 +1986,15 @@ mod pull;
 #[cfg(all(
     feature = "codec-frame",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     ),
@@ -1988,7 +2065,15 @@ mod response_read;
     feature = "codec-push",
     feature = "rx-push",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -2028,7 +2113,15 @@ fn read_push<'f>(
     feature = "codec-frame",
     feature = "codec-request",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -2050,7 +2143,15 @@ fn read_request<'f>(
     feature = "codec-response",
     feature = "rx-response",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -2071,7 +2172,15 @@ fn read_response<'f>(
     feature = "codec-response-final",
     feature = "rx-response",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -2095,7 +2204,15 @@ fn read_response_final<'f>(
     feature = "codec-declare",
     feature = "rx-control",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -2137,7 +2254,15 @@ fn read_declare<'f>(
     feature = "codec-frame",
     feature = "rx-control",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
@@ -2159,7 +2284,15 @@ fn read_interest<'f>(
     feature = "codec-frame",
     feature = "rx-control",
     any(
-        all(test, feature = "alloc"),
+        all(
+            test,
+            feature = "alloc",
+            any(
+                feature = "codec-push",
+                all(feature = "codec-request", feature = "codec-response"),
+                feature = "rx-control"
+            )
+        ),
         feature = "session-unicast",
         all(feature = "session-multicast", not(feature = "alloc"))
     )
