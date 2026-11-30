@@ -902,9 +902,10 @@ impl wz_capi_port::QueryHolder for FaceHolder {
 impl SharedSession {
     /// The queryable the port declares ([`SessionEngine::declare_entity_on_link_set`]), limited
     /// to the links of `links` (policy `entity-link-restriction`, see
-    /// [`Self::declare_queryable_on_links`]).
+    /// [`Self::declare_queryable_on_links`]). The Rust API's engine holds the registry itself and
+    /// declares its queryables through this.
     #[allow(clippy::too_many_arguments)]
-    fn declare_port_queryable_on_links(
+    pub fn declare_port_queryable_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,

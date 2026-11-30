@@ -7717,7 +7717,7 @@ impl SharedSession {
     /// it, and drop every face's wz queryable for it (each emitting its wire
     /// `Declare(UndeclQueryable)`). Mirror of [`Self::undeclare_subscriber`],
     /// including the drop-outside-the-lock discipline.
-    fn undeclare_queryable(&self, id: QblId) {
+    pub fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
