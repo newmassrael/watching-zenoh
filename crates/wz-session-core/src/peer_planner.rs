@@ -12,7 +12,7 @@
 //! peer's last session named. What differs between profiles is only what a peer
 //! IS to the host (a node's zid, or a configured endpoint), where its candidates
 //! come from, and how long to wait, and the host answers those through
-//! [`PeerPorts`](crate::peer_planner::PeerPorts).
+//! [`PeerPorts`].
 //!
 //! It is a PLANNER, not a driver: every call hands the actions the host is to take
 //! to a sink the caller gives (dial this target as this face, wake me for this

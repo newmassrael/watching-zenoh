@@ -34,7 +34,7 @@
 //! `Undecl*` bodies carry no borrowed field, so SCE emits no `*Owned`
 //! mirror for them — they are already lifetime-free and used directly.
 //! `DeclareOwned` has no `Default`, so every envelope builder goes through
-//! [`envelope`], which writes the header a peer writes (`N_MID_DECLARE`, and
+//! `envelope`, which writes the header a peer writes (`N_MID_DECLARE`, and
 //! `I` when the Declare answers an interest) with no extension chain: a test
 //! of a build that lends its records encodes the message and walks the bytes
 //! (`driver_loop::deliver_frame`), and a header of no MID is a record that

@@ -6,8 +6,8 @@
 //! and the SHM establishment offer (0x2) — the wz mirror of zenoh's
 //! `zextunit!(id, false)` capability extensions.
 //!
-//! Each per-capability module ([`crate::extlowlatency`] /
-//! [`crate::extcompression`] / [`crate::extshm`]) keeps its OWN id constant + its
+//! Each per-capability module (`crate::extlowlatency` /
+//! `crate::extcompression` / `crate::extshm`) keeps its OWN id constant + its
 //! named encode / detect wrapper (the discoverable per-capability SSOT, with the
 //! distinct zenoh citation), and delegates the IDENTICAL encode + presence-detect
 //! mechanism here. R311xr review remediation: before, the

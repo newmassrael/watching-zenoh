@@ -734,6 +734,7 @@ fn zenohd_zephyr_image_verifies_the_sealed_commands_of_its_listed_commander() {
     runtime.block_on(sealed_commands(&mut target, &commander));
 }
 
+// wz-proves: none -- a reading of the image's console lines, which starts nothing and witnesses no atom
 #[test]
 fn the_image_s_accepted_lines_count_each_session_of_a_claimed_zid_once() {
     let console = "\

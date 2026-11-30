@@ -5638,14 +5638,21 @@ fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -
     )
 }
 
-/// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
-/// a link's dispatch hands it there and to no other plane (`Dispatch::dispatch_push`).
+/// The Push `event` is when it is one lent where its frame lies: what the subscribers' plane alone
+/// reads, so a link's dispatch hands it there by its kind and to no other plane
+/// (`Dispatch::dispatch_push`).
 #[cfg(wz_round)]
-fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
-    matches!(
-        event,
-        wz_session_core::driver_loop::IterationEvent::InPlace(record) if record.push().is_some()
-    )
+fn lent_push<'e, 'a, 'f>(
+    event: &'e wz_session_core::driver_loop::IterationEvent<'a, 'f>,
+) -> Option<&'e wz_session_core::driver_loop::InPlaceRecord<'a, 'f>> {
+    match event {
+        wz_session_core::driver_loop::IterationEvent::InPlace(record)
+            if record.push().is_some() =>
+        {
+            Some(record)
+        }
+        _ => None,
+    }
 }
 
 /// Whether `event` is a Response or a ResponseFinal lent where its frame lies: what the pending
@@ -5727,11 +5734,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         let face = self.face;
         // A Push is no query and no declaration: it is handed to the subscribers alone, and what
         // follows a record (the drains, the Finals owed) is put off to the end of its run.
-        if lent_push(&event) {
+        if let Some(record) = lent_push(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
             let dispatched = self.registry.with(|lent| {
-                lent.parts().dispatch_push(face, event);
+                lent.parts().dispatch_push(face, record);
             });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             self.after_pushes = true;
@@ -5778,7 +5785,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             hand.registry.hear_decl_link(|| actions.peer_session_zid());
-            hand.dispatch_event(face, event);
+            // A record is handed by its kind, an event that is no record to the planes.
+            match event {
+                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                event => hand.dispatch_event(face, event),
+            }
             hand.flush_pending_replies(face, actions);
             for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
@@ -5799,11 +5810,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         let face = self.face;
         // A Push is no query and no declaration: it is handed to the subscribers alone, and what
         // follows a record (the drains) is put off to the end of its run.
-        if lent_push(&event) {
+        if let Some(record) = lent_push(&event) {
             #[cfg(debug_assertions)]
             let _gated = Gated::over(&self.lane);
             let dispatched = self.registry.with(|lent| {
-                lent.parts().dispatch_push(face, event);
+                lent.parts().dispatch_push(face, record);
             });
             debug_assert!(dispatched.is_some(), "{UNLENT}");
             self.after_pushes = true;
@@ -5841,7 +5852,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             hand.registry.hear_decl_link(|| actions.peer_session_zid());
-            hand.dispatch(face, event, actions);
+            // A record is handed by its kind, an event that is no record to the planes; what
+            // either staged is drained after it, the `Final`s with the rest.
+            match event {
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.drain_after(face, actions);
+                }
+                event => hand.dispatch(face, event, actions),
+            }
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }
@@ -9843,7 +9862,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
-            addr_of_mut!((*at).deliveries).write(Deliveries::new());
+            Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             addr_of_mut!((*at).handle_place).write(handle_place);
@@ -10367,6 +10386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Read under the lock, uncounted as a take.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "group",
         feature = "app-transport",
         feature = "threads",
@@ -10871,8 +10891,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// take, and a job that ran is put back and the next taken under one more.
     #[cfg(feature = "ticker")]
     fn run_due_tickers(&self, started_ms: u64) {
+        let word = ticker::runner_word();
         let mut next = match self.live() {
-            Some(mut core) => core.0.tickers.take_next_due(started_ms),
+            Some(mut core) => core.0.tickers.take_next_due(started_ms, word),
             None => return,
         };
         while let Some((id, tick)) = next {
@@ -10881,13 +10902,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 Some(mut core) => {
                     let now_ms = core.0.clock.now_us() / 1000;
                     let done = core.0.tickers.rearm(id, tick, goes_on, now_ms);
-                    (done, core.0.tickers.take_next_due(started_ms))
+                    (done, core.0.tickers.take_next_due(started_ms, word))
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (Some(tick), None),
             };
             // Let go of with no lock held: what a job holds may take the session's lock as it goes.
-            drop(done);
+            // Its row stands until then, which is what a stop made on another thread waits on.
+            if let Some(done) = done {
+                drop(done);
+                // Whether or not the session closed meanwhile: a close leaves a running job's row
+                // for its runner to free, so a stop waiting on it returns only now.
+                self.core.lock().0.tickers.let_go(id);
+                #[cfg(feature = "threads")]
+                self.deliveries.tell_let_go();
+            }
             next = after;
         }
     }
@@ -14705,9 +14734,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
     #[cfg(feature = "ticker")]
     #[inline(never)]
     fn stop_ticker(&self, id: TickerId) {
-        let stopped = self.live().and_then(|mut core| core.0.tickers.stop(id));
-        // Let go of with no lock held, as a run's end lets a job go.
-        drop(stopped);
+        let word = ticker::runner_word();
+        // Read whether or not the session closed: a job a close found running keeps its row
+        // until its runner lets it go (`Tickers::take_all`).
+        let stopped = self.core.lock().0.tickers.stop(id, word);
+        match stopped {
+            // Let go of with no lock held, as a run's end lets a job go.
+            ticker::Stopped::Taken(tick) => drop(tick),
+            // A run on another thread: waited for until its runner has let the job go and told so,
+            // unless this thread delivers for the session, whose call the run may be waiting for.
+            // Where every call runs on one thread, a job runs only below this call on its stack.
+            #[cfg(feature = "threads")]
+            ticker::Stopped::Running if !self.deliveries.delivers_here() => {
+                self.deliveries
+                    .wait_let_go(|| self.core.lock().0.tickers.holds(id));
+            }
+            // Inside its own run, or not held: the run's end lets it go.
+            _ => {}
+        }
     }
 }
 
@@ -15068,8 +15112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             Order::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscriber(keyexpr, wire, history, sink)
             }
-            // A kind this build keeps no row of: what the order handed goes with the refusal.
-            #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+            // A kind this build keeps no row of, which another crate of the build turned on in the
+            // port: what the order handed goes with the refusal. Without that crate the kind is
+            // no variant of the order, and this arm is compiled to nothing.
             _ => Err(Declined::NotBuilt),
         }
     }
@@ -15080,6 +15125,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         if let Some(row) = DeclaredRow::from_bits(row.bits()) {
             self.undeclare_row(row);
         }
+    }
+
+    // The session's own list, run where the last delivery in flight returns.
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.deliveries.defer(node) };
+        true
     }
 
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The pico C ABI's library: the exports are `wz-capi-pico`'s, and this crate adds what a program
-//! without `std` needs from its last Rust crate (`abi::c_library_runtime!`). In the tokio engine's
-//! build that is nothing, as that library links `std`.
+//! without `std` needs from its last Rust crate (`abi::c_library_runtime!`), the C runtime of an
+//! MSVC target among them. In the tokio engine's build that is nothing, as that library links
+//! `std`, which brings its own.
 //!
 //! The library is without `std` in every build that does not unwind, which is every profile it
 //! ships with (`capi-nostd`, `capi-small`: `panic = "abort"`). A stable toolchain builds no
@@ -22,7 +23,6 @@ extern crate abi;
 #[cfg(panic = "abort")]
 abi::c_library_runtime!();
 
-// The C runtime of an MSVC target, in Visual Studio's place, where nothing else links one: a build
-// with `std` links the C runtime itself, whose names this crate's would meet.
-#[cfg(all(panic = "abort", windows, target_env = "msvc"))]
-extern crate wz_msvc_runtime;
+// The C runtime of an MSVC target, in Visual Studio's place, where nothing else links one, is named
+// by the macro above, whose tokio-engine form is empty: `std` links the C runtime itself, whose
+// names this crate's would meet.

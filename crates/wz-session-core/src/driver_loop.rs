@@ -94,7 +94,7 @@ pub enum DriverLoopOutcome {
         priority: crate::qos::Priority,
     },
     /// A `Frame` the session read that carried no record to deliver: the heap
-    /// profile reports it as a [`Self::FramePayload`] with an empty batch, and a
+    /// profile reports it as a `Self::FramePayload` with an empty batch, and a
     /// build with no allocator, which has no batch to be empty, reports this
     /// instead. Its `reliable`, `sn` and `priority` are the frame's, as the
     /// owned outcome's are.
@@ -480,7 +480,7 @@ pub enum IterationEvent<'a, 'f> {
     /// Carries the same ungated [`MulticastPeerId`] the departure does. `Copy`.
     MulticastSource(MulticastPeerId),
     /// The application layer's own deadline has come due: the moment it stated through
-    /// [`SessionLinkActions::set_app_wake_deadline_ms`](crate::session_actions::SessionLinkActions::set_app_wake_deadline_ms)
+    /// `SessionLinkActions::set_app_wake_deadline_ms`
     /// is now or past.
     ///
     /// A session's steady state is event-free: the loop raises an event for a datagram, for the
@@ -502,7 +502,7 @@ pub enum IterationEvent<'a, 'f> {
     ///
     /// The record is valid for the call only; its bytes go when the link takes
     /// its buffer back. A consumer that keeps something copies it, which is what
-    /// [`Sample::from_view`](crate::sample::Sample::from_view) does for a
+    /// `Sample::from_view` does for a
     /// subscriber. Every other record of the same frame still arrives as a
     /// `Poll(FramePayload)` of one owned message, in wire order with these.
     ///
@@ -993,8 +993,8 @@ pub struct OwedToProjection;
 /// frame's own reliability, SN and priority: what [`IterationEvent::InPlace`]
 /// carries.
 ///
-/// Three kinds travel this way on every build: a Push ([`Self::push`]), a
-/// Request ([`Self::request`]) and a Response ([`Self::response`]), each read by
+/// Three kinds travel this way on every build: a Push (`Self::push`), a
+/// Request (`Self::request`) and a Response (`Self::response`), each read by
 /// the registry that consumes it (the subscribers, the queryables, the pending
 /// gets); a record of any other kind is decoded into its owned message and
 /// reported as `Poll(FramePayload)`.

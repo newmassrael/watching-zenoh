@@ -21,7 +21,7 @@
 //! |                                  | declared keyexpr pattern        |                             |
 //!
 //! Both registries receive the same inbound dispatch (an
-//! [`crate::observer::ApplicationLayerObserver::dispatch_event`] call
+//! `crate::observer::ApplicationLayerObserver::dispatch_event` call
 //! fans the `IterationEvent` into each). They are not chained —
 //! installing a subscriber here does NOT install an
 //! `on_token_declared` on the sibling `LivelinessRegistry`.
@@ -361,31 +361,25 @@ pub fn mark_histories_unclaimed<L: LocalLivelinessSubscribers>(
     event: IterationEvent<'_, '_>,
     claimed: &dyn Fn(u64) -> bool,
 ) {
-    #[cfg(feature = "codec-declare")]
-    {
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                for message in crate::driver_loop::owned_records(messages)
-                    .into_iter()
-                    .flatten()
+    // A Declare lent where its frame lies is no event here: it is taken by its kind
+    // (`mark_history_of_record`).
+    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
+    if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+        for message in crate::driver_loop::owned_records(messages)
+            .into_iter()
+            .flatten()
+        {
+            if let NetworkMessage::Declare(decl) = message {
+                let ends_history = matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_));
+                if let Some(interest_id) =
+                    decl.interest_id.filter(|id| ends_history && !claimed(*id))
                 {
-                    if let NetworkMessage::Declare(decl) = message {
-                        let ends_history =
-                            matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_));
-                        if let Some(interest_id) =
-                            decl.interest_id.filter(|id| ends_history && !claimed(*id))
-                        {
-                            subs.mark_history_complete(interest_id);
-                        }
-                    }
+                    subs.mark_history_complete(interest_id);
                 }
             }
-            IterationEvent::InPlace(record) => mark_history_of_record(subs, &record, claimed),
-            _ => {}
         }
     }
-    #[cfg(not(feature = "codec-declare"))]
+    #[cfg(not(all(feature = "codec-declare", feature = "alloc")))]
     let _ = (subs, event, claimed);
 }
 
@@ -551,7 +545,7 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
 /// See [`LivelinessSubscriberRegistry`].
 ///
 /// Its rows are the peer's remote declarations of the token kind
-/// ([`DeclKind::Token`](super::remote::DeclKind::Token)): one row
+/// ([`DeclKind::Token`]): one row
 /// per token id, holding the keyexpr the `DeclToken` resolved to, bound and unbound by the one
 /// body every kind of a peer's declarations shares, so the `Delete` of an `UndeclToken`, which
 /// carries the id alone, names the keyexpr the `Put` did. zenoh-pico keeps the same map of id
@@ -1045,7 +1039,7 @@ impl<C: LivelinessSampleSink> LivelinessSubscriberRegistry<C, Profile> {
     ///
     /// R311gb-3d — the generic constructor (no-`alloc` / MCU entry point,
     /// paired with [`register`](Self::register) taking an explicit sink).
-    /// AP callers use the inferring [`new`](LivelinessSubscriberRegistry::new)
+    /// AP callers use the inferring `new`
     /// shorthand, which fixes `C = BoxedLivelinessSampleSink`. Defined for the
     /// profile alone, so it names its storage policy by itself.
     pub fn with_sink_backing() -> Self {
@@ -1211,6 +1205,24 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
             .dispatch_iteration_event(&mut self.peer, event, peer_keyexpr_table);
     }
 
+    /// One record lent where its frame lies, by its kind: a Declare told to this registry's
+    /// liveliness subscribers through its peer's tokens ([`PeerTokens::dispatch_record_unclaimed`]),
+    /// with no get claiming any, as [`Self::dispatch_iteration_event`] has none.
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        self.peer.dispatch_record_unclaimed(
+            &mut self.table,
+            &mut (),
+            record,
+            peer_keyexpr_table,
+            &|_| false,
+        );
+    }
+
     /// [`LivelinessSubscriberTable::dispatch_iteration_event_unclaimed`] for this
     /// registry's peer.
     #[cfg(feature = "storage-profile")]
@@ -1284,13 +1296,13 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// records the subscriber's request for CURRENT replay (the C
     /// bit on the outbound Interest); the flag is consumed by
     /// [`Self::history_complete`] queries and by the R311xx
-    /// `Declare(DeclFinal)` arm of [`Self::dispatch_messages`].
+    /// `Declare(DeclFinal)` arm of `Self::dispatch_messages`.
     ///
     /// R311gb-3d — takes an explicit [`LivelinessSampleSink`] (the DIP
     /// seam; `C = BoxedLivelinessSampleSink` on AP, a consumer-supplied
     /// closed `enum` on MCU). The `Session::declare_liveliness_subscriber`
     /// surface keeps its `impl FnMut(LivelinessSample)` closure shape and
-    /// wraps it in a [`BoxedLivelinessSampleSink`] before calling here.
+    /// wraps it in a `BoxedLivelinessSampleSink` before calling here.
     ///
     /// R311gb (Track 2) — takes the keyexpr by `&str` (stored as the slot's key,
     /// [`Storage::Key`]) and is fallible on the no-alloc backing:
@@ -1455,7 +1467,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     /// matches `keyexpr`, delivering the `LivelinessSample` view to each
     /// matching sink. Borrow-driven (the caller supplies the resolved
     /// keyexpr), so it is the MCU no-heap fan-out; the `alloc` wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) resolves the keyexpr
+    /// (`dispatch_declare`) resolves the keyexpr
     /// through the peer table + `peer_token_table` and funnels through
     /// the same fan. Returns the count of slots fired.
     pub fn dispatch_sample_borrowed(
@@ -1622,7 +1634,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer.next_known_token(self, interest_id, after)
     }
 
-    /// Drain a `&[NetworkMessage]` through [`Self::dispatch_declare`]
+    /// Drain a `&[NetworkMessage]` through `Self::dispatch_declare`
     /// (the `Decl*Token` sample fan) and flip
     /// [`Self::mark_history_complete`] on the responder's
     /// `Declare(DeclFinal)` terminator — the message that ENDS a CURRENT
@@ -1661,7 +1673,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
 
     /// [`IterationEvent`] adapter; mirror of the other
     /// application-layer registries. Routes `FramePayload` events
-    /// through [`Self::dispatch_messages`]; other variants are
+    /// through `Self::dispatch_messages`; other variants are
     /// no-ops here (the liveliness signal path lives entirely in the
     /// `Declare` / `Interest` MIDs).
     #[cfg(feature = "storage-profile")]
@@ -1837,7 +1849,7 @@ impl<P: Storage> PeerTokens<P> {
         }
     }
 
-    /// [`LivelinessSubscriberTable::dispatch_declare_historical`] for a `Declare` the in-place receive
+    /// `LivelinessSubscriberTable::dispatch_declare_historical` for a `Declare` the in-place receive
     /// path lends ([`IterationEvent::InPlace`]): the same two arms over the
     /// declaration as it is decoded where its frame lies. Only the reading differs
     /// (the keyexpr by [`resolve_wireexpr_viewed`], the retraction's extension chain by
@@ -2568,7 +2580,7 @@ impl<P: Storage> PeerTokens<P> {
     }
 
     /// [`LivelinessSubscriberTable::dispatch_iteration_event`] with the claim filter of
-    /// [`LivelinessSubscriberTable::dispatch_messages_unclaimed`].
+    /// `LivelinessSubscriberTable::dispatch_messages_unclaimed`.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -2589,30 +2601,17 @@ impl<P: Storage> PeerTokens<P> {
     ) where
         L::Sink: LivelinessDelivered<X, L::RowId>,
     {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        // The two arms below consume the table, the peer and the claim filter; a
-        // build with neither (no owned frame, no lent Declare) reads none of them.
-        #[cfg(not(any(feature = "alloc", feature = "codec-declare")))]
-        let _ = (&subs, &cx, &peer_keyexpr_table, claimed);
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_unclaimed(
-                        subs,
-                        cx,
-                        messages,
-                        peer_keyexpr_table,
-                        claimed,
-                    );
-                }
+        // A Declare lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record_unclaimed`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_unclaimed(subs, cx, messages, spaces, claimed);
             }
-            #[cfg(feature = "codec-declare")]
-            IterationEvent::InPlace(record) => {
-                self.dispatch_record_unclaimed(subs, cx, &record, peer_keyexpr_table, claimed)
-            }
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (subs, cx, event, peer_keyexpr_table, claimed);
     }
 
     /// One record lent where its frame lies: a Declare judged by the same three rules as the

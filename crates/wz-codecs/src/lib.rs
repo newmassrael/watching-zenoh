@@ -865,28 +865,28 @@ pub mod lent {
     pub type QueryValueZbuf<'a> = crate::query_value_zbuf::QueryValueZbufIn<Lent<'a, Node>>;
 }
 
-/// R311dl — single-source-of-truth wire-protocol MID / flag constants.
-///
-/// Each constant is a wire-spec-frozen byte from
-/// `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/{transport,network}.h`.
-/// Prior to R311dl these constants were duplicated across
-/// `wz-runtime-tokio::session_glue::wire_const` and
-/// `wz-session-core::network_message::wire_const`; the spec-frozen
-/// nature of the bytes made the duplication harmless but the DRY
-/// violation was an authoring smell. wz-codecs is the natural home
-/// because codec emit/decode is what owns the wire-shape ground truth.
-///
-/// Both consumer modules now `pub use wz_codecs::wire_const::*;` and
-/// keep their local `wire_const` shim purely as a re-export so callsite
-/// references (`wire_const::N_MID_PUSH` etc.) stay untouched.
-/// R311y617 — the zenoh ENCODING id table, hoisted from `wz-capi-core` so a
-/// `no_std` consumer can name the encoding a Put declares. See the module's own
-/// header for why a second transcription was not an option.
+// R311dl — single-source-of-truth wire-protocol MID / flag constants.
+//
+// Each constant is a wire-spec-frozen byte from
+// `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/{transport,network}.h`.
+// Prior to R311dl these constants were duplicated across
+// `wz-runtime-tokio::session_glue::wire_const` and
+// `wz-session-core::network_message::wire_const`; the spec-frozen
+// nature of the bytes made the duplication harmless but the DRY
+// violation was an authoring smell. wz-codecs is the natural home
+// because codec emit/decode is what owns the wire-shape ground truth.
+//
+// Both consumer modules now `pub use wz_codecs::wire_const::*;` and
+// keep their local `wire_const` shim purely as a re-export so callsite
+// references (`wire_const::N_MID_PUSH` etc.) stay untouched.
+// R311y617 — the zenoh ENCODING id table, hoisted from `wz-capi-core` so a
+// `no_std` consumer can name the encoding a Put declares. See the module's own
+// header for why a second transcription was not an option.
 #[path = "encoding_ids.rs"]
 pub mod encoding_ids;
 
-/// The VLE (`zint`) codec of zenoh's serialization format, which both C ABIs export, moved down
-/// from `wz-capi-core` for the encoding id table's reason (see the module's own header).
+// The VLE (`zint`) codec of zenoh's serialization format, which both C ABIs export, moved down
+// from `wz-capi-core` for the encoding id table's reason (see the module's own header).
 #[path = "vle.rs"]
 pub mod vle;
 

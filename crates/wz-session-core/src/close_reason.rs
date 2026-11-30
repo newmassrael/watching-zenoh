@@ -34,7 +34,7 @@
 /// The FSM action names are unchanged; only the numbers behind them moved. The
 /// variants the FSM never sets are here because the table is the wire's, not
 /// the FSM's: `MaxLinks` is what the multilink reject sends
-/// ([`crate::extmultilink::CLOSE_REASON_MAX_LINKS`]), and the others are the
+/// (`crate::extmultilink::CLOSE_REASON_MAX_LINKS`), and the others are the
 /// remainder of upstream's set, so a reader that names a received reason has
 /// one table to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

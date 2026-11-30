@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The owned wire types of the data plane, spelled at
-//! [`WireStorage`](crate::network_message::WireStorage).
+//! [`WireStorage`].
 //!
 //! # Why a module of aliases
 //!
 //! The generated owned types are generic over a storage profile and default to
 //! the SCE one: `PushOwned` is `PushOwned<DefaultStorage>`. The messages a
 //! receive path hands up are not the default any more on an AP build (they are
-//! [`RxShared`](crate::rx_profile::RxShared), whose byte fields are ranges of the
+//! `RxShared`, whose byte fields are ranges of the
 //! frame), so a function that takes "a received Push" has to name that profile or
 //! it silently names the wrong type. Naming it at every site would put a generic
 //! argument on a few hundred lines; naming it once, here, under the short names
@@ -37,7 +37,7 @@ pub use crate::network_message::WireStorage;
 /// Copy `b` into a byte field of a wire-profile message. The same copy as
 /// [`codec_owned::owned_bytes`](crate::codec_owned::owned_bytes), named for the
 /// data plane's builders: the field's container and bounds are inferred from
-/// the field of the [`PushOwned`] (or Request, Response) the result is assigned
+/// the field of the `PushOwned` (or Request, Response) the result is assigned
 /// to. `LengthOutOfRange` past the field's bound, `CapacityExceeded` past what
 /// the profile stores.
 ///

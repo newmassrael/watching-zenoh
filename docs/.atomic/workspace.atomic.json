@@ -10057,6 +10057,145 @@
         "A hosted CI run of main has been queued without jobs since 05:11Z and holds the CI concurrency group, so later runs stay pending; cancelling it needs the owner.",
         "A store atom's reason cites the multicast JOIN test under its old design; a correction entry is owed."
       ]
+    },
+    "Round 4771": {
+      "decision_summary": "Main's Layer C1bz (rustdoc of every analyzer crate under each declared doc feature set, budget 0) had been red since the heap and fixed doc sets were added on 11-26: 425 broken links in wz-session-core and a few in seven other crates. The links an always-built doc made to alloc- or feature-only items are code spans now, by the repository's convention. Module docs written both above a mod declaration and in the module's file were merged by rustdoc and resolved in the parent's scope; 331 such modules keep their doc in their own file, each link is written from the module's own scope, and a new gate (doc_merge_gate.py, pre-push and run-ci) refuses the merged form. The tick-rate macro of wz-runtime-zephyr lets rustdoc type-check a crate that uses it, while a build without the rate still stops with the same sentence. Two shellcheck findings of pico-compare.sh are cleared. C1bz passes for the whole workspace.",
+      "changes_bullets": [
+        "doc-only edits across 26 parent files and 331 modules; links rewritten from module scope or as code spans.",
+        "scripts/lib/doc_merge_gate.py with a selftest, wired into .githooks/pre-push and scripts/run-ci.sh.",
+        "wz-runtime-zephyr: tick_hz_from_build reads option_env, DOC_TICK_HZ under the caller's rustdoc only.",
+        "scripts/pico-compare.sh: a quoted literal and a stated shellcheck directive."
+      ],
+      "verification_bullets": [
+        "Layer C1bz passes for the whole workspace (it failed on main with 425 links in wz-session-core).",
+        "wz-capi-pico zephyr set: rustdoc passes; cargo check without WZ_TICKS_PER_SEC fails with the sentence; with it, passes.",
+        "The pre-push static gate bundle: 197 gates, none failed; doc_merge_gate selftest and check pass.",
+        "shellcheck on pico-compare.sh passes; the Layer 0 rerun and C1bzr waited on the fleet and gave no verdict."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Read Layer 0 and the reduced-configuration docs (C1bzr) of this head on hosted; the reduced-docs ledger was not re-measured here."
+      ]
+    },
+    "Round 4772": {
+      "decision_summary": "Three reds of main's hosted CI that the analyzer round's run was first to grade are repaid at their roots. Layer C1g: a slot build keeps only the extensions it reads, and an in-place read of a control message handed its held chain unfiltered, so it disagreed with the copying decode; held() now goes through entries(), and the two tests expect one entry where the build has no handshake regions. C1v, C1y and C1af counted the tests their filters selected before a new accept-loop test (abcb419db2) and a link-life test that the shm filter also selects (07d26bbc23) joined; each count is raised with the commit that grew it named beside it. Layer B: the SCE pin move to 0bc901b877 (3bf1622376) put the SCXML line of a C11 test-vector row in a function argument the normaliser did not mask; it masks that form now.",
+      "changes_bullets": [
+        "wz-session-core inbound.rs: ReadChain::held() filters as entries() does; two control_read tests by build.",
+        "scripts/run-ci.sh: C1v 21 to 22, C1y 37 to 38, C1af 40 to 41 and its dissect leg 57 to 58.",
+        "scripts/verify-codegen.sh: normalize_tree masks sce_forge_test_vector_line's line argument."
+      ],
+      "verification_bullets": [
+        "C1g features: control_read_tests 6 passed; accept_loop 22 and 38, shm 41 and 58 passed, exactly the new counts.",
+        "clippy wz-session-core all targets; Layer B passes with fragment, frame and crc16_ccitt OK.",
+        "The pre-push static gate bundle: 197 gates, none failed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Main's other reds of run 46265548567 (capi-coop arena and coverage, zephyr deploy links, pico Layer E) are repaid on their own branch; Layer E there still stops at a duplicate panic_impl in the cooperative no_std build."
+      ]
+    },
+    "Round 4773": {
+      "decision_summary": "Main's other hosted reds of run 46265548567 are repaid at their roots. The capi-coop arena test built its other config with the build's face count over the preset's limits; two test accessors were built outside the std tests the coverage build lacks; two Zephyr deploy crates missed the input-waiter parameter a trait gained and the node accessor the verbs gained; Layer E compared the tokio engine's default arm with a defconfig that resolves on the cooperative one. Under that, Layer E's cooperative library with the host tls/ link defined a second panic handler: the link selected std through wz-capi-coop and wz-tls-pem. The coop TLS glue now takes the host's own calls (wz-host-sync's once and wall clock, host-sys locks), and wz-capi-pico states with a new std feature that a build links std (the tokio engine, the TLS link), so c_library_runtime defines nothing there. A querier test waits for each get to end, so a slow host no longer runs out of pending-query places.",
+      "changes_bullets": [
+        "wz-capi-coop: arena test limits, std-only test accessors, tls.rs without std and tls-mbedtls on host-sys.",
+        "deploy/zephyr-tls-loopback and zephyr-admin-loopback: the input waiter and InBandVerbs::node.",
+        "scripts/run-ci.sh: Layer E holds the cooperative default arm to the pico defconfig.",
+        "wz-capi-pico std feature; c_library_runtime and the MSVC C runtime follow it; crate no_std by it.",
+        "wz-capi-pico querier_declared_encoding_roundtrip: each get ends before the next."
+      ],
+      "verification_bullets": [
+        "capi-coop arena 49, coverage build, Layer Qz pass; TLS tests: coop 10, pico 4; four clippy forms.",
+        "The cooperative no_std library builds with and without tls-mbedtls; the querier test passed 5 of 5.",
+        "Layer E reaches all 16 legs; its drop-in leg fails two tests on pc2.",
+        "Control with the reference library built with and without TLS on one machine: zping passes and zsub fails in both, so neither comes from this change.",
+        "The pre-push static gate bundle: 197 gates, none failed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer E's drop-in zsub on the cooperative engine receives nothing from a declared pico publisher, independent of TLS; hidden behind earlier Layer E failures since 11-26, to be repaid next.",
+        "Layer E's clang leg needs a machine with clang; this workstation and pc4 have none."
+      ]
+    },
+    "Round 4774": {
+      "decision_summary": "Layer E's cooperative drop-in leg held a wildcard subscriber to an answer zenoh-pico does not give: two real pico programs in the same shape (a peer subscriber on demo/**, a client declaring a publisher) deliver nothing, 3 of 3, while an exact key delivers. The answer is wz's own beyond the preset (interest-answer, always on the tokio engine), so the library's facts note now lists what a build does beyond the preset, and the leg holds a build to the extension or to the preset, the real pico pair running first as the control. Layer E becomes a leg ledger, so its tokio half, the defconfig and its cooperative half each run whatever the others did. An acknowledgement of a red run names every job that failed in it. A scheduled watch cancels a CI or Platform run that stands queued with no job past 45 minutes. Two module docs clippy reads as broken lists are repaid.",
+      "changes_bullets": [
+        "wz-abi-stamp beyond_preset fact; wz-capi-pico lists interest-answer; harness wz_capi_pico_beyond_preset.",
+        "pico_c_examples_on_wz_capi_dropin: the declared-publisher leg holds the preset or the extension.",
+        "scripts/run-ci.sh: Layer E on a leg ledger of nine legs; stalled_run_watch selftest leg.",
+        "hosted_red_ack.py --job and previous-run-gate.sh read and require each failed job; hosted-red-acks.md.",
+        "stalled_run_watch.py and .github/workflows/stalled-run-watch.yml; storage_config and zenoh_config docs."
+      ],
+      "verification_bullets": [
+        "The declared-publisher leg: 3 of 3 with the preset build (control included) and 3 of 3 with interest-answer.",
+        "Layer E on the ledger ran all nine legs: 7 passed; tokio-sweep failed on a clang-less host, coop-sweep on zping.",
+        "clippy for every crate the doc landings touched; facts test with and without interest-answer.",
+        "hosted_red_ack selftest 21/21, stalled_run_watch selftest 8/8, the static gate bundle 197 with none failed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "zping on the cooperative engine loses one reply: with the real pico pong, a counter stops one short of what was sent while every reply is on the wire (3 of 3 on this workstation, passes on another host); a receive-path race between the program thread and the read task, the next item.",
+        "Layer E's clang leg needs a host with clang; bx has no declaration of it yet."
+      ]
+    },
+    "Round 4775": {
+      "decision_summary": "The validate job of the hosted run on fbfbfd2cdc stopped at Layer A4, so the C0 legs behind it had not been judged since; run here they were red in six legs, and each is repaid at its cause. A4 read nine commander tests as wz<->wz claiming foreign proof: their helpers come from a sibling test module that starts zenohd, and the corpus resolver followed only the shared helpers and a file's own functions; it now follows a name imported from a sibling module through that module's call graph. The prose-name gate read CMakeLists.txt as prose by its suffix, so the Kconfig symbol a Zephyr build hands to cargo was refused as named by nothing; a CMake script is now code with hash comments. The link-drop gate read the dispose closure in session_actions.rs after it moved to transport_tx.rs. The facade forwards resource-snapshot to the cooperative runtime, and a design note no longer writes a removed selector as a command. The C library's std feature contradicted S1 (no std form): the cooperative engine's tls/ link pulled std in through two crates, so its PEM files are now read by the host layer as zenoh-pico's Mbed TLS reads them, wz-tls-pem resolves them without std, and wz-tls-mbedtls's host lock no longer links std. Layer E's clang leg is declared, and a tls dial that names SocketAddr compiles without udp.",
+      "changes_bullets": [
+        "scripts/lib/crossimpl_corpus.py: scan_files resolves use super::<module> imports through the sibling's call graph; selftest with a control.",
+        "scripts/lib/prose_named_identifier_gate.py: CMakeLists.txt and *.cmake are code with hash comments; two fixtures.",
+        "scripts/lib/link_drop_disposition_gate.py: reads the dispose closure in transport_tx.rs.",
+        "crates/wz-capi-pico (os read_file on Unix and Windows, session.rs resolve_pem, no std feature), crates/wz-tls-pem (no_std core, std feature), crates/wz-tls-mbedtls (std only for tests).",
+        "crates/wz/Cargo.toml, docs/c-abi-migration/feat-peer.md, crates/wz-runtime-tokio/src/session_open.rs, scripts/lib/runci_plan.py (E needs clang)."
+      ],
+      "verification_bullets": [
+        "Layer A4 green; A4-3 had 9 findings before, and the corpus moved by exactly the commander files.",
+        "C0's legs that were red pass standalone: test-discipline, prose-name, prose-features, link-drop, facade-forward, feature-public-surface, count-guard, wz-config selftest 583/583.",
+        "Selftests carry controls: crossimpl_corpus (sibling imports, shadowing) and prose-name (CMake) each fail with the fix taken out.",
+        "The coop C library with tls-mbedtls links without std (no duplicate panic_impl, no std symbols); tls_coop_roundtrip 4/4; the Windows read_file type-checks for x86_64-pc-windows-msvc.",
+        "Layer E on the fleet: 8 of 9 legs pass, the clang leg among them; coop-sweep fails on zping, the known red this round does not touch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Hosted CI has not judged C0 since the validate job stops at A4; the next run is the first to judge both.",
+        "The coop zping reply loss is not on main: int-1130a's tip passes it 5 of 5 here, where main fails 3 of 3, so it lands with that line."
+      ]
+    },
+    "Round 4776": {
+      "decision_summary": "Batch int-1130b lands the structural lanes of 11-30: every cooperative link is held by one owner (lane U3: the counted handles, sets and spawns deleted, the round's link end owning its gates and hold, owed to the face's one slot when dropped inside its own pass); the session core asks a link for its ends and subject when they are read and writes its facts once into words (U1, B1 and its size steps); lent records reach the registry by kind (one-receive-walk S3); every door of zenoh-c and of the Rust API's tokio engine declares through the port's one entry, with a detached undeclare that keeps upstream's wait_callbacks semantics and a per-leg liveliness sink; the port's order names only the kinds a build serves, and wz-capi-core keeps no queryable or liveliness table where none is built; a periodic job's stop waits for its run in flight and survives the close, woken by a telling; a group's records are lent with stats, ingress gate and namespace on (S5 steps 1 to 3d-ii). E4's merged hand-off and S5a were measured and withdrawn, with their reasons recorded in the notes.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop: owned links only (CellOwner sink, CellRef pump and gates); CoopPlace, CountedHandles, OpenSet, HandleKind, OpenKind deleted; HeldTaskEnd and OwedSlot; deliveries' let-go notice and deferred let-go list; ticker rows kept through the close.",
+        "crates/wz-session-core: on-demand link ends and subject; FactWords written once; LinkRoom::Gone refuses a send to a retired link; records by kind; group records lent under transport-stats, ingress gate and namespace; feature gates of the frame-walk admission helpers.",
+        "crates/wz-capi-coop: round link end ownership, cells_of sized from what the gate path places, Dispatch concrete over the state, InPlace history answer in the stand-in, look written into the turn, parts made and dropped in place.",
+        "crates/wz-capi-port, wz-capi-core, wz-capi-c, wz-zenoh: declare_entity for every door; undeclare_entity_detached; LivelinessSink per leg; EntityOrder by capability features; capi-core tables gated; HeldTick; image stand-in for the kernel arm's tests; the C closure's one thread contract.",
+        "crates/wz-session-lwip, wz-session-mcu, deploy/mcu-freertos-demo, wz-fuzz: owned links; MemoryLinks owned-only.",
+        "crates/wz-runtime-tokio: interceptor and scouting imports after the compiled scouting machine; one OwnedRecords adapter deleted.",
+        "scripts/lib/feature_public_surface_census.py, feature_gate_diagnostic.py, nondefault-tests-gate.sh: bound-field and wrapped-macro readers, four features deferred, host-address-text declared, the no_engine_rows lane row.",
+        "docs: u3-closed-link-set.md, u1-one-session-core.md, entity-machine.md (E4 withdrawn), advanced-as-kind.md 9.8 (S5a withdrawn), one-receive-walk.md, rustdoc links in session-core."
+      ],
+      "verification_bullets": [
+        "Batch 15 on 7eb5b8f877: 64 of 64 legs green on the fleet (capi-coop default, listen, group, threads, on-use, round form, no-default, engine_rows, no_engine_rows; runtime-coop with every link feature; session-core default, accept, stats/multilink, multicast with declarations and namespace; tokio lib, it and multilink e2e; lwIP lend-only; mcu; acceptor; zephyr check; capi-c lib and tests; zenoh lib; capi-core; capi-port default and no-default; ext-pubsub; mbedtls; clippy per crate; census and diagnostic gates; session-core rustdoc default and all-features).",
+        "The liveliness history regression of S3 step 1 was bisected (162e806918 passes 4/4, 55e2ccb67c fails 4/4, narrowed to builds without group) and fixed at its cause; the liveliness-only set is a leg.",
+        "Size by explain against f9c1237d46: client -208 B from the port's capability features; U1's steps took client 179,713 to 176,714 before; K1's generic Dispatch growth (+1,227 api) was found and is not in this batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "K1 (Registry fields to their owners) continues on orw-s3-1130: groups 1-5 by the owners ruled, measured per group.",
+        "S5 3d-iii, 3e and step 4 (literal on the record, lending under declarations, the owned arms and OWNED_RECORDS for tokio) continue on orw-s5-1201.",
+        "After K1: L1 (connectivity hub held by the session's memory), wait_for_let_go by a telling, S5b (advanced subscriber as a session row kind, its count removed).",
+        "ADR 0168 stage 2 step 3 measurement for the SCE session is unfinished; step 2 was reported (no change, open W-120 +46 Ir is run-to-run)."
+      ]
     }
   },
   "inventory_entries": {

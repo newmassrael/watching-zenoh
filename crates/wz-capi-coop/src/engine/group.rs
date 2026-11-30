@@ -2818,7 +2818,11 @@ pub(super) fn dispatch<
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             plane.set_arriving(generation);
-            hand.dispatch_event(face, event);
+            // A member's record is handed by its kind, an event that is no record to the planes.
+            match event {
+                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                event => hand.dispatch_event(face, event),
+            }
             hand.flush_pending_replies(face, replies);
             for (rid, qos) in hand.registry.take_pending_final_rids(hand.faces, face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
@@ -2843,7 +2847,16 @@ pub(super) fn dispatch<
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     move |event, replies| {
         let dispatched = registry.with(|lent| {
-            lent.parts().dispatch(face, event, replies);
+            let mut hand = lent.parts();
+            // A member's record is handed by its kind, an event that is no record to the planes;
+            // what either staged is drained after it.
+            match event {
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.drain_after(face, replies);
+                }
+                event => hand.dispatch(face, event, replies),
+            }
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }

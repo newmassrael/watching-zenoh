@@ -36,16 +36,16 @@
 //!
 //! [`wz-analyze`]: https://docs.rs/wz-analyze
 
-/// The raweth (L2) link's TRANSPORT: an `AF_PACKET` socket, and the
-/// [`RawEthIo`](raweth_socket::RawEthIo) seam that lets the framing above it be
-/// driven without `CAP_NET_RAW`. Framing SSOT is
-/// [`wz_session_core::raweth_link`].
+// The raweth (L2) link's TRANSPORT: an `AF_PACKET` socket, and the
+// [`RawEthIo`](raweth_socket::RawEthIo) seam that lets the framing above it be
+// driven without `CAP_NET_RAW`. Framing SSOT is
+// [`wz_session_core::raweth_link`].
 #[cfg(target_os = "linux")]
 pub mod raweth_socket;
 
-/// R311y594 (B1) — the LIVE capture source: an `AF_PACKET` tap feeding the same
-/// `wz_capture::Dissection` a pcap file does, with the KERNEL's timestamp as
-/// the observer's clock. Privileged — see the module docs for what it
-/// deliberately is not.
+// R311y594 (B1) — the LIVE capture source: an `AF_PACKET` tap feeding the same
+// `wz_capture::Dissection` a pcap file does, with the KERNEL's timestamp as
+// the observer's clock. Privileged — see the module docs for what it
+// deliberately is not.
 #[cfg(all(feature = "tap", target_os = "linux"))]
 pub mod live_capture;

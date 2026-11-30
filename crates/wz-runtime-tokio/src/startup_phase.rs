@@ -7,7 +7,7 @@
 //! ONE transcription of zenoh's `connect.{timeout_ms,exit_on_failure}` /
 //! `listen.{timeout_ms,exit_on_failure}` (`commons/zenoh-config/src/lib.rs:453-472`,
 //! defaults at `defaults.rs:35-58`), and the deliberate other half of
-//! [`RetryPolicy`](crate::retry_period::RetryPolicy).
+//! [`RetryPolicy`].
 //!
 //! `retry_period`'s module doc drew the line this module stands on: upstream's
 //! `ConnectionRetryConf` carries FOUR fields and wz's `RetryPolicy` takes
@@ -25,8 +25,8 @@
 //! verb (`net/runtime/orchestrator.rs:497-541` and `:318-400`): wrap the whole
 //! phase in the phase's `timeout_ms`, and fork per endpoint on
 //! `(does this retry, does a failure end startup)`. That fork is
-//! [`PhaseArm`](crate::startup_phase::PhaseArm), and it is why
-//! [`PhasePolicy`](crate::startup_phase::PhasePolicy) is not two types.
+//! [`PhaseArm`], and it is why
+//! [`PhasePolicy`] is not two types.
 //!
 //! # What the DEFAULTS are, and why they are not symmetric
 //!

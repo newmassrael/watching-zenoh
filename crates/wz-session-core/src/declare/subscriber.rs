@@ -55,7 +55,7 @@ const KIND: DeclKind = DeclKind::Subscriber;
 /// to reach. The watch key of the subscriber-side
 /// `MatchingWatchList` (a code span, not a link: that type lives behind
 /// `session-matching` and this one does not) and the argument of
-/// [`RemoteSubscriberRegistry::has_matching_for`]; the pub-side sibling of
+/// `RemoteSubscriberRegistry::has_matching_for`; the pub-side sibling of
 /// [`QuerierCriterion`](crate::declare::queryable::QuerierCriterion),
 /// which additionally carries the query target.
 ///
@@ -359,7 +359,7 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
             .reaches(KIND, &criterion.keyexpr, criterion.locality, false, false)
     }
 
-    /// [`Self::has_matching_for`] over the publisher's own two knobs, the keyexpr borrowed: a
+    /// `Self::has_matching_for` over the publisher's own two knobs, the keyexpr borrowed: a
     /// poll asks it with no criterion made, so no keyexpr is copied and none is refused.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching_at(&self, keyexpr: &str, locality: crate::locality::Locality) -> bool {
@@ -426,7 +426,7 @@ impl<D: DeclSink, U: UndeclSink> RemoteSubscriberRegistry<D, U, Profile> {
     /// R311gb-3d — the generic constructor (the no-`alloc` / MCU entry
     /// point, paired with [`on_subscriber_declared_sink`](RemoteSubscriberTable::on_subscriber_declared_sink)
     /// / [`on_subscriber_undeclared_sink`](RemoteSubscriberTable::on_subscriber_undeclared_sink)).
-    /// AP callers use the inferring [`new`](RemoteSubscriberRegistry::new)
+    /// AP callers use the inferring `new`
     /// shorthand, which fixes `D = BoxedDeclSink` / `U = BoxedUndeclSink`. Defined for
     /// the profile alone, so it names its storage policy by itself; code generic over a
     /// policy builds a registry with `Default`.
@@ -636,6 +636,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
             local_matching,
         );
     }
+
+    /// One record lent where its frame lies, by its kind: a Declare through
+    /// [`RemoteSubscriberTable::dispatch_record_of_kind`] for this registry's peer, with no
+    /// session-local half of the matching verdict, as [`Self::dispatch_iteration_event`] has none.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_record<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    ) {
+        self.table
+            .dispatch_record_of_kind(&mut self.peer, record, peer_keyexpr_table, &|_| false);
+    }
 }
 
 impl<D: DeclSink, U: UndeclSink> RemoteSubscriberTable<D, U, Profile> {
@@ -690,7 +703,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
 
     /// Install an explicit [`DeclSink`] observer (the seam-native entry point; works on every
     /// profile). The `alloc`-only
-    /// [`on_subscriber_declared`](RemoteSubscriberTable::on_subscriber_declared) wrapper funnels
+    /// `on_subscriber_declared` wrapper funnels
     /// through here. Duplicate sinks are allowed; dispatch fires them in registration order.
     /// Returns the registry-local observer id for
     /// [`remove_subscriber_declared_sink`](Self::remove_subscriber_declared_sink).
@@ -861,7 +874,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         );
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -913,7 +926,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     }
 
     /// Pulls the records out of an iteration event and forwards them to
-    /// [`Self::dispatch_messages`]; other events are no-ops.
+    /// `Self::dispatch_messages`; other events are no-ops.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_iteration_event<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -925,7 +938,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     }
 
     /// [`Self::dispatch_iteration_event`] carrying the session-local half of the matching
-    /// verdict; see [`Self::dispatch_declare_with_local`]. The entry point the production
+    /// verdict; see `Self::dispatch_declare_with_local`. The entry point the production
     /// observer fan uses.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_iteration_event_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(

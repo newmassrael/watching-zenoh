@@ -744,7 +744,7 @@ impl<'a> MulticastTxPut<'a> {
 
 /// What the pull seam of a multicast drive loop yields, in the form of the build's profile: an
 /// owned message with how it is sent (`owned_send::OwnedSend`) on a build with an allocator, a
-/// borrowed `MulticastTxPut` on one with none, and nothing ([`NoOffer`]) on a build that has
+/// borrowed `MulticastTxPut` on one with none, and nothing (`NoOffer`) on a build that has
 /// neither. The lifetime is the borrow the slot profile's form holds and the heap profile's does
 /// not need, so one signature serves every build.
 #[cfg(all(

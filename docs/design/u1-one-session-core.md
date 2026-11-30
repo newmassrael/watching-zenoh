@@ -223,6 +223,12 @@ the trait for the tokio engine and the Rust ABIs until phase P5 deletes that pat
 bound where `wz-ext-pubsub`'s advanced host is instantiated (`EngineSubscriber<E: EngineHolder>`)
 until advanced is on the session's rows (B7, U4).
 
+Read at P1 (5.8), after entity-machine E5: the per-door entry bodies above are one declaration
+already, and no build pays a dispatch for the trait. Whether a door names the core's inherent
+methods or the trait's is then a question of structure alone, answered here with the pump-and-core
+pair, not by a step of its own; the bytes this section's deletions free are the lodge's (P2) and
+the drive's (S3).
+
 ### 3.6 The open as a const region plan
 
 The twin opens on the lent policy (`wz-capi-coop/build.rs` @ `fn table_policy()`: `listen` or `group`
@@ -274,7 +280,7 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 | **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core (split K3a, K3b in 5.5) | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
 | **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into this lane when K4 is written) | to be read | to be read |
 | **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
-| **P1** | the core's inherent declare, undeclare, put, get and key holds; the pico doors call them | the engine's per-door bodies and the `impl SessionEngine for CoopEngine` in a build without `advanced` and `engine-tokio` | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | -4,000 to -7,000 | -300 to -800 |
+| **P1** | closed with no bytes (read in 5.8): the doors already reach the engine as its own type through E5's one declaration; whether they name inherent methods or the trait's is 3.5's question | nothing; the client's undeliverable orders go by the port's capability features (5.8) | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | 0 | 0 |
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
 | **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, K4, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
 | **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions | -4,000 to -7,000 | 0 (no group) |
@@ -861,6 +867,69 @@ moves into `RecordHand::record`, so `l3-parity-1130` merges before S1d is writte
 group row's due and rest from `FaceDue` and `FaceMarks` (`RowKind::Group`), already built. W7's
 wait is timed by `CoopEngine::faces_due_us`, the rows' `FaceDue`, handed to `idle_wait` as a
 parameter (S1b).
+
+### 5.8 P1 read to the line, closed with no bytes
+
+Read on main's explain at `f9c1237d46`, on the twin (`pico-api-coop-nostd`) and the client
+(`pico-client-coop-nostd`), before anything was written:
+
+- **The twin keeps the impl.** It builds `advanced` (its case forbids no `ADVANCED`), so the row's own
+  condition, a build without `advanced` and `engine-tokio`, excludes it, and the advanced host's
+  `EngineSubscriber<E: EngineHolder>` still takes the trait as its bound.
+- **No dispatch is left to delete.** Without `engine-tokio` the door's `Engine` is the engine's own
+  type, so every call is static: the explain holds no table of the trait's methods. The trait's
+  method symbols (twin 12,976: `get_on_wire` 5,000, `declare_entity` 2,912, `face_link_at` 1,198,
+  `declare_filtered` 865, the rest under 900; client 3,679) are the doors' work itself, the same
+  bytes as inherent methods.
+- **The port's key step is one body.** `wz_capi_port::declare_request` is 2,050 on the twin
+  (`declare_entity` 1,060, `declare_filtered` 674, `OwnDeclaration::take` 339, `settle` 22) and
+  1,243 on the client (398, 484, 339, 22); `declare_entity_on_wire` inlines into it and one
+  `declare_row` stands out of line. A declaration on the core still takes the key, names it and
+  settles the hold, so these bytes move with the code and do not go.
+- **What the client pays for nothing.** It builds neither `queryable` nor `liveliness`, yet the
+  port's order carries both kinds' sinks, and the engine's `NotBuilt` arm drops them: the drop
+  glue of `EntityOrder` is 284 on the client (135 out of line, the rest inlined at three callers).
+  It goes when the port's vocabulary is the build's (the capability features of `wz-capi-port`),
+  not by a step of P1: the order states a queryable only with `queryable` and a token or a
+  liveliness subscriber only with `liveliness`, each turned on by the crates that compile that
+  kind, and an engine's one arm for any other kind compiles to nothing where the order has none.
+
+The estimate of section 5 (-4,000 to -7,000 twin, -300 to -800 client) was read before E5 merged the
+per-kind doors into one declaration, and counted the lodge (twin 2,278, client none), which goes with
+P2 and section 3.5. The sum of section 5 drops P1's share.
+
+#### The lodge after P1: L1 and what stays
+
+Read on main's explain at the integration tip of 2026-11-30 (`pico-api-coop-nostd`): the lodge's
+frames (`wz_capi_port::lodge`) are 2,278 B, in three holders of values shared by counts.
+
+| holder | frames (B) | what it shares, and why by counts | goes with |
+|---|---:|---|---|
+| the advanced subscriber's host | 1,136 (`declare_subscriber_state` 283, `periodic_job` 269, `GetCancel`'s drop 123, `end_get` 121, `let_go` 112, `drop_advanced_subscriber` 103, `ze_declare_background_advanced_subscriber` 103, `let_go_weak` 22) | `Shared<E>`: the per-source machine behind the host's own lock, reached by the subscriber's callbacks, jobs and gets | advanced-as-kind 9.8 (B7, its S5) |
+| the connectivity hub | 704 (`z_open` 449, `release_raw::<HubWatch>` 116, `PicoSessionExt`'s drop 76, `ListenerState`'s drop 63) | the listeners' table, reached by the session, by each listener's handle (which may outlive the session's) and by the engine's watch of its faces (whose sink is copied out of the engine's lock before it is told) | L1 below |
+| the cancellation token | 306 (`get_door` 162, `register` 63, `z_cancellation_token_new` 35, `release_token` 26, `end_get` 20) | zenoh-pico's token is counted (`_Z_OWNED_TYPE_RC`): a clone and its original are one cancel | stays: the count is the token's meaning |
+
+**L1, the hub with one holder.** Today the hub and its watch are lodged in places of the session's
+memory, each place holding a count of that memory (`wz_capi_coop::lodging`), so a listener that
+outlives the session's handle, and a tell already copied out of the engine's lock, still find the
+hub. A hub with no count of its own needs a holder whose life covers every one of those reaches,
+and the session's memory is that holder already: a listener's place holds its session's engine
+(`object_slot::Lender`), and the engine's watchers do not outlive the engine. So:
+
+- the cooperative engine keeps one value of the ABI's for the life of its memory: laid out by the
+  open's plan, written at the open, dropped by the memory's teardown after the engine's watchers;
+- the hub is that value. Its watch is a row sink over it whose retain and release do nothing,
+  sound because no copy of the sink outlives the engine, and a listener reaches the hub through its
+  place's engine. The session's handle shuts the listeners at the close as it does now;
+- deleted: the lodging table (`wz_capi_coop::lodging` 362, `lend_lodging` 111 in frames,
+  `HeldPlaces::with_lodgings`, `PlaceLender::lend_lodging`, the open's `LodgingPlaces`),
+  `Strong<Connectivity>` and the counted `HubWatch`.
+
+One holder, no second: the hub is never counted and never copied; every reach borrows it within
+the life of the memory it lies in, which the reach's own count of the engine already holds.
+Twin: -1,177 gross (704 + 362 + 111), about +200 to +400 for the kept value's write and the
+listener's reach, so -500 to -800 net; client 0 (no connectivity). It is written once K1 has
+merged, since the open's lodgings and the memory's teardown are in `engine.rs`.
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 

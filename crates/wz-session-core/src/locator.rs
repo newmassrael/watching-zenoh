@@ -10,7 +10,7 @@
 //! - active mode's `ScoutOutcome::Discovered(String)`
 //!   (`wz-runtime-tokio::scouting_glue`), and
 //! - static mode's `synth_static_locators(..) -> Vec<String>`
-//!   ([`crate::scout_static`])
+//!   (`crate::scout_static`)
 //!
 //! both produce zenoh locator strings; `parse_locator` turns either into
 //! the typed [`ParsedLocator`] a link-dial step consumes. Keeping the
@@ -171,7 +171,7 @@ pub enum Proto {
 ///
 /// R311y236 — no longer `Copy`: the optional `iface` interface-binding name
 /// (from the `#iface=<name>` config tail) is an owned `String`. The type stays
-/// `Clone`; every embedding ([`AnyLocator::Ip`], [`crate::reconnect`]) was
+/// `Clone`; every embedding ([`AnyLocator::Ip`], `crate::reconnect`) was
 /// already `Clone`-only (the `AnyLocator::Named` arm carries a `String` host),
 /// so dropping `Copy` ripples only to the few explicit-copy sites.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,7 +552,7 @@ impl ParsedLocator {
 ///
 /// ⚠ THE FACTOR IS STORED AS `f64::to_bits`, and the reason is structural
 /// rather than cosmetic: [`ParsedLocator`] derives `Eq`, [`AnyLocator`] embeds
-/// it and derives `Eq` too, and the [`crate::reconnect`] types inherit that. An
+/// it and derives `Eq` too, and the `crate::reconnect` types inherit that. An
 /// `f64` field would force `Eq` off that whole family for one value nobody
 /// compares. Bits are exact in both directions
 /// ([`LocatorRetry::period_increase_factor`] converts back), so the only thing

@@ -25,14 +25,14 @@ pub use owned::{OwnedKeyExpr, OwnedNonWildKeyExpr};
 pub(crate) mod borrowed;
 pub use borrowed::*;
 
-/// The tools to implement canonization of key expressions for string-like types.
-/// The average user doesn't need to bother with it.
+// The tools to implement canonization of key expressions for string-like types.
+// The average user doesn't need to bother with it.
 pub mod canon;
-/// The tools to implement algorithms to detect key expression inclusivity.
-/// The average user doesn't need to bother with it.
+// The tools to implement algorithms to detect key expression inclusivity.
+// The average user doesn't need to bother with it.
 pub mod include;
-/// The tools to implement algorithms to detect key expression intersection.
-/// The average user doesn't need to bother with it.
+// The tools to implement algorithms to detect key expression intersection.
+// The average user doesn't need to bother with it.
 pub mod intersect;
 
 /// The texts of the two byte strings a default algorithm of [`include`] or [`intersect`] is

@@ -857,7 +857,7 @@ pub fn encode_frame_with_declare(sn: u64, declare: DeclareOwned, reliable: bool)
 
 /// R279 — build the wire bytes for a `Frame` transport-message
 /// carrying a single `Interest` network-message in its payload.
-/// Mirror of [`encode_frame_with_declare`] for the INTEREST outbound
+/// Mirror of `encode_frame_with_declare` for the INTEREST outbound
 /// path (declarations-discovery / liveliness-subscriber registration).
 ///
 /// `parent_flags` carries `FLAG_T_FRAME_R (0x20)` when `reliable`,
@@ -1229,7 +1229,7 @@ impl Iterator for FragmentChain<'_> {
 /// ARCHITECTURE section 9.1 -- WHERE each fragment of a chain lies in the
 /// message it is cut from, and which SN it carries, without the bytes.
 ///
-/// [`FragmentChain`] walks a body that already exists as bytes and builds each
+/// `FragmentChain` walks a body that already exists as bytes and builds each
 /// fragment as a vector. A sender that encodes each fragment straight into a
 /// slot its link lends has no such body: the message is encoded once per
 /// fragment, and only the part of it inside that fragment's window is written
@@ -1368,7 +1368,7 @@ impl FragmentPlan {
     }
 
     /// The SN the next transport message on this conduit carries (see
-    /// [`FragmentChain::next_sn`]).
+    /// `FragmentChain::next_sn`).
     pub fn next_sn(&self) -> crate::sn::Sn {
         self.sn
     }
@@ -1711,7 +1711,7 @@ pub fn build_fragment_wire(
 /// header's document (`sources/codecs/transport_fragment_header.scxml`): the
 /// header byte (R / M, and Z derived from the chain), `VLE(sn)`, and the
 /// extension chain in id-ascending order (`0x1` QoS, `0x2` First, `0x3` Drop).
-/// [`build_fragment_wire`] appends the payload to it on the heap; a lent chain
+/// `build_fragment_wire` appends the payload to it on the heap; a lent chain
 /// writes the same head into a slot and the payload after it, so the head has
 /// one producer.
 ///
@@ -1847,7 +1847,7 @@ pub fn build_frame_wire(
 /// twin of `TxRoute::emit_frame_or_fragments`, hosted here
 /// (pure, driver-free) so the AP drive loop and a future MCU multicast
 /// loop share one egress SSOT — the TX mirror of
-/// [`crate::multicast_dispatch::ingest_multicast_fragment`].
+/// `crate::multicast_dispatch::ingest_multicast_fragment`.
 ///
 /// SN policy (pico parity, `_z_transport_tx_send_fragment_inner`): the
 /// oversize frame's already-minted `sn` IS the first fragment SN, and

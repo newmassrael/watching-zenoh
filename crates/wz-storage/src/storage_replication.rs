@@ -59,7 +59,8 @@
 //! - the event fingerprint hashes the key bytes, the NTP64 `time` as 8 LE
 //!   bytes (`timestamp.get_time().0.to_le_bytes()`, log.rs:240), and the zid
 //!   as the **full 16-byte zero-padded LE array** uhlc's `ID::to_le_bytes`
-//!   produces (id.rs:84) — the same array
+//!   produces (`uhlc-0.8.2/src/id.rs` @ `pub fn to_le_bytes(&self) -> [u8; Self::MAX_SIZE] {`) —
+//!   the same array
 //!   `crate::storage_state::timestamp_strictly_newer` orders on (shared via
 //!   `storage_state::zid_to_le_array`), so "newer" agrees across the two
 //!   subsystems;
@@ -348,10 +349,11 @@ impl ReplicationConfig {
     /// a freshly started replica sleeps before its FIRST publication so its
     /// digests land at every interval (+ δ) instead of at whatever offset the
     /// process happened to start at. zenoh `duration_until_next_interval`
-    /// (core.rs:163-190), which spells it `interval - (now -
-    /// last_elapsed_interval * interval)`; since `last_elapsed_interval` is
-    /// `now / interval` (configuration.rs:113-120), that is `interval - (now %
-    /// interval)`, computed here in the shorter form.
+    /// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `let duration_until_next_interval = {`), which spells it
+    /// `interval - (now - last_elapsed_interval * interval)`; since `last_elapsed_interval` is
+    /// `now / interval` (configuration.rs:113-120), that is `interval - (now % interval)`, computed
+    /// here in the shorter form.
     ///
     /// `now_unix_ms` is milliseconds since the UNIX epoch and NOT a monotonic
     /// reading. The boundaries are shared across a fleet only because every
@@ -369,15 +371,18 @@ impl ReplicationConfig {
     }
 
     /// The exclusive upper bound of the publication jitter: `interval / 3`
-    /// (zenoh `max_publication_delay`, core.rs:196).
+    /// (zenoh `max_publication_delay`,
+    /// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `let max_publication_delay = (configuration.interval.as_millis() / 3) as u64;`).
     pub fn max_publication_delay_ms(&self) -> u64 {
         self.interval_ms / 3
     }
 
     /// Maps an arbitrary `draw` onto the jitter range `0..max`, i.e. zenoh's
     /// `rand::thread_rng().gen_range(0..max_publication_delay)`
-    /// (core.rs:236). The jitter exists to stop a fleet publishing in
-    /// lockstep, so the reduction is a plain modulo: its bias across a range
+    /// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `rand::thread_rng().gen_range(0..max_publication_delay)`). The jitter exists to stop a
+    /// fleet publishing in lockstep, so the reduction is a plain modulo: its bias across a range
     /// this small is invisible against that purpose, and nothing here is a
     /// security claim.
     ///
@@ -399,7 +404,8 @@ impl ReplicationConfig {
     /// The sleep that CLOSES a publication cycle: `interval - cycle_duration`,
     /// so the publication PERIOD stays `interval_ms` no matter how long the
     /// cycle's own work (the propagation wait, the digest build, the jitter,
-    /// the put) took. zenoh core.rs:262-272.
+    /// the put) took. zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `tokio::time::sleep(configuration.interval - digest_update_duration).await;`.
     ///
     /// `Err` means the cycle overran a whole interval; zenoh warns that the
     /// interval is configured too short and re-enters the loop immediately,
@@ -479,14 +485,16 @@ impl ReplicationConfig {
 ///
 /// ## Why not an entropy source
 ///
-/// zenoh draws the jitter from `rand::thread_rng()` (core.rs:236). wz seeds
-/// from the zid instead, and the reason is the purpose of the draw: upstream
-/// states it as "we do not want to create a coordinated update storm with all
-/// replicas publishing at the same time" (core.rs:234-235). What that needs is
-/// that DISTINCT replicas draw distinct sequences — and the zid is precisely
-/// the value a fleet is already guaranteed to differ on. Seeding from it gets
-/// the property directly, in a no_std kernel, with no entropy port and no
-/// failure path to invent a fallback for.
+/// zenoh draws the jitter from `rand::thread_rng()`
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `rand::thread_rng().gen_range(0..max_publication_delay)`). wz seeds from the zid instead, and
+/// the reason is the purpose of the draw: upstream states it as "we do not want to create a
+/// coordinated update storm with all replicas publishing at the same time"
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `create a "coordinated update storm" with all replicas`). What that needs is that DISTINCT
+/// replicas draw distinct sequences — and the zid is precisely the value a fleet is already
+/// guaranteed to differ on. Seeding from it gets the property directly, in a no_std kernel, with no
+/// entropy port and no failure path to invent a fallback for.
 ///
 /// It is therefore NOT unpredictable to an observer, and it must not be
 /// borrowed for anything that needs it to be: this crate's
@@ -772,7 +780,8 @@ impl DigestDiff {
 /// itself. Two derivations that must agree are worth more than one that
 /// cannot be wrong, which is why this stays rather than being deleted —
 /// upstream keeps the same shape of self-check
-/// (`plugins/zenoh-plugin-storage-manager/src/replication/log.rs` @ `assert_only_one_event_per_key_expr`).
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/log.rs`
+/// @ `assert_only_one_event_per_key_expr`).
 pub fn build_digest<'a>(
     config: &ReplicationConfig,
     events: impl IntoIterator<Item = (Option<&'a str>, &'a TimestampHint)>,
@@ -855,7 +864,8 @@ pub fn build_digest<'a>(
 /// bookkeeping. Emptiness is NOT, and so each bucket carries the number of
 /// events XOR-ed into it and is dropped when that reaches zero — which is
 /// what upstream does when a sub-interval's event set empties
-/// (`plugins/zenoh-plugin-storage-manager/src/replication/classification.rs` @ `if sub_interval.events.is_empty()`).
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/classification.rs`
+/// @ `if sub_interval.events.is_empty()`).
 ///
 /// The reason it cannot be "drop when the fingerprint reaches zero" was
 /// MEASURED rather than argued, and the first argument written here was
@@ -1091,9 +1101,11 @@ impl ReplicationLog {
 /// serialization can be audited and changed in one spot.
 ///
 /// zenoh serializes the Digest with `bincode` 1.3 default config
-/// (core.rs:229-232, deserialize :356): little-endian, fixed-width integers,
-/// and `u64` length prefixes for maps. This module reproduces that byte layout
-/// by hand instead of depending on the `bincode` crate, because:
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `bincode::serialize_into(&mut serialization_buffer, &digest)`, read back by
+/// `bincode::deserialize::<Digest>`): little-endian, fixed-width integers, and `u64` length
+/// prefixes for maps. This module reproduces that byte layout by hand instead of depending on the
+/// `bincode` crate, because:
 ///
 /// - bincode 1.x is `std::io`-based (std-only) and so cannot live in this
 ///   no_std kernel, while bincode 2.x's default format differs from 1.x's —
@@ -1440,10 +1452,11 @@ mod tests {
 
     // -- Publication schedule (R311y829) ---------------------------------
 
-    /// zenoh's `duration_until_next_interval` (core.rs:163-190) as a pure
-    /// function: the delay a starting replica sleeps to land on the fleet's
-    /// shared boundary. The boundary case is the interesting one — a replica
-    /// that starts exactly ON a boundary waits a FULL interval rather than
+    /// zenoh's `duration_until_next_interval`
+    /// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `let duration_until_next_interval = {`) as a pure function: the delay a starting replica
+    /// sleeps to land on the fleet's shared boundary. The boundary case is the interesting one — a
+    /// replica that starts exactly ON a boundary waits a FULL interval rather than
     /// publishing immediately, because it has already missed that boundary's
     /// window.
     #[test]
@@ -1462,8 +1475,9 @@ mod tests {
     }
 
     /// The jitter range is `0..interval/3` (zenoh `max_publication_delay`,
-    /// core.rs:196), and an interval too short to have thirds yields NO
-    /// jitter rather than a modulo by zero.
+    /// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `let max_publication_delay = (configuration.interval.as_millis() / 3) as u64;`), and an
+    /// interval too short to have thirds yields NO jitter rather than a modulo by zero.
     #[test]
     fn publication_delay_maps_a_draw_into_the_jitter_range() {
         let config = ReplicationConfig::new("demo/**", None, 1_000, 5, 6, 30, 250);
@@ -1486,8 +1500,9 @@ mod tests {
 
     /// The closing sleep is `interval - cycle_work`, which is what holds the
     /// publication PERIOD at `interval` instead of letting it grow to
-    /// `interval + work` (zenoh core.rs:262-272). `Err` is the overrun
-    /// signal: upstream warns and re-enters immediately.
+    /// `interval + work` (zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `tokio::time::sleep(configuration.interval - digest_update_duration).await;`). `Err` is
+    /// the overrun signal: upstream warns and re-enters immediately.
     #[test]
     fn post_publication_delay_holds_the_period_at_one_interval() {
         let config = ReplicationConfig::new("demo/**", None, 1_000, 5, 6, 30, 250);

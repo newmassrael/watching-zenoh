@@ -57,7 +57,7 @@ pub enum SendWireError {
     /// reject; the caller retries after the session re-establishes.
     TransportUnavailable,
     /// B5b-2b (R311nc) / R311nf — a non-`Push`
-    /// [`NetworkMessage`](crate::network_message::NetworkMessage)
+    /// `NetworkMessage`
     /// reached the MULTICAST send arm of the
     /// `Session::send_network_message` seam. A multicast session
     /// originates only `Push` (its reply plane is drive-loop-sink-emitted,
@@ -101,7 +101,7 @@ pub enum SendWireError {
     /// could not have reassembled. No wire bytes are emitted.
     ///
     /// Inert unless the host sets a cap
-    /// ([`SessionLinkActions::set_max_reassembly_bytes`](crate::session_actions::SessionLinkActions::set_max_reassembly_bytes));
+    /// (`SessionLinkActions::set_max_reassembly_bytes`);
     /// the default is "no cap", so a profile that never configures one
     /// behaves exactly as before.
     ///
@@ -126,7 +126,7 @@ pub enum SendWireError {
     ///     branch);
     ///   * it ran out MID-CHAIN — the fragments already emitted are on the
     ///     wire, and a `0x3 Drop` stop fragment
-    ///     ([`build_fragment_drop_wire`](crate::frame_encode::build_fragment_drop_wire))
+    ///     (`build_fragment_drop_wire`)
     ///     follows them so the receiver releases its defragmentation buffer
     ///     instead of holding a chain that will never complete.
     ///

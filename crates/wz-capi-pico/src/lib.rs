@@ -60,7 +60,8 @@
 //! no `std` form (`docs/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
 //! system beyond `alloc` (a mutex, a condition variable, the calling thread's identity) is the
 //! engine port's `os`, made of the host's own calls; what the platform exports hand to the system
-//! is the host layer of this build (`os`). Only the tokio engine (`engine-tokio`) links `std`.
+//! is the host layer of this build (`os`), which reads the PEM files of a `tls/` link too. Only
+//! the tokio engine (`engine-tokio`) links `std`.
 //!
 //! This crate is an rlib, so a Rust program or test links it beside `std`. What a program without
 //! `std` needs in its place (the host's heap as the global allocator, a panic that aborts) is

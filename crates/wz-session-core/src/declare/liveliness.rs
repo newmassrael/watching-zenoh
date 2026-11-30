@@ -124,7 +124,7 @@ impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, Profile> {
     ///
     /// R311gb-3d — the generic constructor (no-`alloc` / MCU entry point,
     /// paired with the `*_sink` installers). AP callers use the inferring
-    /// [`new`](LivelinessRegistry::new) shorthand.
+    /// `new` shorthand.
     pub fn with_sink_backing() -> Self {
         Self {
             observers: DeclObserverPair::new(),
@@ -150,7 +150,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
 
     /// R311gb-3d — install an explicit [`DeclSink`] observer (the
     /// seam-native entry point). The `alloc`-only
-    /// [`on_token_declared`](LivelinessRegistry::on_token_declared)
+    /// `on_token_declared`
     /// convenience wrapper funnels through here. R311lb — returns the
     /// registry-local observer id for
     /// [`remove_token_declared_sink`](Self::remove_token_declared_sink).
@@ -160,7 +160,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
 
     /// R311gb-3d — install an explicit [`UndeclSink`] observer. The
     /// `alloc`-only
-    /// [`on_token_undeclared`](LivelinessRegistry::on_token_undeclared)
+    /// `on_token_undeclared`
     /// convenience wrapper funnels through here. R311lb — returns the
     /// registry-local observer id for
     /// [`remove_token_undeclared_sink`](Self::remove_token_undeclared_sink).
@@ -201,7 +201,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// R311gb (Track 2) — no-heap token-declaration fire: hand each
     /// installed `on_decl` observer the borrowed [`DeclView`]. The MCU
     /// no-heap fan-out SSOT; the wire path
-    /// ([`dispatch_declare`](Self::dispatch_declare)) funnels through here.
+    /// (`dispatch_declare`) funnels through here.
     /// Returns the count fired.
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
         self.observers.fire_declared(view)
@@ -244,7 +244,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         }
     }
 
-    /// [`Self::dispatch_declare`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
     /// is decoded where its frame lies, funnelled through the same no-heap fire
     /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_viewed`] into a bounded
@@ -339,7 +339,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     }
 
     /// [`Self::dispatch_iteration_event`] with the claim filter of
-    /// [`Self::dispatch_messages_unclaimed`].
+    /// `Self::dispatch_messages_unclaimed`.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -350,19 +350,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         claimed: &dyn Fn(u64) -> bool,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_unclaimed(messages, peer_keyexpr_table, claimed);
-                }
+        // A Declare lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record_unclaimed`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_unclaimed(messages, spaces, claimed);
             }
-            IterationEvent::InPlace(record) => {
-                self.dispatch_record_unclaimed(&record, peer_keyexpr_table, claimed)
-            }
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (event, peer_keyexpr_table, claimed);
     }
 
     /// One record lent where its frame lies: a Declare told to the listeners on a peer's tokens

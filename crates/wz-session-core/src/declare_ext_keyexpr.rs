@@ -119,7 +119,7 @@ pub fn ext_wireexpr_body(mapping_id: crate::wire_id::ExprId, suffix: &str) -> Ve
     body
 }
 
-/// The `ZBuf` body of the extension [`build_ext_wireexpr`] makes, `[inner header | VLE(id) |
+/// The `ZBuf` body of the extension `build_ext_wireexpr` makes, `[inner header | VLE(id) |
 /// suffix]`, written into `out`: how many bytes it took, or `None` when `out` is too short for
 /// it. The one writer of the body: the owned entry's (`ext_wireexpr_body`) and a retraction
 /// written from its parts into storage of its own (`crate::lent_control`) are its bytes.
@@ -148,7 +148,7 @@ pub fn ext_wireexpr_body_into(
 /// `(inner_header, mapping_id, suffix_bytes)`. The single body-parse SSOT both
 /// [`read_ext_keyexpr`] (literal gate) and [`resolve_ext_keyexpr`] (table
 /// resolve) build on, so the ZBuf-body layout `[inner_header | id VLE | suffix]`
-/// and the VLE decode ([`read_vle_u64`](crate::vle::read_vle_u64)) live in ONE
+/// and the VLE decode (`read_vle_u64`) live in ONE
 /// place rather than two hand-rolled parsers that could drift. `None` when no
 /// `ext_keyexpr` entry is present, its body is not a ZBuf, or the id VLE is
 /// truncated. The id is narrowed to an `ExprId` as upstream narrows it
@@ -166,7 +166,7 @@ pub fn ext_wireexpr_body_into(
 /// is the one rule every reader of a received chain picks an entry by
 /// ([`crate::ext_view::last_by_eid`]).
 /// The keyexpr extension of a chain read where its frame lies: the entry the readers of a held
-/// chain take (the last of its identity, as [`parse_ext_keyexpr_entry`] picks it), which a
+/// chain take (the last of its identity, as `parse_ext_keyexpr_entry` picks it), which a
 /// reader hands on as a chain of that one entry. `None` for a chain without one.
 pub fn keyexpr_ext_walked<'f>(
     chain: Option<
@@ -322,7 +322,7 @@ pub fn resolve_ext_keyexpr_into<'k, PS: crate::bounded::Storage, OS: crate::boun
     resolve_ext_keyexpr_in(exts.map(Vec::as_slice), table, out)
 }
 
-/// [`resolve_ext_keyexpr_into`] over any chain a reader can ask
+/// `resolve_ext_keyexpr_into` over any chain a reader can ask
 /// ([`ExtEntryView`]): the owned one, or the chain of an undeclaration read where
 /// its frame lies. The one body both forms resolve through.
 pub fn resolve_ext_keyexpr_in<

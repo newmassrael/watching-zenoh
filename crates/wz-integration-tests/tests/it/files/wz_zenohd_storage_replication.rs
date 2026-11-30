@@ -600,8 +600,9 @@ fn zget_once(key: &str, port: u16) -> String {
 /// (`replication/service.rs:71-80` awaits `initial_alignment()` when its log is
 /// empty, BEFORE the steady-state digest pub/sub starts). zenohd GETs
 /// `@zid/*/<fp>/aligner` (a WILDCARD selector) with `AlignmentQuery::Discovery`
-/// (core.rs:73-112); wz's aligner queryable, declared on the concrete
-/// `@zid/<wz-zid>/<fp>/aligner`, answers `Discovery(wz-zid)`; zenohd then GETs
+/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+/// @ `pub(crate) async fn initial_alignment(&self) {`); wz's aligner queryable, declared on the
+/// concrete `@zid/<wz-zid>/<fp>/aligner`, answers `Discovery(wz-zid)`; zenohd then GETs
 /// wz's concrete aligner with `AlignmentQuery::All` and lands every streamed
 /// `Retrieval`. The steady-state digest path (wz's `DigestPublisher` → zenohd's
 /// `@-digest/*` subscriber → a CONCRETE `Diff` query) is the fallback once

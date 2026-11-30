@@ -3612,7 +3612,7 @@ pub unsafe extern "C" fn z_publisher_delete(
 /// `z_declare_publisher` READS these fields and the publisher then sends every
 /// put and delete with them (`PublisherQos`), as pico's does. The struct is
 /// also what an advanced publisher's options embed
-/// ([`crate::advanced::ze_advanced_publisher_options_t`]), so the two are one
+/// (`crate::advanced::ze_advanced_publisher_options_t`), so the two are one
 /// layout.
 #[repr(C)]
 pub struct z_publisher_options_t {
@@ -3997,6 +3997,17 @@ unsafe fn declare_subscriber_in(
         crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity)
     })
 }
+
+// A build without the queryable and the liveliness planes orders a subscriber alone: the port's
+// `EntityOrder::into_subscriber` is there only while no other kind is, so no engine of this library
+// links the refusal of another kind or the drop of its callback. A crate of the build that turned
+// another kind on in the port fails the build here.
+#[cfg(not(any(
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "local-queryable"
+)))]
+const _: fn(wz_capi_port::EntityOrder) = |order| drop(order.into_subscriber());
 
 /// Undeclare a subscriber (pico `z_undeclare_subscriber`): drops the wz
 /// subscriber (undeclare on the wire) and the callback (→ C `drop(context)`).

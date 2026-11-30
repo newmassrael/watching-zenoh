@@ -33,9 +33,9 @@
 //!   the channel and drops the slot).
 //! - Reply-arm dispatch is body-agnostic: a `Response.body` of
 //!   `CodecZenohReply` with inner `MsgPut` surfaces as
-//!   [`InboundReplyBody::Put`] carrying the payload bytes; inner
-//!   `MsgDel` surfaces as [`InboundReplyBody::Del`]. The
-//!   `CodecZenohErr` arm surfaces as [`InboundReplyBody::Err`] with
+//!   `InboundReplyBody::Put` carrying the payload bytes; inner
+//!   `MsgDel` surfaces as `InboundReplyBody::Del`. The
+//!   `CodecZenohErr` arm surfaces as `InboundReplyBody::Err` with
 //!   the optional encoding tuple + payload bytes.
 //! - Unknown rids are dropped silently — application code must
 //!   register a pending entry BEFORE issuing the outbound
@@ -181,7 +181,7 @@ use crate::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyKind};
 use crate::reply_sink::{ReplySink, ReplyView};
 
 /// Body arm of an inbound reply record. Mirrors the producer-side
-/// [`QueryReply`] enum but inverted for
+/// `QueryReply` enum but inverted for
 /// the consumer perspective: the application registered an
 /// `on_reply` callback and now reads the decoded body, instead of
 /// pushing one into an outbound buffer.
@@ -1146,7 +1146,7 @@ impl ReplyView for LocalReplyView<'_> {
     }
 }
 
-/// Stable handle returned by [`ReplyRegistry::register`]. Carries
+/// Stable handle returned by `ReplyRegistry::register`. Carries
 /// the rid the registration was bound to so the caller can later
 /// [`ReplyRegistry::unregister`] before the Final arrives. The
 /// numeric value is exposed for diagnostic surfaces; callers should
@@ -1547,8 +1547,8 @@ impl ReplyReceive {
     }
 }
 
-/// ARCHITECTURE section 9.2 -- the delivery of a Response the in-place receive
-/// path lends ([`IterationEvent::InPlace`]).
+// ARCHITECTURE section 9.2 -- the delivery of a Response the in-place receive
+// path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 mod in_place;
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
@@ -1563,7 +1563,7 @@ impl<C: ReplySink> ReplyRegistry<C, Profile> {
     ///
     /// R311gb-3c — the generic constructor (the no-`alloc` / MCU entry
     /// point, paired with [`register_sink`](Self::register_sink)). AP
-    /// callers use the inferring [`new`](ReplyRegistry::new) shorthand,
+    /// callers use the inferring `new` shorthand,
     /// which fixes `C = BoxedReplySink`; mirrors
     /// [`crate::pubsub::SubscriberRegistry::with_sink_backing`].
     pub fn with_sink_backing() -> Self {
@@ -1703,9 +1703,9 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// [`ReplySink`]. The seam-native registration entry point: works on
     /// every profile (`C = BoxedReplySink` heap closures on AP, a
     /// consumer-supplied closed `enum` on MCU). The `alloc`-only
-    /// [`register`](ReplyRegistry::register) convenience wrapper funnels
+    /// `register` convenience wrapper funnels
     /// through here after wrapping the `on_reply` + `on_final` closures in
-    /// a [`BoxedReplySink`].
+    /// a `BoxedReplySink`.
     ///
     /// `expected_finals` mirrors zenoh-pico's
     /// `_z_pending_query_t._remaining_finals` slot
@@ -1980,10 +1980,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// R239 — loopback delivery of an in-process reply: an owned [`InboundReply`], or a
     /// reply read where its responder described it (`LocalReplyView`).
     /// Used by `crate::session::Session::query`'s loopback branch to
-    /// fan a [`QueryReply`] (produced by a local queryable through
-    /// [`crate::query::QueryableRegistry::local_query`]) into every
+    /// fan a `QueryReply` (produced by a local queryable through
+    /// `crate::query::QueryableRegistry::local_query`) into every
     /// pending registration whose `rid` matches, mirroring exactly
-    /// the wire-arrival fan in [`Self::dispatch_response`] without the
+    /// the wire-arrival fan in `Self::dispatch_response` without the
     /// wire-decode + keyexpr-resolution prefix (the loopback caller
     /// already knows the literal). Single dispatch path — wire and
     /// loopback origins fire through the same
@@ -1999,8 +1999,8 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// a borrowed [`ReplyView`] to every pending entry whose `rid`
     /// matches, firing each sink's `on_reply` once. Borrow-driven (no
     /// owned `InboundReply` materialization), so it is the MCU no-heap
-    /// reply path; the `alloc` loopback ([`deliver_local_reply`](Self::deliver_local_reply))
-    /// and the wire path ([`dispatch_response`](Self::dispatch_response))
+    /// reply path; the `alloc` loopback (`deliver_local_reply`)
+    /// and the wire path (`dispatch_response`)
     /// funnel their replies, each a `ReplyView`, through
     /// the same `fire_replies_for` matcher (one
     /// SSOT). The terminal `on_final` no-heap entry is
@@ -2013,10 +2013,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// R239 — loopback delivery of an in-process `ResponseFinal`-
     /// equivalent. Used by `crate::session::Session::query`'s
     /// loopback branch after the queryable callbacks have emitted all
-    /// their replies through [`Self::deliver_local_reply`]; this call
+    /// their replies through `Self::deliver_local_reply`; this call
     /// fires the matching `on_final` callbacks and removes the pending
     /// entries from the table, matching the wire-arrival behaviour in
-    /// [`Self::dispatch_response_final`] exactly (single dispatch path
+    /// `Self::dispatch_response_final` exactly (single dispatch path
     /// via `Self::fire_final_for`).
     pub fn deliver_local_final(&mut self, rid: crate::wire_id::RequestId) {
         self.fire_final_for(rid);
@@ -2282,8 +2282,8 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// `FramePayload.messages` field surfaced by
     /// `crate::session_glue::drive_session_until_terminal`) through
     /// the pending table. Each `NetworkMessage::Response` routes via
-    /// [`Self::dispatch_response`]; each `NetworkMessage::ResponseFinal`
-    /// routes via [`Self::dispatch_response_final`]. Other variants
+    /// `Self::dispatch_response`; each `NetworkMessage::ResponseFinal`
+    /// routes via `Self::dispatch_response_final`. Other variants
     /// (Push / Request / Declare / Interest / Oam / Unknown) are
     /// no-ops here.
     #[cfg(feature = "alloc")]
@@ -2341,15 +2341,13 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
 
     /// Convenience adapter that pulls the `FramePayload.messages` out
     /// of an `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
-    /// surface and forwards to [`Self::dispatch_messages`]. Mirror
+    /// surface and forwards to `Self::dispatch_messages`. Mirror
     /// of `crate::query::QueryPeer::dispatch_iteration_event`
     /// for the z_get-side. Other `IterationEvent` variants
     /// (`Lease`, non-FramePayload Poll outcomes) are no-ops.
     ///
-    /// A Response the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]) is delivered as a view over the frame
-    /// (`dispatch_response_in_place`); every other lent record is not this
-    /// registry's.
+    /// A Response the in-place receive path lends is taken by its kind
+    /// (`Self::dispatch_record`), not here.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -2359,27 +2357,17 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         event: IterationEvent<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        // Read only by the owned arm and by the lent Response arm.
-        #[cfg(not(any(feature = "alloc", feature = "codec-response")))]
-        let _ = &peer_keyexpr_table;
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages(messages, peer_keyexpr_table);
-                }
+        // A reply lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages(messages, spaces);
             }
-            // A build that lends control records lends a `ResponseFinal` too: the
-            // same rule as the owned one (`dispatch_response_final`), which reads the
-            // request id and nothing else of it.
-            #[cfg(any(
-                feature = "codec-response",
-                all(feature = "codec-frame", feature = "codec-response-final")
-            ))]
-            IterationEvent::InPlace(record) => self.dispatch_record(&record, peer_keyexpr_table),
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (event, peer_keyexpr_table);
     }
 
     /// One record lent where its frame lies: a Response delivered as a view over the frame, a

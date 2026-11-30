@@ -5,7 +5,7 @@
 //! APPLICATION registers, and nothing a peer writes (fixed-memory step S9a,
 //! decision Q7).
 //!
-//! [`crate::observer::ApplicationLayerObserver`] is the AP's: one per session,
+//! `crate::observer::ApplicationLayerObserver` is the AP's: one per session,
 //! holding every registry including the tables its peer fills. Under
 //! `session-slot` a process serves several sessions from one set of application
 //! registrations, so the shape splits by who writes the table:
@@ -667,7 +667,7 @@ struct Taken {
 
 /// What the application registered, shared by every session of the process. See
 /// the module documentation. The sinks it registers are the types `K` names
-/// ([`ObserverSinks`]): [`SlotObserver`] is the heap profile's, with boxed closures.
+/// ([`ObserverSinks`]): `SlotObserver` is the heap profile's, with boxed closures.
 ///
 /// `P` is the storage of the tables the application writes (its subscriptions,
 /// queryables, tokens and liveliness subscribers): the build's [`Profile`], or
@@ -811,7 +811,7 @@ impl TokenHolders {
 /// The keys some face's peer holds a token on, read from the half the faces share: what a history
 /// subscriber registered in the half is replayed, whichever face holds each key. Keys and not
 /// tokens: a face's token id names a token only on the link it came over, and a key several faces
-/// hold is one token present to the subscribers ([`TokenHolders`]).
+/// hold is one token present to the subscribers (`TokenHolders`).
 #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
 #[derive(Clone, Copy)]
 pub struct TokenPresence<'a> {
@@ -942,7 +942,7 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
 
 /// The sink types a node registers on its [`SlotObserverOf`]: one type for each kind of
 /// registration, which is what lets the observer name no heap type. The heap profile's
-/// ([`HeapSinks`]) are the boxed closures; a node with no allocator names closed types
+/// (`HeapSinks`) are the boxed closures; a node with no allocator names closed types
 /// of its own (a function pointer and a `&'static` context, an enum over the few
 /// registrations it makes).
 pub trait ObserverSinks {
@@ -2092,10 +2092,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        // A record is taken by its kind, by the planes it names alone.
-        #[cfg(wz_lent_records)]
+        // A record is no event of the planes: it is taken by its kind, by the planes it names alone,
+        // and a build that lends no record holds nothing in one.
         if let IterationEvent::InPlace(record) = event {
+            #[cfg(wz_lent_records)]
             return self.dispatch_record_among(cx, peers, requesters, &record, others, taken);
+            #[cfg(not(wz_lent_records))]
+            {
+                let _ = (record, others, taken);
+                return 0;
+            }
         }
         let untaken = peers
             .subscribers
@@ -2110,7 +2116,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// [`Self::dispatch_event_among`] for one record lent where its frame lies: the subscribers'
     /// side of it (`SubscriberPeer::dispatch_record`), then the one plane its kind names
-    /// ([`Self::planes_of_record`]). Returns one when the record is a Push no subscription took,
+    /// (`Self::planes_of_record`). Returns one when the record is a Push no subscription took,
     /// else none.
     #[inline(never)]
     #[cfg(wz_lent_records)]
@@ -2184,9 +2190,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             replies: true,
             ahead: taken,
         };
-        #[cfg(wz_lent_records)]
+        // A record is no event of the planes, as in `Self::dispatch_event_among`.
         if let IterationEvent::InPlace(record) = event {
+            #[cfg(wz_lent_records)]
             self.planes_of_record(cx, peers, requesters, &record, others, taken);
+            #[cfg(not(wz_lent_records))]
+            let _ = record;
             return;
         }
         self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);

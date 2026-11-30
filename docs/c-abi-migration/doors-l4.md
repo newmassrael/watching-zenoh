@@ -38,21 +38,25 @@ function, and the work is a call into the session's layer, counted there.
   into `closure_check` and `closure_drop` (`twin-budget.md` section 3.7). This family is already
   rows; it is the seed of the others.
 - A declaration takes the closure, reads its options or their defaults and calls the session's
-  one declare. `vendor/zenoh-pico/src/api/api.c` @ `_z_closure_sample_t closure =
-  callback->_this._val;` (`z_declare_subscriber`, 222 B), `@ _z_closure_query_t closure =
-  callback->_this._val;` (`z_declare_queryable`, 205 B); the background door is the owned door
-  with no out-parameter (`@ return z_declare_subscriber(zs, NULL, keyexpr, callback, options);`,
-  20 B). `vendor/zenoh-pico/src/api/liveliness.c` @ `return _z_declare_liveliness_token(zs,
-  &token->_val, keyexpr);` (9 B), `@ _z_closure_sample_t closure = callback->_this._val;`
+  one declare. `vendor/zenoh-pico/src/api/api.c`
+  @ `_z_closure_sample_t closure = callback->_this._val;` (`z_declare_subscriber`, 222 B),
+  `vendor/zenoh-pico/src/api/api.c` @ `_z_closure_query_t closure = callback->_this._val;`
+  (`z_declare_queryable`, 205 B); the background door is the owned door with no out-parameter
+  (`vendor/zenoh-pico/src/api/api.c`
+  @ `return z_declare_subscriber(zs, NULL, keyexpr, callback, options);`, 20 B).
+  `vendor/zenoh-pico/src/api/liveliness.c`
+  @ `return _z_declare_liveliness_token(zs, &token->_val, keyexpr);` (9 B),
+  `vendor/zenoh-pico/src/api/liveliness.c` @ `_z_closure_sample_t closure = callback->_this._val;`
   (`z_liveliness_declare_subscriber`, 244 B).
 - A get copies its options or their defaults and calls the session's one query.
-  `vendor/zenoh-pico/src/api/api.c` @ `ret = _z_query(zs, _z_optional_id_make_none(), keyexpr,
-  parameters, parameters_len, opt.target,` (`z_get_with_parameters_substr`, 355 B); the
-  querier's get is the same call with the querier's own options (`@ z_querier_get_options_default(&opt);`,
+  `vendor/zenoh-pico/src/api/api.c`
+  @ `ret = _z_query(zs, _z_optional_id_make_none(), keyexpr, parameters, parameters_len, opt.target,`
+  (`z_get_with_parameters_substr`, 355 B); the querier's get is the same call with the querier's
+  own options (`vendor/zenoh-pico/src/api/api.c` @ `z_querier_get_options_default(&opt);`,
   409 B); `vendor/zenoh-pico/src/api/liveliness.c` @ `ret = _z_liveliness_query(zs, keyexpr,`
   (198 B).
-- Options defaults are field writes (`@ void z_get_options_default(z_get_options_t *options) {`,
-  76 B); a door reading NULL options copies the defaults into a local and reads that.
+- Options defaults are field writes (`vendor/zenoh-pico/src/api/api.c`
+  @ `void z_get_options_default(z_get_options_t *options) {`, 76 B); a door reading NULL options copies the defaults into a local and reads that.
 
 ## 3. wz's doors, family by family
 

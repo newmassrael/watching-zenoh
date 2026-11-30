@@ -7,7 +7,7 @@
 //!
 //! Each test feeds one stream of records twice, to two registries built alike: as
 //! the owned messages of a `FramePayload` (what every other profile reads) and as
-//! the records decoded where their frame lies ([`IterationEvent::InPlace`], what the
+//! the records decoded where their frame lies (handed by their kind, what the
 //! slot profile reads). What each registry then did must be the same, and not
 //! empty: a lent record that a registry ignored would pass an equality test of two
 //! empty logs, so every test also pins what the log holds.
@@ -67,6 +67,15 @@ fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
     }
 }
 
+/// What a registry is handed of one record: the frame of owned messages, handed as the event it
+/// raises, or the record read where its frame lies, handed by its kind (a lent record is no event
+/// of a registry's).
+#[derive(Clone, Copy)]
+enum Form<'a, 'r, 'f> {
+    Owned(&'a DriverLoopOutcome),
+    Lent(&'a InPlaceRecord<'r, 'f>),
+}
+
 /// What the registry fed the owned form is handed for a record: the frame of owned messages
 /// `frame` where this build's tables read owned messages ([`OWNED_RECORDS`]), and the lent record
 /// `lent` where they do not. The build that lends every record (`rx-lent-only`:
@@ -74,14 +83,14 @@ fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
 /// a message, and its tables read none; a frame of messages is no event that build can see. There
 /// both registries read the one form the build has, and each test's claim is what it pins of the
 /// lent result.
-fn owned_form<'a, 'f>(
+fn owned_form<'a, 'r, 'f>(
     frame: &'a DriverLoopOutcome,
-    lent: IterationEvent<'a, 'f>,
-) -> IterationEvent<'a, 'f> {
+    lent: &'a InPlaceRecord<'r, 'f>,
+) -> Form<'a, 'r, 'f> {
     if OWNED_RECORDS {
-        IterationEvent::Poll(frame)
+        Form::Owned(frame)
     } else {
-        lent
+        Form::Lent(lent)
     }
 }
 
@@ -89,8 +98,8 @@ fn owned_form<'a, 'f>(
 /// the record read where its frame lies.
 fn both_declare(
     declare: &DeclareOwned,
-    mut owned: impl FnMut(IterationEvent<'_, '_>),
-    mut lent: impl FnMut(IterationEvent<'_, '_>),
+    mut owned: impl FnMut(Form<'_, '_, '_>),
+    mut lent: impl FnMut(&InPlaceRecord<'_, '_>),
 ) {
     let owned_frame = frame(vec![NetworkMessage::Declare(Box::new(declare.clone()))]);
     // The record the in-place walk lends, read where the frame lies.
@@ -100,14 +109,50 @@ fn both_declare(
         .encode_to_vec();
     let view =
         wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+    let record = InPlaceRecord::of_frame(
         crate::driver_loop::RecordView::Declare(&view),
         true,
         0,
         Priority::DEFAULT,
-    ));
-    owned(owned_form(&owned_frame, record));
-    lent(record);
+    );
+    owned(owned_form(&owned_frame, &record));
+    lent(&record);
+}
+
+/// A record lent where its frame lies is no event of a registry's: handed as one it is taken by
+/// none, and handed by its kind it is. Turned red by an event entry that still takes a lent record,
+/// a second way into the registry beside `dispatch_record`.
+#[test]
+fn a_lent_record_reaches_a_registry_by_its_kind_and_not_as_an_event() {
+    use super::subscriber::RemoteSubscriberRegistry;
+    let seen = log();
+    let mut registry = RemoteSubscriberRegistry::new();
+    let told = seen.clone();
+    registry
+        .on_subscriber_declared(move |d: &dyn DeclView| {
+            told.lock()
+                .expect("not poisoned")
+                .push(format!("+{} {}", d.id(), d.keyexpr()));
+        })
+        .expect("no quota is stated on this table");
+    let table: HashMap<u64, String> = HashMap::new();
+    let declare = build_declare_subscriber(1, 0, Some("a/b")).expect("build");
+    let wire = declare
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+    let view =
+        wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    let record = InPlaceRecord::of_frame(
+        crate::driver_loop::RecordView::Declare(&view),
+        true,
+        0,
+        Priority::DEFAULT,
+    );
+    registry.dispatch_iteration_event(IterationEvent::InPlace(record), &table);
+    assert!(lines(&seen).is_empty(), "as an event, taken by none");
+    registry.dispatch_record(&record, &table);
+    assert_eq!(lines(&seen), vec!["+1 a/b"], "by its kind, taken");
 }
 
 #[test]
@@ -141,8 +186,13 @@ fn a_lent_subscriber_declaration_reaches_the_remote_subscribers_as_the_owned_one
     ] {
         both_declare(
             &declare,
-            |event| owned.dispatch_iteration_event(event, &table),
-            |event| lent.dispatch_iteration_event(event, &table),
+            |form| match form {
+                Form::Owned(frame) => {
+                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+                }
+                Form::Lent(record) => owned.dispatch_record(record, &table),
+            },
+            |record| lent.dispatch_record(record, &table),
         );
     }
     assert_eq!(
@@ -175,8 +225,13 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     for declare in [build_declare_final_reply(7), build_declare_final()] {
         both_declare(
             &declare,
-            |event| owned.dispatch_iteration_event(event, &table),
-            |event| lent.dispatch_iteration_event(event, &table),
+            |form| match form {
+                Form::Owned(frame) => {
+                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+                }
+                Form::Lent(record) => owned.dispatch_record(record, &table),
+            },
+            |record| lent.dispatch_record(record, &table),
         );
     }
     assert_eq!(
@@ -189,8 +244,13 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     );
     both_declare(
         &build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
-        |event| owned.dispatch_iteration_event(event, &table),
-        |event| lent.dispatch_iteration_event(event, &table),
+        |form| match form {
+            Form::Owned(frame) => {
+                owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+            }
+            Form::Lent(record) => owned.dispatch_record(record, &table),
+        },
+        |record| lent.dispatch_record(record, &table),
     );
     assert_eq!(
         (
@@ -236,8 +296,13 @@ fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does()
     ] {
         both_declare(
             &declare,
-            |event| owned.dispatch_iteration_event(event, &table),
-            |event| lent.dispatch_iteration_event(event, &table),
+            |form| match form {
+                Form::Owned(frame) => {
+                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+                }
+                Form::Lent(record) => owned.dispatch_record(record, &table),
+            },
+            |record| lent.dispatch_record(record, &table),
         );
     }
     assert_eq!(
@@ -298,8 +363,13 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
     ] {
         both_declare(
             &declare,
-            |event| owned.dispatch_iteration_event(event, &table),
-            |event| lent.dispatch_iteration_event(event, &table),
+            |form| match form {
+                Form::Owned(frame) => {
+                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+                }
+                Form::Lent(record) => owned.dispatch_record_unclaimed(record, &table, &|_| false),
+            },
+            |record| lent.dispatch_record_unclaimed(record, &table, &|_| false),
         );
     }
     assert_eq!(lines(&lent_log), vec!["+3 live/a", "-3"]);
@@ -346,8 +416,13 @@ fn a_lent_token_reaches_a_liveliness_subscriber_and_a_current_replays_final_comp
     ] {
         both_declare(
             &declare,
-            |event| owned.dispatch_iteration_event(event, &table),
-            |event| lent.dispatch_iteration_event(event, &table),
+            |form| match form {
+                Form::Owned(frame) => {
+                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+                }
+                Form::Lent(record) => owned.dispatch_record(record, &table),
+            },
+            |record| lent.dispatch_record(record, &table),
         );
     }
     assert_eq!(lines(&lent_log), vec!["Put live/a 3", "Delete live/a 3"]);
@@ -400,8 +475,13 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
     ] {
         both_declare(
             &declare,
-            |event| owned.dispatch_iteration_event(event, &table),
-            |event| lent.dispatch_iteration_event(event, &table),
+            |form| match form {
+                Form::Owned(frame) => {
+                    owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+                }
+                Form::Lent(record) => owned.dispatch_record(record, &table),
+            },
+            |record| lent.dispatch_record(record, &table),
         );
     }
     assert_eq!(lines(&lent_log), vec!["reply live/x", "final 9"]);
@@ -449,14 +529,19 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             .encode_to_vec();
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
-        let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+        let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Interest(&view),
             true,
             0,
             Priority::DEFAULT,
-        ));
-        owned_pending.answer_iteration_event(&registry, owned_form(&owned_frame, record), &table);
-        lent_pending.answer_iteration_event(&registry, record, &table);
+        );
+        match owned_form(&owned_frame, &record) {
+            Form::Owned(frame) => {
+                owned_pending.answer_iteration_event(&registry, IterationEvent::Poll(frame), &table)
+            }
+            Form::Lent(record) => owned_pending.answer_record(&registry, record, &table),
+        }
+        lent_pending.answer_record(&registry, &record, &table);
         assert_eq!(
             owned_pending.refusals(),
             lent_pending.refusals(),
@@ -478,14 +563,14 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
         .encode_to_vec();
     let view =
         wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    pending.answer_iteration_event(
+    pending.answer_record(
         &registry,
-        IterationEvent::InPlace(InPlaceRecord::of_frame(
+        &InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Interest(&view),
             true,
             0,
             Priority::DEFAULT,
-        )),
+        ),
         &table,
     );
     assert_eq!(
@@ -537,14 +622,19 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
             .encode_to_vec();
         let view = wz_codecs::response_final::ResponseFinalView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
-        let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+        let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::ResponseFinal(&view),
             true,
             0,
             Priority::DEFAULT,
-        ));
-        owned.dispatch_iteration_event(owned_form(&owned_frame, record), &table);
-        lent.dispatch_iteration_event(record, &table);
+        );
+        match owned_form(&owned_frame, &record) {
+            Form::Owned(frame) => {
+                owned.dispatch_iteration_event(IterationEvent::Poll(frame), &table)
+            }
+            Form::Lent(record) => owned.dispatch_record(record, &table),
+        }
+        lent.dispatch_record(&record, &table);
     }
     assert_eq!(lines(&lent_log), vec!["final 7"]);
     assert_eq!(
@@ -577,8 +667,11 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     // The alias a peer minted: the same id must name the same keyexpr afterwards.
     both_declare(
         &build_declare_kexpr(5, "i/area").expect("build"),
-        |event| owned.dispatch_iteration_event(event),
-        |event| lent.dispatch_iteration_event(event),
+        |form| match form {
+            Form::Owned(frame) => owned.dispatch_iteration_event(IterationEvent::Poll(frame)),
+            Form::Lent(record) => owned.dispatch_record(record),
+        },
+        |record| lent.dispatch_record(record),
     );
     assert_eq!(
         (owned.peer().alias_count(), lent.peer().alias_count()),
@@ -605,14 +698,17 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         .encode_to_vec();
     let view =
         wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+    let record = InPlaceRecord::of_frame(
         crate::driver_loop::RecordView::Interest(&view),
         true,
         0,
         Priority::DEFAULT,
-    ));
-    owned.dispatch_iteration_event(owned_form(&owned_frame, record));
-    lent.dispatch_iteration_event(record);
+    );
+    match owned_form(&owned_frame, &record) {
+        Form::Owned(frame) => owned.dispatch_iteration_event(IterationEvent::Poll(frame)),
+        Form::Lent(record) => owned.dispatch_record(record),
+    }
+    lent.dispatch_record(&record);
     assert_eq!(
         (owned.peer().interest_count(), lent.peer().interest_count()),
         (1, 1),
@@ -631,14 +727,17 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         .encode_to_vec();
     let view =
         wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    let record = IterationEvent::InPlace(InPlaceRecord::of_frame(
+    let record = InPlaceRecord::of_frame(
         crate::driver_loop::RecordView::Interest(&view),
         true,
         0,
         Priority::DEFAULT,
-    ));
-    owned.dispatch_iteration_event(owned_form(&owned_frame, record));
-    lent.dispatch_iteration_event(record);
+    );
+    match owned_form(&owned_frame, &record) {
+        Form::Owned(frame) => owned.dispatch_iteration_event(IterationEvent::Poll(frame)),
+        Form::Lent(record) => owned.dispatch_record(record),
+    }
+    lent.dispatch_record(&record);
     assert_eq!(
         (owned.peer().interest_count(), lent.peer().interest_count()),
         (0, 0),

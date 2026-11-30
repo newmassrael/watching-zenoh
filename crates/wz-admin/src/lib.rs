@@ -31,24 +31,24 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-/// §5.23 — admin space `local_data` view: the `@/<zid>/<whatami>/**` built-in
-/// queryable keyexpr helpers + the `local_data` JSON body, the wz mirror of
-/// zenoh `net/runtime/adminspace.rs`. Pure data-view (the queryable wiring lives
-/// in wz-runtime-tokio); no_std, and `alloc` only for the heap forms.
+// §5.23 — admin space `local_data` view: the `@/<zid>/<whatami>/**` built-in
+// queryable keyexpr helpers + the `local_data` JSON body, the wz mirror of
+// zenoh `net/runtime/adminspace.rs`. Pure data-view (the queryable wiring lives
+// in wz-runtime-tokio); no_std, and `alloc` only for the heap forms.
 #[cfg(feature = "adminspace-fixed")]
 pub mod adminspace;
 
-/// Fixed-memory step S9b — the buffers an admin reply is built in
-/// ([`admin_reply::AdminBuffer`]: a `String` that grows, or a fixed buffer that
-/// refuses what does not fit), the typed refusal ([`admin_reply::AdminReplyError`])
-/// and its counters, and the per-process arena a node with no allocator answers
-/// from ([`admin_reply::AdminReplyArena`]).
+// Fixed-memory step S9b — the buffers an admin reply is built in
+// ([`admin_reply::AdminBuffer`]: a `String` that grows, or a fixed buffer that
+// refuses what does not fit), the typed refusal ([`admin_reply::AdminReplyError`])
+// and its counters, and the per-process arena a node with no allocator answers
+// from ([`admin_reply::AdminReplyArena`]).
 #[cfg(feature = "adminspace-fixed")]
 pub mod admin_reply;
 
-/// R2824 (§5.23) — which sub-key a config write names in a node's config
-/// space, with no allocator: the membership gates the AP decoder
-/// (`adminspace`) and the MCU decoder (`admin_connect`) both run.
+// R2824 (§5.23) — which sub-key a config write names in a node's config
+// space, with no allocator: the membership gates the AP decoder
+// (`adminspace`) and the MCU decoder (`admin_connect`) both run.
 #[cfg(any(feature = "adminspace-fixed", feature = "adminspace-write"))]
 pub mod admin_config_space;
 

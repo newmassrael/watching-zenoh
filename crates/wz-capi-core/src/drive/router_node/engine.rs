@@ -137,7 +137,9 @@ pub(super) struct EngineState {
     /// The program's liveliness tokens, each by the id the node's data plane holds it under, as
     /// `queryables` names its queryables.
     tokens: Mutex<HashMap<TokenId, u64>>,
-    jobs: Mutex<HashMap<u64, PeriodicJob>>,
+    /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
+    /// which a stop waits on ([`wz_capi_port::HeldTick`]).
+    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<wz_capi_port::HeldTick>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
@@ -257,26 +259,37 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let job = PeriodicJob::start(Duration::from_millis(period_ms.max(1)), tick.into_shared())
-            .ok_or(Refusal::TableFull)?;
+        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let runs = Arc::clone(&held);
+        let job = PeriodicJob::start(
+            Duration::from_millis(period_ms.max(1)),
+            Arc::new(move || runs.run()),
+        )
+        .ok_or(Refusal::TableFull)?;
         let id = self.engine.local_id();
         self.engine
             .jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, job);
+            .insert(id, (job, held));
         Ok(id)
     }
 
     fn stop_ticker(&self, id: TickerId) {
-        // Dropped outside the lock: the job's tick may be what called in.
+        // Stopped outside the lock: the job's run may be what called in, and a run in flight on
+        // another thread is waited for.
         let job = self
             .engine
             .jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        drop(job);
+        if let Some((job, held)) = job {
+            held.stop(wz_capi_port::EngineDeliveries::delivers_here(
+                &self.engine.deliveries,
+            ));
+            drop(job);
+        }
     }
 }
 
@@ -435,6 +448,9 @@ impl SessionEngine for RouterState {
             EntityOrder::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscription(keyexpr, history, sink)
             }
+            // The node states every kind the port has (`router-node`); one the port gains later is
+            // refused until the node hosts it, its callback let go of with the refusal.
+            _ => Err(Refusal::NotBuilt),
         }
     }
 

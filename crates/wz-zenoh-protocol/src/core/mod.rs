@@ -39,7 +39,7 @@ use zenoh_result::{bail, zerror};
 /// The unique Id of the [`HLC`](uhlc::HLC) that generated the concerned [`Timestamp`].
 pub type TimestampId = uhlc::ID;
 
-/// Constants and helpers for zenoh `whatami` flags.
+// Constants and helpers for zenoh `whatami` flags.
 pub mod whatami;
 pub use whatami::*;
 pub use zenoh_keyexpr::key_expr;

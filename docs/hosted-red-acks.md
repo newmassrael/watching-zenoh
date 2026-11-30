@@ -43,6 +43,15 @@ earlier push covers nothing now. Keep the columns exact — `label` is yours,
 `` `1`,`2` ``), `commit` is the tip being replaced (the sha the run graded), and
 `debt` is the register item that owns the red.
 
+**Since 2026-11-30 the row names every job that failed in the run**, each by the
+`Layer <id>` its name carries in parentheses (`non-default test legs (Layer C1bnl,
+shard 4/6)` is `Layer C1bnl`) or by its whole name when it carries none
+(`scripts/lib/hosted_red_ack.py`, `--job`). The gate lists the failed jobs when it
+refuses. A row that named the run alone let a run that failed in one more job than
+the run before it pass under the same kind of row, and four reds of one lane then
+surfaced one at a time over four days; a job the row does not name is now refused by
+name, so a new red is one the author has read.
+
 ⚠ **R2641 broke that ordering and the row above is the evidence**: the push went
 out, the ack printed, and the row was written afterwards. The cost is not
 bookkeeping neatness — a row written after the fact is a row that depends on

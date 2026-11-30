@@ -12,7 +12,7 @@
 //! (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `static PIPE_INVITATION: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];`).
 //! Each end then reads the FIFO it holds the lock of and writes the other, and the batches cross
 //! it as over any stream, behind their length (`is_streamed`), through the stream link
-//! ([`StreamDriver`](crate::stream_link::StreamDriver)) over a [`PipeStream`].
+//! ([`StreamDriver`]) over a [`PipeStream`].
 //!
 //! Both handshakes step without waiting: a dial is asked again until it is made
 //! ([`SessionLinks::begin_initiator`]), and a listener takes one invitation at a time, as

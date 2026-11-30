@@ -548,7 +548,7 @@ fn lent_form_refused<'q, S: crate::bounded::Storage>(
 #[cfg(all(test, feature = "alloc", feature = "query-queryable"))]
 mod tests {
     use super::*;
-    use crate::driver_loop::{InPlaceRecord, IterationEvent};
+    use crate::driver_loop::InPlaceRecord;
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::query::QueryReply;
     use crate::query_mode::QueryTarget;
@@ -656,15 +656,15 @@ mod tests {
         let (mut lent, lent_log) = recording();
         let decoded = read_of(&wire);
         let (mut lent_replies, mut lent_finals) = (ReplyStage::new(), FinalStage::new());
-        QueryPeer::default().dispatch_iteration_event(
+        QueryPeer::default().dispatch_record(
             &mut lent,
             &mut (),
-            IterationEvent::InPlace(InPlaceRecord::of_frame(
+            &InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Request(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
-            )),
+            ),
             &peer,
             &mut lent_replies,
             &mut lent_finals,
@@ -820,10 +820,10 @@ mod tests {
             let record = record.lying_in(lent_with);
             let peer = peer();
             let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
-            QueryPeer::default().dispatch_iteration_event(
+            QueryPeer::default().dispatch_record(
                 &mut registry,
                 &mut (),
-                IterationEvent::InPlace(record),
+                &record,
                 &peer,
                 &mut replies,
                 &mut finals,
@@ -1317,15 +1317,15 @@ mod tests {
         for rid in 0..crate::caps::MAX_PENDING_FINALS as u32 {
             finals.owe(rid, QosLevel::DEFAULT);
         }
-        QueryPeer::default().dispatch_iteration_event(
+        QueryPeer::default().dispatch_record(
             &mut reg,
             &mut (),
-            IterationEvent::InPlace(InPlaceRecord::of_frame(
+            &InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Request(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
-            )),
+            ),
             &peer(),
             &mut replies,
             &mut finals,

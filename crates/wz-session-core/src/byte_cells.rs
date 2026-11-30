@@ -11,7 +11,7 @@
 //! value that is made, moved into a session's slot and moved again on the way: every move is a
 //! copy on the stack the node is running on, so the stack the node needs grows with the buffers
 //! it moves rather than with anything it computes. Here the buffers stay where the image put
-//! them, in `.bss`, and the driver holds a [`ByteBuf`](crate::byte_cells::ByteBuf): a pointer, a length and a flag to clear,
+//! them, in `.bss`, and the driver holds a [`ByteBuf`]: a pointer, a length and a flag to clear,
 //! a few words however large the batch is.
 //!
 //! A table need not be a `static`: one a session lays out in the memory it reserves when it opens
@@ -24,7 +24,7 @@
 //!
 //! ## The contract
 //!
-//! As the session table's ([`crate::session_slot`]): the table is `Sync` by the profile's rule,
+//! As the session table's (`crate::session_slot`): the table is `Sync` by the profile's rule,
 //! stated on the impl, that one cooperative task on one core drives everything that claims from
 //! it; a claim and a release are plain loads and stores, not critical sections. A buffer's bytes
 //! are NOT cleared when it is lent or returned: a user writes what it reads back, and a link

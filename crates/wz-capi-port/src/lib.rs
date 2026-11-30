@@ -99,6 +99,7 @@ pub mod face_rows;
 pub mod group;
 pub mod held_key;
 mod held_slab;
+mod held_tick;
 pub mod listeners;
 pub mod lodge;
 // The instruments of the observation plane and the time base keep process-wide state under the
@@ -150,7 +151,7 @@ pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
-pub use deliveries::EngineDeliveries;
+pub use deliveries::{DeferredLetGo, EngineDeliveries};
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
@@ -160,6 +161,7 @@ pub use engine::{
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 pub use held_slab::HeldSlab;
+pub use held_tick::HeldTick;
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };

@@ -76,7 +76,9 @@ use wz_capi_port::EngineDeliveries;
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId, HeldFace};
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
-use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
+use wz_runtime_tokio::declare::LivelinessSample;
+#[cfg(feature = "liveliness")]
+use wz_runtime_tokio::declare::LivelinessSampleKind;
 #[cfg(feature = "gossip")]
 use wz_runtime_tokio::gossip_plane::{FaceIdentity, GossipPlane, Outbound};
 use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
@@ -108,14 +110,17 @@ use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
     InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListenerAnnouncement,
     MatchingListenerRow, MatchingStatus, PublishAliasError, PublishError, PublishOptions,
-    QueryAliasError, QueryOptions, QueryableAnnouncement, QueryableOptions, QueryableRow,
-    RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement, SubscriberRow,
-    TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
+    QueryAliasError, QueryOptions, RetractionKey, RetractionName, SubscribeOptions,
+    SubscriberAnnouncement, SubscriberRow, TokioQueryHolder, TokioSession, WireProbe,
+    WireReservation, WireRoom,
 };
+#[cfg(feature = "liveliness")]
 use wz_runtime_tokio::session::{
     LivelinessOptions, LivelinessSubscriberAnnouncement, LivelinessSubscriberOptions,
     LivelinessSubscriberRow, LivelinessTokenAnnouncement, LivelinessTokenRow,
 };
+#[cfg(feature = "queryable")]
+use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, QueryableRow};
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 // Read by gossip alone: the owned topology lists of a frame's batch.
@@ -1309,6 +1314,7 @@ fn on_link<'w>(
 
 /// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
 /// form, as [`announce_subscriber_on`] tells it of a subscription.
+#[cfg(feature = "queryable")]
 fn announce_queryable_on(
     session: &TokioSession,
     row: &QueryableRow<TokioRuntime>,
@@ -1326,12 +1332,14 @@ fn announce_queryable_on(
 }
 
 /// What one link was told of a C queryable, as [`FaceSub`] is of a subscription.
+#[cfg(feature = "queryable")]
 struct FaceQbl {
     _announced: QueryableAnnouncement,
 }
 
 /// What `session`'s link is told of `row`, a token the registry's entry holds under the id the
 /// session issued it, in `wire`'s form, as [`announce_subscriber_on`] tells it of a subscription.
+#[cfg(feature = "liveliness")]
 fn announce_token_on(
     session: &TokioSession,
     row: &LivelinessTokenRow<TokioRuntime>,
@@ -1347,6 +1355,7 @@ fn announce_token_on(
 }
 
 /// What one link was told of a C liveliness token, as [`FaceSub`] is of a subscription.
+#[cfg(feature = "liveliness")]
 struct FaceToken {
     _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
@@ -1354,6 +1363,7 @@ struct FaceToken {
 /// What `session`'s link is asked for `row`, a liveliness subscription the registry's entry
 /// holds, in `wire`'s form: the link's `Interest` names the key as the link's key-wire form says,
 /// as a token's declaration does.
+#[cfg(feature = "liveliness")]
 fn announce_liveliness_subscriber_on(
     session: &TokioSession,
     row: &LivelinessSubscriberRow<TokioRuntime>,
@@ -1373,6 +1383,7 @@ fn announce_liveliness_subscriber_on(
 /// What one link was asked for a C liveliness subscription, as [`FaceSub`] is of a
 /// subscription: dropped after the row, so the callback is killed before the link's interest is
 /// ended.
+#[cfg(feature = "liveliness")]
 struct FaceLiveSub {
     _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
@@ -1396,13 +1407,16 @@ pub const DIAL_FACE_ID: u64 = 1 << 62;
 struct FaceEntry {
     session: TokioSession,
     subs: BTreeMap<SubId, FaceSub>,
+    #[cfg(feature = "queryable")]
     qbls: BTreeMap<QblId, FaceQbl>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
+    #[cfg(feature = "liveliness")]
     tokens: BTreeMap<TokenId, FaceToken>,
     /// Per-face liveliness SUBSCRIBERS, keyed by the C subscription id so they
     /// share `SubId` space with the ordinary ones — a C `z_owned_subscriber_t`
     /// is the same type either way, so its undeclare must find both.
+    #[cfg(feature = "liveliness")]
     live_subs: BTreeMap<SubId, FaceLiveSub>,
     /// What this face asked its peer for each C matching listener, keyed by the C listener id:
     /// dropping it ends the face's interest, and the listener's row in the half goes on counting
@@ -1728,6 +1742,80 @@ fn admission_of<'a>(
     Admission::Admit
 }
 
+/// The session's own entries of every kind, taken off the registry at the close to be let go of
+/// outside its lock, in the order they were taken: each entry's held declarations go back with it.
+struct TakenEntries {
+    subs: Vec<SubEntry>,
+    #[cfg(feature = "queryable")]
+    qbls: Vec<QblEntry>,
+    #[cfg(feature = "liveliness")]
+    live_subs: Vec<LiveSubEntry>,
+    matches: Vec<MatchEntry>,
+}
+
+impl TakenEntries {
+    /// Take every entry off `inner`.
+    fn of(inner: &mut Inner) -> Self {
+        Self {
+            subs: std::mem::take(&mut inner.subs),
+            #[cfg(feature = "queryable")]
+            qbls: std::mem::take(&mut inner.qbls),
+            #[cfg(feature = "liveliness")]
+            live_subs: std::mem::take(&mut inner.live_subs),
+            matches: std::mem::take(&mut inner.matches),
+        }
+    }
+
+    /// Give back what each entry held on `session`, kind by kind, then let the entries go.
+    fn release(self, session: &SharedSession) {
+        let Self {
+            subs,
+            #[cfg(feature = "queryable")]
+            qbls,
+            #[cfg(feature = "liveliness")]
+            live_subs,
+            matches,
+        } = self;
+        for entry in subs {
+            session.release_named(entry.held);
+        }
+        #[cfg(feature = "queryable")]
+        for entry in qbls {
+            session.release_named(entry.held);
+        }
+        #[cfg(feature = "liveliness")]
+        for entry in live_subs {
+            session.release_named(entry.held);
+        }
+        drop(matches);
+    }
+}
+
+/// What one face holds of the session's entries, taken off it at the close and dropped outside the
+/// registry's lock, each kind in the order it is declared here.
+struct TakenCopies {
+    _subs: BTreeMap<SubId, FaceSub>,
+    #[cfg(feature = "queryable")]
+    _qbls: BTreeMap<QblId, FaceQbl>,
+    #[cfg(feature = "liveliness")]
+    _live_subs: BTreeMap<SubId, FaceLiveSub>,
+    _matches: BTreeMap<MatchId, MatchingListenerAnnouncement<TokioRuntime>>,
+}
+
+impl TakenCopies {
+    /// Take `face`'s copies of every entry.
+    fn of(face: &mut FaceEntry) -> Self {
+        Self {
+            _subs: std::mem::take(&mut face.subs),
+            #[cfg(feature = "queryable")]
+            _qbls: std::mem::take(&mut face.qbls),
+            #[cfg(feature = "liveliness")]
+            _live_subs: std::mem::take(&mut face.live_subs),
+            _matches: std::mem::take(&mut face.matches),
+        }
+    }
+}
+
 impl FaceEntry {
     /// R2932 — retire this face's group copies: their members leave the union the way a
     /// dead link's do, since nothing will carry a Leave over it. Outside the registry lock,
@@ -1791,12 +1879,41 @@ struct SubEntry {
     row: Option<SubscriberRow<TokioRuntime>>,
 }
 
+// The witness that a build without `queryable` keeps no table of the session's queryables: there
+// `QblEntry` names the stand-in below alone. Were the registry's entry built beside it, the two glob
+// imports would both name it and the build would stop here as ambiguous.
+#[cfg(not(feature = "queryable"))]
+mod no_queryable_table {
+    mod stand_in {
+        pub(super) struct QblEntry;
+    }
+    use super::*;
+    use stand_in::*;
+
+    const _: fn(&SharedSession) -> QblEntry = |_| QblEntry;
+
+    /// A write filter or a matching listener that counts the session's own entities counts no
+    /// queryable of its own in a build that has none. Turned red by an arm that answers otherwise.
+    #[test]
+    fn a_build_without_queryables_counts_none_of_its_own() {
+        let inner = Inner::default();
+        for complete_required in [false, true] {
+            assert!(!inner.local_entity_matches(
+                FilterPlane::Queryables { complete_required },
+                "demo/q",
+                true
+            ));
+        }
+    }
+}
+
 /// A C-declared queryable — the responder-side SSOT, replayed onto every face
 /// exactly as [`SubEntry`] is. pico does the same for the responder plane:
 /// a new peer is sent the session's current queryable declarations
 /// (`_z_interest_send_decl_queryable`,
 /// `~/zenoh-pico/src/session/interest.c`), so a queryable declared before any
 /// peer connected still answers that peer's queries.
+#[cfg(feature = "queryable")]
 struct QblEntry {
     id: QblId,
     keyexpr: String,
@@ -1891,11 +2008,56 @@ fn lent_entry_key(
     }
 }
 
+// The witness that a build without `liveliness` keeps no table of the session's tokens or of its
+// liveliness subscriptions: there `TokenEntry` and `LiveSubEntry` name the stand-ins below alone.
+// Were the registry's entries built beside them, the glob imports would both name each and the
+// build would stop here as ambiguous.
+#[cfg(not(feature = "liveliness"))]
+mod no_liveliness_tables {
+    mod stand_in {
+        pub(super) struct TokenEntry;
+        pub(super) struct LiveSubEntry;
+    }
+    use super::*;
+    use stand_in::*;
+
+    const _: fn(&SharedSession) -> (TokenEntry, LiveSubEntry) = |_| (TokenEntry, LiveSubEntry);
+
+    /// In a build without the liveliness plane an id names a subscriber, a queryable or nothing:
+    /// the port's undeclare retracts the subscriber its id names and lets an id no list holds be.
+    /// Turned red by a retraction that misses the subscriber, or retracts one by another's id.
+    #[test]
+    fn an_undeclare_finds_its_subscriber_where_no_liveliness_list_is_kept() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            SessionZid::from([0x11; 16]),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let id = shared
+            .port_subscriber("wz/no-live/sub".to_owned(), Locality::Any, no_op)
+            .expect("an id is free");
+        shared.port_retract(id + 1);
+        assert_eq!(
+            shared.lock().subs.len(),
+            1,
+            "an id no list holds retracts nothing"
+        );
+        shared.port_retract(id);
+        assert!(
+            shared.lock().subs.is_empty(),
+            "its own id retracts the subscriber"
+        );
+    }
+}
+
 /// A C-declared liveliness TOKEN — the fourth SSOT. Replayed onto every face
 /// exactly as the others are, which is what makes a token declared before any
 /// peer connected visible to that peer when it arrives. Upstream's
 /// `z_liveliness.c` declares and then sleeps, so that is the common case, not
 /// the corner one.
+#[cfg(feature = "liveliness")]
 struct TokenEntry {
     id: TokenId,
     keyexpr: String,
@@ -1913,10 +2075,12 @@ struct TokenEntry {
 }
 
 /// One leg of a liveliness subscription: what a [`LivelinessSink`] mints.
+#[cfg(feature = "liveliness")]
 type LivelinessLeg = Box<dyn for<'a> FnMut(LivelinessSample<'a>) + Send + 'static>;
 
 /// Tell the liveliness subscriptions behind `legs` that the token `token_id` on `keyexpr` is
 /// `kind`: a put when it comes alive, a delete when it is retracted. Called with no lock held.
+#[cfg(feature = "liveliness")]
 fn tell_liveliness(
     legs: Vec<LivelinessLeg>,
     kind: LivelinessSampleKind,
@@ -1936,6 +2100,7 @@ fn tell_liveliness(
 /// A C-declared liveliness SUBSCRIPTION — the fifth SSOT. Shares `SubId` space
 /// with the ordinary subscriptions because both are handed back to C as a
 /// `z_owned_subscriber_t`; `retract_subscriber` therefore looks in both maps.
+#[cfg(feature = "liveliness")]
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
@@ -2383,8 +2548,11 @@ struct Inner {
     /// The ids are `u32`, upstream's `EntityId`, and the space refuses once spent rather than
     /// wrap as both upstream counters do ([`Inner::take_entity_id`]).
     node_ids: Arc<NodeIds>,
+    #[cfg(feature = "queryable")]
     qbls: Vec<QblEntry>,
+    #[cfg(feature = "liveliness")]
     tokens: Vec<TokenEntry>,
+    #[cfg(feature = "liveliness")]
     live_subs: Vec<LiveSubEntry>,
     matches: Vec<MatchEntry>,
     next_match_id: MatchId,
@@ -2488,12 +2656,14 @@ impl Inner {
     /// upstream's matching status counts them: `Session::matching_status_local` walks the
     /// session's subscribers and queryables whatever origin each was declared for.
     fn local_entity_matches(&self, plane: FilterPlane, keyexpr: &str, any_origin: bool) -> bool {
+        #[cfg(feature = "queryable")]
         use wz_runtime_tokio::keyexpr_match::keyexpr_includes;
         match plane {
             FilterPlane::Subscribers => self.subs.iter().any(|sub| {
                 (any_origin || sub.allowed_origin.allows_local())
                     && keyexpr_intersects_text(keyexpr, &sub.keyexpr)
             }),
+            #[cfg(feature = "queryable")]
             FilterPlane::Queryables { complete_required } => self.qbls.iter().any(|qbl| {
                 (any_origin || qbl.allowed_origin.allows_local())
                     && if complete_required {
@@ -2502,6 +2672,9 @@ impl Inner {
                         keyexpr_intersects_text(keyexpr, &qbl.keyexpr)
                     }
             }),
+            // A build without queryables holds none of its own to count.
+            #[cfg(not(feature = "queryable"))]
+            FilterPlane::Queryables { .. } => false,
         }
     }
 
@@ -2665,6 +2838,7 @@ pub struct SharedSession {
     /// `DeclareFinal`; see [`SessionResources::initial_interest`].
     initial_interest: bool,
     /// See [`SessionResources::liveliness_to_self`].
+    #[cfg(feature = "liveliness")]
     liveliness_to_self: bool,
     /// R3074 -- the gossip plane, for a node that gossips: what introduces the nodes that
     /// each hold a face to this one. See [`SessionResources::gossip`].
@@ -2706,7 +2880,15 @@ pub struct SharedSession {
     /// session, so a job outlives neither it nor its `stop_ticker`. Only the advanced plane
     /// starts one, so a build without it carries neither the table nor the task.
     #[cfg(feature = "advanced")]
-    tickers: StdMutex<BTreeMap<u64, wz_runtime_tokio::periodic::PeriodicTask>>,
+    tickers: StdMutex<
+        BTreeMap<
+            u64,
+            (
+                wz_runtime_tokio::periodic::PeriodicTask,
+                Arc<wz_capi_port::HeldTick>,
+            ),
+        >,
+    >,
     /// The id the next periodic job takes. A space of its own and not the entity ids': a job is
     /// no declaration, so it neither spends an id a peer would read nor is refused when they are
     /// spent.
@@ -3087,7 +3269,11 @@ impl SharedSession {
             node_hlc,
             shm_clients,
             local_delivery,
+            #[cfg(feature = "liveliness")]
             liveliness_to_self,
+            // A build without the liveliness plane has no token of its own to tell.
+            #[cfg(not(feature = "liveliness"))]
+                liveliness_to_self: _,
             initial_interest,
             #[cfg(feature = "peer")]
             gossip,
@@ -3188,8 +3374,11 @@ impl SharedSession {
             local_face: Some(FaceEntry {
                 session: local.clone(),
                 subs: BTreeMap::new(),
+                #[cfg(feature = "queryable")]
                 qbls: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 tokens: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 live_subs: BTreeMap::new(),
                 matches: BTreeMap::new(),
                 // The plane asks nobody: a write filter counts what PEERS
@@ -3236,6 +3425,7 @@ impl SharedSession {
             shm_clients,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
+            #[cfg(feature = "liveliness")]
             liveliness_to_self,
             initial_interest,
             #[cfg(feature = "gossip")]
@@ -3883,8 +4073,11 @@ impl SharedSession {
             FaceEntry {
                 session,
                 subs: BTreeMap::new(),
+                #[cfg(feature = "queryable")]
                 qbls: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 tokens: BTreeMap::new(),
+                #[cfg(feature = "liveliness")]
                 live_subs: BTreeMap::new(),
                 matches: BTreeMap::new(),
                 filters: BTreeMap::new(),
@@ -3968,7 +4161,9 @@ impl SharedSession {
             guard.subs.len(),
             held.subs.len(),
         ));
+        #[cfg(feature = "queryable")]
         let mut qbls = BTreeMap::new();
+        #[cfg(feature = "queryable")]
         for entry in &guard.qbls {
             if held.qbls.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
@@ -3989,7 +4184,9 @@ impl SharedSession {
         // (pico pushes its declarations at accept time), and a liveliness
         // subscription must be re-declared so the new peer's tokens reach the
         // one C callback.
+        #[cfg(feature = "liveliness")]
         let mut tokens = BTreeMap::new();
+        #[cfg(feature = "liveliness")]
         for entry in &guard.tokens {
             if held.tokens.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
@@ -3999,7 +4196,9 @@ impl SharedSession {
                 tokens.insert(entry.id, tok);
             }
         }
+        #[cfg(feature = "liveliness")]
         let mut live_subs = BTreeMap::new();
+        #[cfg(feature = "liveliness")]
         for entry in &guard.live_subs {
             if held.live_subs.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id))
             {
@@ -4089,8 +4288,11 @@ impl SharedSession {
         let snapshot = snapshot_of(&session);
         if let Some(face) = guard.faces.get_mut(&id) {
             face.subs.extend(subs);
+            #[cfg(feature = "queryable")]
             face.qbls.extend(qbls);
+            #[cfg(feature = "liveliness")]
             face.tokens.extend(tokens);
+            #[cfg(feature = "liveliness")]
             face.live_subs.extend(live_subs);
             face.matches.extend(matches);
             face.filters.extend(filters);
@@ -4362,39 +4564,14 @@ impl SharedSession {
             }
             drop(entries);
         }
-        let dropped = {
+        let (entries, copies) = {
             let mut guard = self.lock();
-            let entries = (
-                std::mem::take(&mut guard.subs),
-                std::mem::take(&mut guard.qbls),
-                std::mem::take(&mut guard.live_subs),
-                std::mem::take(&mut guard.matches),
-            );
-            let copies: Vec<_> = guard
-                .declaration_targets()
-                .map(|face| {
-                    (
-                        std::mem::take(&mut face.subs),
-                        std::mem::take(&mut face.qbls),
-                        std::mem::take(&mut face.live_subs),
-                        std::mem::take(&mut face.matches),
-                    )
-                })
-                .collect();
+            let entries = TakenEntries::of(&mut guard);
+            let copies: Vec<_> = guard.declaration_targets().map(TakenCopies::of).collect();
             (entries, copies)
         };
         // What each entry held goes back with the entry, outside the lock.
-        let ((subs, qbls, live_subs, matches), copies) = dropped;
-        for entry in subs {
-            self.release_named(entry.held);
-        }
-        for entry in qbls {
-            self.release_named(entry.held);
-        }
-        for entry in live_subs {
-            self.release_named(entry.held);
-        }
-        drop(matches);
+        entries.release(self);
         drop(copies);
     }
 
@@ -5629,10 +5806,8 @@ impl SharedSession {
     /// the nodes behind those links only, a link that comes up later is told of it only if its
     /// slot is named, and a multicast group, which no slot names, is not told. The session's own
     /// liveliness subscribers are not behind a link and hear it whatever the restriction says.
-    ///
-    /// Public while the token table is built without the feature, where crate-private it would
-    /// be dead: gating the table by `liveliness` is what lets it go.
-    pub fn declare_liveliness_token_on_links(
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn declare_liveliness_token_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -5697,6 +5872,7 @@ impl SharedSession {
     /// Retract a C liveliness token: drop the SSOT entry so no future face
     /// announces it, and drop every face's wz token — each emitting that face's
     /// UndeclToken, which is what tells subscribers the resource is gone.
+    #[cfg(feature = "liveliness")]
     fn undeclare_liveliness_token(&self, id: TokenId) {
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
@@ -5767,10 +5943,8 @@ impl SharedSession {
     /// another, a link that comes up later is declared to only if its slot is named, and it does
     /// not listen on a multicast group. The tokens of the session itself are heard whatever the
     /// restriction says: they are not behind a link.
-    ///
-    /// Public while the subscription table is built without the feature, where crate-private it
-    /// would be dead: gating the table by `liveliness` is what lets it go.
-    pub fn declare_liveliness_subscriber_on_links(
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn declare_liveliness_subscriber_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -5866,6 +6040,7 @@ impl SharedSession {
     /// subscription whose key meets it, when the node tells its own subscribers of its own tokens
     /// ([`SessionResources::liveliness_to_self`]); none otherwise. Minted under the registry's
     /// lock, run after it is let go.
+    #[cfg(feature = "liveliness")]
     fn own_liveliness_legs(&self, guard: &Inner, keyexpr: &str) -> Vec<LivelinessLeg> {
         if !self.liveliness_to_self {
             return Vec::new();
@@ -5883,6 +6058,7 @@ impl SharedSession {
     /// finds the tokens of its own session as well as those of its peers, and zenoh-pico's finds
     /// those of its peers alone ([`SessionResources::liveliness_to_self`]). Returns how many were
     /// found. The replies are made here, one after the other, and not staged.
+    #[cfg(feature = "liveliness")]
     pub fn answer_liveliness_get_locally(
         &self,
         keyexpr: &str,
@@ -6039,7 +6215,7 @@ impl SharedSession {
 
     /// R2579 — every session a DECLARATION made through this registry reaches:
     /// the faces AND the face-independent local plane. The read-side twin of
-    /// what `Self::declare_subscriber_on_links` and [`Self::declare_queryable_on_links`] write,
+    /// what `Self::declare_subscriber_on_links` and `Self::declare_queryable_on_links` write,
     /// which both end with `self.local.declare_*`.
     ///
     /// ⚠ The plane is named in prose rather than linked: the field is PRIVATE,
@@ -6650,27 +6826,36 @@ impl SharedSession {
         let id = self
             .next_ticker_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The task runs the job through its hold, which the stop waits on, and holds nothing of
+        // the job itself.
+        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let runs = Arc::clone(&held);
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),
             period_ms,
-            tick.into_shared(),
+            Arc::new(move || runs.run()),
         );
         self.tickers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, task);
+            .insert(id, (task, held));
         id
     }
 
-    /// End the periodic job `id`: its task is aborted, outside the table's lock.
+    /// End the periodic job `id`, outside the table's lock: once a run in flight has ended and the
+    /// job has been let go of, unless this thread is inside that run or a delivery of the session
+    /// ([`wz_capi_port::Tickers::stop_ticker`]); then its task is aborted.
     #[cfg(feature = "advanced")]
     pub fn stop_ticker(&self, id: u64) {
-        let task = self
+        let job = self
             .tickers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&id);
-        drop(task);
+        if let Some((task, held)) = job {
+            held.stop(self.deliveries.delivers_here());
+            drop(task);
+        }
     }
 
     /// Record a C subscription in the SSOT and declare it on every live face of `links`, announced
@@ -7399,7 +7584,9 @@ impl SharedSession {
         let mut released = None;
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
+        #[cfg(feature = "liveliness")]
         let mut dropped_live = Vec::new();
+        #[cfg(feature = "liveliness")]
         let mut dropped_live_entry = None;
         #[cfg(feature = "multicast-transport")]
         let dropped_groups;
@@ -7442,12 +7629,14 @@ impl SharedSession {
             // `declare_liveliness_subscriber_on_links`), so an id belongs to exactly one
             // of the two maps and both must be searched — a `z_owned_subscriber_t`
             // does not record which kind it came from, and it should not have to.
+            #[cfg(feature = "liveliness")]
             if let Some(pos) = guard.live_subs.iter().position(|entry| entry.id == id) {
                 let entry = guard.live_subs.remove(pos);
                 dropped_live_entry = Some(entry);
             }
             // R2580 — the plane's liveliness subscriber comes out here too, the
             // twin of the ordinary-subscriber walk above.
+            #[cfg(feature = "liveliness")]
             for face in guard.declaration_targets() {
                 if let Some(sub) = face.live_subs.remove(&id) {
                     dropped_live.push(sub);
@@ -7469,14 +7658,17 @@ impl SharedSession {
             self.release_named(entry.held);
         }
         // The entry's row before any link's interest, as a face's hold drops its own row first.
-        drop(
-            dropped_live_entry
-                .as_mut()
-                .and_then(|entry| entry.row.take()),
-        );
-        drop(dropped_live);
-        if let Some(entry) = dropped_live_entry {
-            self.release_named(entry.held);
+        #[cfg(feature = "liveliness")]
+        {
+            drop(
+                dropped_live_entry
+                    .as_mut()
+                    .and_then(|entry| entry.row.take()),
+            );
+            drop(dropped_live);
+            if let Some(entry) = dropped_live_entry {
+                self.release_named(entry.held);
+            }
         }
         // The row's going re-judged the half's matching watches; the listeners hear it here.
         self.local.drain_registration_fires(staging);
@@ -7508,30 +7700,41 @@ impl SharedSession {
     fn retract_entity(&self, id: EntityId) -> Option<SinkRelease> {
         enum Kind {
             Subscriber,
+            #[cfg(feature = "queryable")]
             Queryable,
+            #[cfg(feature = "liveliness")]
             Token,
         }
+        // One id names one entity, so at most one of the lists holds it.
         let kind = {
             let guard = self.lock();
-            if guard.subs.iter().any(|entry| entry.id == id)
-                || guard.live_subs.iter().any(|entry| entry.id == id)
-            {
-                Some(Kind::Subscriber)
-            } else if guard.qbls.iter().any(|entry| entry.id == id) {
-                Some(Kind::Queryable)
-            } else if guard.tokens.iter().any(|entry| entry.id == id) {
-                Some(Kind::Token)
-            } else {
-                None
+            let mut kind = None;
+            if guard.subs.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Subscriber);
             }
+            #[cfg(feature = "liveliness")]
+            if guard.live_subs.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Subscriber);
+            }
+            #[cfg(feature = "queryable")]
+            if guard.qbls.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Queryable);
+            }
+            #[cfg(feature = "liveliness")]
+            if guard.tokens.iter().any(|entry| entry.id == id) {
+                kind = Some(Kind::Token);
+            }
+            kind
         };
         // Its own retraction takes the lock again: none is held across it.
         match kind? {
             Kind::Subscriber => self.retract_subscriber(id),
+            #[cfg(feature = "queryable")]
             Kind::Queryable => {
                 self.undeclare_queryable(id);
                 None
             }
+            #[cfg(feature = "liveliness")]
             Kind::Token => {
                 self.undeclare_liveliness_token(id);
                 None
@@ -7640,11 +7843,9 @@ impl SharedSession {
     /// allocates its own request ids (`alloc_next_request_id` is per
     /// `SessionLinkActions`), so two peers querying concurrently cannot
     /// correlate onto one another's reply chain.
-    ///
-    /// Public while the queryable table is built without the feature, where crate-private it
-    /// would be dead: gating the table by `queryable` is what lets it go.
+    #[cfg(feature = "queryable")]
     #[allow(clippy::too_many_arguments)]
-    pub fn declare_queryable_on_links(
+    pub(crate) fn declare_queryable_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -7728,6 +7929,7 @@ impl SharedSession {
     /// it, and drop every face's wz queryable for it (each emitting its wire
     /// `Declare(UndeclQueryable)`). Mirror of `Self::retract_subscriber`,
     /// including the drop-outside-the-lock discipline.
+    #[cfg(feature = "queryable")]
     fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
@@ -7801,6 +8003,7 @@ impl SharedSession {
 /// ABIs want DIFFERENT defaults, which is exactly why the value is now a
 /// parameter: `wz-capi-c` passes what the C caller wrote, `wz-capi-pico` passes
 /// `Locality::Remote` and documents it against the CMake default.
+#[cfg(feature = "queryable")]
 fn queryable_options(complete: bool, allowed_origin: Locality) -> QueryableOptions {
     QueryableOptions::new()
         .with_complete(complete)
@@ -8092,6 +8295,7 @@ impl SharedSession {
 
     /// A liveliness token on `keyexpr` declared through the port, limited to the links of
     /// `links`, refused by the port's cause.
+    #[cfg(feature = "liveliness")]
     pub(crate) fn port_token(
         &self,
         keyexpr: &str,
@@ -8116,6 +8320,7 @@ impl SharedSession {
     /// A liveliness subscriber on `keyexpr` declared through the port, limited to the links of
     /// `links`: `call` is told of each token that comes and goes, and first of those alive
     /// when `history` asks for them. Refused by the port's cause.
+    #[cfg(feature = "liveliness")]
     pub(crate) fn port_liveliness_subscriber(
         &self,
         keyexpr: &str,
@@ -8541,6 +8746,7 @@ mod matching_aggregate_tests {
             shared.port_subscriber("wz/ids/past".to_owned(), Locality::Any, no_op),
             None
         );
+        #[cfg(feature = "queryable")]
         assert!(
             wz_capi_port::SessionEngine::declare_entity_on_wire(
                 &shared,
@@ -8556,12 +8762,14 @@ mod matching_aggregate_tests {
             .is_err(),
             "a queryable past the last id is refused"
         );
+        #[cfg(feature = "liveliness")]
         assert!(
             shared
                 .port_token("wz/ids/past", LinkRestriction::Any)
                 .is_err(),
             "a token past the last id is refused"
         );
+        #[cfg(feature = "liveliness")]
         assert!(
             shared
                 .port_liveliness_subscriber("wz/ids/past", false, LinkRestriction::Any, |_| {})
@@ -8582,8 +8790,11 @@ mod matching_aggregate_tests {
 
         let guard = shared.lock();
         assert_eq!(guard.subs.len(), 1, "only the last id's subscriber is held");
-        assert!(guard.qbls.is_empty() && guard.tokens.is_empty());
-        assert!(guard.live_subs.is_empty() && guard.filters.is_empty());
+        #[cfg(feature = "queryable")]
+        assert!(guard.qbls.is_empty());
+        #[cfg(feature = "liveliness")]
+        assert!(guard.tokens.is_empty() && guard.live_subs.is_empty());
+        assert!(guard.filters.is_empty());
         assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
     }
 

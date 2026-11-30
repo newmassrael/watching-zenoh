@@ -136,7 +136,7 @@ pub enum JudgedKey<'a> {
 impl JudgedKey<'_> {
     /// The literal key these parts name in `spaces`, or `None` when an id is one the space it
     /// names does not hold, by the rule of the form that carried them
-    /// ([`crate::wireexpr_resolve::resolve_parts_in`], [`crate::wireexpr_resolve::resolve_ext_parts_in`]).
+    /// ([`crate::wireexpr_resolve::resolve_parts_in`], `crate::wireexpr_resolve::resolve_ext_parts_in`).
     pub fn resolve_in<P: Storage, O: Storage>(
         &self,
         spaces: MappingSpaces<'_, P, O>,

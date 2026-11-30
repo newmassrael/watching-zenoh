@@ -343,6 +343,19 @@ pub const ENGINE_TOKIO: &str = "tokio";
 /// The cooperative engine's word in [`ENGINE_FACT`], named as [`ENGINE_TOKIO`] is.
 pub const ENGINE_COOP: &str = "coop";
 
+/// The facts list that names what a C library of wz does BEYOND the upstream preset it is a
+/// drop-in for, where that changes what a program of the preset observes on the wire: one word
+/// for each such behaviour the build has, none for a build that keeps the preset's contract. A
+/// harness that holds a program to the preset reads it to tell a behaviour the build added from a
+/// departure, and to expect the preset's own behaviour where the word is absent.
+pub const BEYOND_PRESET_FACT: &str = "beyond_preset";
+
+/// The word in [`BEYOND_PRESET_FACT`] for a session that answers a peer's `Interest` on a
+/// unicast face (its current declarations and `DeclareFinal`, and later ones for a future
+/// Interest), which zenoh-pico's unicast session does not do. A peer that declares a publisher
+/// opens its write filter only on such an answer when the subscription is a wildcard.
+pub const BEYOND_PRESET_INTEREST_ANSWER: &str = "interest-answer";
+
 /// Why the bytes of a file were not read back as an ELF file with a facts note [`facts!`] wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {

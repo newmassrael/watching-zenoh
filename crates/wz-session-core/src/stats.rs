@@ -26,9 +26,9 @@
 //!
 //! each of those in BOTH directions (`tx_` / `rx_`). wz carries the same set,
 //! and carries it as a PRODUCT of axis enums
-//! ([`StatMedium`](crate::stats::StatMedium),
-//! [`StatSpace`](crate::stats::StatSpace),
-//! [`StatMessage`](crate::stats::StatMessage)) rather than as four dozen
+//! ([`StatMedium`],
+//! [`StatSpace`],
+//! [`StatMessage`]) rather than as four dozen
 //! hand-written fields, so the counter arrays are SIZED by the axes instead of
 //! naming every product. Adding a variant to an axis changes the report with no
 //! edit to its fields, which is what keeps the population derived rather than
@@ -63,9 +63,9 @@
 //! - **Network (`n_msgs`, the payload counters)** — the `session_actions`
 //!   module's `dispatch_network_message_at`, the single TX chokepoint all seven
 //!   typed `dispatch_*` wrappers land on, and the RX twin
-//!   [`inc_rx_network`](crate::stats::TransportStats::inc_rx_network) driven
+//!   `inc_rx_network` driven
 //!   from the `drive` module's frame-payload walk. Each TX wrapper hands down a
-//!   [`NetworkStatsClass`](crate::stats::NetworkStatsClass)
+//!   [`NetworkStatsClass`]
 //!   derived from its OWN typed message, so the classification is a parameter
 //!   the compiler demands of every sender rather than a `match` a new sender can
 //!   fall through.
@@ -122,7 +122,7 @@
 //! The counter therefore holds upstream's QUANTITY (transport messages the
 //! transport did not put on the wire) under upstream's NAME, for a REASON
 //! upstream does not have. That divergence is recorded here and on
-//! [`StatDrop::Transport`](crate::stats::StatDrop::Transport) rather than
+//! [`StatDrop::Transport`] rather than
 //! hidden behind a matching name — the same
 //! discipline the `wz_*_batches` decision applied, reaching the opposite answer
 //! because this time the quantity does match.
@@ -141,14 +141,14 @@
 //! pointer atomics.
 //!
 //! R311y810 — the MODULE is unconditional; only the COUNTING half
-//! ([`TransportStats`](crate::stats::TransportStats), its atomics and the
+//! (`TransportStats`, its atomics and the
 //! `inc_*` seams) carries the gate.
-//! [`TransportStatsReport`](crate::stats::TransportStatsReport) is plain
+//! [`TransportStatsReport`] is plain
 //! integers, and a consumer that holds one in
 //! a struct field must be able to name the type in every feature combination;
 //! gating the type is how a cfg-gated `pub` struct field appears, which is the
 //! composability hazard Layer C1bf audits for. The AXIS enums and
-//! [`NetworkStatsClass`](crate::stats::NetworkStatsClass) are ungated for the
+//! [`NetworkStatsClass`] are ungated for the
 //! same reason: the TX chokepoint
 //! names the class in its signature, and that signature exists under the codec
 //! union rather than under `transport-stats`.
@@ -165,7 +165,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 /// to a BARE mention, which is a budget it must not silently enter.)
 ///
 /// wz's `shm` arm has a real subject: a Push whose payload carries the SHM
-/// DESCRIPTOR rather than the bytes ([`crate::extshm`] and the
+/// DESCRIPTOR rather than the bytes (`crate::extshm` and the
 /// `push_build` module's SHM literal builder), which is exactly what upstream's
 /// `labels.shm` marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -328,7 +328,7 @@ impl StatMessage {
 /// (`commons/zenoh-stats/src/stats.rs` @ `ReasonLabel::Downsampling`).
 ///
 /// The mapping onto counters is upstream's, arm for arm; see
-/// [`TransportStats::inc_tx_drop`].
+/// `TransportStats::inc_tx_drop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatDrop {
     /// The TRANSPORT refused the write — this tree's `n_dropped` subject.
@@ -356,7 +356,7 @@ impl StatDrop {
     /// Every variant. Not a render axis — each reason maps to its OWN counter
     /// name rather than to a label on a shared one, mirroring upstream's match —
     /// but still the population, so a new reason cannot be added without the
-    /// exhaustive `match` in [`TransportStats::inc_tx_drop`] refusing to compile.
+    /// exhaustive `match` in `TransportStats::inc_tx_drop` refusing to compile.
     pub const ALL: [StatDrop; 3] = [
         StatDrop::Transport,
         StatDrop::Downsampling,
@@ -480,7 +480,7 @@ impl MessageLabel {
 
 /// How one network message counts — the parameter every TX sender hands the
 /// `dispatch_network_message_at` chokepoint, and the RX walk hands
-/// [`TransportStats::inc_rx_network`].
+/// `TransportStats::inc_rx_network`.
 ///
 /// A CONTROL-plane message (Declare / Interest / OAM / ResponseFinal) has no
 /// payload class: upstream's payload counters cover only the four data kinds,
@@ -699,7 +699,7 @@ impl DirectionReport {
     }
 }
 
-/// An immutable snapshot of a [`TransportStats`] — the serializable value the
+/// An immutable snapshot of a `TransportStats` — the serializable value the
 /// public accessor returns (the zenoh `TransportStats::report()` analogue).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TransportStatsReport {

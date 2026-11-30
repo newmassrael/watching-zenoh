@@ -128,6 +128,9 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true, features = ["host-multicast"] }
 # The secure channel (`tls-mbedtls` below): Mbed TLS, built from the pinned submodules.
 wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
+# The host's own calls the secure channel's host glue takes without `std` (`tls-mbedtls`): its one
+# start (`OnceLock`) and the wall clock a chain's dates are held to.
+wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [features]
 # The host: `std`'s mutex, threads and sleep behind the port's `os`, and the process's lock behind
@@ -216,6 +219,7 @@ scout-datagram = [
 # `wz-session-mcu`'s own names for the codecs, so the feature names them there too.
 queryable = [
     "engine-rows",
+    "wz-capi-port/queryable",
     "wz-runtime-coop/queryable",
     "wz-session-core/declare-queryable",
     "wz-session-core/query-queryable",
@@ -456,7 +460,14 @@ multicast-declarations = ["group"]
 # submodules (`vendored`), and every call into it is under one lock (`host-lock`), because the
 # engine's read tasks are threads and the library keeps process-wide state with no lock of its
 # own. Off, a `tls/` endpoint is the stack's `Unsupported`, and the text has none of it.
-tls-mbedtls = ["std", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
+#
+# It is a host's link and asks only the host's own calls, so it links no `std`: the lock is the
+# runtime's lock made of those calls (`host-sys`, which a build with `std` takes as well, being
+# the same lock of the process), and the library's one start, its wall clock and its lock of one
+# value are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
+# carries it as it carries every other link; selecting `std` here put `std`'s panic handler
+# beside the library's own.
+tls-mbedtls = ["host-sys", "dep:wz-host-sync", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
 # The node's event log (`wz-capi-port`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
@@ -494,6 +505,7 @@ engine-rows = []
 # A group's stage writes a token reply where it waits only under `wz-session-mcu`'s own name for
 # the registry, so the feature names it there too.
 liveliness = [
+    "wz-capi-port/liveliness",
     "wz-session-core/declare-token",
     "wz-session-core/liveliness-token",
     "wz-session-core/liveliness-subscriber",
@@ -646,8 +658,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
 # over this engine never does, keys that keep an object of their own (`key-anchors`), as the
-# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`).
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
+# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`). Every kind
+# of order is stated in every test build (`queryable`, `liveliness`), so a test hands an engine
+# built without a kind an order of it, as another crate of a build may, and reads the refusal.
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness"] }
 
 [lints]
 workspace = true

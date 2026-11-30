@@ -251,6 +251,8 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #         cross compiler is Arm's build of the release SCE pins, `[tools.arm-gnu-toolchain]` in
 #         bx.toml, which a program name on PATH cannot tell from a distribution's build
 #   C1st: `facility_trace.py` refuses a machine without strace or bwrap (`missing_tools`)
+#   E:    its tokio sweep runs `pico_header_arm_layout`, which compiles an empty program against
+#         each arm's pico headers with clang: "spawn \"clang\" (set WZ_CLANG to a clang)"
 #   C1ob: "bwrap is not on PATH; the offline build is measured in a bwrap sandbox", and
 #         "the declared tool 'cc' (...) has no 'as' on PATH" for each command of the tools
 #         `deploy/offline-build.json` declares (`offline_build.py`)
@@ -273,6 +275,7 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "Qzp": ["qemu-system-arm"],
     "Bc": ["cc", "python3"],
     "C1st": ["bwrap", "strace"],
+    "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
     "Cmut": ["cargo-mutants"],
     "Vcov": ["rustup"],

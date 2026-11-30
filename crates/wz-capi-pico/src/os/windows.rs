@@ -284,6 +284,73 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     }
 }
 
+/// The whole file at `path`, read as zenoh-pico reads the certificate and key files its TLS
+/// config keys name: Mbed TLS opens them with the C runtime's `fopen`, whose narrow path is the
+/// process's ANSI code page, as `CreateFileA` reads it. `None` when the path holds a NUL, which no
+/// C string carries, or the file cannot be opened or read to its end.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileA, ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
+    };
+    if path.as_bytes().contains(&0) {
+        return None;
+    }
+    let mut name = alloc::vec::Vec::with_capacity(path.len().saturating_add(1));
+    name.extend_from_slice(path.as_bytes());
+    name.push(0);
+    // SAFETY: `name` is NUL-terminated and lives across the call; no security attributes and no
+    // template are passed.
+    let handle = unsafe {
+        CreateFileA(
+            name.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            core::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            core::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut bytes = alloc::vec::Vec::new();
+    let mut chunk = [0u8; 4096];
+    let whole = loop {
+        let mut got: u32 = 0;
+        // SAFETY: `chunk` is writable for its length, `got` receives the count, and the handle is
+        // open for synchronous reading (no `OVERLAPPED`).
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                chunk.as_mut_ptr(),
+                u32::try_from(chunk.len()).unwrap_or(u32::MAX),
+                &mut got,
+                core::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            break false;
+        }
+        if got == 0 {
+            break true;
+        }
+        let Some(read) = usize::try_from(got).ok().and_then(|got| chunk.get(..got)) else {
+            break false;
+        };
+        bytes.extend_from_slice(read);
+    };
+    // SAFETY: the handle is open, and closed once.
+    unsafe { CloseHandle(handle) };
+    whole.then_some(bytes)
+}
+
 /// The host primitives of pico's multi-threaded arm: mutex, condvar and task. pico
 /// compiles its own only under `Z_FEATURE_MULTI_THREAD == 1`
 /// (`vendor/zenoh-pico/src/system/windows/system.c` @ `#if Z_FEATURE_MULTI_THREAD == 1`),

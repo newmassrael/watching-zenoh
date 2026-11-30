@@ -269,7 +269,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # the census now states in terms: its five sites are `cfg_attr`
             # derives, which are not gates (see `is_cfg_attr` there).
             "dissect-serde",
-            "liveliness-subscriber",
+            # `liveliness-subscriber` LEFT this list for `DEFERRED`, by the R2386 route: the keys
+            # the faces hold that a history subscriber is replayed, `slot_observer::TokenPresence`,
+            # are a `pub` type behind `all(shared-application-half, liveliness-subscriber)`.
             # `no_std` LEFT this list for `DEFERRED` below, by the route `declare-keyexpr`
             # took: the claim held until `pub mod hlc` was put behind
             # `any(target_has_atomic = "64", feature = "no_std")`, a compound cfg, and the
@@ -282,18 +284,14 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # are deferred below as `impl-method`, beside the other method-only
             # features.
             "pubsub-congestion-control",
-            # `rx-push` and `rx-response` select what the slot profile's lent walk decodes, in
-            # private items (`lend_push`, `lend_response`, the helpers that judge them, the arms
-            # of `Records::hand_out` and of `report_lent_record`) and in the variants of the
-            # crate-private `WalkedRecord` and `LentRecord`. The public surface they touch is
-            # `InPlaceRecord::push`, `response` and `response_final`, and those exist in every
-            # build (their gate is the codec's): without the feature they answer `None`.
+            # `rx-push` selects whether the slot profile's lent walk reads a Push off the wire, in
+            # private items, match arms and struct fields. The public surface it touches is
+            # `InPlaceRecord::push`, which exists in every build (its gate is the codec's) and
+            # answers `None` without it.
+            # `rx-response` and `rx-control` LEFT this list for `DEFERRED`, by the R2386 route:
+            # `InPlaceRecord::kind`, the record's kind a sink switches on, is a `pub` method
+            # behind an `any(..)` that names both.
             "rx-push",
-            "rx-response",
-            # `rx-control` is the same kind of selector for the Declare, the Interest and the
-            # Oam of a peer: `InPlaceRecord::declare` and `interest` exist in every slot build
-            # and answer `None` without it.
-            "rx-control",
             # `limits-lent-at-open` is a selector a final build names: it appears only as `cfg!` in the
             # constant `limit_binding::LIMITS_LENT_AT_OPEN`, which exists in every build, and what
             # it changes is the capacity, so the domain, of each limit bound at the open.
@@ -353,6 +351,17 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "`compile_error!` that refuses `session-close-ingress` without it, "
             "which lifecycle-channel-guard-gate.sh builds"
         ),
+        # A host preset's selector of the C library's `inet_pton` and `inet_ntop` in place of the
+        # core's own address reader and writer. The public readers and writer it reaches
+        # (`address_text::read_socket_addr`, `TextOut::push_ip`) exist in every build; what it
+        # swaps is the private `use` that names the linked reader, a `let` inside the writer and
+        # the crate-private `address_text::host`, beside the `compile_error!` that refuses it
+        # on a target with no C library.
+        "host-address-text": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "swaps the private reader and writer of an address's text behind public paths that "
+            "exist in every build, which the census re-derives every run"
+        ),
     },
     "wz-runtime-tokio": {
         f: (
@@ -406,7 +415,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # final declarations and a listener's private registration with it;
             # the listener's event type exists in every build.
             "declarations-synced-event",
-            "ext-pubsub-sample-miss-detection",
+            # `ext-pubsub-sample-miss-detection` LEFT this list for `DEFERRED`, by the R2386
+            # route: `AdvancedPublisher::emit_heartbeat_once`, which sends the publisher's beacon
+            # at once, is a `pub` method under the bare feature.
             "multicast-declarations",
             # `remote-declaration-watch` gates the reading of the peer an event is stamped
             # with, inside a private function; the event's field and `DeclEvent::peer` exist
@@ -654,6 +665,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # gates one method of this package, `SnapshotService::with_event_log`, which
                 # takes the log whose loss a snapshot states.
                 "event-ring",
+                # `ext-pubsub-sample-miss-detection` gates one method of this package,
+                # `AdvancedPublisher::emit_heartbeat_once`, which sends the publisher's beacon at
+                # once; the rest is the beacon's job, the field that holds it and its sender.
+                "ext-pubsub-sample-miss-detection",
                 "liveliness-get",
                 # `resource-snapshot` LEFT this list when `pub mod resource_snapshot_host` and
                 # `pub struct RouterMessagesView` gave it module-level sites under a simple cfg,
@@ -793,6 +808,15 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "query-consolidation",
                 "query-queryable",
                 "query-timeout",
+                # `liveliness-subscriber`, `rx-control` and `rx-response` MOVED HERE from
+                # `NO_PUBLIC_PATH` (see the notes there). The one public site of the first is
+                # `slot_observer::TokenPresence`, behind `all(shared-application-half,
+                # liveliness-subscriber)`; the one public site of the two selectors is
+                # `driver_loop::InPlaceRecord::kind`, behind an `any(..)` of three codecs and
+                # `all(codec-frame, any(rx-control, all(codec-response-final, rx-response)))`.
+                "liveliness-subscriber",
+                "rx-control",
+                "rx-response",
                 # `reply-egress-gate` compiles in the egress admission of the replies a session
                 # sends. Both of its public items, the gate's type `ReplyEgressGate` and
                 # `SessionLinkActions::set_egress_reply_gate` that installs one, are behind
@@ -890,18 +914,16 @@ DEFERRED: dict[str, dict[str, str]] = {
             "rustc's note names no feature"
         ),
         # `peer-row-pools` keeps what a peer writes by its own choice in rows lent at the open.
-        # The public items it gates under a simple cfg are METHODS, each with a
-        # `cfg(not(..))` twin of the same signature that keeps or lends nothing
-        # (`PeerTables::keep_rows_in`, `PeerPools::lent`, `PeerPools::counts`), so those
-        # paths resolve in every build. What a build without it loses is behind an `all(..)`
-        # with `declare-subscriber` or `storage-profile`: `pubsub::InterestRows` and the
-        # subscriber side's `keep_alias_rows_in` and `keep_interest_rows_in`, for which
-        # rustc's note names no feature. Neither shape leaves a path an import could probe.
+        # The public items it gates under a simple cfg are the module-level functions
+        # `peer_tables::lend_peer_pools` and `peer_tables::peer_pool_counts`, each with a
+        # `cfg(not(..))` twin of the same signature that lends nothing or answers `None`, so
+        # those paths resolve in every build. What a build without it loses in public,
+        # `id_map::IdAliases`, is behind `all(alloc, peer-row-pools)`, for which rustc's note
+        # names no feature. Neither shape leaves a path an import could probe.
         "peer-row-pools": (
-            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
-            "with a `cfg(not(..))` twin, so the path resolves either way, and the struct and "
-            "methods that do disappear without it are behind an `all(..)`, for which rustc's "
-            "note names no feature"
+            "@defer cfg-not-twin -- every public path it gates under a simple cfg has a "
+            "`cfg(not(...))` twin, so the feature swaps a function body rather than removing a "
+            "path, and the type that does disappear (`IdAliases`) is behind an `all(..)`"
         ),
         # `initial_sn::derive_initial_sn` is declared twice, once under the feature (a compact pure
         # function of the two zids) and once under `not` (zenoh's SHAKE128), so turning the feature

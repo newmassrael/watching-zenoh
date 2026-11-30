@@ -844,7 +844,7 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 /// lock of the session: the declaration's id, the length of its key, its count of holders and the
 /// tables the row lies in. The address stays the row's while the row stands on every policy:
 /// a table placed in a region or lent at the open keeps its rows where they are, and a growable
-/// one keeps them in chunks that are only ever added ([`Chunked`](crate::slot_map::Chunked)).
+/// one keeps them in chunks that are only ever added (`Chunked`).
 ///
 /// The count is the declaration's one count: the table's own declarations and entities take and
 /// give back holds of it under the session's lock, and a holder that keeps the row's address takes
@@ -3130,7 +3130,7 @@ pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     /// Write the subscriber's row, calling `callback`, in the slot it was admitted to: it hears
     /// from here on. What it is declared as; refused, with `callback` handed back, as
-    /// [`EntityPlace::put`] refuses.
+    /// `EntityPlace::put` refuses.
     pub fn put(
         self,
         callback: F::Subscriber,

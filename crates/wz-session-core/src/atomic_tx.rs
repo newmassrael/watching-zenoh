@@ -9,7 +9,7 @@
 //! A publish sent to several links is offered to each of them in turn, and a link whose queue is
 //! full drops or waits on its own, so the links of one publish can end with different answers: the
 //! frame reaches some and not others. A caller that treats the links as one route cannot use that.
-//! A publish that states [`PublishOptions::atomic_tx`](crate::publish_options::PublishOptions)
+//! A publish that states `PublishOptions::atomic_tx`
 //! asks for the other outcome: every link it may use takes the frame, or no link does.
 //!
 //! # Why it is two phases

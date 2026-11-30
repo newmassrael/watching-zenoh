@@ -3,7 +3,7 @@
 
 //! How a declaration names its key on the wire, beside what it matches locally: the key an
 //! entity's retraction names
-//! ([`RetractionKey`](crate::declare_form::RetractionKey)), and the form and the ask of a
+//! ([`RetractionKey`]), and the form and the ask of a
 //! matching Interest (`InterestForm`, with `session-matching` and `declare-interest`).
 //!
 //! Both are wire facts a declaring C ABI chooses the way its reference library does, and both

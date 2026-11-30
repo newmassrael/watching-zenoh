@@ -28,8 +28,18 @@ are kept on purpose:
     the author's (a slug, a debt item), and it needs no round number the commit cannot
     know.
 
-    hosted_red_ack.py --range <base>..<tip> --run <id> [--repo <dir>]
-        exit 0 acknowledged; 1 not acknowledged; 2 usage or git failed
+A row also NAMES EVERY JOB THAT FAILED in the run it acknowledges (2026-11-30). Each
+`--job <name>` the gate passes is one failed job of the run, and the row that names the
+run must hold that job's key: the `Layer <id>` its name carries in parentheses
+(`non-default test legs (Layer C1bnl, shard 4/6)` is `Layer C1bnl`), or its whole name
+when it carries none. Before this a row named the run alone, so a run that failed in one
+more job than the run before it was acknowledged by the same row, and four reds of one
+lane surfaced one at a time over four days behind a red that was already acknowledged.
+Now a new failing job is one the author has to name, and so to have read.
+
+    hosted_red_ack.py --range <base>..<tip> --run <id> [--job <name>]... [--repo <dir>]
+        exit 0 acknowledged; 1 not acknowledged (the jobs no row names are listed);
+        2 usage or git failed
     hosted_red_ack.py --selftest
 """
 
@@ -55,17 +65,43 @@ def added_rows(repo: Path, rng: str) -> list[str]:
     return [line[1:] for line in out.splitlines() if line.startswith("+") and not line.startswith("+++")]
 
 
-def acknowledges(rows: list[str], run: str) -> bool:
-    """True when a row's second cell holds `run` between backticks."""
+LAYER_IN_NAME = re.compile(r"\(Layer ([A-Za-z0-9]+)")
+
+
+def job_key(name: str) -> str:
+    """What a row has to hold to name the failed job `name`: its `Layer <id>`, or the name."""
+    m = LAYER_IN_NAME.search(name)
+    return f"Layer {m.group(1)}" if m else name
+
+
+def names(text: str, key: str) -> bool:
+    """Whether `text` holds `key` as a whole: `Layer C1bnl` does not name `Layer C1bn`."""
+    return re.search(r"(?<![A-Za-z0-9])" + re.escape(key) + r"(?![A-Za-z0-9])", text) is not None
+
+
+def unnamed_jobs(rows: list[str], run: str, jobs: list[str]) -> list[str] | None:
+    """The keys of `jobs` that the best row naming `run` leaves out, or None when no row names
+    `run`. A row names the run when its second cell holds it between backticks; it names a job
+    when the cells after it hold the job's key ([`job_key`])."""
     needle = f"`{run}`"
+    best: list[str] | None = None
     for row in rows:
         if not row.startswith("|"):
             continue
         cells = row.split("|")
         # cells[0] is the text before the first bar; the first column is cells[1].
         if len(cells) > 2 and needle in cells[2]:
-            return True
-    return False
+            rest = "|".join(cells[3:])
+            missing = [job_key(j) for j in jobs if not names(rest, job_key(j))]
+            if best is None or len(missing) < len(best):
+                best = missing
+    return best
+
+
+def acknowledges(rows: list[str], run: str, jobs: list[str] | None = None) -> bool:
+    """True when a row names `run` and every job of `jobs` (see [`unnamed_jobs`])."""
+    missing = unnamed_jobs(rows, run, jobs or [])
+    return missing is not None and not missing
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -128,7 +164,21 @@ def selftest() -> int:
         check("a run acknowledged again by a later push counts there", acknowledges(added_rows(repo, f"{tip2}..{tip3}"), "222"), True)
         check("the CLI form agrees with the function", main(["--repo", str(repo), "--range", f"{tip2}..{tip3}", "--run", "222"]) == 0, True)
         check("the CLI form refuses a run the range does not name", main(["--repo", str(repo), "--range", f"{tip2}..{tip3}", "--run", "999"]) == 1, True)
-    total = 14
+
+        # The failed jobs of the run, each named by the row.
+        named = ["| r | `7` | `e` | Layer C1bn: a red read; and pico library package x86 single (windows-latest) |"]
+        both = ["passive-dissection feature set (Layer C1bn)", "pico library package x86 single (windows-latest)"]
+        check("a row naming every failed job acknowledges", acknowledges(named, "7", both), True)
+        check("a job named by its Layer id is named", job_key("non-default test legs (Layer C1bnl, shard 4/6)") == "Layer C1bnl", True)
+        check("a job with no Layer id is named whole", job_key("codegen verify (Layers B + B2 + Bc)") == "codegen verify (Layers B + B2 + Bc)", True)
+        check("a failed job the row leaves out is not acknowledged",
+              acknowledges(named, "7", both + ["routing + adminspace lanes (Layer C1y)"]), False)
+        check("the job left out is the one reported",
+              unnamed_jobs(named, "7", both + ["routing + adminspace lanes (Layer C1y)"]) == ["Layer C1y"], True)
+        check("a job named only in another run's row is not named for this run",
+              acknowledges(named + ["| s | `8` | `f` | Layer C1y |"], "7", ["x (Layer C1y)"]), False)
+        check("a longer Layer id does not name a shorter one", acknowledges(["| r | `7` | `e` | Layer C1bnl |"], "7", ["y (Layer C1bn)"]), False)
+    total = 21
     print(f"hosted_red_ack selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -137,16 +187,21 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     opts: dict[str, str] = {}
+    jobs: list[str] = []
     it = iter(argv)
     for key in it:
-        if key not in ("--range", "--run", "--repo"):
+        if key not in ("--range", "--run", "--repo", "--job"):
             print(__doc__, file=sys.stderr)
             return 2
         try:
-            opts[key] = next(it)
+            value = next(it)
         except StopIteration:
             print(__doc__, file=sys.stderr)
             return 2
+        if key == "--job":
+            jobs.append(value)
+        else:
+            opts[key] = value
     if "--range" not in opts or "--run" not in opts or not re.fullmatch(r"[0-9]+", opts["--run"]):
         print(__doc__, file=sys.stderr)
         return 2
@@ -155,7 +210,17 @@ def main(argv: list[str]) -> int:
     except (subprocess.CalledProcessError, OSError) as err:
         print(f"hosted_red_ack: git could not read the range: {err}", file=sys.stderr)
         return 2
-    return 0 if acknowledges(rows, opts["--run"]) else 1
+    missing = unnamed_jobs(rows, opts["--run"], jobs)
+    if missing is None:
+        return 1
+    if missing:
+        print(
+            f"hosted_red_ack: a row names run {opts['--run']} but not every job that failed in it; "
+            "name each (its `Layer <id>`, or its whole name) in that row: " + "; ".join(missing),
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

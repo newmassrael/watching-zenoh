@@ -7,10 +7,12 @@
 //! on `tls/<address>` with the certificate chain and key the `Z_CONFIG_TLS_LISTEN_*` keys name, a
 //! second dials it with the roots `Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY` names, and what
 //! each puts reaches the other. The keys are the inline base64 forms, which the stock examples use
-//! and which leave no file to clean up.
+//! and which leave no file to clean up, and the path forms, whose files the library reads through
+//! its own host layer (a library without `std`, as zenoh-pico's Mbed TLS reads them).
 //!
 //! What is held: a dial that trusts the listener's certificate opens a session that carries a put
-//! each way; a dial that trusts another certificate does not open.
+//! each way, by either form of the keys; a dial that trusts another certificate does not open; a
+//! path that names an empty file or none refuses the open.
 //!
 //! RED reproduction (proof it binds to the resolution and the provider): with the open's `tls`
 //! left out of `HostTls::from_config` (the links built without `with_tls`), the `tls/` endpoint is
@@ -18,6 +20,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr, CString};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,7 +34,9 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, Z_OK,
+    Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_OK,
 };
 use wz_runtime_tokio_test_support::{free_port, localhost_cert_key_pem};
 
@@ -79,20 +84,24 @@ unsafe fn open(mut cfg: z_owned_config_t) -> (z_owned_session_t, i8) {
 
 /// A session that listens on `tls/127.0.0.1:port`, presenting the certificate `cert` and its key.
 unsafe fn listen(port: u16, cert: &str, key: &str) -> z_owned_session_t {
+    listen_by(
+        port,
+        &[
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, base64_of(cert)),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, base64_of(key)),
+        ],
+    )
+}
+
+/// A session that listens on `tls/127.0.0.1:port` with the TLS keys `keys` states.
+unsafe fn listen_by(port: u16, keys: &[(u8, CString)]) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let endpoint = CString::new(format!("tls/127.0.0.1:{port}")).unwrap();
     insert(&mut cfg, Z_CONFIG_LISTEN_KEY, &endpoint);
-    insert(
-        &mut cfg,
-        Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-        &base64_of(cert),
-    );
-    insert(
-        &mut cfg,
-        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-        &base64_of(key),
-    );
+    for (key, value) in keys {
+        insert(&mut cfg, *key, value);
+    }
     let (session, rc) = open(cfg);
     assert_eq!(rc, Z_OK, "the listener opens on tls/127.0.0.1:{port}");
     session
@@ -100,16 +109,50 @@ unsafe fn listen(port: u16, cert: &str, key: &str) -> z_owned_session_t {
 
 /// The open of a dial to `tls/127.0.0.1:port` that trusts `root`.
 unsafe fn dial(port: u16, root: &str) -> (z_owned_session_t, i8) {
+    dial_by(
+        port,
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+        &base64_of(root),
+    )
+}
+
+/// The open of a dial to `tls/127.0.0.1:port` whose roots the key `key` names as `value`.
+unsafe fn dial_by(port: u16, key: u8, value: &CStr) -> (z_owned_session_t, i8) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let endpoint = CString::new(format!("tls/127.0.0.1:{port}")).unwrap();
     insert(&mut cfg, Z_CONFIG_CONNECT_KEY, &endpoint);
-    insert(
-        &mut cfg,
-        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
-        &base64_of(root),
-    );
+    insert(&mut cfg, key, value);
     open(cfg)
+}
+
+/// A directory of this test's own, removed when it goes out of scope.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir =
+            std::env::temp_dir().join(format!("wz-capi-pico-tls-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the scratch directory");
+        Scratch(dir)
+    }
+
+    /// The path of a file named `name` here that holds `contents`, as a config value.
+    fn file(&self, name: &str, contents: &str) -> CString {
+        let path = self.0.join(name);
+        std::fs::write(&path, contents).expect("write the file");
+        path_value(&path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn path_value(path: &Path) -> CString {
+    CString::new(path.to_str().expect("a UTF-8 scratch path")).unwrap()
 }
 
 unsafe fn put(session: &z_owned_session_t, key: &CStr) {
@@ -229,6 +272,83 @@ fn a_dial_that_trusts_another_certificate_does_not_open() {
             "a dial that does not trust the chain does not open"
         );
 
+        close_session(&mut listener);
+    }
+}
+
+#[test]
+fn the_path_keys_open_the_session_the_base64_keys_open() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("paths");
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen_by(
+            port,
+            &[
+                (
+                    Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
+                    scratch.file("cert.pem", &cert),
+                ),
+                (
+                    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+                    scratch.file("key.pem", &key),
+                ),
+            ],
+        );
+        let (heard_by_listener, mut listener_sub) = hearing(&listener);
+
+        let root = scratch.file("root.pem", &cert);
+        let (mut client, rc) = dial_by(port, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, &root);
+        assert_eq!(
+            rc, Z_OK,
+            "the dial opens over tls/ to {port} with its roots read from a file"
+        );
+        let (heard_by_client, mut client_sub) = hearing(&client);
+
+        assert!(
+            put_until_seen(&client, c"demo/from/client", &heard_by_listener),
+            "a put of the dial reaches the listener over the secure channel"
+        );
+        assert!(
+            put_until_seen(&listener, c"demo/from/listener", &heard_by_client),
+            "a put of the listener reaches the dial over the secure channel"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut client_sub));
+        z_undeclare_subscriber(z_subscriber_move(&mut listener_sub));
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+#[test]
+fn a_path_that_names_an_empty_file_or_none_refuses_the_open() {
+    let _program = crate::programs::admit();
+    let scratch = Scratch::new("refused");
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+
+        let empty = scratch.file("empty.pem", "");
+        let (_session, rc) = dial_by(port, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, &empty);
+        assert_ne!(
+            rc, Z_OK,
+            "an empty roots file is malformed material, not no roots"
+        );
+
+        let absent = path_value(&scratch.0.join("absent.pem"));
+        let (_session, rc) = dial_by(port, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, &absent);
+        assert_ne!(rc, Z_OK, "a roots file that is not there refuses the open");
+
+        // The CONTROL: the same dial with the file that holds the listener's certificate opens,
+        // so the two refusals above are the files' and not the dial's.
+        let root = scratch.file("root.pem", &cert);
+        let (mut client, rc) = dial_by(port, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, &root);
+        assert_eq!(rc, Z_OK, "the dial with a readable roots file opens");
+
+        close_session(&mut client);
         close_session(&mut listener);
     }
 }

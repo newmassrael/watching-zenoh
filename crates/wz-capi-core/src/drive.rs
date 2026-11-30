@@ -5314,8 +5314,8 @@ pub fn open_blocking(
     }
 }
 
-/// A router node: the router data plane run as a session a program holds, which is not the
-/// registry of faces the other roles are (see the module).
+// A router node: the router data plane run as a session a program holds, which is not the
+// registry of faces the other roles are (see the module).
 #[cfg(feature = "router-node")]
 mod router_node;
 #[cfg(feature = "router-node")]

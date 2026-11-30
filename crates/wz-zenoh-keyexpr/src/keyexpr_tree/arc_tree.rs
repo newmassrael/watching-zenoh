@@ -18,7 +18,7 @@
 //! A KeTree whose nodes are shared: the tree and each node are held by `Arc`, and what the tree
 //! contains is read and written only through a token.
 //!
-//! A [`TokenCell`](token_cell::prelude::TokenCell) holds a value that can be reached from any number of `Arc`s, and gives it out
+//! A [`TokenCell`] holds a value that can be reached from any number of `Arc`s, and gives it out
 //! only to whoever holds the token it was built with: a shared reference to the token reads, an
 //! exclusive one writes, so the borrow rules of the token are the borrow rules of the whole tree.
 //! The entry points of [`ITokenKeyExprTree`] take the token, check it against the tree (a wrong

@@ -4,7 +4,7 @@
 //! A literal-keyexpr `Put` as the codec's BORROWED `Push`, composed over the
 //! caller's own `&str` and `&[u8]` with nothing built on a heap.
 //!
-//! [`crate::push_build::build_push_literal`] makes the codec's OWNED mirror of the
+//! `crate::push_build::build_push_literal` makes the codec's OWNED mirror of the
 //! message (a copy of the keyexpr and a copy of the payload), which exists to be
 //! encoded and dropped: the borrowed view is what owns `encode`
 //! (`try_as_borrowed`), and a send that has the text and the bytes in hand needs
@@ -99,7 +99,7 @@ pub fn literal_put<'a>(keyexpr_suffix: &'a str, value: &'a [u8]) -> Result<Push<
 }
 
 /// The `Push` that deletes the literal keyexpr `keyexpr_suffix`, borrowing it for `'a`: the
-/// `Push` and `MsgDel` headers [`crate::push_build::build_push_del_literal`] writes, with no
+/// `Push` and `MsgDel` headers `crate::push_build::build_push_del_literal` writes, with no
 /// owned mirror, for a session with no allocator. Refused as [`literal_put`] refuses a key.
 #[cfg(not(feature = "alloc"))]
 pub fn literal_del(keyexpr_suffix: &str) -> Result<Push<'_>, CodecError> {
@@ -144,7 +144,7 @@ pub fn literal_put_len(keyexpr_suffix: &str, value: &[u8]) -> usize {
 }
 
 /// [`literal_put`] carrying `qos` on the Push's outer extension chain, exactly where
-/// [`crate::push_build::build_push_literal_with_meta`] puts it: one ext, id `0x01`, a
+/// `crate::push_build::build_push_literal_with_meta` puts it: one ext, id `0x01`, a
 /// `ZINT` body, and the Push header's `Z` bit. The DEFAULT byte rides no extension, so a
 /// plain publish stays wire-identical to the metadata-stripped baseline (pico's
 /// `has_qos_ext = msg->_qos._val != _Z_N_QOS_DEFAULT._val`), and a build without
@@ -167,7 +167,7 @@ pub fn literal_put_with_qos<'a>(
 
 /// The same Put on a keyexpr the sender declared: `mapping_id`, then `suffix` when the key
 /// is the declaration with something appended
-/// ([`crate::push_build::build_push_aliased_with_meta`]'s bytes). With no suffix the Push
+/// (`crate::push_build::build_push_aliased_with_meta`'s bytes). With no suffix the Push
 /// header's `N` flag is clear and the wire carries the id alone, which is what makes an
 /// aliased publish cheaper to send and to read than the literal key it stands for.
 ///
@@ -356,7 +356,7 @@ use wz_codecs::vle::zint_len as vle_len;
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const DEL_HEADER: u8 = 0x02;
 
-/// Whether a send of a publication from its borrowed parts ([`write_publication`]) may decline it
+/// Whether a send of a publication from its borrowed parts (`write_publication`) may decline it
 /// and leave it to the owned message: a session that rewrites the keys it originates
 /// (`routing-namespace`), and the network counters, which classify a publication by its owned
 /// message (`transport-stats`). A build with neither sends every publication from its parts, so a

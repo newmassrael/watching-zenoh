@@ -1051,7 +1051,7 @@ pub fn push_as_routed(push: &PushOwned<WireStorage>) -> Option<PushOwned<WireSto
 
 /// Whether a Push read where its frame lies is routed as it came: none of its chains carries an
 /// entry a router drops ([`as_routed`]), so the record needs no owned form to be routed. Read
-/// in one walk of each chain, by the rule [`routing_drops_at`] applies to a held one.
+/// in one walk of each chain, by the rule `routing_drops_at` applies to a held one.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn push_view_is_as_routed(push: &wz_codecs::push::PushView<'_>) -> bool {
     use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
@@ -1586,7 +1586,7 @@ pub(crate) struct PushExts<'f> {
 
 /// A Response as its reader read it: the codec's view, and, where the session tier is compiled,
 /// the extensions its delivery reads, kept from the read's one decode of each chain
-/// ([`ResponseExts`]), so the delivery walks no chain again.
+/// (`ResponseExts`), so the delivery walks no chain again.
 #[cfg(feature = "codec-response")]
 #[derive(Debug, Default)]
 pub struct ResponseRead<'f> {
@@ -1702,7 +1702,7 @@ impl<'f> ResponseExts<'f> {
 
 /// A Request as its reader read it: the codec's view, and, where the session tier is compiled,
 /// the extensions its dispatch reads, kept from the read's one decode of each chain
-/// ([`RequestExts`]), so the dispatch walks no chain again.
+/// (`RequestExts`), so the dispatch walks no chain again.
 #[cfg(feature = "codec-request")]
 #[derive(Debug, Default)]
 pub struct RequestRead<'f> {

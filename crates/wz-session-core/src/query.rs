@@ -26,7 +26,7 @@
 //!   they fall through `dispatch_request` as no-ops, matching
 //!   zenoh-pico's `_z_handle_request` which dispatches only Query
 //!   bodies through the queryable callback path.
-//! - Callbacks accumulate Replies / Errs via a [`QueryResponder`]
+//! - Callbacks accumulate Replies / Errs via a `QueryResponder`
 //!   into a caller-owned `Vec<QueryReply>`. Actual outbound frame
 //!   encode + send is the caller's concern (R121j-5c wires the
 //!   accumulated Vec through `encode_frame_with_response` +
@@ -49,13 +49,13 @@
 //!   no `Future` in the trait surface; the dispatch path stays
 //!   suitable for the `(c11, bare_metal)` runtime crate target.
 //! - **Separation of concerns**: "what to reply" lives in user code
-//!   ([`QueryResponder::send_reply`] / `_del` / `_err`); "how to
+//!   (`QueryResponder::send_reply` / `_del` / `_err`); "how to
 //!   reply" (frame envelope, sn assignment, link write) lives in
 //!   the runtime (R121j-5c).
 //!
 //! ## QueryResponder lifetime and ownership
 //!
-//! [`QueryResponder`] is a short-lived borrow constructed by
+//! `QueryResponder` is a short-lived borrow constructed by
 //! `dispatch_request` for each matched queryable. It holds the
 //! request id (echoed back into Response.request_id so the
 //! requester correlates the reply) and the resolved keyexpr literal
@@ -551,7 +551,7 @@ fn extract_query_value_shared(
     }
 }
 
-/// Stable handle returned by [`QueryableRegistry::register`] so the
+/// Stable handle returned by `QueryableRegistry::register` so the
 /// caller can later unregister the queryable without re-keying on
 /// the keyexpr pattern (duplicate-pattern queryables are explicitly
 /// allowed: e.g. a metrics responder and a domain responder on the
@@ -1028,11 +1028,11 @@ pub enum ReplyBody {
 /// One outbound Reply or Err record produced by a queryable callback.
 /// The registry accumulates these into a caller-owned `Vec` so the
 /// runtime (R121j-5c) can wire each entry through the corresponding
-/// [`ResponseReplyBuilder`] / [`crate::response_build::ResponseErrBuilder`] + the
+/// `ResponseReplyBuilder` / `crate::response_build::ResponseErrBuilder` + the
 /// `encode_frame_with_response` envelope helper.
 ///
 /// The optional `responder` tuple — set via
-/// [`QueryResponder::with_responder`] before any send_*/send_err call —
+/// `QueryResponder::with_responder` before any send_*/send_err call —
 /// propagates onto the wire as the Response-envelope-level responder
 /// extension (zenoh-pico ext_id 0x03 ZBUF; see
 /// `crate::session_glue::ResponseReplyBuilder::responder`). Same shape
@@ -1060,7 +1060,7 @@ pub enum QueryReply {
         /// the stored value's encoding back so a querier renders it exactly
         /// as published — zenoh `q.reply(..).encoding(entry.encoding)`
         /// (`storages_mgt/service.rs:575-577`). Threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::encoding`].
+        /// `crate::response_build::ResponseReplyBuilder::encoding`.
         encoding: Option<EncodingHint>,
         /// Optional value timestamp carried on the inner `MsgPut` (the
         /// `_Z_FLAG_Z_P_T` T-flag). `None` emits no timestamp; `Some`
@@ -1068,7 +1068,7 @@ pub enum QueryReply {
         /// storage uses so a querier can order the versions it replies
         /// (zenoh `q.reply(..).timestamp(entry.timestamp)`,
         /// `storages_mgt/service.rs:575-577 (wildcard) / :609-611 (non-wild)`). Threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::timestamp`].
+        /// `crate::response_build::ResponseReplyBuilder::timestamp`.
         timestamp: Option<TimestampHint>,
         /// Optional `(zid bytes, eid)` carried as the envelope-level
         /// responder ext on the emitted Response. `None` skips the ext;
@@ -1087,7 +1087,7 @@ pub enum QueryReply {
         /// `replication/core/aligner_query.rs:340-358`). Put-only (zenoh-pico
         /// gates `has_attachment` on `_is_put`), so it rides the Put arm even
         /// for a value-less metadata reply (an empty-payload Put). Threaded
-        /// into [`crate::response_build::ResponseReplyBuilder::attachment`].
+        /// into `crate::response_build::ResponseReplyBuilder::attachment`.
         attachment: Option<Vec<u8>>,
         /// Optional inner-body `source_info` ext (id 0x01: `(zid, eid, sn)`)
         /// carried on the inner Put/Del body. `None` emits no source_info
@@ -1098,7 +1098,7 @@ pub enum QueryReply {
         /// (zenoh replies the cached `Sample` whole, so its `SourceInfo`
         /// rides back). Emitted iff `reply-source-info` is on (the
         /// advanced-recovery gate); threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::source_info`].
+        /// `crate::response_build::ResponseReplyBuilder::source_info`.
         source_info: Option<SourceInfo>,
         /// R2594 — the Response-envelope `ext_qos` this reply goes out with.
         /// Staged from the responder, which holds its QUERY's QoS: upstream's
@@ -1424,7 +1424,7 @@ impl QueryReply {
 /// Short-lived borrow handed to a user `on_query` callback. The
 /// callback uses [`Self::send_reply`] / [`Self::send_reply_del`] /
 /// [`Self::send_err`] to push outbound records into the registry-
-/// owned [`QueryReply`] queue. The Responder is dropped before the
+/// owned `QueryReply` queue. The Responder is dropped before the
 /// dispatch loop advances to the next matched queryable, so user
 /// closures cannot retain the borrow.
 ///
@@ -1577,9 +1577,9 @@ impl<'a> QueryResponder<'a> {
         }
     }
 
-    /// [`Self::new`] over a keyexpr borrowed for as long as the responder is: what a runtime that
+    /// `Self::new` over a keyexpr borrowed for as long as the responder is: what a runtime that
     /// hands a query its table holds to a callback after the dispatch builds, with nothing of the
-    /// key copied. `accept` and `qos` are required for the reasons [`Self::new`] gives.
+    /// key copied. `accept` and `qos` are required for the reasons `Self::new` gives.
     pub fn borrowing(
         rid: crate::wire_id::RequestId,
         keyexpr: &'a str,
@@ -1730,7 +1730,7 @@ impl<'a> QueryResponder<'a> {
     /// key replies under its own keyexpr, not the wildcard the querier
     /// asked under (zenoh's storage `get_matching_keys` reply per key).
     /// The wire echo already threads a per-record keyexpr through
-    /// [`QueryReply::into_response`]
+    /// `QueryReply::into_response`
     /// (`ResponseReplyBuilder` of the literal key), so
     /// this just stages the override literal rather than the bound one.
     /// A keyexpr the inbound query does not cover (`reply ⊆ query`) is
@@ -1885,7 +1885,7 @@ impl<'a> QueryResponder<'a> {
         })
     }
 
-    /// [`Self::send_reply_keyed_encoded`] with the encoding given as borrowed
+    /// `Self::send_reply_keyed_encoded` with the encoding given as borrowed
     /// parts, so a handler with an encoding and no owned hint stages its reply
     /// without making one. The same reply, the same refusals.
     pub fn send_reply_keyed_encoded_parts(
@@ -2127,13 +2127,13 @@ impl<'a> QueryResponder<'a> {
     }
 
     /// Emit an Err reply. `encoding_id` (with optional `schema`)
-    /// maps onto [`crate::response_build::ResponseErrBuilder::encoding`]
+    /// maps onto `crate::response_build::ResponseErrBuilder::encoding`
     /// at frame-emit
     /// time — pass `None` to skip the encoding ext and rely on the
     /// peer's default interpretation of `payload`.
     ///
     /// R311y315 — gated on `query-reply-err` alongside the
-    /// [`QueryReply::Err`] variant it stages. Before this it was an
+    /// `QueryReply::Err` variant it stages. Before this it was an
     /// ungated `pub fn` on a `pub` type in a `pub mod`, so it was a
     /// public bypass of the very gate the trait-level
     /// [`ReplyOut::reply_err`] forwarding was enforcing.
@@ -2157,10 +2157,10 @@ impl<'a> QueryResponder<'a> {
 
     /// R121j-3c — attach a responder identity that every subsequent
     /// `send_reply` / `send_reply_del` / `send_err` call stamps onto
-    /// the pushed [`QueryReply`]. The stamp propagates through
-    /// [`QueryReply::into_response`] into
+    /// the pushed `QueryReply`. The stamp propagates through
+    /// `QueryReply::into_response` into
     /// `crate::session_glue::ResponseReplyBuilder::responder` /
-    /// [`crate::response_build::ResponseErrBuilder::responder`], which
+    /// `crate::response_build::ResponseErrBuilder::responder`, which
     /// emits the envelope-level responder ext (zenoh-pico ext_id 0x03
     /// ZBUF) per `_z_response_encode` at
     /// `vendor/zenoh-pico/src/protocol/codec/network.c:281-291`.
@@ -2854,12 +2854,12 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     }
 }
 
-/// ARCHITECTURE section 9.2 -- the dispatch of a Request the in-place receive
-/// path lends ([`IterationEvent::InPlace`]).
+// ARCHITECTURE section 9.2 -- the dispatch of a Request the in-place receive
+// path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 mod in_place;
 
-/// A peer's query handed to the queryables it reaches one at a time, each with no lock held.
+// A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 pub mod pinned;
 
@@ -2870,7 +2870,7 @@ impl<C> QueryableRegistry<C, Profile> {
     ///
     /// R311gb-3b — the generic constructor (the no-`alloc` / MCU entry
     /// point, paired with [`register_sink`](Self::register_sink)). AP
-    /// callers use the inferring [`new`](QueryableRegistry::new)
+    /// callers use the inferring `new`
     /// shorthand, which fixes `C = BoxedQuerySink`; this mirrors the std
     /// `HashMap::new` / `with_hasher` split (and
     /// [`crate::pubsub::SubscriberRegistry::with_sink_backing`]), so a
@@ -2901,10 +2901,10 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// pattern. The seam-native registration entry point: works on
     /// every profile (`C = BoxedQuerySink` heap closure on AP, a
     /// consumer-supplied closed `enum` on MCU). The `alloc`-only
-    /// [`register`](QueryableRegistry::register) /
-    /// [`register_with_locality`](QueryableRegistry::register_with_locality)
+    /// `register` /
+    /// `register_with_locality`
     /// convenience wrappers funnel through here after wrapping a closure
-    /// in a [`BoxedQuerySink`].
+    /// in a `BoxedQuerySink`.
     ///
     /// Pattern syntax matches zenoh chunk wildcards (same as
     /// [`crate::pubsub::SubscriberRegistry::register_sink`]): `/`-
@@ -2919,8 +2919,8 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// `handle_query` completeness filter): a `complete = true` queryable is
     /// reached by an `AllComplete`-targeted query, an incomplete one is not.
     /// The full-fidelity entry point — the `alloc` convenience wrappers
-    /// [`register`](QueryableRegistry::register) /
-    /// [`register_with_locality`](QueryableRegistry::register_with_locality)
+    /// `register` /
+    /// `register_with_locality`
     /// default it to `false` (incomplete), matching zenoh's builder default;
     /// a caller that knows the declared completeness (the runtime's
     /// `declare_queryable`) passes it here directly.
@@ -3096,7 +3096,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// the terminating `Final`. Returns how many `Declared` items were staged.
     ///
     /// This is the queryable twin of the subscriber chain
-    /// ([`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`])
+    /// (`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`)
     /// and exists for the same reason. A zenoh-pico QUERIER arms a write filter
     /// per `z_declare_querier` (`net/filtering.c` @ `_z_write_filter_create`) and
     /// silently drops every query it is handed until the filter observes a
@@ -3185,7 +3185,7 @@ impl<C: QuerySink, P: Storage> QueryableRegistry<C, P> {
     }
 }
 
-/// R311y337 — what [`QueryPeer::dispatch_request`] did with one inbound
+/// R311y337 — what `QueryPeer::dispatch_request` did with one inbound
 /// Request. Two facts, deliberately separate, because the caller's Final
 /// obligation keys on the FIRST and not the second.
 ///
@@ -3215,7 +3215,7 @@ impl<C: QuerySink, P: Storage> QueryableRegistry<C, P> {
 /// queryable, and the positional list had outgrown clippy's argument budget
 /// the moment the QoS joined it.
 ///
-/// R3061 -- public, because [`QueryableRegistry::local_query_with_value`] takes it: that entry
+/// R3061 -- public, because `QueryableRegistry::local_query_with_value` takes it: that entry
 /// point carries a value beside these three and has no argument left to spend on them
 /// singly.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -3907,11 +3907,11 @@ impl QueryPeer {
     /// R121j-5c — convenience adapter that pulls the
     /// `FramePayload.messages` out of an
     /// `IterationEvent::Poll(DriverLoopOutcome::FramePayload)`
-    /// surface and forwards to [`Self::dispatch_messages`]. Mirror
+    /// surface and forwards to `Self::dispatch_messages`. Mirror
     /// of [`crate::pubsub::SubscriberRegistry::dispatch_iteration_event`]
-    /// for the queryable side. A Request the in-place receive path lends
-    /// ([`IterationEvent::InPlace`]) is dispatched as a view over its frame.
-    /// Other `IterationEvent` variants (`Lease`, non-FramePayload Poll
+    /// for the queryable side. A Request the in-place receive path lends is
+    /// taken by its kind ([`Self::dispatch_record`]), not here. Other
+    /// `IterationEvent` variants (`Lease`, non-FramePayload Poll
     /// outcomes) are no-ops.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
@@ -3934,31 +3934,31 @@ impl QueryPeer {
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
-        let peer_keyexpr_table = peer_keyexpr_table.into();
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    self.dispatch_messages_with(
-                        queryables,
-                        cx,
-                        messages,
-                        peer_keyexpr_table,
-                        pending_replies,
-                        pending_final_rids,
-                    );
-                }
+        // A Request lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) = event {
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let spaces: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+                self.dispatch_messages_with(
+                    queryables,
+                    cx,
+                    messages,
+                    spaces,
+                    pending_replies,
+                    pending_final_rids,
+                );
             }
-            IterationEvent::InPlace(record) => self.dispatch_record(
-                queryables,
-                cx,
-                &record,
-                peer_keyexpr_table,
-                pending_replies,
-                pending_final_rids,
-            ),
-            _ => {}
         }
+        #[cfg(not(feature = "alloc"))]
+        let _ = (
+            queryables,
+            cx,
+            event,
+            peer_keyexpr_table,
+            pending_replies,
+            pending_final_rids,
+        );
     }
 
     /// One record of the peer lent where its frame lies: a Request dispatched as a view over the

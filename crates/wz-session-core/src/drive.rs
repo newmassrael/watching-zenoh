@@ -1424,7 +1424,7 @@ struct DatagramResume {
 ///   reply;
 /// - any other record is decoded into its owned message in the `reader`'s
 ///   one-record buffer, which the caller keeps across datagrams, and reported as a
-///   [`DriverLoopOutcome::FramePayload`] of that one message; a build that lends its
+///   `DriverLoopOutcome::FramePayload` of that one message; a build that lends its
 ///   control records lends a Declare, an Interest and a
 ///   ResponseFinal as the data kinds are, and decodes no record into an owned message.
 ///
@@ -1809,7 +1809,7 @@ fn dispatch_copied_of<
 ///   prioritized fragment on a session that negotiated no QoS is
 ///   link-fatal, and a stale, duplicate or reordered SN is dropped and clears
 ///   its channel's chain (zenoh-pico's defragmentation-buffer clear);
-/// - it is reported to `on_event` as [`IterationEvent::InPlaceFragment`], a
+/// - it is reported to `on_event` as [`IterationEvent::InPlaceFragment`](crate::driver_loop::IterationEvent::InPlaceFragment), a
 ///   borrowed descriptor of the unit and where its payload starts;
 /// - its payload goes to the Router, which copies it into the chain's slot;
 /// - a chain it completes is read IN ITS SLOT, borrowed for the delivery call,

@@ -67,7 +67,7 @@
 //! profiles (ARCHITECTURE.md §2.4 static-first, dynamic-opt-in):
 //!
 //! - **AP / `alloc` on** — `C = BoxedSink` (the default type param):
-//!   [`register`](SubscriberRegistry::register) wraps an arbitrary
+//!   `register` wraps an arbitrary
 //!   capturing closure in a heap `Box`, type-erasing differently-
 //!   captured closures behind a homogeneous sink list (the dynamic-
 //!   opt-in side). The closure receives `&dyn SampleView` — the
@@ -654,7 +654,7 @@ type InterestsRef<'a, P> =
 
 /// The Push records the in-place receive path (`drive::dispatch_datagram`, the
 /// MCU profile's `rx-in-place`) handed this registry lent, and that it then
-/// delivered through the owned projection ([`SubscriberRegistry::dispatch`]'s
+/// delivered through the owned projection (`SubscriberRegistry::dispatch`'s
 /// path) because a lent delivery could not represent them. Each is still
 /// delivered, exactly as the copying path delivers it; what it costs is the heap
 /// the owned projection takes. Counted so a profile can see how much of its
@@ -746,8 +746,8 @@ pub struct SubInterestRefusals {
     pub announcements: u32,
 }
 
-/// ARCHITECTURE section 9.2 -- the delivery of a Push the in-place receive path
-/// lends ([`IterationEvent::InPlace`]).
+// ARCHITECTURE section 9.2 -- the delivery of a Push the in-place receive path
+// lends ([`IterationEvent::InPlace`]).
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -1072,10 +1072,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// pattern. The seam-native registration entry point: works on
     /// every profile (`C = BoxedSink` heap closure on AP, a consumer-
     /// supplied closed `enum` on MCU). The `alloc`-only
-    /// [`register`](Self::register) /
-    /// [`register_with_locality`](Self::register_with_locality)
+    /// `register` /
+    /// `register_with_locality`
     /// convenience wrappers funnel through here after wrapping a
-    /// closure in a [`BoxedSink`].
+    /// closure in a `BoxedSink`.
     ///
     /// Pattern syntax matches zenoh chunk wildcards: `/`-separated
     /// chunks where each chunk is a literal, `*` (single chunk), `**`
@@ -1290,6 +1290,19 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         C: SampleSink,
     {
         peer.dispatch_iteration_event(self, &mut (), event);
+    }
+
+    /// [`SubscriberPeer::dispatch_record`] over this table, from `peer`, the side of the registry
+    /// the sending peer owns.
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record<Q: Storage>(
+        &mut self,
+        peer: &mut SubscriberPeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) where
+        C: SampleSink,
+    {
+        peer.dispatch_record(self, &mut (), record);
     }
 
     /// [`SubscriberPeer::dispatch`] over this table, from `peer`, the side of the registry the
@@ -1520,7 +1533,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// `false` → [`Locality::allows_local`](crate::locality::Locality).
     /// Subscribers pinned to
     /// [`Locality::Any`](crate::locality::Locality) (the
-    /// [`register`](Self::register) default) pass either predicate
+    /// `register` default) pass either predicate
     /// and so fire on both origins.
     /// R311gb (Track 2) — no-heap fire entry: match `view`'s keyexpr
     /// against every subscription and deliver the borrowed
@@ -1970,7 +1983,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `drive_session_until_terminal` loop
     /// to matching subscriber callbacks. The adapter pulls
     /// `FramePayload.messages` out of `IterationEvent::Poll` and
-    /// dispatches each record via [`dispatch`](Self::dispatch),
+    /// dispatches each record via `dispatch`,
     /// threading the frame's `reliable` discriminator through so the
     /// downstream `Sample.reliability` carries the link-layer
     /// classification (R226 — zenoh-pico `_z_trigger_push` argument
@@ -1979,8 +1992,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// they need not hand-write the `if let Poll(FramePayload { ... })`
     /// matcher at the integration site.
     ///
-    /// A Push the in-place receive path lends ([`IterationEvent::InPlace`]) is
-    /// delivered here too, as a borrowed sample over the frame's own bytes: the
+    /// A Push the in-place receive path lends is no event here: it is taken by its kind
+    /// (`Self::dispatch_record`), as a borrowed sample over the frame's own bytes: the
     /// same subscribers, the same projection, the same self-echo rule, and no
     /// heap for a Put whose keyexpr fits (see `pubsub::in_place`).
     ///
@@ -2003,29 +2016,26 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         event: IterationEvent<'_, '_>,
     ) -> usize {
-        // A build that delivers no sample reads no context, and one that reads no frame and lends
-        // no record reads no table.
+        // A build that delivers no sample reads no context, and one that reads no frame reads no
+        // table. A record lent where its frame lies is no event here: it is taken by its kind
+        // (`Self::dispatch_record`).
         let _ = (&subs, &cx);
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                messages, reliable, ..
-            }) => {
-                let mut untaken: usize = 0;
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    let reliability = Reliability::from_reliable_bool(*reliable);
-                    for message in messages {
-                        untaken =
-                            untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
-                    }
+        #[cfg(feature = "alloc")]
+        if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
+            messages, reliable, ..
+        }) = event
+        {
+            let mut untaken: usize = 0;
+            if let Some(messages) = crate::driver_loop::owned_records(messages) {
+                let reliability = Reliability::from_reliable_bool(*reliable);
+                for message in messages {
+                    untaken = untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
                 }
-                untaken
             }
-            // A record lent where its frame lies is taken by its kind.
-            #[cfg(wz_lent_records)]
-            IterationEvent::InPlace(record) => self.dispatch_record(subs, cx, &record),
-            _ => 0,
+            return untaken;
         }
+        let _ = event;
+        0
     }
 
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
@@ -2060,7 +2070,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// their frame lies: a `Declare`'s `DeclKexpr` / `UndeclKexpr` bind and unbind
     /// the peer's keyexpr aliases, and a subscriber `Interest` is answered from this
     /// session's own subscriptions. Both are the owned forms' rules over the
-    /// borrowed views ([`SubscriberPeer::absorb_declare_view`],
+    /// borrowed views (`SubscriberPeer::absorb_declare_view`,
     /// `respond_to_subscriber_interest_view`); a record of any other kind is another
     /// registry's. What a caller that hands each Push's sample out itself takes of a record
     /// that is no Push.
@@ -3778,7 +3788,7 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 
     /// R231 — install this session's own zid (1..=16 bytes) so
-    /// [`SubscriberTable::dispatch`] can recognise and
+    /// `SubscriberTable::dispatch` can recognise and
     /// suppress wire-arrived self-echoes. The wire-form `_z_id_t`
     /// range is `1..=16` bytes; this setter rejects out-of-range
     /// inputs (returns `false`) without mutating state so a buggy
@@ -3813,7 +3823,7 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// R231 — expose the currently-installed own zid for diagnostic
     /// and test purposes. Returns the same slice that
-    /// [`SubscriberTable::dispatch`] compares against
+    /// `SubscriberTable::dispatch` compares against
     /// `source_info.zid_prefix()`.
     #[cfg(feature = "storage-profile")]
     pub fn own_zid(&self) -> Option<&[u8]> {
@@ -5264,7 +5274,7 @@ impl<C> SubscriberRegistry<C, Profile> {
     ///
     /// R311gb-2b — the generic constructor (the no-`alloc` / MCU entry
     /// point, paired with [`register_sink`](Self::register_sink)). AP
-    /// callers use the inferring [`new`](SubscriberRegistry::new)
+    /// callers use the inferring `new`
     /// shorthand, which fixes `C = BoxedSink`; this mirrors the std
     /// `HashMap::new` (default hasher) vs `with_hasher` split, so a bare
     /// `SubscriberRegistry::new()` resolves its type parameter without a
@@ -5399,6 +5409,15 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         C: SampleSink,
     {
         self.table.dispatch_iteration_event(&mut self.peer, event);
+    }
+
+    /// [`SubscriberTable::dispatch_record`] for this registry's peer.
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record(&mut self, record: &crate::driver_loop::InPlaceRecord<'_, '_>)
+    where
+        C: SampleSink,
+    {
+        self.table.dispatch_record(&mut self.peer, record);
     }
 
     /// [`SubscriberTable::dispatch`] for this registry's peer.
@@ -7071,7 +7090,7 @@ mod tests {
         )
         .sent_by(3);
         let mut registry = SubscriberRegistry::new();
-        registry.dispatch_iteration_event(IterationEvent::InPlace(record.past_sender_bound()));
+        registry.dispatch_record(&record.past_sender_bound());
         assert_eq!(
             (
                 registry.peer().alias_count(),
@@ -7080,7 +7099,7 @@ mod tests {
             (0, 1),
             "past the member's bound: nothing bound, one refusal counted"
         );
-        registry.dispatch_iteration_event(IterationEvent::InPlace(record));
+        registry.dispatch_record(&record);
         let spaces = registry.mapping_spaces();
         assert_eq!(
             spaces.from_sender(3).peer().get(&7),

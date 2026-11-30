@@ -133,7 +133,7 @@ pub const LENT_CHAINS: usize = crate::reassembly_pool_mcu::PER_PEER_QUOTA as usi
 /// want of one: one for each chain its links stage at once ([`LENT_CHAINS`]) and one for the
 /// rejoined message the session reads where it lies until its records are handed out, the buffer
 /// kept out of the table meanwhile
-/// ([`ChainStaging::keep`](wz_session_core::chain_staging::ChainStaging::keep)). Without the one
+/// ([`ChainStaging::keep`]). Without the one
 /// more, a chain that starts while that buffer is kept would find none free and be refused, which
 /// a chain whose message was read before its buffer went back is not. The table holds what the
 /// session's `REASSEMBLY_CHAINS` states, whose default is this count; a session that states fewer
@@ -316,10 +316,18 @@ pub fn lent_reassembly_in<'a>(
     LentReassembly::init_in(place, mcu_reassembly_config(policy), chains)
 }
 
+// One name a re-export: a single-name `pub use` is a path the feature diagnostic's derivation
+// names and probes, where a brace group is not.
 #[cfg(feature = "reassembly-slots")]
-pub use in_place::{
-    in_place_reassembly, ArenaChain, InPlaceReassembly, PoolStorage, ReassemblyArena,
-};
+pub use in_place::in_place_reassembly;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::ArenaChain;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::InPlaceReassembly;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::PoolStorage;
+#[cfg(feature = "reassembly-slots")]
+pub use in_place::ReassemblyArena;
 
 /// ARCHITECTURE section 9.3 on the MCU: reassembly staged into the slots of
 /// the SCE-generated `reassembly_pool_mcu` table, so a fragment's payload is

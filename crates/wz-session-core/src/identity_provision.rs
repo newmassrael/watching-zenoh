@@ -21,7 +21,7 @@
 //!
 //! In every case that does not refuse, the maker then reads the two files back as a session
 //! reads them, and the key must be the certificate's own
-//! ([`NOT_ITS_KEY`](crate::identity_provision::NOT_ITS_KEY)).
+//! ([`NOT_ITS_KEY`]).
 //!
 //! No allocation and no feature gate: the fixed-memory node and the heap library share it.
 

@@ -58,8 +58,8 @@ abi = { package = "wz-capi-pico", path = "../wz-capi-pico", default-features = f
 
 # On the MSVC targets the library without `std` links its C runtime from this crate rather than
 # from Visual Studio, so it links with the toolchain's own linker and the DLL imports no C runtime
-# DLL. Named by the build that does not unwind alone (`src/lib.rs`); a build with `std` links the
-# C runtime and leaves this crate out.
+# DLL. Named by `c_library_runtime!` in the build that does not unwind and links no `std` alone
+# (`src/lib.rs`); a build with `std` links the C runtime and leaves this crate out.
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 wz-msvc-runtime = { path = "../wz-msvc-runtime" }
 
