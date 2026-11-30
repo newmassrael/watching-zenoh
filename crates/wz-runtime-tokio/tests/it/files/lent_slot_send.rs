@@ -1182,7 +1182,7 @@ fn a_slot_short_of_the_budget_is_given_back_and_the_window_staged_on_the_heap() 
 /// lender, and the frame leaves on the link placed when the window closes, the heap stage's frame
 /// byte for byte. Turned red by a placement that leaves the record of the old link's slot for the
 /// next link to send by.
-#[cfg(all(feature = "transport-batching", not(feature = "tx-lend-only")))]
+#[cfg(feature = "transport-batching")]
 #[test]
 fn a_placement_mid_window_moves_the_open_frame_off_the_slot_its_link_lent() {
     let payloads: [&[u8]; 2] = [b"in", b"flight"];
