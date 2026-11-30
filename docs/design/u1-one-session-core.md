@@ -805,6 +805,17 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   contended only by the step's keep-alive and flush. C3 is not made. C1's funnel
   (`TxConduits::with_conduit`, `try_with_conduit`) stays: the one place the conduit's lock is
   named.
+- **TL4, the kernel's locks against their holds.** Read on the same terms as the link's half: the
+  handshake's (`facts`, `held_answer`, the four extension chains, `auth`, `shm_auth`) are written
+  and read by the step that runs the handshake, and taken once a session, off every send's and
+  every receive's path; `declaration_cache` and `declaration_sync` are taken by a declaration and
+  by a replay's turn, not by a message; `node_ids` once at the open; `egress_reply_gate` is read
+  only where its flag (`egress_reply_gate_set`, a load) says a gate stands. The one taken at every
+  step was the out-of-band requests' (`OutOfBand::staged`, from `out_of_band_owed` and the coop
+  pump's `owes_out_of_band`): the requests are written by two holds (the program's close and a
+  sender's congestion, the loop's take), so they stay behind `R::Local`, and whether one is staged
+  is now a flag the raise and the take write as they let go, which the step loads. No other kernel
+  lock is on a message's path; they stay.
 
 The commits still to write, in this order:
 

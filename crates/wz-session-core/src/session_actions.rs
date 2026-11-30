@@ -410,6 +410,10 @@ pub struct OutOfBand<R: SessionRuntime> {
     /// `tl.pipeline.mark_disabled();`); this is what the send gate reads for it. Outside
     /// `state`, because every data send reads it and none needs the requests with it.
     congestion_close_ordered: crate::send_gate::Latch<R::Flag>,
+    /// Whether a request is staged (`OutOfBandState::any`), written under `state`'s hold by every
+    /// raise and take as it lets go, and read with no hold: what a drive loop asks at every step
+    /// (`Self::staged`), which then takes no lock while nothing is staged.
+    any: R::Flag,
 }
 
 /// The requests an [`OutOfBand`] can hold, and the waker of the loop parked on
@@ -499,6 +503,7 @@ impl<R: SessionRuntime> OutOfBand<R> {
         Self {
             state: R::new_local(OutOfBandState::default()),
             congestion_close_ordered: crate::send_gate::Latch::new(),
+            any: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
         }
     }
 
@@ -508,6 +513,7 @@ impl<R: SessionRuntime> OutOfBand<R> {
     fn raise(&self, set: impl FnOnce(&mut OutOfBandState)) {
         let staged = R::with_local(&self.state, |s| {
             set(s);
+            self.left(s);
             core::mem::take(&mut s.parked)
         });
         if let Ok(parked) = staged {
@@ -527,12 +533,24 @@ impl<R: SessionRuntime> OutOfBand<R> {
 
     /// Take a request (`take` reads and clears it); a refused access takes nothing.
     fn take<U: Default>(&self, take: impl FnOnce(&mut OutOfBandState) -> U) -> U {
-        R::with_local(&self.state, take).unwrap_or_default()
+        R::with_local(&self.state, |s| {
+            let taken = take(s);
+            self.left(s);
+            taken
+        })
+        .unwrap_or_default()
     }
 
-    /// Whether any request is staged, read and left for the drive loop to take.
+    /// Write whether `state`, held, stages a request, as the hold lets it go.
+    #[inline]
+    fn left(&self, state: &OutOfBandState) {
+        crate::runtime_cell::FlagCell::store(&self.any, state.any(), Ordering::Release);
+    }
+
+    /// Whether any request is staged, read and left for the drive loop to take: one load, with
+    /// no hold of the state, as its last raise or take left it.
     fn staged(&self) -> bool {
-        R::with_local(&self.state, |s| s.any()).unwrap_or(false)
+        crate::runtime_cell::FlagCell::load(&self.any, Ordering::Acquire)
     }
 
     /// Resolves once any request is staged — the branch a parked drive loop

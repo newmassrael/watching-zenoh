@@ -351,6 +351,26 @@ fn bundle() -> (
     (actions, link)
 }
 
+/// A request staged on the session from outside its loop is owed until the loop takes it, and no
+/// longer: the word the loop reads at every step follows the requests as each raise and take left
+/// them. CONTROL: a new session owes nothing. Turned red by a raise or a take that leaves the word
+/// as it stood (`OutOfBand::left` not called), whose loop then never sees the request, or sees
+/// one it already took at every step after.
+#[test]
+fn a_staged_request_is_owed_until_the_loop_takes_it() {
+    let (actions, _link) = bundle();
+    assert!(!actions.out_of_band_owed(), "CONTROL: nothing staged");
+    actions.request_congestion_close();
+    assert!(actions.out_of_band_owed(), "the request is owed");
+    assert!(actions.out_of_band_owed(), "and stays owed while untaken");
+    assert!(actions.take_congestion_close(), "the loop takes it");
+    assert!(
+        !actions.out_of_band_owed(),
+        "a taken request is owed no more"
+    );
+    assert!(!actions.take_congestion_close(), "and is taken once");
+}
+
 /// A bundle the heap has no room for is refused, whichever of its three pointers (the link's
 /// half, the kernel's half, the handle) is the one refused, and what it was handed is let go of.
 /// Turned red by `new_generic` answering a bundle past a refused half, or by `build` keeping
