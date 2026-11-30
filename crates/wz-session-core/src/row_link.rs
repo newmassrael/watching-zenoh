@@ -291,6 +291,11 @@ impl<E, W: WordCell> HeldRow<E, W> {
     /// dropped, under the count [`Self::hold`] takes; `None`, no hold kept, once the row has left
     /// that generation. The word is resolved against this row, wherever it lies now.
     pub fn hold_word(&self, word: u64) -> Option<RowHold<'_, E, W>> {
+        // Only a live word names written bytes: a word of an empty or a retired place would
+        // otherwise match the row's while it lies in that state.
+        if word & STATE != LIVE {
+            return None;
+        }
         self.holds.fetch_add(1, Ordering::Relaxed);
         // As in `Self::hold`: the hold is counted before the word is read.
         fence(Ordering::SeqCst);
@@ -594,6 +599,30 @@ mod tests {
             .place_word(counted(3, &drops))
             .expect_err("a live place refuses the next");
         assert_eq!(refused.name, 3);
+    }
+
+    /// A word that names no live link resolves to nothing, whatever state the row's word is in:
+    /// the empty row's own word, and the word of a link retired and not yet reclaimed. Turned red by
+    /// a word resolved by its equality with the row's alone, which lends the bytes of an empty
+    /// place.
+    #[test]
+    fn a_word_of_no_live_link_resolves_to_nothing() {
+        let drops = Cell::new(0);
+        let row: HeldRow<Counted<'_>, Cell<u64>> = HeldRow::empty();
+        assert!(row.hold_word(EMPTY).is_none(), "the empty row's own word");
+        let live = row
+            .row()
+            .place_word(counted(1, &drops))
+            .expect("an empty row takes a link");
+        assert!(row.row().retire());
+        let owed = next_generation(live, OWED);
+        assert!(row.hold_word(owed).is_none(), "the retired row's own word");
+        // SAFETY: this test is the row's one placer.
+        assert!(unsafe { row.reclaim() }, "no hold was kept");
+        assert!(
+            row.hold_word(next_generation(live, EMPTY)).is_none(),
+            "the paid row's own word"
+        );
     }
 
     /// A word names a generation and no address: the row moved after its link was placed still
