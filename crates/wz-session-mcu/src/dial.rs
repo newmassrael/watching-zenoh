@@ -8,9 +8,9 @@
 //! module is the [`crate::connect_manager::Dialer`] that does it. A dial asks
 //! the network stack, through `wz_runtime_coop::session_drive::SessionLinks`, for a link towards the endpoint
 //! and spawns an INITIATOR session onto the firmware's local task set with
-//! `wz_runtime_coop::session_drive::spawn_session` — the same call a deploy
-//! `main()` writes for its one configured peer, so a written endpoint and a
-//! compiled-in one are the same kind of session.
+//! `wz_runtime_coop::owned_session::spawn_owned_session`, the session the one owner of
+//! its link — the same call a deploy `main()` writes for its one configured peer, so a
+//! written endpoint and a compiled-in one are the same kind of session.
 //!
 //! R2835-era this was written on lwIP and named for it. Nothing in it is lwIP's
 //! but the four lines that open a socket, so the socket is now the stack's

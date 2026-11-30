@@ -13,7 +13,7 @@
 //!
 //! `crate::app_layer::dispatch_to` is that missing step, as an `on_event` value
 //! both session drivers take (`wz_runtime_coop::session_drive::run_session` and
-//! `wz_runtime_coop::session_drive::spawn_session`): every iteration's event goes
+//! `wz_runtime_coop::owned_session::spawn_owned_session`): every iteration's event goes
 //! to the observer, and whatever the observer staged — replies and their finals,
 //! declare replies — goes out through the SAME session's action bundle, which
 //! is what the AP's `observer.dispatch(event, &actions)` does.
@@ -538,14 +538,18 @@ mod tests {
         Push, PushVariant, Query, Request, RequestVariant, Wireexpr, WireexprNonlocal,
         WireexprVariant,
     };
+    use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
+    use wz_runtime_coop::link_cells::{CellRc, OneTask};
+    use wz_runtime_coop::owned_session::{owned_actions, OwnedSession};
     use wz_runtime_coop::session_drive::SessionDatagramLink;
+    use wz_runtime_coop::sync::Shared;
     use wz_session_core::driver_loop::DriverLoopOutcome;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::signing_key::SigningKey;
     use wz_session_core::WhatAmI;
 
-    use crate::memory::MemoryNetwork;
+    use crate::memory::{MemoryEnd, MemoryNetwork};
 
     #[derive(Clone, Default)]
     struct FrozenClock;
@@ -578,6 +582,20 @@ mod tests {
                 .into(),
             region: None,
         }
+    }
+
+    /// The actions of a session over `end`, a link bound just now, which the session owns: the
+    /// actions, and the parts that keep the link, which the test holds while it sends.
+    fn owned(
+        end: CellRc<MemoryEnd>,
+        params: SessionInitParams,
+        clock: CoopTime<FrozenClock>,
+    ) -> OwnedSession<FrozenClock, MemoryEnd, Shared, OwnedLink<MemoryEnd, OneTask>> {
+        let Ok(opened) = owned_link(end) else {
+            panic!("a link bound just now has one handle");
+        };
+        owned_actions::<FrozenClock, MemoryEnd, Shared, _>(opened, params, clock)
+            .expect("the heap has room")
     }
 
     fn wire(suffix: &str) -> Wireexpr<'_> {
@@ -618,14 +636,8 @@ mod tests {
 
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let sink = driver.clone().into_sink();
-        let actions =
-            SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                sink,
-                params(),
-                clock,
-            )
-            .expect("the heap has room");
+        // The session owns the node's end; the parts keep it for the length of the test.
+        let (actions, _link) = owned(driver, params(), clock);
         // The reply leaves as a data send, which a session lets through only once established.
         actions.enter_established();
 
@@ -738,14 +750,11 @@ mod tests {
             let peer_at = SocketAddr::from(([10, 0, 0, 2], 7474));
             let driver = net.bind(node_at, Some(peer_at)).expect("bind node end");
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
-            let sink = driver.into_sink();
-            let actions =
-                SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                    sink,
-                    SessionInitParams { policy, ..params() },
-                    CoopTime::new(&runtime),
-                )
-                .expect("the heap has room");
+            let (actions, _link) = owned(
+                driver,
+                SessionInitParams { policy, ..params() },
+                CoopTime::new(&runtime),
+            );
 
             let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
             let other = match value {

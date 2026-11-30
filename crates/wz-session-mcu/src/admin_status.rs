@@ -405,17 +405,19 @@ mod tests {
     use wz_codecs::lent::{
         Query, Request, RequestVariant, Wireexpr, WireexprNonlocal, WireexprVariant,
     };
+    use wz_runtime_coop::ip_link::owned_link;
+    use wz_runtime_coop::owned_session::owned_actions;
     use wz_runtime_coop::session_drive::SessionDatagramLink;
+    use wz_runtime_coop::sync::Shared;
     use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
     use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
     use wz_session_core::network_message::NetworkMessage;
-    use wz_session_core::session_actions::SessionLinkActions;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::signing_key::SigningKey;
     use wz_session_core::WhatAmI;
 
     use crate::app_layer::dispatch_to;
-    use crate::memory::MemoryNetwork;
+    use crate::memory::{MemoryEnd, MemoryNetwork};
 
     #[derive(Clone, Default)]
     struct FrozenClock;
@@ -524,33 +526,35 @@ mod tests {
         let peer = net.bind(peer_at, Some(node_at)).expect("bind peer end");
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let sink = driver.clone().into_sink();
-        let actions =
-            SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                sink,
-                SessionInitParams {
-                    whatami: WhatAmI::Peer,
-                    zid: [0xa1, 0xb2].into(),
-                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                    req_id_res: 2,
-                    batch_size: 1024,
-                    lease_ms: 10_000,
-                    keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
-                    initial_sn: 0,
-                    cookie: vec![0u8; 16],
-                    tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                        &wz_session_core::policy::SessionPolicy::defaults(),
-                        &wz_session_core::limits::SessionLimits::BUILD,
-                    ),
-                    link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-                    policy: wz_session_core::policy::SessionPolicy::defaults(),
-                    limits: wz_session_core::limits::SessionLimits::BUILD,
-                    cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
-                    region: None,
-                },
-                clock,
-            )
-            .expect("the heap has room");
+        let Ok(opened) = owned_link(driver) else {
+            panic!("a link bound just now has one handle");
+        };
+        // The session owns the node's end; its parts keep the link while the answers leave.
+        let (actions, _link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+            opened,
+            SessionInitParams {
+                whatami: WhatAmI::Peer,
+                zid: [0xa1, 0xb2].into(),
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 2,
+                batch_size: 1024,
+                lease_ms: 10_000,
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+                initial_sn: 0,
+                cookie: vec![0u8; 16],
+                tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
+                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_session_core::limits::SessionLimits::BUILD,
+                ),
+                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                limits: wz_session_core::limits::SessionLimits::BUILD,
+                cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
+                region: None,
+            },
+            clock,
+        )
+        .expect("the heap has room");
         // The answers leave as data sends, which a session lets through only once established.
         actions.enter_established();
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
@@ -645,33 +649,35 @@ mod tests {
         let peer = net.bind(peer_at, Some(node_at)).expect("bind peer end");
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let sink = driver.clone().into_sink();
-        let actions =
-            SessionLinkActions::<CoopRuntime<FrozenClock>, CoopTime<FrozenClock>>::new_generic(
-                sink,
-                SessionInitParams {
-                    whatami: WhatAmI::Peer,
-                    zid: [0xa1, 0xb2].into(),
-                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                    req_id_res: 2,
-                    batch_size: 1024,
-                    lease_ms: 10_000,
-                    keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
-                    initial_sn: 0,
-                    cookie: vec![0u8; 16],
-                    tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                        &wz_session_core::policy::SessionPolicy::defaults(),
-                        &wz_session_core::limits::SessionLimits::BUILD,
-                    ),
-                    link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-                    policy: wz_session_core::policy::SessionPolicy::defaults(),
-                    limits: wz_session_core::limits::SessionLimits::BUILD,
-                    cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
-                    region: None,
-                },
-                clock,
-            )
-            .expect("the heap has room");
+        let Ok(opened) = owned_link(driver) else {
+            panic!("a link bound just now has one handle");
+        };
+        // The session owns the node's end; its parts keep the link while the answers leave.
+        let (actions, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+            opened,
+            SessionInitParams {
+                whatami: WhatAmI::Peer,
+                zid: [0xa1, 0xb2].into(),
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 2,
+                batch_size: 1024,
+                lease_ms: 10_000,
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+                initial_sn: 0,
+                cookie: vec![0u8; 16],
+                tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
+                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_session_core::limits::SessionLimits::BUILD,
+                ),
+                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                limits: wz_session_core::limits::SessionLimits::BUILD,
+                cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
+                region: None,
+            },
+            clock,
+        )
+        .expect("the heap has room");
         // The answers leave as data sends, which a session lets through only once established.
         actions.enter_established();
         let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
@@ -697,6 +703,7 @@ mod tests {
         // Keep the runtime and the actions alive for as long as the rig is used.
         core::mem::forget(runtime);
         core::mem::forget(actions);
+        core::mem::forget(link);
         (on_event, peer)
     }
 

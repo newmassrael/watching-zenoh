@@ -26,17 +26,17 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::rc::Rc;
 
 use libfuzzer_sys::fuzz_target;
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Discard, Window,
     BATCH, GROWTH_LIMIT,
 };
-use wz_runtime_coop::session_drive::{
-    SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
-};
-use wz_runtime_coop::session_runtime::new_session_actions;
+use wz_runtime_coop::ip_link::owned_link;
+use wz_runtime_coop::link_cells::{CellRc, OneTask};
+use wz_runtime_coop::owned_session::{owned_actions, OwnedPump};
+use wz_runtime_coop::session_drive::{SessionDatagramLink, SessionDriveConfig, SessionRole};
+use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
@@ -87,20 +87,8 @@ impl EntropySource for Counting {
     }
 }
 
-/// The link's outbound half: what the session sends is taken and goes nowhere.
-struct Nowhere;
-
-impl BoxedLinkDriver for Nowhere {
-    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-        LinkSendOutcome::Sent
-    }
-
-    fn open_blocking(&self) {}
-
-    fn close_blocking(&self) {}
-}
-
-/// The link's inbound half: the datagrams the harness queued, the peer's and no one else's.
+/// The session's link, which the session owns: it reads the datagrams the harness queued, the
+/// peer's and no one else's, and what it sends is taken and goes nowhere.
 #[derive(Default)]
 struct Feed(RefCell<VecDeque<Vec<u8>>>);
 
@@ -116,6 +104,16 @@ impl SessionDatagramLink for Feed {
     fn try_recv(&self) -> Option<RxFrame> {
         self.0.borrow_mut().pop_front().map(RxFrame::new)
     }
+}
+
+impl BoxedLinkDriver for Feed {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
 }
 
 fn params() -> SessionInitParams {
@@ -150,13 +148,19 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let clock = CoopTime::new(&runtime);
-    let Some(sink) = wz_runtime_coop::link_cells::heap_sink(Nowhere) else {
+    // The session owns its link: the pump reads it through a reference, and the actions send
+    // through the gate kept beside them.
+    let Some(whole) = CellRc::<Feed, OneTask>::try_on_heap(Feed::default()) else {
         return;
     };
-    let Ok(actions) = new_session_actions(sink, params(), clock.clone()) else {
+    let Ok(opened) = owned_link(whole) else {
         return;
     };
-    let feed = Rc::new(Feed::default());
+    let Ok((actions, link)) =
+        owned_actions::<Clock, Feed, Shared, _>(opened, params(), clock.clone())
+    else {
+        return;
+    };
     let config = SessionDriveConfig {
         timeouts: SessionTimeouts::from_build(),
         role: SessionRole::Initiator,
@@ -165,9 +169,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(entropy) = wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0)) else {
         return;
     };
-    let Some(mut pump) = SessionPump::try_new(
-        runtime,
-        feed.clone(),
+    let Some(mut pump) = OwnedPump::try_new(
+        runtime.with_driver(),
+        link,
         actions.clone(),
         entropy,
         clock,
@@ -185,7 +189,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     for reply in handshake_replies() {
-        feed.push(reply);
+        pump.link().push(reply);
     }
     for _ in 0..HANDSHAKE_STEPS {
         if actions.is_established() || pump.step(&mut on_event).is_some() {
@@ -199,7 +203,7 @@ fuzz_target!(|data: &[u8]| {
 
     let window = Window::open();
     'units: for unit in units(stream) {
-        feed.push(unit.to_vec());
+        pump.link().push(unit.to_vec());
         advance_ms(pace);
         for _ in 0..=STEPS_PER_UNIT {
             if pump.step(&mut on_event).is_some() {
