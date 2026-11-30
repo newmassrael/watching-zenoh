@@ -15,7 +15,7 @@
 //! order, before the round the registry delivers to, as values it held by value would go.
 
 use core::mem::{offset_of, size_of, MaybeUninit};
-use core::ptr::{self, addr_of_mut, NonNull};
+use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::bounded::{RegionLines, ZeroEmpty};
 use wz_session_core::limits::SessionLimits;
@@ -30,7 +30,7 @@ use super::described::{
 #[cfg(feature = "query")]
 use super::Legs;
 use super::{AppHold, CoopSinks, FaceRow, Registry, FACE_SETS};
-use crate::engine::{CoopRows, RoundDelivery};
+use crate::engine::CoopRows;
 use crate::region::RegionField;
 use wz_session_core::face_row::FACE_ROW_LINES;
 
@@ -141,9 +141,9 @@ impl RegistryRegion {
         // it.
         unsafe {
             let registry = addr_of_mut!((*at).registry).cast::<Registry>();
-            ptr::write(addr_of_mut!((*registry).legs), Legs::default());
+            core::ptr::write(addr_of_mut!((*registry).legs), Legs::default());
             #[cfg(feature = "local-queryable")]
-            ptr::write(
+            core::ptr::write(
                 addr_of_mut!((*registry).local_replies),
                 wz_session_core::reply::ReplyReceive::default(),
             );
@@ -151,9 +151,8 @@ impl RegistryRegion {
     }
 
     /// Make the placed registry region at `at` the session's application's half and registry and
-    /// hand back their handles, in that order: what the application's subscribers match goes to
-    /// `delivery`, the application's tables are held to `tables` and every table to `limits`. The
-    /// set written by [`Self::write_parts`] is the dial role's face's (`Self::dial_set`).
+    /// hand back their handles, in that order: the application's tables are held to `tables` and
+    /// every table to `limits`. The set written by [`Self::write_parts`] is the dial role's face's (`Self::dial_set`).
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` that [`Self::write_parts`] wrote and the region's walk
@@ -163,15 +162,12 @@ impl RegistryRegion {
         at: NonNull<Self>,
         limits: &SessionLimits,
         tables: &TableRows,
-        delivery: RoundDelivery,
     ) -> (RegionField<AppHold>, RegionField<Registry>) {
-        // SAFETY: the caller's contract. Every field of the two is written here or holds its empty
-        // value already: the application's tables and the count of the faces' writes at zero
-        // bytes, the legs of the session's gets by `write_parts`, and the delivery here, once,
-        // whole, before either is read.
+        // SAFETY: the caller's contract. Every field of the two holds its value already: the
+        // application's tables and the count of the faces' writes at zero bytes, and the legs of
+        // the session's gets as `write_parts` wrote them.
         unsafe {
             let registry = addr_of_mut!((*at.as_ptr()).registry).cast::<Registry>();
-            ptr::write(addr_of_mut!((*registry).delivery), delivery);
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
             let mut app = RegionField::new(NonNull::new_unchecked(app));
             app.limit_to(limits);

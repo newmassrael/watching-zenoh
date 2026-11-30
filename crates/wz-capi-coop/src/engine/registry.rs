@@ -918,8 +918,8 @@ impl Drop for AppHold {
 }
 
 /// What a dispatch of a face is handed: the application's half, the registry, the declaration
-/// watches and the face table whose records hold each face's set, each borrowed for the dispatch,
-/// so a dispatch names one value where it reaches the four.
+/// watches, the delivery and the face table whose records hold each face's set, each borrowed for
+/// the dispatch, so a dispatch names one value where it reaches them.
 pub(super) struct Dispatch<'a> {
     /// The application's half of the session.
     pub(super) app: &'a mut App,
@@ -928,24 +928,45 @@ pub(super) struct Dispatch<'a> {
     /// The program's watches of what the peers declare, as the session's state holds them: what a
     /// dispatch tells them of a face's declarations is held for them.
     pub(super) watches: &'a super::DeclWatchesOf,
+    /// Where what the application's rows match goes: the session's round of deliveries and its
+    /// queryables' plane, as the session's state holds them.
+    pub(super) delivery: RoundDelivery,
     /// The face table, its type erased so a dispatch names no type of the engine's links.
     pub(super) faces: &'a mut dyn FaceSets,
 }
 
 impl<'a> Dispatch<'a> {
-    /// The four, borrowed together.
+    /// The parts, borrowed together, and the delivery.
     pub(super) fn of(
         app: &'a mut App,
         registry: &'a mut Registry,
         watches: &'a super::DeclWatchesOf,
+        delivery: RoundDelivery,
         faces: &'a mut dyn FaceSets,
     ) -> Self {
         Self {
             app,
             registry,
             watches,
+            delivery,
             faces,
         }
+    }
+
+    /// The dispatch of the session's state `session` and of the face table `faces`.
+    pub(super) fn over(session: &'a mut super::SessionState, faces: &'a mut dyn FaceSets) -> Self {
+        let super::SessionState {
+            app,
+            registry,
+            decl_watches,
+            lane,
+            plane,
+            ..
+        } = session;
+        // SAFETY: the dispatch holds the delivery no longer than its borrow of the state that owns
+        // the round and the plane.
+        let delivery = unsafe { RoundDelivery::of_state(lane, plane) };
+        Self::of(app, registry, decl_watches, delivery, faces)
     }
 }
 
@@ -1026,9 +1047,6 @@ pub(super) enum Planes {
 
 /// What the session keeps of its faces beside their records. See the module documentation.
 pub(super) struct Registry {
-    /// Where a sample the application's subscribers match goes: the session's round of
-    /// deliveries, handed to each dispatch of the application's tables.
-    delivery: RoundDelivery,
     /// What builds each face's set where its record lies as the face is made: from the span the
     /// open reserved for the face's place, its peer's rows in the session's pools, where the open
     /// lends the tables, or counted where they take their memory on use. A build whose region lays
@@ -1100,42 +1118,55 @@ pub(super) struct Registered {
     app: NonNull<App>,
     registry: NonNull<Registry>,
     watches: NonNull<super::DeclWatchesOf>,
+    delivery: RoundDelivery,
     faces: NonNull<dyn FaceSets>,
 }
 
 #[cfg(wz_round)]
 impl Registered {
-    /// The application's half, the registry, the declaration watches and the face table, lent
-    /// together.
+    /// The session's state `session`, its parts each lent apart, and the face table `faces`,
+    /// lent together.
     ///
     /// # Safety
     /// The borrows stand for as long as the value handed back is used, and nothing else reaches
-    /// any of them meanwhile: it is made for the length of a lend (`StepLend::lend_for`) from
-    /// borrows its maker holds across it.
+    /// either meanwhile: it is made for the length of a lend (`StepLend::lend_for`) from borrows
+    /// its maker holds across it.
     pub(super) unsafe fn over(
-        app: &mut App,
-        registry: &mut Registry,
-        watches: &super::DeclWatchesOf,
+        session: &mut super::SessionState,
         faces: &mut (dyn FaceSets + 'static),
     ) -> Self {
+        let super::SessionState {
+            app,
+            registry,
+            decl_watches,
+            lane,
+            plane,
+            ..
+        } = session;
+        let app: &mut App = app;
+        let registry: &mut Registry = registry;
         Self {
             app: NonNull::from(app),
             registry: NonNull::from(registry),
-            watches: NonNull::from(watches),
+            watches: NonNull::from(&*decl_watches),
+            // SAFETY: the caller's contract: the value, and the delivery with it, is let go of
+            // before the borrow of the state that owns the round and the plane ends.
+            delivery: unsafe { RoundDelivery::of_state(lane, plane) },
             faces: NonNull::from(faces),
         }
     }
 
-    /// The four, apart, as one dispatch's: the watches to read, the rest to write.
+    /// The parts, apart, as one dispatch's: the watches to read, the rest to write.
     pub(super) fn parts(&mut self) -> Dispatch<'_> {
         // SAFETY: the pointers are of borrows that stand while the value is used and that nothing
-        // else reaches (`Self::over`); they name four values apart, each lent once here, borrowed
+        // else reaches (`Self::over`); they name values apart, each lent once here, borrowed
         // as this value is.
         unsafe {
             Dispatch::of(
                 self.app.as_mut(),
                 self.registry.as_mut(),
                 self.watches.as_ref(),
+                self.delivery.clone(),
                 self.faces.as_mut(),
             )
         }
@@ -1161,9 +1192,8 @@ impl Registry {
     /// (`described`), the application's of `rows.app`, and the registry's of the tokens owed by the
     /// faces that went and of the legs of the session's gets where it asks them. What the peers
     /// declare keeps its keys in `keys`, the session's key arena, as the session's own declarations
-    /// do. What the application's subscribers match goes to `delivery`. Refused when the arena has
-    /// not the rows, which one reserved by the plan that counts them always has, or when `limits`
-    /// admit more declaration watchers than the build.
+    /// do. Refused when the arena has not the rows, which one reserved by the plan that counts them
+    /// always has, or when `limits` admit more declaration watchers than the build.
     ///
     /// Each field is written at its place from the value it is made of, so neither is built in a
     /// frame and moved to where it is kept; their tables are then lent their rows there
@@ -1182,7 +1212,6 @@ impl Registry {
         arena: &mut Arena,
         keys: KeySpace,
         rows: RegistryRows,
-        delivery: RoundDelivery,
     ) -> Result<(), LendRefused> {
         // The rows each line of the two descriptions is lent: the application's tables' and
         // lists', the legs of the session's gets, and a table owed for each row of the session's
@@ -1206,7 +1235,6 @@ impl Registry {
         // lend.
         unsafe {
             app_at.as_ptr().write(AppHold::rowless());
-            addr_of_mut!((*registry).delivery).write(delivery);
             addr_of_mut!((*registry).sets).write(sets);
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             addr_of_mut!((*registry).owed).write(owed::Owed::rowless());
@@ -1240,7 +1268,6 @@ impl Registry {
         // there fails this pattern.
         let _every_field_is_written = |registry: &Self| {
             let Self {
-                delivery: _,
                 sets: _,
                 #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
                     owed: _,
@@ -1295,7 +1322,6 @@ impl Registry {
         rows: wz_session_core::session_tables::TableRows,
         gets: GetTables,
         peers: FacePeers,
-        delivery: RoundDelivery,
     ) -> Result<(AppHold, Self), LendRefused> {
         let mut app = MaybeUninit::<AppHold>::uninit();
         let mut place = MaybeUninit::<Self>::uninit();
@@ -1313,7 +1339,6 @@ impl Registry {
                     gets,
                     peers,
                 },
-                delivery,
             )?;
             Ok((app.assume_init(), place.assume_init()))
         }
@@ -1622,21 +1647,6 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// Hold `reply` in the round for the call admission began, under the session's lock: the round
-    /// hands it to the get's callback as it is emptied, and ends the call then, or at once when it
-    /// refuses the reply.
-    #[cfg(all(feature = "query", wz_round))]
-    fn offer_reply(
-        &self,
-        call: Option<GetCall>,
-        reply: &dyn wz_session_core::reply_sink::ReplyView,
-    ) {
-        if let Some(call) = call {
-            // SAFETY: the registry is reached under the session's lock alone.
-            unsafe { self.delivery.round.offer_reply(call, reply) };
-        }
-    }
-
     /// The row of the image's allowance the session found for face `face`'s peer
     /// (`SubscriberPeer::class`): what the key gate is asked with of a message that peer sent, as
     /// the face's own dispatch asks it. `None` for a peer the image does not declare, and for a
@@ -1815,6 +1825,7 @@ impl Dispatch<'_> {
         let Self {
             app,
             registry,
+            delivery,
             faces,
             ..
         } = self;
@@ -1823,7 +1834,7 @@ impl Dispatch<'_> {
             let mut asks = SnapshotAsks::of(&registry.legs, set.legs.snapshots);
             #[cfg(not(feature = "liveliness-get"))]
             let mut asks = NoRequesters;
-            with(app, &mut registry.delivery, set, &mut asks, others)
+            with(app, delivery, set, &mut asks, others)
         })
     }
 
@@ -1976,7 +1987,7 @@ impl Dispatch<'_> {
     ) -> usize {
         wz_session_core::pubsub::LocalSubscribers::local_publish(
             &mut self.app.tables,
-            &mut self.registry.delivery,
+            &mut self.delivery,
             sample,
         )
     }
@@ -1995,7 +2006,7 @@ impl Dispatch<'_> {
         let (_, queryables) = self.app.tables.queries_mut();
         wz_session_core::query::ask_local_queryables(
             queryables,
-            &mut self.registry.delivery,
+            &mut self.delivery,
             envelope,
             keyexpr,
             query,
@@ -2162,7 +2173,7 @@ impl Dispatch<'_> {
             NetworkMessage::Response(response) => {
                 if let Some(reply) = self.take_reply(face, response) {
                     let call = self.admit_reply(face, &reply);
-                    self.registry.offer_reply(call, &reply);
+                    self.delivery.offer_reply(call, &reply);
                 }
             }
             NetworkMessage::ResponseFinal(response_final) => {
@@ -2241,13 +2252,13 @@ impl Dispatch<'_> {
                 // tables' row of the get and the face's legs alone.
                 let reply = unsafe { super::reply_past_the_read(reply, record) };
                 let call = self.admit_reply(face, &reply);
-                self.registry.offer_reply(call, &reply);
+                self.delivery.offer_reply(call, &reply);
             }
             Ok(None) => {}
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 if let Some(reply) = self.project_reply(face, record) {
                     let call = self.admit_reply(face, &reply);
-                    self.registry.offer_reply(call, &reply);
+                    self.delivery.offer_reply(call, &reply);
                 }
             }
         }
@@ -2259,7 +2270,7 @@ impl Dispatch<'_> {
     fn offer_token(&mut self, face: HeldFace, interest_id: u64, keyexpr: &str) {
         let reply = wz_session_core::declare::liveliness_get::token_reply(interest_id, keyexpr);
         let call = self.admit_token(face, interest_id, &reply);
-        self.registry.offer_reply(call, &reply);
+        self.delivery.offer_reply(call, &reply);
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
@@ -2734,15 +2745,14 @@ impl Dispatch<'_> {
         let Self {
             app,
             registry,
+            delivery,
             faces,
             ..
         } = self;
-        let Registry {
-            delivery,
-            #[cfg(any(feature = "listen", feature = "group"))]
-            owed,
-            ..
-        } = &mut **registry;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let owed = &mut registry.owed;
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = registry;
         let mut done = true;
         faces.each_mut(&mut |_, set| {
             if set.retracting {
@@ -3395,6 +3405,8 @@ mod tests {
         /// The declaration watches a dispatch is handed beside the registry, as the session's
         /// state holds them.
         watches: crate::engine::DeclWatchesOf,
+        /// The delivery a dispatch is handed, as the session's state's round and plane make it.
+        delivery: RoundDelivery,
         arena: SessionArena,
         /// The key arena the registry's tables keep their keys in, lent from `arena`.
         keys: KeySpace,
@@ -3455,12 +3467,12 @@ mod tests {
             rows,
             test_gets(faces),
             test_peers(faces, pools, dial),
-            delivery,
         )?;
         Ok(Held {
             app,
             registry,
             watches,
+            delivery,
             arena,
             keys,
         })
@@ -4004,7 +4016,7 @@ mod tests {
             faces.add(&mut held.registry, id).expect("a free place");
         }
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
-            let delivery = &mut held.registry.delivery;
+            let delivery = &mut held.delivery;
             let peer = &mut faces.of(id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
@@ -4024,8 +4036,8 @@ mod tests {
         #[cfg(wz_round)]
         {
             // SAFETY: this thread is the round's one writer.
-            unsafe { held.registry.delivery.round.seal() };
-            assert!(held.registry.delivery.round.deliver(), "the appearances");
+            unsafe { held.delivery.round.seal() };
+            assert!(held.delivery.round.deliver(), "the appearances");
         }
         let tokens_used = |registry: &Registry| {
             registry
@@ -4048,8 +4060,14 @@ mod tests {
         );
         #[cfg(wz_round)]
         assert!(
-            !Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces)
-                .retract_owed(&mut || false),
+            !Dispatch::of(
+                &mut held.app,
+                &mut held.registry,
+                &held.watches,
+                held.delivery.clone(),
+                &mut faces
+            )
+            .retract_owed(&mut || false),
             "CONTROL: no room, so still owed"
         );
         #[cfg(not(wz_round))]
@@ -4070,13 +4088,19 @@ mod tests {
         #[cfg(wz_round)]
         {
             assert!(
-                Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces)
-                    .retract_owed(&mut || true),
+                Dispatch::of(
+                    &mut held.app,
+                    &mut held.registry,
+                    &held.watches,
+                    held.delivery.clone(),
+                    &mut faces
+                )
+                .retract_owed(&mut || true),
                 "every token retracted"
             );
             // SAFETY: this thread is the round's one writer.
-            unsafe { held.registry.delivery.round.seal() };
-            assert!(held.registry.delivery.round.deliver(), "the retractions");
+            unsafe { held.delivery.round.seal() };
+            assert!(held.delivery.round.deliver(), "the retractions");
         }
         // The read hands each token it takes to the subscribers itself; here the test is that
         // read, and the subscriber's sink is told nothing.
@@ -4127,7 +4151,13 @@ mod tests {
         }
         let others_of_face = |held: &mut Held, faces: &mut TestFaces, face| {
             let mut seen = None;
-            let mut hand = Dispatch::of(&mut held.app, &mut held.registry, &held.watches, faces);
+            let mut hand = Dispatch::of(
+                &mut held.app,
+                &mut held.registry,
+                &held.watches,
+                held.delivery.clone(),
+                faces,
+            );
             hand.with_face(face, false, &mut |_, _, _, _, others| {
                 let has = |key: &str| {
                     others.any(&mut |set| set.peer.remote_subscribers.has_matching(key))
@@ -4168,25 +4198,72 @@ mod tests {
     fn a_dispatch_tells_the_watches_held_beside_the_registry() {
         let mut held = held(1);
         let mut faces = TestFaces::with_dial(&mut held.registry);
-        Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces)
-            .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
+        Dispatch::of(
+            &mut held.app,
+            &mut held.registry,
+            &held.watches,
+            held.delivery.clone(),
+            &mut faces,
+        )
+        .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
         let sink = wz_capi_port::DeclWatchSink::shared(|_: wz_capi_port::DeclWatchEvent<'_>| {});
         held.watches
             .add(&mut *held.app, wz_capi_port::DeclPlane::Subscribers, sink)
             .map_err(|(refused, _)| refused)
             .expect("the session's watches have room for one");
         let read = core::cell::Cell::new(false);
-        Dispatch::of(&mut held.app, &mut held.registry, &held.watches, &mut faces).hear_decl_link(
-            || {
-                read.set(true);
-                None
-            },
-        );
+        Dispatch::of(
+            &mut held.app,
+            &mut held.registry,
+            &held.watches,
+            held.delivery.clone(),
+            &mut faces,
+        )
+        .hear_decl_link(|| {
+            read.set(true);
+            None
+        });
         assert!(
             read.get(),
             "the watch held beside the registry hears the link"
         );
         drop(faces);
+    }
+
+    /// The delivery a dispatch is made of the session's state is that state's: what it hands the
+    /// round lies in the round the state owns, and what it hands the queryables in the state's
+    /// plane. Turned red by a delivery made of any round or plane but the ones handed to it.
+    #[test]
+    fn a_dispatchs_delivery_is_the_session_states_own() {
+        #[cfg(wz_round)]
+        let lane = crate::round::leaked_placed(1);
+        #[cfg(not(wz_round))]
+        let lane = &();
+        // SAFETY: the plane lies in a box that is leaked, unmoved, and this owner is never dropped.
+        #[cfg(feature = "queryable")]
+        let plane = ManuallyDrop::new(unsafe {
+            wz_session_core::placed::Placed::written_at(
+                NonNull::from(alloc::boxed::Box::leak(super::super::query::leaked_plane(
+                    1,
+                ))),
+                |_| {},
+            )
+        });
+        #[cfg(not(feature = "queryable"))]
+        let plane = ManuallyDrop::new(());
+        // SAFETY: neither owner is ever dropped, so both outlive the delivery.
+        let delivery = unsafe { RoundDelivery::of_state(lane, &plane) };
+        #[cfg(wz_round)]
+        assert!(
+            core::ptr::eq(&*delivery.round, &**lane),
+            "the round the state owns"
+        );
+        #[cfg(feature = "queryable")]
+        assert!(
+            core::ptr::eq(&*delivery.plane, &**plane),
+            "the plane the state owns"
+        );
+        let _ = delivery;
     }
 
     /// A session that dials nothing builds its dial role's face a set of no rows, which takes no span
