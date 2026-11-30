@@ -7816,20 +7816,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(wz_round)]
         let _ = tx;
         for at in 0..self.transport.links.places() {
-            let Some(record) = self.transport.links.record_mut(at) else {
+            // The face's link, read off its record while its row in the face table is written.
+            let (Some(record), Some(place)) = (
+                self.transport.links.record_mut(at),
+                self.session.faces.get_mut(at),
+            ) else {
                 continue;
             };
-            // The face's link, read while its row is written: two parts of its record.
-            let Face { link, row, .. } = record;
-            if row.life.phase() != wz_session_core::link_life::LinkPhase::Up {
+            if place.row.life.phase() != wz_session_core::link_life::LinkPhase::Up {
                 continue;
             }
-            let Some(wire) = link.wire() else {
+            let Some(wire) = record.link.wire() else {
                 continue;
             };
             let app: &mut App = &mut self.session.app;
             let delivery: &mut RoundDelivery = &mut self.session.delivery;
-            let carried = OnThisThread((&mut **row, app, delivery));
+            let carried = OnThisThread((&mut *place.row, app, delivery));
             let settle = move |actions: &LinkActions<C, SinkOf<L>>| {
                 let (set, app, delivery) = carried.get();
                 registry::settle_set(app, delivery, set, actions);
