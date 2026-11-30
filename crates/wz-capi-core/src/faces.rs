@@ -2691,7 +2691,15 @@ pub struct SharedSession {
     /// session, so a job outlives neither it nor its `stop_ticker`. Only the advanced plane
     /// starts one, so a build without it carries neither the table nor the task.
     #[cfg(feature = "advanced")]
-    tickers: StdMutex<BTreeMap<u64, wz_runtime_tokio::periodic::PeriodicTask>>,
+    tickers: StdMutex<
+        BTreeMap<
+            u64,
+            (
+                wz_runtime_tokio::periodic::PeriodicTask,
+                Arc<wz_capi_port::HeldTick>,
+            ),
+        >,
+    >,
     /// The id the next periodic job takes. A space of its own and not the entity ids': a job is
     /// no declaration, so it neither spends an id a peer would read nor is refused when they are
     /// spent.
@@ -6669,27 +6677,36 @@ impl SharedSession {
         let id = self
             .next_ticker_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The task runs the job through its hold, which the stop waits on, and holds nothing of
+        // the job itself.
+        let held = Arc::new(wz_capi_port::HeldTick::new(tick));
+        let runs = Arc::clone(&held);
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),
             period_ms,
-            tick.into_shared(),
+            Arc::new(move || runs.run()),
         );
         self.tickers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, task);
+            .insert(id, (task, held));
         id
     }
 
-    /// End the periodic job `id`: its task is aborted, outside the table's lock.
+    /// End the periodic job `id`, outside the table's lock: once a run in flight has ended and the
+    /// job has been let go of, unless this thread is inside that run or a delivery of the session
+    /// ([`wz_capi_port::Tickers::stop_ticker`]); then its task is aborted.
     #[cfg(feature = "advanced")]
     pub fn stop_ticker(&self, id: u64) {
-        let task = self
+        let job = self
             .tickers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&id);
-        drop(task);
+        if let Some((task, held)) = job {
+            held.stop(self.deliveries.delivers_here());
+            drop(task);
+        }
     }
 
     /// Record a C subscription in the SSOT and declare it on every live face.
