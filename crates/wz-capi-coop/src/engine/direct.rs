@@ -1981,37 +1981,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for DialHeld<'_, L, 
 pub(super) struct DirectParts<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The link's session, which the session's sends are lent.
     wire: Option<Wire<C, SinkOf<L>>>,
-    /// The row's word that the link's actions are placed, cleared as these parts go, after the
-    /// wire, which holds the actions.
-    #[cfg(feature = "threads")]
-    placed: PlacedActions,
+    /// The actions of the link, which lie in the face's row, dropped there as these parts go,
+    /// after the wire, which holds a reference to them.
+    placed: PlacedActions<L, C>,
     of: PhantomData<fn() -> L>,
 }
 
-/// The parts' hold of the word of the face's row that says the actions of a link placed in the
-/// row are still held (`DirectFace::actions_placed`): set as the link's parts are made, and
-/// cleared as they are dropped, on whichever thread drops them. A placement that finds it set
-/// owes the made link its handshake until the read pays the place (`DirectSlot::owes_placing`).
-#[cfg(feature = "threads")]
-struct PlacedActions(NonNull<AtomicBool>);
+/// The actions of a link placed in a face's row, with the two halves they hold.
+type RowActions<L, C> = wz_runtime_coop::transport::ActionsCellOf<Face<C, L>>;
 
-#[cfg(feature = "threads")]
-impl PlacedActions {
-    /// The hold of `word`, set placed until the hold goes.
-    fn of(word: &AtomicBool) -> Self {
-        word.store(true, Ordering::Release);
-        Self(NonNull::from(word))
+/// The place in a face's row its link's actions lie in while the link is placed: written by the
+/// placing (`CoopEngine::place_link_session`, `PumpPlace::actions`) and dropped by the parts
+/// that hold the link's wire as they go (`PlacedActions`). Every other holder of the actions (the
+/// pump and its binding, the records, the wire, the record's count) reaches them by a reference
+/// that counts nothing (`CoopActions::Row`), let go of before the parts are.
+struct ActionsRoom<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    core::cell::UnsafeCell<MaybeUninit<RowActions<L, C>>>,
+);
+
+// SAFETY: the room holds a value only from a placing to the drop of the parts made with it, and is
+// reached only through the references the placing made on the actions, held under the holds a
+// counted cell's handles on them were held under (the face's read slot, its send place, the
+// session's lock); the actions are of the session's lock kind (`SessionLock`), as they were in
+// their cell of the session's table, which every thread that holds one of those reached.
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> Send for ActionsRoom<L, C> {}
+// SAFETY: as `Send`.
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> Sync for ActionsRoom<L, C> {}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> ActionsRoom<L, C> {
+    /// The place the actions are written in.
+    fn place(&self) -> NonNull<RowActions<L, C>> {
+        // SAFETY: a cell's pointer is never null.
+        unsafe { NonNull::new_unchecked(self.0.get().cast::<RowActions<L, C>>()) }
     }
 }
 
-#[cfg(feature = "threads")]
-impl Drop for PlacedActions {
+/// The parts' hold of the actions their link placed in the face's row: dropped there as the parts
+/// are, on whichever thread drops them, and, with `threads`, the row's word that says they are
+/// placed (`DirectFace::actions_placed`) cleared after them, which a placement that finds set
+/// owes the made link its handshake until the read pays the place (`DirectSlot::owes_placing`).
+struct PlacedActions<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    actions: NonNull<RowActions<L, C>>,
+    #[cfg(feature = "threads")]
+    word: NonNull<AtomicBool>,
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> PlacedActions<L, C> {
+    /// The hold of the actions the placing of `face`'s link wrote in its row, marked placed until
+    /// the hold goes.
+    fn of(face: &DirectFace<L, C>) -> Self {
+        #[cfg(feature = "threads")]
+        face.actions_placed.store(true, Ordering::Release);
+        Self {
+            actions: face.actions.place(),
+            #[cfg(feature = "threads")]
+            word: NonNull::from(&face.actions_placed),
+        }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for PlacedActions<L, C> {
     fn drop(&mut self) {
-        // SAFETY: the word lies in the face's row, where it stays for the engine's life
-        // (`DirectFace::init_at`), and the row drops its place, and with it these parts, before
-        // the word (the order of `DirectFace`'s fields). It is written through shared references
-        // alone.
-        unsafe { self.0.as_ref() }.store(false, Ordering::Release);
+        // SAFETY: the room lies in the face's row, where it stays for the engine's life
+        // (`DirectFace::init_at`), and holds the actions the placing wrote, which nothing but
+        // this hold drops; the parts' wire, the one holder of a reference to them left, went
+        // before this (`DirectParts`' fields), the pump and the records before the parts
+        // (`DirectSlot::drop_link`), and the record's count before the link was let go of.
+        unsafe { core::ptr::drop_in_place(self.actions.as_ptr()) };
+        // SAFETY: the word lies in the same row, written through shared references alone.
+        #[cfg(feature = "threads")]
+        unsafe { self.word.as_ref() }.store(false, Ordering::Release);
     }
 }
 
@@ -2027,25 +2066,16 @@ impl Drop for PlacedActions {
 // their place is reached by one thread at a time: the one of the session's form (`DirectOwner`),
 // or, with `threads`, the holder of the place's own lock (`DirectLock`); a change of the place
 // a look at the life could not make under the session's lock is the read's, with its slot held
-// (`DirectSlot::pay_site`). With `threads`, the parts' hold of the row's word that the actions
-// are placed (`PlacedActions`) names an atomic of the row, which outlives the parts, and its drop
-// stores to it on whichever thread drops them.
+// (`DirectSlot::pay_site`). The parts' hold of the actions the link placed in the face's row
+// (`PlacedActions`) names the row's room and, with `threads`, an atomic of the row, both of which
+// outlive the parts; its drop drops the actions there and stores to the atomic on whichever thread
+// drops the parts, the actions being of the session's lock kind as in their cell they were.
 unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceParts for DirectParts<L, C> {}
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectParts<L, C> {
-    /// The parts of the link whose wire is `wire`.
-    #[cfg(not(feature = "threads"))]
-    fn holding(wire: Wire<C, SinkOf<L>>) -> Self {
-        Self {
-            wire: Some(wire),
-            of: PhantomData,
-        }
-    }
-
-    /// The parts of the link whose wire is the first, holding the row's word that its actions are
-    /// placed.
-    #[cfg(feature = "threads")]
-    fn holding((wire, placed): (Wire<C, SinkOf<L>>, PlacedActions)) -> Self {
+    /// The parts of the link whose wire is the first, holding the actions the link placed in the
+    /// face's row.
+    fn holding((wire, placed): (Wire<C, SinkOf<L>>, PlacedActions<L, C>)) -> Self {
         Self {
             wire: Some(wire),
             placed,
@@ -2354,12 +2384,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// life of the face's record was closed, and a dial under way in it let go of, by the
     /// session's end of its links (`end_links`).
     fn let_go(&mut self, site: &DirectSite<L, C>) {
+        self.let_go_receive();
+        self.empty_site(site);
+    }
+
+    /// Let go of the receive half of the link: the link a dial made, with any handshake owed it,
+    /// and the pump. The parts in the face's place are left there, for the face's drop.
+    fn let_go_receive(&mut self) {
         self.opened = None;
         #[cfg(feature = "threads")]
         {
             self.handshake_owed = false;
         }
-        self.drop_link(site);
+        self.drop_pump();
     }
 
     /// Build the group's session in the row from `seat`, what a join of the group owed it, on
@@ -2598,6 +2635,10 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// place holds before it.
     #[cfg(feature = "threads")]
     actions_placed: AtomicBool,
+    /// Where the actions of the link placed in the row lie, with the two halves they hold, from
+    /// its placing until the parts that hold its wire go (`PlacedActions`): the row holds them,
+    /// so a link made after the open takes no cell of the session's table for them.
+    actions: ActionsRoom<L, C>,
     /// The hold of `site` an operation keeps while it runs (`CoopEngine::hold_faces`).
     #[cfg(wz_face_places)]
     kept: KeptSend<L, C>,
@@ -2754,6 +2795,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             addr_of_mut!((*at).end).write(EndFlags::default());
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).actions_placed).write(AtomicBool::new(false));
+            addr_of_mut!((*at).actions).write(ActionsRoom(core::cell::UnsafeCell::new(
+                MaybeUninit::uninit(),
+            )));
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
             addr_of_mut!((*at).read).write(ReadHalf {
@@ -2830,11 +2874,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         }
     }
 
-    /// Let go of the link with the face owned whole, and leave the group whose session the row
-    /// holds: the engine's drop.
+    /// Let go of the link's receive half with the face owned whole, and leave the group whose
+    /// session the row holds: the engine's drop. The parts in the face's place stay until the
+    /// face's own drop, after the session's end of its links, which closes the link through them
+    /// and retires what its session counted through its actions.
     fn let_go_owned(&mut self) {
         let slot = &mut <CoopForm as LockForm>::get_mut(&mut self.slot).0;
-        slot.let_go(&self.site);
+        slot.let_go_receive();
         #[cfg(feature = "group")]
         slot.leave_group();
     }
@@ -3366,6 +3412,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
         {
             let at = self.slot.at();
             self.engine.direct.hold_face(at, false);
+            // The record lets go of the link first, so what its session counted is retired through
+            // the actions before the place's parts drop them.
+            self.core.transport.links.put_link(at, Link::Idle);
             self.slot.clear(&self.face.site);
             self.core.remove_face(at);
         }
@@ -5194,8 +5243,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         endpoint: Option<&DialEndpoint>,
     ) -> Result<(), TransportRefusal> {
         slot.drop_link(&face.site);
-        // A dial's placing owes its handshake while the last link's actions are placed
-        // (`Self::begin_handshake`), and a taken link's pays the place first (`Self::take_link`).
+        // The made link's actions are written in the row's room, which the last link's left: a
+        // dial's placing owes its handshake while they are placed (`Self::begin_handshake`), and a
+        // taken link's pays the place first (`Self::take_link`).
         #[cfg(feature = "threads")]
         debug_assert!(
             !face.actions_placed.load(Ordering::Acquire),
@@ -5254,6 +5304,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 due: None,
+                // The room holds no actions: the last link's went with its parts, dropped by the
+                // drop of the link above or, owed, before this placing was made.
+                actions: face.actions.place(),
             },
         )?;
         let PlacedWire {
@@ -5285,10 +5338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, and what was owed to the last link is let go of
         // (`FaceSite::hold`).
-        #[cfg(not(feature = "threads"))]
-        let carried = OnThisThread(wire);
-        #[cfg(feature = "threads")]
-        let carried = OnThisThread((wire, PlacedActions::of(&face.actions_placed)));
+        let carried = OnThisThread((wire, PlacedActions::of(face)));
         let parts = FaceHeld::gather(move || DirectParts::holding(carried.get()));
         slot.fill_site(&face.site, parts);
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,

@@ -2307,8 +2307,10 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
 /// holds one link, so a lost link whose cell is not given back leaves the next dial no cell.
 /// Turned red by actions held on the heap, which take no cell of the table, or by a cell too small
 /// for the halves beside the actions, which refuses the link.
-/// A session whose tables take their memory on use lends its links no table (`tests::on_use`).
-#[cfg(not(wz_on_use))]
+/// A session whose tables take their memory on use lends its links no table (`tests::on_use`), and
+/// one whose read steps each face's link itself holds the actions in the face's row (the test
+/// below).
+#[cfg(all(wz_round, not(wz_on_use)))]
 #[test]
 fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
     each_seed(|seed| {
@@ -2338,6 +2340,41 @@ fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
             "the lost link's cell to go back and the link dialled again to hold one",
             || engine.faces_up() == 1 && engine.link_actions_in_use() == Some(1),
         );
+    });
+}
+
+/// Where the read steps each face's link itself, a link's actions and their two halves lie in the
+/// face's row, written there at its placing and dropped with the parts that held its wire: the
+/// plan lays out no table of actions, the dial role's link comes up holding none, and the link
+/// dialled again after the first is lost comes up in the same row, the lost link's actions gone
+/// first. Turned red by a placing that takes a cell of a table for the actions, or one that finds
+/// the row's room still holding the lost link's (a debug build asserts it).
+#[cfg(all(not(wz_round), not(wz_on_use)))]
+#[test]
+fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            max_faces: 0,
+            ..sim.config()
+        });
+        sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
+        assert_eq!(
+            engine.link_actions_in_use(),
+            None,
+            "no table of actions is laid out: the row holds them"
+        );
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.reads_until(&engine, "the link dialled again up", || {
+            engine.faces_up() == 1
+        });
+        assert_eq!(engine.link_actions_in_use(), None);
     });
 }
 

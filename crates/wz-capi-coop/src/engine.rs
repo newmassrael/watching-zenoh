@@ -176,8 +176,8 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 // The cell a link's actions are placed in with their two halves, laid out where the arena holds
-// the links' cells.
-#[cfg(not(wz_on_use))]
+// the links' cells and the links run as tasks.
+#[cfg(all(wz_round, not(wz_on_use)))]
 use wz_runtime_coop::transport::ActionsCell;
 pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
 use wz_runtime_coop::transport::{
@@ -5781,8 +5781,9 @@ type HeldGate<C, D> = CellRc<LinkGate<C, D>, LinkCount>;
 type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
 
 /// The bytes of each link's cells a session over `links` on the clock `C` lays out: a cell for
-/// each link's driver as large as the largest the links open, one for its gates, and one for its
-/// actions with the two halves they hold beside them (`ActionsCell`). None where the tables take
+/// each link's driver as large as the largest the links open, one for its gates, and, where its
+/// links run as tasks, one for its actions with the two halves they hold beside them
+/// (`ActionsCell`). None where the tables take
 /// their memory on use, whose links' parts are made on the heap ([`LinkCount`]).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<C: ClockSource + 'static, L: CoopLinks>(links: &L) -> LinkCells<usize> {
@@ -5799,8 +5800,21 @@ pub(crate) const fn cells_of<C: ClockSource + 'static, D: ?Sized + DynSink>(
     LinkCells {
         driver,
         gate: CellRc::<LinkGate<C, D>>::cell_bytes(),
-        actions: CellRc::<ActionsCell<LinkRuntime<C, D>, CoopTime<C>>>::cell_bytes(),
+        actions: actions_cell_bytes::<C, D>(),
     }
+}
+
+/// The bytes of the cell a link's actions and their halves lie in, where the links run as tasks of
+/// one set (`wz_round`). Where the read steps each face's link itself the actions lie in the face's
+/// row (`direct::ActionsRoom`), and no table of them is laid out.
+#[cfg(all(wz_round, not(wz_on_use)))]
+const fn actions_cell_bytes<C: ClockSource + 'static, D: ?Sized + DynSink>() -> usize {
+    CellRc::<ActionsCell<LinkRuntime<C, D>, CoopTime<C>>>::cell_bytes()
+}
+
+#[cfg(all(not(wz_round), not(wz_on_use)))]
+const fn actions_cell_bytes<C: ClockSource + 'static, D: ?Sized + DynSink>() -> usize {
+    0
 }
 
 /// What an open lays out after the rows its limits size ([`lay_out_open`]), which the session's
