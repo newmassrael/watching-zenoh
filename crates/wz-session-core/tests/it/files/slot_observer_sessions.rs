@@ -12,8 +12,12 @@
 //! table and its pushes under the refused ids go nowhere, while the other's are
 //! delivered.
 //!
-//! Compiles only on the fixed backing, where the tables' capacities are hard.
+//! Compiles only on the fixed backing, where the tables' capacities are hard, and where the
+//! tables read a frame's owned records: a build that lends every record (`rx-lent-only`) hands
+//! them through the walk of the frame, which only the crate's own tests can drive
+//! (`slot_observer`'s tests run the two-session case in that form).
 #![cfg(all(
+    not(feature = "rx-lent-only"),
     feature = "bounded-heapless",
     feature = "codec-push",
     feature = "codec-declare",
@@ -23,7 +27,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_session_core::caps;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+use wz_session_core::driver_loop::{frame_records, DriverLoopOutcome, IterationEvent};
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::PeerTables;
@@ -41,7 +45,7 @@ fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
         priority: wz_session_core::qos::Priority::DEFAULT,
         reliable: true,
         sn: 0,
-        messages,
+        messages: frame_records(messages),
         has_ext: false,
         extensions: Vec::new(),
     }

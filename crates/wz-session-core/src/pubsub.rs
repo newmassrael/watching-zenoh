@@ -6156,8 +6156,11 @@ mod tests {
             has_ext: false,
             extensions: Vec::new(),
         };
-        crate::driver_loop::deliver_frame(&outcome, |event| {
-            registry.dispatch_iteration_event(event)
+        // A build that lends every record hands the Push lent, taken by its kind.
+        crate::driver_loop::deliver_frame(&outcome, |event| match event {
+            #[cfg(wz_lent_records)]
+            IterationEvent::InPlace(record) => registry.dispatch_record(&record),
+            event => registry.dispatch_iteration_event(event),
         });
         assert_eq!(
             *captured.lock().unwrap(),
