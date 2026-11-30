@@ -37,10 +37,9 @@
 //!   addr, record zid, seed the RX SN baselines); Frame -> the A1b DATA
 //!   plane (below); Fragment -> the R311kn reassembly arm
 //!   (`reassembly`-gated:
-//!   [`ingest_multicast_fragment`](wz_session_core::multicast_dispatch::ingest_multicast_fragment)
-//!   SN-gates per peer, reassembles per (slot, channel) chain, and fans
-//!   the completed message through the same observer event the Frame arm
-//!   uses; without the feature the MID is dropped — pico "Fragment
+//!   the group's fragment ingest SN-gates per peer, reassembles per (slot, channel)
+//!   chain, and lends the completed message's records as the Frame arm lends
+//!   a frame's; without the feature the MID is dropped — pico "Fragment
 //!   dropped because fragmentation feature is deactivated"); KeepAlive ->
 //!   [`refresh_by_src`](MulticastDispatcher::refresh_by_src); Close ->
 //!   [`close_by_src`](MulticastDispatcher::close_by_src) (chains aborted

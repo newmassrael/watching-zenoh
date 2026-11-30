@@ -400,7 +400,7 @@ struct OwedKeyexprs {
     interest_id: u64,
     /// The key the interest names, `None` for every key. A key the member named by a declaration
     /// of its own arrives here as the literal it declared, the group's dispatch having resolved
-    /// it per member (`MulticastDispatcher::apply_declared_aliases`).
+    /// it per member as its records are lent (`InPlaceRecord::literal_key`).
     restriction: Option<alloc::string::String>,
     /// Whether this answer ends the interest: it asks for no other kind, so nothing else stages
     /// its final.

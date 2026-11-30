@@ -9794,7 +9794,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             // A source-only face carries no per-peer alias table, so a literal
             // (id==0) push yields its suffix and an aliased id-only push yields
             // None and is dropped. wz resolves a group peer's aliases UPSTREAM of
-            // here, per peer by source address, in `apply_declared_aliases`.
+            // here, per peer by source address, as the group's walk lends each record.
             InboundFace::SourceOnly => match key.id {
                 0 => key.suffix.map(|text| (Cow::Borrowed(text), None)),
                 _ => None,
