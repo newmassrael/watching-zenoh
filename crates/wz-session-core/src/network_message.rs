@@ -7968,7 +7968,6 @@ mod repeated_extension_tests {
 ))]
 mod declared_ingress_tests {
     use super::*;
-    use wz_codecs_test_support::TestWire as _;
 
     /// An ingress that refuses every Declare, counting the ones it is asked about.
     struct RefusesDeclares(usize);

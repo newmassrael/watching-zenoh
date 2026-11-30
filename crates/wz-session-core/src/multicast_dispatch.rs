@@ -6674,7 +6674,6 @@ mod tests {
             DeclKexpr, DeclSubscriber, Declare, DeclareVariant, UndeclSubscriber, Wireexpr,
             WireexprLocal, WireexprVariant,
         };
-        use wz_codecs_test_support::TestWire as _;
 
         let key = |id, suffix: &'static str| Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {

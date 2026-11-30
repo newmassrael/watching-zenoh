@@ -423,10 +423,15 @@ mod tests {
     fn a_reply_is_read_off_the_message() {
         let put = crate::push_build::build_push_literal("k", b"v").unwrap();
         assert!(!OwnedSend::publication(put, true, Priority::DEFAULT).is_reply());
-        let answer = crate::declare_build::build_declare_final_reply(7);
-        assert!(
-            OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(answer))).is_reply()
-        );
+        // The final of an interest's replies, which only a build that answers interests makes.
+        #[cfg(feature = "declare-final")]
+        {
+            let answer = crate::declare_build::build_declare_final_reply(7);
+            assert!(
+                OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(answer)))
+                    .is_reply()
+            );
+        }
         let announced = crate::declare_build::build_declare_kexpr(7, "demo/k").unwrap();
         assert!(
             !OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(announced)))
