@@ -1177,8 +1177,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The key every publisher of the subscriber is detected on, written once for the two
         // subscriptions on it.
-        let key = detection_key(base);
-        let detection = key.finish().ok();
+        let key = crate::advanced_ke::publisher_detection_key(base);
+        let detection = key.as_ref().map(crate::advanced_ke::AdvKey::prefix);
 
         // The late-publisher subscription, declared to replay the tokens already alive: the
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
@@ -1505,15 +1505,6 @@ fn fixed_key(text: &str) -> Option<FixedKey> {
 fn history_key(base: &str) -> FixedKey {
     let mut key = FixedKey::new();
     crate::advanced_ke::write_history_get_ke(&mut key, base);
-    key
-}
-
-/// The key every publisher of `base` is detected on, `<base>/@adv/pub/**`, written where its
-/// caller keeps it: one longer than a session stores reads as refused, as the engine refuses a key
-/// no row of a session holds.
-fn detection_key(base: &str) -> FixedKey {
-    let mut key = FixedKey::new();
-    crate::advanced_ke::write_publisher_detection_ke(&mut key, base);
     key
 }
 

@@ -71,10 +71,9 @@ pub(crate) struct BlockOptions<'a> {
     pub(crate) metadata: Option<&'a str>,
 }
 
-/// An advanced publisher's `@adv` key, written where its declaration keeps it for the call, with
-/// no memory of its own: as long as the longest key a session stores.
-pub(crate) type AdvKey =
-    wz_session_core::text_out::FixedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>;
+/// An advanced publisher's `@adv` key, written where its declaration keeps it for the call: the
+/// shared grammar's key in place.
+pub(crate) use wz_ext_pubsub::advanced_ke::AdvKey;
 
 /// The block beside an advanced publisher's plain publisher.
 pub(crate) struct Block {
