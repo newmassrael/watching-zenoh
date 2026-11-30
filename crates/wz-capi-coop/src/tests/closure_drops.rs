@@ -597,6 +597,80 @@ fn a_listener_undeclared_from_its_own_callback_is_let_go_of_after_the_call() {
     assert_eq!(calls.load(Ordering::SeqCst), 1, "told once, then gone");
 }
 
+/// A matching listener undeclared on another thread while its callback runs: the undeclaration
+/// returns only once the call has returned and the callback is let go of, as an entity's does,
+/// while the thread that called it goes on. The undeclaration from inside a callback, which
+/// returns at once, is the test above. Turned red by an undeclaration that returns with the call
+/// still running or the callback still held.
+#[cfg(all(feature = "key-matching-listener", feature = "threads"))]
+#[test]
+fn a_listeners_undeclaration_on_another_thread_waits_for_its_running_call() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let token = Arc::new(());
+    let alive = Arc::downgrade(&token);
+    let called = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let sink = {
+        let called = Arc::clone(&called);
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        MatchingSink::shared(move |_matching: bool| {
+            let _ = &token;
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx.lock().unwrap().recv();
+            called.store(true, Ordering::SeqCst);
+        })
+    };
+    let id = engine
+        .declare_matching_listener(FilterPlane::Subscribers, "demo/wait/m", sink, false)
+        .expect("a row is free");
+    super::until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    router.send(super::Command::DeclareSubscriber(1, "demo/**"));
+    let reader = {
+        let engine = engine.clone();
+        let called = Arc::clone(&called);
+        std::thread::spawn(move || {
+            while !called.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback is called");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = engine.clone();
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            engine.undeclare_matching_listener(id);
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration waits while the call runs"
+    );
+    assert!(alive.upgrade().is_some(), "CONTROL: the callback is held");
+    release.send(()).expect("the callback waits");
+    undeclarer.join().expect("the undeclaration returns");
+    assert!(
+        alive.upgrade().is_none(),
+        "it returned with the callback let go of"
+    );
+    reader.join().expect("the reader returns");
+}
+
 /// Two listeners owed their verdict in one delivery, the first undeclaring itself from inside its
 /// call: the hand-out that finds the first's row gone lets its callback go and goes on to the
 /// second, which is told once. Turned red by a hand-out that stops at a listener whose row went
