@@ -99,7 +99,6 @@ impl GarbageCollector {
         R: SessionRuntime + 'static,
         T: TimeSource + Send + Sync + 'static,
         B: StorageBackend + Send + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Clone + Send + 'static,
     {

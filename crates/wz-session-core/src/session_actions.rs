@@ -3486,22 +3486,25 @@ struct LinkSeed {
 
 impl LinkSeed {
     /// R2825 (`transport-stats`) — open this link in the session's stats
-    /// partition, labelled with the locator pair its driver resolved at open.
-    /// A driver with no endpoints gets no slot: its link-scoped families are
-    /// not recorded, rather than recorded under invented labels.
-    fn open<R: SessionRuntime>(driver: &R::LinkSink) -> Self {
+    /// partition, labelled with the locator pair written from the ends its
+    /// placement copied (`facts`). A link with no ends gets no slot: its
+    /// link-scoped families are not recorded, rather than recorded under
+    /// invented labels.
+    fn open(facts: &crate::link_facts::LinkFacts) -> Self {
         #[cfg(feature = "transport-stats")]
         {
             let mut metrics = crate::stats_registry::TransportMetrics::default();
-            let slot =
-                crate::link::LinkEndsText::link_endpoints(R::link_driver(driver)).map(|ends| {
+            let slot = facts
+                .ends()
+                .and_then(|ends| ends.endpoints().ok())
+                .map(|ends| {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                 });
             Self { metrics, slot }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = driver;
+            let _ = facts;
             Self {}
         }
     }
@@ -3513,7 +3516,9 @@ impl LinkSeed {
 /// the session's kernel, the larger half, is never a value of the frame that makes the link.
 #[cfg(not(feature = "session-slot"))]
 pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
-    driver: R::LinkSink,
+    /// The link, placed, and the facts its placement copied.
+    place: R::LinkPlace,
+    facts: crate::link_facts::LinkFacts,
     params: SessionInitParams,
     clock: T,
     seed: LinkSeed,
@@ -3539,7 +3544,8 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// them partly written, and whoever reserved them then neither reads nor drops them.
     pub unsafe fn write(self, link: *mut LinkState<R>, core: *mut SessionCore<R, T>) {
         let Self {
-            driver,
+            place,
+            facts,
             params,
             clock,
             seed,
@@ -3548,7 +3554,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
-            SessionLinkActions::<R, T>::init_link(link, driver, &seed, due);
+            SessionLinkActions::<R, T>::init_link(link, place, facts, &seed, due);
             SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
         }
     }
@@ -3647,9 +3653,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let seed = LinkSeed::open::<R>(&driver);
+        let place = R::place_link(driver);
+        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
+        let seed = LinkSeed::open(&facts);
         let (link, core) = hold(HalvesMaking {
-            driver,
+            place,
+            facts,
             params,
             clock,
             seed,
@@ -3695,10 +3704,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: SessionInitParams,
         clock: T,
     ) {
-        let seed = LinkSeed::open::<R>(&driver);
+        let place = R::place_link(driver);
+        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
+        let seed = LinkSeed::open(&facts);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
-            Self::init_link(core::ptr::addr_of_mut!((*at).link), driver, &seed, None);
+            Self::init_link(
+                core::ptr::addr_of_mut!((*at).link),
+                place,
+                facts,
+                &seed,
+                None,
+            );
             Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
@@ -3731,7 +3748,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `at` is valid for writes of a `LinkState` and holds no live value.
     unsafe fn init_link(
         at: *mut LinkState<R>,
-        driver: R::LinkSink,
+        place: R::LinkPlace,
+        facts: crate::link_facts::LinkFacts,
         seed: &LinkSeed,
         due: Option<DueLend<R::Word>>,
     ) {
@@ -3742,9 +3760,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             at,
             LinkState {
                 #[cfg(feature = "transport-stats")]
-                tx: crate::transport_tx::LinkTx::new(driver, seed.slot),
+                tx: crate::transport_tx::LinkTx::placed(place, facts, seed.slot),
                 #[cfg(not(feature = "transport-stats"))]
-                tx: crate::transport_tx::LinkTx::new(driver),
+                tx: crate::transport_tx::LinkTx::placed(place, facts),
                 stamps: StampWords::new(),
                 due_ms: due,
                 #[cfg(any(

@@ -7,9 +7,9 @@
 //! [`wz_session_core::link::SessionRuntime`] extends
 //! [`wz_runtime_core::Runtime`] with the per-profile *storage* of the
 //! [`wz_session_core::link::BoxedLinkDriver`] write seam, so that
-//! `SessionLinkActions<R: SessionRuntime, T>` can hold one `R::LinkSink`
-//! field and reach the pure `&dyn BoxedLinkDriver` through
-//! [`SessionRuntime::link_driver`] without a third generic. This module
+//! `SessionLinkActions<R: SessionRuntime, T>` is made over one `R::LinkSink`
+//! and reaches the pure `&dyn BoxedLinkDriver` by resolving its place
+//! ([`SessionRuntime::hold_link`]) without a third generic. This module
 //! supplies that binding for the lwIP MCU profile, mirroring the AP
 //! binding in `wz_runtime_tokio::runtime_impl`.
 //!
@@ -208,21 +208,6 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
         crate::link_cells::CellRc::try_on_heap(actions).ok_or(HeapRefused)
-    }
-
-    fn link_driver(sink: &Self::LinkSink) -> &D {
-        #[cfg(not(feature = "session-slot"))]
-        {
-            // The handle derefs to the driver the action methods send through: `dyn
-            // BoxedLinkDriver` for the profile that picks its link at run time, the driver's own
-            // type otherwise. No auto-trait coercion is needed (the MCU sink carries none),
-            // unlike the AP `&**sink` which also drops `+ Send + Sync`.
-            sink
-        }
-        #[cfg(feature = "session-slot")]
-        {
-            sink.driver()
-        }
     }
 
     // The transmit half keeps the counted handle on the link's cell (or, on the fixed-memory

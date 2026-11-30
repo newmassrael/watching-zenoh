@@ -277,7 +277,6 @@ fn issue_recovery_get<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let reply_states = Arc::clone(statesref);
@@ -375,7 +374,6 @@ fn issue_recovery_query<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let zid_hex = zid_to_zenoh_hex(req.source.zid());
@@ -461,7 +459,6 @@ fn issue_history_query<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let history_ke = crate::advanced_ke::history_get_ke(base_keyexpr);
@@ -528,7 +525,6 @@ fn issue_late_publisher_query<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let zid_hex = zid_to_zenoh_hex(zid);
@@ -600,7 +596,6 @@ fn issue_timestamped_late_publisher_query<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     // The recovery reads each reply's timestamp (`reply.timestamp()` becomes the sample's), and
@@ -662,7 +657,6 @@ fn issue_unidentified_late_publisher_query<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     // The recovery reads each reply's timestamp (`reply.timestamp()` becomes the sample's), and
@@ -719,7 +713,6 @@ fn on_late_publisher_detected<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     // A Delete (the token's publisher left) needs no recovery — but it is no
@@ -848,7 +841,6 @@ fn run_periodic_tick<R, T>(
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let requests = {
@@ -1135,7 +1127,6 @@ fn declare_subscription<R, T>(
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let options = options.with_retraction_naming(
@@ -1389,7 +1380,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     >
     where
         T: TimeSource + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         <R as SessionRuntime>::IterationWork: crate::session::BufferedWork,
     {
@@ -1423,7 +1413,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     where
         R: 'static,
         T: TimeSource + Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Send + 'static,
         <R as SessionRuntime>::IterationWork: crate::session::BufferedWork,
@@ -1447,7 +1436,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     ) -> Result<Self, AdvancedSubscribeError>
     where
         T: TimeSource + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
     {
@@ -1472,7 +1460,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     where
         R: 'static,
         T: TimeSource + Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Send + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
@@ -1502,7 +1489,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     ) -> Result<Self, AdvancedSubscribeError>
     where
         T: TimeSource + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
     {
@@ -1556,7 +1542,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     ) -> Result<Self, AdvancedSubscribeError>
     where
         T: TimeSource + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
     {
@@ -1620,7 +1605,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     where
         R: 'static,
         T: TimeSource + Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Send + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
@@ -1662,7 +1646,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     where
         R: 'static,
         T: TimeSource + Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Send + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
@@ -1683,7 +1666,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     where
         R: 'static,
         T: TimeSource + Send + Sync + 'static,
-        <R as SessionRuntime>::LinkSink: Send + Sync,
         SessionLinkActions<R, T>: Send + Sync + 'static,
         Session<R, T, Unicast>: Send + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
@@ -2127,7 +2109,6 @@ fn declare_detection_token<R, T>(
 where
     R: SessionRuntime + 'static,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let Some(detection) = options.subscriber_detection.as_ref() else {
@@ -2172,7 +2153,6 @@ fn declare_late_publisher_subscription<R, T>(
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     let subscription = if form.is_literal() {

@@ -142,6 +142,15 @@ impl LinkFacts {
         }
     }
 
+    /// The facts of the link `place` holds, read through its hold; the facts of no link
+    /// ([`Self::none`]) for a place that resolves to none.
+    pub fn placed_in<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
+        match R::hold_link(place) {
+            Some(link) => Self::of(&*link),
+            None => Self::none(),
+        }
+    }
+
     /// The facts of no link: one that carries and receives nothing, frames no batch, proved no key
     /// and names no kind, end or subject. What a half reads whose link resolved to nothing where it
     /// was made.

@@ -683,7 +683,6 @@ impl<R, T> RuntimeStorageManager<R, T>
 where
     R: SessionRuntime,
     T: TimeSource + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
     /// Host a new live storage from `config` on `session`: resolve
@@ -968,7 +967,6 @@ impl<R, T> crate::plugins_config::PluginsSink for StorageManagerSink<'_, R, T>
 where
     R: SessionRuntime + 'static,
     T: TimeSource + Send + Sync + 'static,
-    <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
     Session<R, T, Unicast>: Clone + Send + 'static,
 {

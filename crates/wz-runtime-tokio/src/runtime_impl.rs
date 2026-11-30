@@ -308,15 +308,6 @@ impl SessionRuntime for TokioRuntime {
         Ok(actions)
     }
 
-    fn link_driver(sink: &Self::LinkSink) -> &Self::Driver {
-        // `&**sink` drops the `+ Send + Sync` auto traits from the
-        // reference target — an allowed `&(dyn T + Send + Sync) ->
-        // &dyn T` coercion at this return position. (`AsRef` does NOT
-        // work here: `Arc<dyn _ + Send + Sync>::AsRef` targets the
-        // `+ Send + Sync` form, never the pure `dyn _`.)
-        &**sink
-    }
-
     // The transmit half owns its link's row by value: the senders of the worker threads share no
     // lock of the session's, so each resolves the generation the row's placer moved under the
     // row's counted hold, and a reconnect replaces the link by a retire, a reclaim once no send

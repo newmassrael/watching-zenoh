@@ -765,13 +765,26 @@ impl<R: SessionRuntime> LinkTx<R> {
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
         let place = R::place_link(driver);
-        let facts = crate::link_facts::PlacedFacts::of(match R::hold_link(&place) {
-            Some(link) => crate::link_facts::LinkFacts::of(&*link),
-            None => crate::link_facts::LinkFacts::none(),
-        });
-        Self {
+        let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
+        Self::placed(
             place,
             facts,
+            #[cfg(feature = "transport-stats")]
+            stats_slot,
+        )
+    }
+
+    /// [`Self::new`] over a link already placed: `place`, whose link's facts are `facts`
+    /// ([`crate::link_facts::LinkFacts::placed_in`]), for a maker that read them first.
+    #[inline]
+    pub fn placed(
+        place: R::LinkPlace,
+        facts: crate::link_facts::LinkFacts,
+        #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
+    ) -> Self {
+        Self {
+            place,
+            facts: crate::link_facts::PlacedFacts::of(facts),
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]

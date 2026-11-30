@@ -16,8 +16,8 @@
 //!   say how long the link may wait and judge the handshake, lease and
 //!   keep-alive deadlines when the loop hands them the time; the loop keeps
 //!   none of its own.
-//! - outbound is transparent: the FSM action methods call
-//!   `link_driver().send_blocking` on the link's own `BoxedLinkDriver`.
+//! - outbound is transparent: each send of the session resolves the link's
+//!   place and writes on the link's own `BoxedLinkDriver`.
 //!
 //! R2915 — the loop used to live in `wz-session-lwip`, typed on lwIP's link
 //! and UDP driver, so no MCU profile could run a session over any other

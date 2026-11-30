@@ -198,10 +198,6 @@ impl SessionRuntime for PlainRuntime {
         Ok(Arc::new(actions))
     }
 
-    fn link_driver(sink: &Self::LinkSink) -> &Self::Driver {
-        &**sink
-    }
-
     // A row the half owns by value, which the bundle's senders on any thread resolve under the
     // row's counted hold, so a test retires or replaces its link as a reconnect does.
     type LinkPlace = OwnedRow<PlainSink, AtomicU64>;
@@ -530,6 +526,25 @@ fn the_writer_only_ask_is_made_again_of_each_link_placed() {
         later.writer_only.load(Ordering::SeqCst),
         1,
         "a link placed after is asked too"
+    );
+}
+
+/// The facts of a placed link are read through its place's hold: the link's own while it is live,
+/// the facts of no link once it was retired. Turned red by `LinkFacts::placed_in` reading
+/// anything but the place's resolve.
+#[test]
+fn a_places_facts_are_its_links_and_none_once_retired() {
+    use crate::link::LinkKind;
+    use crate::link_facts::LinkFacts;
+    let link = BoundLink::new(512, ("here", "there"), LinkKind::Tcp);
+    let expected = LinkFacts::of(&link);
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(link);
+    let place = PlainRuntime::place_link(sink);
+    assert_eq!(LinkFacts::placed_in::<PlainRuntime>(&place), expected);
+    assert!(place.retire());
+    assert_eq!(
+        LinkFacts::placed_in::<PlainRuntime>(&place),
+        LinkFacts::none()
     );
 }
 
