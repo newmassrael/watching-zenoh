@@ -146,17 +146,17 @@ impl<S: ScoutStorage> ScoutIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let version = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let cbyte = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         let zid = if (cbyte & 0x08u8) != 0 {
             let _len = (cbyte >> 4) & 0xF;
             let _n = cursor.settle((_len as usize).checked_add(1).ok_or(CodecError::LengthOutOfRange));
-            Some(cursor.take_slice(_n))
+            Some(::sce_forge_runtime::cold::take_slice(cursor, _n))
         } else {
             None
         };
@@ -347,10 +347,12 @@ impl ScoutWire {
         if let Some(_n) = _f_d_cbyte_zid_len_m1 {
             _c_cbyte = (_c_cbyte & !0xF0) | ((_n as u8) << 4);
         }
-        w.write_u8(src.version())?;
-        w.write_u8(_c_cbyte)?;
+        ::sce_forge_runtime::cold::put_u8(w, src.version())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_cbyte)?;
         if let Some(_v) = src.zid() {
-            _v.write_to(w)?;
+            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
+                ::sce_forge_runtime::cold::put_slice(w, _s)?;
+            }
         }
         Ok(())
     }
@@ -428,6 +430,18 @@ impl<'f, H: ScoutHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> fo
     }
 }
 
+/// The number each carrier of `Scout` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ScoutView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            1 => u64::from(self.cbyte),
+            _ => 0,
+        }
+    }
+}
 // `Scout` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

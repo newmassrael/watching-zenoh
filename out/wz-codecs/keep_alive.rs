@@ -266,6 +266,15 @@ impl<'f, H: KeepAliveHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0
     }
 }
 
+/// The number each carrier of `KeepAlive` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl ::sce_forge_runtime::codec::EntryCarriers for KeepAliveView {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `KeepAlive` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

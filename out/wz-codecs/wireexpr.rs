@@ -568,6 +568,15 @@ pub trait WireexprHook<'f>: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> +
 
 impl<'f, H: ?Sized> WireexprHook<'f> for H where H: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> + super::wireexpr_local::WireexprLocalHook<'f> {}
 
+/// The number each carrier of `Wireexpr` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for WireexprView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `WireexprView` is what a decode of `Wireexpr` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Wireexpr` holds it, an embedded body or a variant arm as its

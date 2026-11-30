@@ -211,7 +211,7 @@ pub struct AutoconnectPlan<'a> {
 pub async fn serve_autoconnect<D, T, F>(
     driver: &mut D,
     actions: &Arc<ScoutingActions>,
-    engine: &mut Engine<ScoutingPolicy<ScoutActionsBinding>>,
+    engine: &mut wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>>,
     clock: &T,
     plan: AutoconnectPlan<'_>,
     mut on_step: F,

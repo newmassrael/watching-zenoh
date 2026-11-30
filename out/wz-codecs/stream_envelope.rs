@@ -288,9 +288,11 @@ impl StreamEnvelopeWire {
     pub fn write_source<S: StreamEnvelopeSource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _n_d_payload_len_0: usize = src.payload().len();
         let _d_payload_len: u16 = _n_d_payload_len_0 as u16;
-        w.write_u8((_d_payload_len & 0xFF) as u8)?;
-        w.write_u8((_d_payload_len >> 8 & 0xFF) as u8)?;
-        src.payload().write_to(w)?;
+        ::sce_forge_runtime::cold::put_u8(w, (_d_payload_len & 0xFF) as u8)?;
+        ::sce_forge_runtime::cold::put_u8(w, (_d_payload_len >> 8 & 0xFF) as u8)?;
+        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
+            ::sce_forge_runtime::cold::put_slice(w, _s)?;
+        }
         Ok(())
     }
 
@@ -367,6 +369,15 @@ impl<'f, H: StreamEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f,
     }
 }
 
+/// The number each carrier of `StreamEnvelope` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for StreamEnvelopeView<'a> {
+    #[inline]
+    fn carrier(&self, _field: u8) -> u64 {
+        0
+    }
+}
 // `StreamEnvelope` holds no bounded list, embedded body or variant, so a
 // view of it would hold what it holds. Its view is the codec itself under the
 // name every codec's view has, which lets a codec that embeds, lists or

@@ -123,7 +123,7 @@ pub type ScoutActionsBinding<R = TokioRuntime> =
 /// The caller retains `actions` and drives the engine with [`drive_scouting_until_resolved`].
 pub fn new_scouting_engine(
     actions: &Arc<ScoutingActions>,
-) -> Engine<ScoutingPolicy<ScoutActionsBinding>> {
+) -> wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>> {
     wz_session_core::scouting_host::new_scouting_engine(actions)
 }
 
@@ -151,7 +151,7 @@ pub fn new_scouting_engine(
 pub async fn drive_scouting_until_resolved<D, T>(
     driver: &mut D,
     actions: &Arc<ScoutingActions>,
-    engine: &mut Engine<ScoutingPolicy<ScoutActionsBinding>>,
+    engine: &mut wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>>,
     clock: &T,
     max_iters: Option<usize>,
     tick_interval_ms: u64,
@@ -237,7 +237,7 @@ mod tests {
     /// they would assert against a mode the statechart never saw.
     fn feed_hello(
         actions: &Arc<ScoutingActions>,
-        engine: &mut Engine<ScoutingPolicy<ScoutActionsBinding>>,
+        engine: &mut wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>>,
         dgram: &[u8],
     ) {
         if let Some(hello) = decode_scouted_hello(dgram) {

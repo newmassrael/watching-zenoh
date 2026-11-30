@@ -61,7 +61,6 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use sce_forge_runtime::codec::{SceCursor, SliceSink};
-use sce_rust_runtime::Engine;
 use wz_codecs::scout::{Scout, ScoutParts};
 use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
@@ -83,7 +82,7 @@ use crate::session_zid::SessionZid;
 // policy dispatches through).
 use crate::scouting::ScoutingActions as ScoutingActionsTrait;
 use crate::scouting::{
-    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingInject, ScoutingPolicy, ScoutingState,
+    ScoutingEvent, ScoutingHelloReceivedRef, ScoutingMachine, ScoutingPolicy, ScoutingState,
 };
 
 /// Shared host state for one active-scouting window.
@@ -1091,7 +1090,7 @@ impl<A: ActionsReach> ScoutingActionsTrait for ScoutActionsBinding<A> {
 }
 
 /// The scouting machine a host pumps, its actions reaching their state through `A`.
-pub type ScoutEngine<A> = Engine<ScoutingPolicy<ScoutActionsBinding<A>>>;
+pub type ScoutEngine<A> = ScoutingMachine<ScoutActionsBinding<A>>;
 
 /// Build a scouting engine over the generated policy, parameterised over a
 /// [`ScoutActionsBinding`] wrapping a clone of `actions`. The caller retains `actions` and pumps
@@ -1103,7 +1102,7 @@ pub fn new_scouting_engine<R: Runtime, K: HelloRecord<R>>(
 }
 
 fn engine_over<A: ActionsReach>(reach: A) -> ScoutEngine<A> {
-    Engine::new(ScoutingPolicy::new_with_checked_session_id(
+    ScoutingMachine::new(ScoutingPolicy::new_with_checked_session_id(
         SCOUTING_SESSION_ID,
         ScoutActionsBinding { reach },
     ))
@@ -1529,3 +1528,6 @@ impl<S: WindowHolding> Drop for ScoutWindowPlace<S> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scouting_probe;

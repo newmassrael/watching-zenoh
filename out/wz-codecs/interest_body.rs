@@ -72,44 +72,6 @@ impl<S: InterestBodyStorage> Default for InterestBodyIn<S> {
     }
 }
 
-/// The fields of `InterestBody` in wire order, read by the runtime's one
-/// walker: the codec is read once per event, not on the per-message path
-/// (docs/adr/0155).
-static INTEREST_BODY_FIELDS: ::sce_forge_runtime::codec::FieldTable = {
-    use ::sce_forge_runtime::codec::{Bits, FieldTable, Gate, Read, Row, Source};
-    const ROWS: &[Row] = &[
-        Row { read: Read::Uint { bytes: 1, big: true }, gate: Gate::Always },
-        Row { read: Read::Body { inputs: &[Bits::whole(Source::Row(0))] }, gate: Gate::Always },
-    ];
-    FieldTable::new(ROWS)
-};
-
-// The stores of `InterestBody` by the index of each row of INTEREST_BODY_FIELDS.
-impl<'f, S: InterestBodyFrom<'f>> ::sce_forge_runtime::codec::TableOut<'f> for InterestBodyIn<S> {
-    fn number(&mut self, row: usize, value: u64) {
-        if row == 0 {
-                self.header = value as u8;
-        }
-    }
-    fn read(&mut self, row: usize, cursor: &mut SceReader<'f>, inputs: &[u64]) -> u64 {
-        let _ = inputs;
-        let _out = self;
-        match row {
-            1 => {
-                let header: u8 = inputs.first().copied().unwrap_or(0) as u8;
-                let _ = header;
-                if (header & 0x10u8) != 0 {
-            WireexprOwned::<S>::read_into(cursor, _out.keyexpr.get_or_insert_with(WireexprOwned::<S>::default), (header >> 5) & 0x1, (header >> 6) & 0x1);
-        } else {
-            _out.keyexpr = None;
-        }
-                0
-            }
-            _ => 0,
-        }
-    }
-}
-
 #[allow(dead_code)]
 impl<S: InterestBodyStorage> InterestBodyIn<S> {
     /// Construct an instance with every field at its own type's
@@ -160,10 +122,30 @@ impl<S: InterestBodyStorage> InterestBodyIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    /// The body is the table of its fields, read by the runtime's one walker
-    /// (docs/adr/0155): one call, placed by its sites as every body read is.
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: InterestBodyFrom<'f> {
-        ::sce_forge_runtime::codec::read_table(cursor, &INTEREST_BODY_FIELDS, &[], _out);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        if (header & 0x10u8) != 0 {
+            WireexprOwned::<S>::read_into(cursor, _out.keyexpr.get_or_insert_with(WireexprOwned::<S>::default), (header >> 5) & 0x1, (header >> 6) & 0x1);
+        } else {
+            _out.keyexpr = None;
+        }
+        _out.header = header;
+
     }
 
     /// [`Self::read_into`] of a value of its own: a list's entry, which the
@@ -475,7 +457,7 @@ impl InterestBodyWire {
         if let Some(_o) = over.header_ag {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
-        w.write_u8(_c_header)?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         if let Some(_v) = src.keyexpr() {
             super::wireexpr::WireexprWire::write_source(_v, w)?;
         }
@@ -555,6 +537,18 @@ impl<'f, H: InterestBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H
     }
 }
 
+/// The number each carrier of `InterestBody` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for InterestBodyView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `InterestBodyView` is what a decode of `InterestBody` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `InterestBody` holds it, an embedded body or a variant arm as its
@@ -625,7 +619,7 @@ impl<'a> InterestBodyView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
         #[allow(clippy::needless_late_init)]

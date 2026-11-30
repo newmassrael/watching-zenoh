@@ -184,10 +184,10 @@ impl<S: InterestStorage> InterestIn<S> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let interest_id = cursor.read_vle_u64();
+        let interest_id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         _out.header_c_or_f = match ((header & 0x20u8) != 0, (header & 0x40u8) != 0) { (true, false) => Some(InterestHeaderCOrF::C { body: Default::default() }), (false, true) => Some(InterestHeaderCOrF::F { body: Default::default() }), (true, true) => Some(InterestHeaderCOrF::CF { body: Default::default() }), _ => None, };
         if let Some(InterestHeaderCOrF::C { body: _p, .. }) | Some(InterestHeaderCOrF::F { body: _p, .. }) | Some(InterestHeaderCOrF::CF { body: _p, .. }) = &mut _out.header_c_or_f {
             if (header & 0x20u8) != 0 || (header & 0x40u8) != 0 {
@@ -454,8 +454,8 @@ impl InterestWire {
         let _d_header_f: bool = matches!(src.header_c_or_f(), Some(InterestHeaderCOrF::F { .. } | InterestHeaderCOrF::CF { .. }));
         let _p_header_z_0: bool = src.extensions().is_some();
         let _c_header: u8 = (((((src.header() & !0x20) | (u8::from(_d_header_c) << 5)) & !0x40) | (u8::from(_d_header_f) << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
-        w.write_u8(_c_header)?;
-        w.write_vle_u64(src.interest_id())?;
+        ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
+        ::sce_forge_runtime::cold::put_vle(w, src.interest_id(), 64)?;
         if let Some(_v) = _m_body {
             super::interest_body::InterestBodyWire::write_source(_v, w)?;
         }
@@ -540,6 +540,18 @@ impl<'f, H: InterestHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0>
     }
 }
 
+/// The number each carrier of `Interest` holds, by its place among its
+/// fields: what the scan of a chain of it reads its rule's ranges off
+/// (docs/adr/0173).
+impl<'a> ::sce_forge_runtime::codec::EntryCarriers for InterestView<'a> {
+    #[inline]
+    fn carrier(&self, field: u8) -> u64 {
+        match field {
+            0 => u64::from(self.header),
+            _ => 0,
+        }
+    }
+}
 // `InterestView` is what a decode of `Interest` learned, not a
 // copy of what the wire repeated: a scalar, a string or a bytes field is held
 // as `Interest` holds it, an embedded body or a variant arm as its
@@ -554,14 +566,20 @@ impl<'f, H: InterestHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0>
 #[allow(dead_code)]
 pub type InterestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::ext_entry::ExtEntryView<'b>> for InterestExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "interest", field: "extensions" };
-
-    fn follows(_e: &super::ext_entry::ExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
-
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth, the bits of its entry's carrier that end it and the site its
+/// entries are shown to a hook at, as data the runtime's one scan reads.
+static INTEREST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainSite { codec: "interest", field: "extensions" },
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);
 /// The group `InterestHeaderCOrF` as `InterestView` holds it.
 #[allow(dead_code)]
 pub type InterestHeaderCOrFView<'a> = InterestHeaderCOrF<InterestBodyView<'a>>;
@@ -640,10 +658,10 @@ impl<'a> InterestView<'a> {
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
         let header = {
-            let raw = cursor.take_array::<1>();
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
             raw[0]
         };
-        let interest_id = cursor.read_vle_u64();
+        let interest_id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
         #[allow(clippy::needless_late_init)]
         let body: Option<InterestBodyView<'a>>;
         if (header & 0x20u8) != 0 || (header & 0x40u8) != 0 {
@@ -655,7 +673,7 @@ impl<'a> InterestView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let _count = ::sce_forge_runtime::codec::walk_chain::<super::ext_entry::ExtEntryWalk, InterestExtensionsChain, _, 0>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
+            let _count = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, 0>(cursor, &INTEREST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] });
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
