@@ -162,7 +162,7 @@ use wz_runtime_coop::faces::{
 use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 #[cfg(wz_round)]
-use wz_runtime_coop::session_drive::router_held_task_bytes;
+use wz_runtime_coop::session_drive::router_session_task_bytes;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::HoldsLink;
 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
@@ -178,6 +178,8 @@ use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 // The cell a link's actions are placed in with their two halves, laid out where the arena holds
 // the links' cells and the links run as tasks.
+#[cfg(wz_round)]
+use wz_runtime_coop::transport::OpenedAs;
 #[cfg(all(wz_round, not(wz_on_use)))]
 use wz_runtime_coop::transport::TaskActionsCell;
 pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
@@ -4140,6 +4142,11 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// (`registry::RowHold`), and handed to the registry's dispatch through the face table
     /// ([`FaceSets`]).
     row: RowHold,
+    /// What the end of the face's link would owe if it were let go of inside its own task's pass,
+    /// paid after each pass (`run_tasks_at`): declared after the link, so it outlives the end
+    /// that may write it.
+    #[cfg(wz_round)]
+    owed: wz_runtime_coop::faces::OwedSlot<RoundOwners<SinkOf<L>, HandlesOf<L>>>,
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
@@ -4185,6 +4192,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
                 #[cfg(feature = "connectivity")]
                     untold: _,
                 row: _,
+                #[cfg(wz_round)]
+                    owed: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -4200,6 +4209,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
             core::ptr::addr_of_mut!((*at).departed).write(false);
             #[cfg(feature = "connectivity")]
             core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
+            #[cfg(wz_round)]
+            core::ptr::addr_of_mut!((*at).owed).write(wz_runtime_coop::faces::OwedSlot::new());
             let row = core::ptr::addr_of_mut!((*at).row);
             make_row(&mut *row.cast::<core::mem::MaybeUninit<RowHold>>());
             FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
@@ -4578,8 +4589,32 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionL
 
 /// One link of the session: its session half ([`LinkSession`]) and what the driver holds of it,
 /// the link's facts held as its stack's handles are made (`H`).
+#[cfg(not(wz_round))]
 type Wire<C, D, H = CountedHandles> =
     wz_runtime_coop::faces::Wire<LinkSession<C, D>, FaceEnd, LinkCount, H>;
+/// See the read's form; a link that runs as a task ends with its task, which its end owns the
+/// link and its gates beyond (`RoundEnd`).
+#[cfg(wz_round)]
+type Wire<C, D, H = CountedHandles> =
+    wz_runtime_coop::faces::Wire<LinkSession<C, D>, RoundEnd<D, H>, LinkCount, H>;
+
+/// What the end of a link that runs as a task owns: the link's hold, its owner with the gate its
+/// actions send through, then what owns its gates (none: their cell is counted).
+#[cfg(wz_round)]
+type RoundOwners<D, H> = (
+    wz_runtime_coop::session_runtime::GatedHold<
+        D,
+        LinkCount,
+        <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+        H,
+    >,
+    (),
+);
+
+/// The end of a link that runs as a task: its task, ended before what it owns goes
+/// (`HeldTaskEnd`).
+#[cfg(wz_round)]
+type RoundEnd<D, H> = wz_runtime_coop::faces::HeldTaskEnd<RoundOwners<D, H>>;
 
 /// The handles a stack `L` holds each of its links by (`SharedPump::Handles`).
 pub(crate) type HandlesOf<L> =
@@ -4663,12 +4698,8 @@ fn send_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
-/// How the session of a face's link ends: with its task, or, where the read steps the one link
-/// itself, as the read's last step of it said (`direct`).
-#[cfg(wz_round)]
-type FaceEnd = wz_runtime_coop::faces::TaskEnd;
-/// How the session of a face's link ends: with its task, or, where the read steps the one link
-/// itself, as the read's last step of it said (`direct`).
+/// How the session of a face's link ends where the read steps the one link itself: as the read's
+/// last step of it said (`direct`). A link that runs as a task ends with it (`RoundEnd`).
 #[cfg(not(wz_round))]
 type FaceEnd = direct::DirectEnd;
 
@@ -6069,16 +6100,15 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
 }
 
 /// The bytes of the task a link's session runs as on this engine: `RouterSessionTask` over the
-/// link's gates, the place the session lends its one reassembly Router in and `FaceDispatch`, and
-/// the link's hold, its owner with the gate its actions send through (`GatedHold`). What each cell
-/// the open reserves for a link holds, so a link's session is never refused a cell for its size.
-/// Taken for actions that send through the link behind its table: the task holds its actions by a
-/// handle of one word whatever the type they send through, and a handle on (or an owner of) a sink
+/// link's gates, the place the session lends its one reassembly Router in and `FaceDispatch`.
+/// What each cell the open reserves for a link holds, so a link's session is never refused a cell
+/// for its size. Taken for actions that send through the link behind its table: the task holds its
+/// actions by a handle of one word whatever the type they send through, and a handle on a sink
 /// behind a table is at least as large as one on a sink of its own type, so the cell holds the task
-/// of any stack's link.
+/// of any stack's link. What owns the link is its end's, not the task's (`RoundEnd`).
 #[cfg(wz_round)]
 pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
-    router_held_task_bytes::<
+    router_session_task_bytes::<
         C,
         CellRc<dyn SessionDatagramLink, LinkCount>,
         RouterLend<SessionReassembly, RouterPlace>,
@@ -6086,12 +6116,6 @@ pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
         FaceDispatch<C, dyn wz_session_core::link::BoxedLinkDriver>,
         SessionLock,
         dyn wz_session_core::link::BoxedLinkDriver,
-        wz_runtime_coop::session_runtime::GatedHold<
-            dyn wz_session_core::link::BoxedLinkDriver,
-            LinkCount,
-            <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
-            LinkHandles,
-        >,
     >()
 }
 
@@ -6455,6 +6479,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
     LinkCalls<C, SessionLock, L, D> for LinkMaking<'_>
 {
     type Gate = HeldGate<C, D>;
+    // The gates' cell is counted, its handles held by the task and the session's half.
+    type GateOwner = ();
     type Link = dyn SessionDatagramLink;
     type Dispatch = FaceDispatch<C, D>;
     type Session = LinkSession<C, D>;
@@ -6473,7 +6499,7 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         pump: CellRc<L, LinkCount>,
         actions: &LinkHandle<C, D>,
         cells: &GateCells,
-    ) -> Option<HeldGate<C, D>> {
+    ) -> Option<((), HeldGate<C, D>)> {
         // The round's gates are one type for every stack, so they read the link behind its table.
         let pump = L::into_dyn(pump);
         // The session is handed a record of a link only while its round of deliveries has the room
@@ -6492,7 +6518,9 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
         // the gate is held by the link's cells, which the session's transport holds, dropped
         // before its state (`Core`'s fields), whose round's owner changes it no more.
         let gate = unsafe { RoundGate::new(pump, self.session.lane.share(), record_room) };
-        CellRc::<_, LinkCount>::in_cells_of(cells, gate).ok()
+        CellRc::<_, LinkCount>::in_cells_of(cells, gate)
+            .ok()
+            .map(|gate| ((), gate))
     }
 
     // The gates' cell, read as the link it gates.
@@ -6518,6 +6546,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, H: Hand
     LinkCalls<C, SessionLock, L, D, H> for LinkMaking<'_>
 {
     type Gate = H::Of<L, LinkCount>;
+    // The link is its own gate: nothing else to own.
+    type GateOwner = ();
     type Link = L;
     type Dispatch = direct::LinkRecords<C, D>;
     type Session = LinkSession<C, D>;
@@ -6536,8 +6566,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, H: Hand
         pump: H::Of<L, LinkCount>,
         _actions: &LinkHandle<C, D>,
         _cells: &GateCells,
-    ) -> Option<H::Of<L, LinkCount>> {
-        Some(pump)
+    ) -> Option<((), H::Of<L, LinkCount>)> {
+        Some(((), pump))
     }
 
     fn gated_link(gate: &H::Of<L, LinkCount>) -> H::Of<L, LinkCount> {
@@ -6810,20 +6840,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             registry_lend: &self.registry_lend,
             limits: resolve_limits(&self.config),
         };
-        let made = self.transport.make_wire(
-            &mut calls,
-            face.id(),
-            opened,
-            role,
-            endpoint,
-            WireMaking {
-                params,
-                local: &self.local,
-                entropy: &mut self.entropy,
-                clock: &self.session_time,
-                timeouts: self.config.timeouts,
-            },
-        );
+        // A face held has its record, whose slot the link's end owes into.
+        let Some(record) = self.transport.links.face(face.at()) else {
+            return Err(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell));
+        };
+        // SAFETY: the slot lies in the face's record, which stays in its row of the face table
+        // longer than the face's link, and is paid after each pass (`run_tasks_at`).
+        let made = unsafe {
+            self.transport.make_wire(
+                &mut calls,
+                opened,
+                OpenedAs {
+                    face: face.id(),
+                    role,
+                    endpoint,
+                },
+                WireMaking {
+                    params,
+                    local: &self.local,
+                    entropy: &mut self.entropy,
+                    clock: &self.session_time,
+                    timeouts: self.config.timeouts,
+                },
+                &record.owed,
+            )
+        };
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -8421,13 +8462,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             registry_lend,
             ..
         } = self;
-        // SAFETY: the three borrows stand across the lend below, and nothing else reaches any of
-        // them meanwhile: the tasks reach them through the lend alone.
-        let mut registered =
-            unsafe { Registered::over(&mut session.app, &mut session.registry, links) };
-        registry_lend.lend_for(&mut registered, || {
-            lend.lend_for(router, || local.run_ready(due_at))
-        });
+        {
+            // SAFETY: the three borrows stand across the lend below, and nothing else reaches any
+            // of them meanwhile: the tasks reach them through the lend alone.
+            let mut registered =
+                unsafe { Registered::over(&mut session.app, &mut session.registry, links) };
+            registry_lend.lend_for(&mut registered, || {
+                lend.lend_for(router, || local.run_ready(due_at))
+            });
+        }
+        // A link's end let go of inside its own task's pass owes its owners to its face's slot
+        // (`HeldTaskEnd`). The engine lets its faces' links go in its step and never inside a
+        // pass, which a debug build asserts; what would be owed is paid here, after the pass.
+        for (_, face) in links.records_mut() {
+            let paid = face.owed.pay();
+            debug_assert!(!paid, "a face's link let go of inside its own task's pass");
+        }
     }
 
     /// End every face's link, whatever it is doing, telling an established peer so. The dial

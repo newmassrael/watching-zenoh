@@ -44,7 +44,7 @@ use crate::executor::SpawnRefusal;
 use crate::faces::Accepted;
 use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    IdleWait, LinkEnd, LinkSupervisor, TaskEnd, Wire,
+    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -53,7 +53,7 @@ use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
 use crate::session_drive::{
-    place_session_with_router, spawn_held_session_with_router, HandleKind, LinkOpenError, LinkWait,
+    place_session_with_router, spawn_session_with_router, HandleKind, LinkOpenError, LinkWait,
     OpenedLink, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump,
     SessionRole, SharedPump, WaitOn,
 };
@@ -546,7 +546,22 @@ struct WireBuilt<
     room_wait: Option<WaitOn>,
     held: HeldOf<T>,
     gate_cell: Option<GateCellOf<T>>,
+    gate_owner: K::GateOwner,
 }
+
+/// What the end of a link over the transport of `T` that runs as a task owns, by the session's
+/// calls `K`: the link's hold, then what owns its gates, dropped in that order after the task
+/// (`crate::faces::HeldTaskEnd`).
+pub type TaskOwnersOf<T, K> = (
+    TaskHoldOf<T>,
+    <K as LinkCalls<
+        <T as TransportFaces>::Clock,
+        <T as TransportFaces>::Lock,
+        StackLinkOf<T>,
+        SinkOf<T>,
+        HandlesOf<T>,
+    >>::GateOwner,
+);
 
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
@@ -750,15 +765,14 @@ impl<T: TransportFaces> TransportState<T> {
     /// by the session's one Router, which its links share, keyed by their peers, in buffers of the
     /// session's one table: a chain claims one when its first fragment arrives and gives it back
     /// when it ends, and a chain that finds none free is refused and counted. The link's task
-    /// holds the place the Router is lent in, and `hold`, the link's owner with the gate its
-    /// actions send through, which goes after the pump. The runtime's cells were reserved at the
-    /// open, one for each link the config admits: a link past them has no task to run its session.
+    /// holds the place the Router is lent in, and reads the link by references the link's end
+    /// owns. The runtime's cells were reserved at the open, one for each link the config admits: a
+    /// link past them has no task to run its session.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
     pub fn spawn_link<P, D>(
         &self,
         local: &CoopLocalSet<T::Clock>,
-        hold: TaskHoldOf<T>,
         fields: LinkFields<T, P>,
         dispatch: D,
     ) -> Result<CoopLocalJoinHandle<DriverOutcome>, TransportRefusal>
@@ -766,7 +780,7 @@ impl<T: TransportFaces> TransportState<T> {
         P: SessionDatagramLink + 'static,
         D: EventSink + 'static,
     {
-        spawn_held_session_with_router(local, hold, fields, self.lend.clone(), dispatch)
+        spawn_session_with_router(local, fields, self.lend.clone(), dispatch)
             .map_err(TransportRefusal::NoTask)
     }
 
@@ -990,27 +1004,31 @@ impl<T: TransportFaces> TransportState<T> {
     /// [`TransportRefusal::EntropyUnavailable`] when an acceptor's source is dry, since its
     /// binding would refuse every handshake; [`TransportRefusal::HeapRefused`] when the heap has
     /// no room for the link's shared handle.
+    ///
+    /// The wire's end owns the link and its gates and ends the task before it lets them go; the
+    /// task and the session's half read them by references alone (`HeldTaskEnd`). An end let go
+    /// of inside its own task's pass owes them to `owed`, the face's slot, paid after the pass.
+    ///
+    /// # Safety
+    /// `owed` lies where it is, and is paid after each pass of the session's set, for as long as
+    /// the wire lives: the face's row holds both.
     // Always inlined: its one caller is never inlined, so what is built here lies in that frame,
     // which has returned before the link's task first runs.
     #[inline(always)]
-    pub fn make_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>>(
+    pub unsafe fn make_wire<
+        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, HandlesOf<T>>,
+    >(
         &self,
         calls: &mut K,
-        face: FaceId,
         opened: OpenedOf<T>,
-        role: SessionRole,
-        endpoint: Option<&DialEndpoint>,
+        opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-    ) -> Result<WireOver<T, K::Session, TaskEnd>, TransportRefusal>
+        owed: &OwedSlot<TaskOwnersOf<T, K>>,
+    ) -> Result<WireOver<T, K::Session, HeldTaskEnd<TaskOwnersOf<T, K>>>, TransportRefusal>
     where
         K::Dispatch: EventSink + 'static,
     {
         let local = making.local;
-        let opened_as = OpenedAs {
-            face,
-            role,
-            endpoint,
-        };
         let built = self.build_wire(
             calls,
             opened,
@@ -1022,10 +1040,13 @@ impl<T: TransportFaces> TransportState<T> {
         // SAFETY: `built.gate_cell` is the handle `place_actions` made on the gate the place of
         // `built.held` names, in the actions' cell.
         let hold = unsafe { GatedHold::new(built.held, built.gate_cell) };
-        let task = self.spawn_link(local, hold, built.fields, built.dispatch)?;
+        // Refused, the task's parts go first and then the owners, which nothing reads after.
+        let task = self.spawn_link(local, built.fields, built.dispatch)?;
+        // SAFETY: the slot outlives the wire (this function's contract).
+        let end = unsafe { HeldTaskEnd::new(task, (hold, built.gate_owner), owed) };
         Ok(Wire::over::<K::Link>(
             built.session,
-            task,
+            end,
             built.link,
             built.input_wait,
             built.room_wait,
@@ -1054,6 +1075,7 @@ impl<T: TransportFaces> TransportState<T> {
             SinkOf<T>,
             HandlesOf<T>,
             Link = StackLinkOf<T>,
+            GateOwner = (),
         >,
     {
         let runtime = making.local.runtime().retyped();
@@ -1153,7 +1175,7 @@ impl<T: TransportFaces> TransportState<T> {
         let (input_wait, room_wait) = (pump.input_wait(), pump.room_wait());
         // The gates take a cell of the session's table where they hold the link back, and a link
         // past the cells is refused as one past the buffers is.
-        let gate = calls
+        let (gate_owner, gate) = calls
             .gate(pump, &actions, &self.gate_cells)
             .ok_or_else(|| self.cells_exhausted(endpoint))?;
         let link = K::gated_link(&gate);
@@ -1177,6 +1199,7 @@ impl<T: TransportFaces> TransportState<T> {
             room_wait,
             held,
             gate_cell,
+            gate_owner,
         })
     }
 
