@@ -1416,11 +1416,6 @@ fn lend_session(
         feature = "declarations-synced-event"
     )))]
     let decl_watches = NoDeclWatches;
-    // The legs of the session's gets, its state's gets' part, lent before the registry as all that
-    // may refuse is: each relation the rows its count of legs on every face states.
-    #[cfg(all(feature = "query", wz_lent))]
-    let gets = registry::Legs::lent(arena.arena_mut(), keys, plan.gets().legs())
-        .map_err(ArenaRefused::Lend)?;
     // The runtime's place and the engine's, lent before the registry: from the registry on nothing
     // of the lend refuses, so the registry, written where the lend keeps it, is let go of there by
     // its maker alone (`Registry::init_at`). Every span an arena lends starts on one alignment, so
@@ -1455,11 +1450,14 @@ fn lend_session(
         Registry::init_at(
             NonNull::new_unchecked(addr_of_mut!((*at).app)),
             NonNull::new_unchecked(addr_of_mut!((*at).registry)),
+            #[cfg(feature = "query")]
+            NonNull::new_unchecked(addr_of_mut!((*at).gets)),
             resolve_limits(config),
             arena.arena_mut(),
             keys,
             RegistryRows {
                 app: plan.tables(),
+                gets: plan.gets(),
                 peers: plan.peers(),
             },
         )
@@ -1493,8 +1491,8 @@ fn lend_session(
     #[cfg(not(feature = "query"))]
     let gets = NoGets;
     // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
-    // refuses from here, and each field but the registry, which its maker wrote above where the
-    // lend lends the registry, is written once, below, from the local it was made in.
+    // refuses from here, and each field but those the registry's maker wrote above where the lend
+    // lends them is written once, below, from the local it was made in.
     unsafe {
         addr_of_mut!((*at).transport).write(transport);
         #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
@@ -1508,6 +1506,9 @@ fn lend_session(
         addr_of_mut!((*at).registry).write(registry);
         addr_of_mut!((*at).decl_watches).write(decl_watches);
         addr_of_mut!((*at).delivery).write(delivery);
+        // Where the open lends the legs of the gets, the registry's maker wrote them where the lend
+        // keeps them, above.
+        #[cfg(not(all(feature = "query", wz_lent)))]
         addr_of_mut!((*at).gets).write(gets);
         #[cfg(feature = "queryable")]
         addr_of_mut!((*at).plane).write(plane);
@@ -7842,11 +7843,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let group = match self.join_group(held, at) {
                 Ok(group) => group,
                 Err(refused) => {
-                    self.session
-                        .registry
-                        .remove_face(&mut self.transport.links, held);
-                    #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-                    self.session.gets.face_went(held);
+                    self.session.registry.remove_face(
+                        #[cfg(feature = "query")]
+                        &mut self.session.gets,
+                        &mut self.transport.links,
+                        held,
+                    );
                     self.transport.links.drop_face(at_place);
                     return Err(refused);
                 }
@@ -8300,11 +8302,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // What the face's tables owe is kept apart first; the tables go with the face's record,
         // which is dropped where it lies.
         if let Some(id) = self.transport.links.face(at).map(|face| face.row.id) {
-            self.session
-                .registry
-                .remove_face(&mut self.transport.links, HeldFace::new(at, id));
-            #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-            self.session.gets.face_went(HeldFace::new(at, id));
+            self.session.registry.remove_face(
+                #[cfg(feature = "query")]
+                &mut self.session.gets,
+                &mut self.transport.links,
+                HeldFace::new(at, id),
+            );
             self.transport.links.drop_face(at);
         }
     }
@@ -8727,9 +8730,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport.links.end_faces(|face| face.replay.discard());
         self.rooms.forget_all();
-        self.session.registry.faces_ended();
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        self.session.gets.faces_ended();
+        self.session.registry.faces_ended(
+            #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+            &mut self.session.gets,
+        );
         // Each link's task sees its end. The one link a read steps itself is no task: its session
         // goes with the face that holds it (`direct`).
         #[cfg(wz_round)]

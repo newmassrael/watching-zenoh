@@ -129,7 +129,7 @@ pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
 
 /// The bytes of an arena the legs of the session's gets take, `legs` rows of them
 /// (`crate::arena::GetTables::legs`): the lines of the legs' own description, which the state's
-/// gets' part is lent by (`Legs::lent`). What a plan reports as the session's pending gets
+/// gets' part is lent by (`Registry::init_at`). What a plan reports as the session's pending gets
 /// (`crate::arena::ArenaPart::PendingGets`). `None` past the address space.
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) const fn leg_bytes(legs: RequesterRows) -> Option<usize> {
@@ -232,8 +232,8 @@ impl Registry {
 
 #[cfg(all(feature = "query", wz_lent))]
 impl Legs {
-    /// The legs' own description from their start: the lines `Legs::lent` lends the state's gets'
-    /// part.
+    /// The legs' own description from their start: the lines `Registry::init_at` lends the state's
+    /// gets' part, after the registry's, from the same lender.
     pub(super) const LINES: RegionLines<LEG_LINES> = Self::places(0, 0);
 }
 

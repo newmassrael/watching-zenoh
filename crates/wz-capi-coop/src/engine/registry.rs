@@ -83,7 +83,7 @@ use super::CoopTables;
 use super::GetCall;
 use super::{RoundDelivery, SubscriberRow};
 #[cfg(wz_lent)]
-use crate::arena::FacePeers;
+use crate::arena::{FacePeers, GetTables};
 #[cfg(feature = "query")]
 use wz_session_core::get_legs::{GetLegs, LegChain, LegChains};
 use wz_session_core::session_state::SessionState;
@@ -360,55 +360,6 @@ impl Legs {
             #[cfg(feature = "local-queryable")]
             local_replies: wz_session_core::reply::ReplyReceive::default(),
         }
-    }
-}
-
-/// The legs of a session whose open lends its tables from its arena.
-#[cfg(all(feature = "query", wz_lent))]
-impl Legs {
-    /// No leg held, each relation lent from `arena` the rows its count in `rows` states, by one walk
-    /// of the legs' description (`Self::LINES`) where they lie: a value made here and moved after,
-    /// as the rows stay where the arena lent them. Refused, what was lent goes with the value.
-    pub(super) fn lent(
-        arena: &mut Arena,
-        keys: KeySpace,
-        rows: wz_session_core::slot_observer::RequesterRows,
-    ) -> Result<Self, LendRefused> {
-        let mut legs = Self::default();
-        let mut lend = TableLender::new(arena);
-        // SAFETY: the description is the legs' own (`Self::places`): each line names a relation of
-        // the value at its base, which holds no leg, and states the bytes of its rows; it names no
-        // key, and `keys` is the session's, which outlives the value. Nothing else reaches the
-        // value during the call.
-        unsafe {
-            lend_region(
-                NonNull::from(&mut legs).cast::<u8>(),
-                keys,
-                &Self::LINES,
-                &rows.counts(),
-                &mut lend,
-            );
-        }
-        lend.finish()?;
-        Ok(legs)
-    }
-}
-
-/// What the legs owe the faces that go, in a build that adds faces.
-#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-impl Legs {
-    /// Face `face` went: its loss ended its legs on their gets' rows, and any left go with it. The
-    /// dial role's face never goes.
-    pub(super) fn face_went(&mut self, face: HeldFace) {
-        if face.id != DIAL_FACE {
-            self.let_go_of(|id| id == face.id);
-        }
-    }
-
-    /// Every face but the dial role's went: the legs on them go, the dial role's and the session's
-    /// own stay.
-    pub(super) fn faces_ended(&mut self) {
-        self.let_go_of(|id| id != DIAL_FACE && !is_local(id));
     }
 }
 
@@ -1162,11 +1113,12 @@ impl Registered {
 }
 
 /// What a session's plan counts for its registry (`Registry::init_at`): the rows of the
-/// application's tables, and those of each face's peer's tables with how many faces the session
-/// holds at once.
+/// application's tables, those of the legs of the session's gets, and those of each face's peer's
+/// tables with how many faces the session holds at once.
 #[cfg(wz_lent)]
 pub(super) struct RegistryRows {
     pub(super) app: wz_session_core::session_tables::TableRows,
+    pub(super) gets: GetTables,
     pub(super) peers: FacePeers,
 }
 
@@ -1176,8 +1128,9 @@ impl Registry {
     /// and lent from `arena`: the pools of what the peers write, `rows.peers` counting them; the
     /// span of each place a face's set is lent its rows from as the face is made
     /// (`sets::SetSource`); every table of the two, by one walk of each one's description
-    /// (`described`), the application's of `rows.app`, and the registry's of the tokens owed by the
-    /// faces that went and of the legs of the session's gets where it asks them. What the peers
+    /// (`described`), the application's of `rows.app`, the registry's of the tokens owed by the
+    /// faces that went, and, where the session asks gets, the legs' of them, which the state holds
+    /// as its gets' part at `gets_at` (`SessionParts::Gets`). What the peers
     /// declare keeps its keys in `keys`, the session's key arena, as the session's own declarations
     /// do. Refused when the arena has not the rows, which one reserved by the plan that counts them
     /// always has, or when `limits` admit more declaration watchers than the build.
@@ -1188,22 +1141,25 @@ impl Registry {
     /// of both written there, with what they were lent.
     ///
     /// # Safety
-    /// `app_at` and `at` are aligned and valid for writes of an application's half and of a
-    /// registry, which nothing else reaches during the call. On `Ok` a whole one lies at each, the
-    /// caller's to drop.
+    /// `app_at`, `at` and `gets_at` are aligned and valid for writes of an application's half, of
+    /// a registry and of the legs of the gets, which nothing else reaches during the call. On `Ok`
+    /// a whole one lies at each, the caller's to drop.
     #[cfg(wz_lent)]
     pub(super) unsafe fn init_at(
         app_at: NonNull<AppHold>,
         at: NonNull<Self>,
+        #[cfg(feature = "query")] gets_at: NonNull<Legs>,
         limits: &SessionLimits,
         arena: &mut Arena,
         keys: KeySpace,
         rows: RegistryRows,
     ) -> Result<(), LendRefused> {
-        // The rows each line of the two descriptions is lent: the application's tables' and
-        // lists', and a table owed for each row of the session's pool of its peers' tokens.
+        // The rows each line of the descriptions is lent: the application's tables' and lists',
+        // the legs of the session's gets, and a table owed for each row of the session's pool of
+        // its peers' tokens.
         let counts = super::CoopTables::row_counts(&rows.app)
             .and(&App::list_counts(limits)?)
+            .and(&rows.gets.legs().counts())
             .with(RowCount::OwedTokens, rows.peers.owed_tokens());
         // The session's pools of what its peers write, which each face's tables find through the
         // key arena's directory.
@@ -1220,6 +1176,8 @@ impl Registry {
         // lend.
         unsafe {
             app_at.as_ptr().write(AppHold::rowless());
+            #[cfg(feature = "query")]
+            gets_at.as_ptr().write(Legs::default());
             addr_of_mut!((*registry).sets).write(sets);
             #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
             addr_of_mut!((*registry).owed).write(owed::Owed::rowless());
@@ -1273,70 +1231,91 @@ impl Registry {
                     settles: _,
             } = registry;
         };
-        // SAFETY: both lie whole at their places, written above, and nothing else reaches either.
+        // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
         let (app, written) = unsafe { (&mut *app_at.as_ptr(), &mut *registry) };
-        let lent = Self::lend_rows(app, written, arena, keys, &counts, &rows, limits);
-        if lent.is_err() {
-            // SAFETY: both lie whole at their places and nothing reads them after this: refused,
-            // each is let go of where it lies, with every row it was lent, the application's half
-            // first as the session's state lets it go, so nothing is left there.
+        // SAFETY: as the two's.
+        #[cfg(feature = "query")]
+        let gets = unsafe { &mut *gets_at.as_ptr() };
+        let lent = Self::lend_rows(
+            app,
+            written,
+            #[cfg(feature = "query")]
+            gets,
+            arena,
+            keys,
+            &counts,
+        );
+        if lent.is_ok() {
+            app.tables.limit_to(&rows.app);
+            app.limit_to(limits);
+        } else {
+            // SAFETY: each lies whole at its place and nothing reads it after this: refused, each
+            // is let go of where it lies, with every row it was lent, the application's half first
+            // as the session's state lets it go, so nothing is left there.
             unsafe {
                 ptr::drop_in_place(app_at.as_ptr());
                 ptr::drop_in_place(registry);
+                #[cfg(feature = "query")]
+                ptr::drop_in_place(gets_at.as_ptr());
             }
         }
         lent
     }
 
-    /// `Self::init_at` in this frame, the application's half and the registry handed back by
-    /// value: what the registry's tests hold, with an arena beside them.
+    /// `Self::init_at` in this frame, the application's half, the registry and the legs of the
+    /// gets handed back by value: what the registry's tests hold, with an arena beside them.
     #[cfg(all(test, wz_lent))]
     fn new(
         limits: &SessionLimits,
         arena: &mut Arena,
         keys: KeySpace,
-        rows: wz_session_core::session_tables::TableRows,
-        peers: FacePeers,
-    ) -> Result<(AppHold, Self), LendRefused> {
+        rows: RegistryRows,
+    ) -> Result<(AppHold, Self, super::GetsStore), LendRefused> {
         let mut app = MaybeUninit::<AppHold>::uninit();
         let mut place = MaybeUninit::<Self>::uninit();
+        #[cfg(feature = "query")]
+        let mut gets = MaybeUninit::<Legs>::uninit();
         // SAFETY: the places are this frame's, aligned and valid for writes, and nothing else
         // reaches them; on `Ok` a whole value lies in each, read out of it once.
         unsafe {
             Self::init_at(
                 NonNull::from(&mut app).cast::<AppHold>(),
                 NonNull::from(&mut place).cast::<Self>(),
+                #[cfg(feature = "query")]
+                NonNull::from(&mut gets).cast::<Legs>(),
                 limits,
                 arena,
                 keys,
-                RegistryRows { app: rows, peers },
+                rows,
             )?;
-            Ok((app.assume_init(), place.assume_init()))
+            #[cfg(feature = "query")]
+            let gets = gets.assume_init();
+            #[cfg(not(feature = "query"))]
+            let gets = super::NoGets;
+            Ok((app.assume_init(), place.assume_init(), gets))
         }
     }
 
-    /// Lend the tables of the application's half and of the registry written rowless here the rows
-    /// of their descriptions (`counts`), one walk of each in that order from one lender, and hold
-    /// the application's tables to `rows.app` and every table to `limits`. Lent whole and given up
-    /// whole: a refused table leaves the ones after it rowless, and `Self::init_at` lets go of both
-    /// with what they were lent.
+    /// Lend the tables of the application's half, of the registry and of the legs of the gets
+    /// written rowless here the rows of their descriptions (`counts`), one walk of each in that
+    /// order from one lender. Lent whole and given up whole: a refused table leaves the ones after
+    /// it rowless, and `Self::init_at` lets go of each with what it was lent.
     #[cfg(wz_lent)]
     #[inline(always)]
     fn lend_rows(
         app: &mut AppHold,
         registry: &mut Self,
+        #[cfg(feature = "query")] gets: &mut Legs,
         arena: &mut Arena,
         keys: KeySpace,
         counts: &wz_session_core::bounded::RowCounts,
-        rows: &RegistryRows,
-        limits: &SessionLimits,
     ) -> Result<(), LendRefused> {
         let mut lend = TableLender::new(arena);
-        // SAFETY: each description is its type's own (`AppHold::places`, `Self::places`): each
-        // line names a table of the value at its base, which holds no value (each written of no
-        // rows by `Self::init_at`), and states the bytes of its rows, and each key line a table's
-        // handle to the key arena, which holds no key; neither value is reached by anything else
-        // during the call, and `keys` is the session's, which outlives both.
+        // SAFETY: each description is its type's own (`AppHold::places`, `Self::places`,
+        // `Legs::places`): each line names a table of the value at its base, which holds no value
+        // (each written of no rows by `Self::init_at`), and states the bytes of its rows, and each
+        // key line a table's handle to the key arena, which holds no key; no value is reached by
+        // anything else during the call, and `keys` is the session's, which outlives them all.
         unsafe {
             lend_region(
                 NonNull::from(&mut *app).cast::<u8>(),
@@ -1352,11 +1331,16 @@ impl Registry {
                 counts,
                 &mut lend,
             );
+            #[cfg(feature = "query")]
+            lend_region(
+                NonNull::from(&mut *gets).cast::<u8>(),
+                keys,
+                &Legs::LINES,
+                counts,
+                &mut lend,
+            );
         }
-        lend.finish()?;
-        app.tables.limit_to(&rows.app);
-        app.limit_to(limits);
-        Ok(())
+        lend.finish()
     }
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
@@ -1537,13 +1521,21 @@ impl Registry {
 
     /// The tables of `face` go with it: what they still owe the liveliness subscribers is kept
     /// apart (`Self::owe_tokens_of`), and the face's record, which holds them, lets them go when
-    /// its caller drops it. The dial role's face is never removed.
+    /// its caller drops it; the face's loss ended its legs on their gets' rows, and any left in the
+    /// state's `legs` go with it. The dial role's face is never removed.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(super) fn remove_face(&mut self, faces: &mut dyn FaceSets, face: HeldFace) {
+    pub(super) fn remove_face(
+        &mut self,
+        #[cfg(feature = "query")] legs: &mut Legs,
+        faces: &mut dyn FaceSets,
+        face: HeldFace,
+    ) {
         if face.id == DIAL_FACE {
             return;
         }
         self.writing();
+        #[cfg(feature = "query")]
+        legs.let_go_of(|id| id == face.id);
         #[cfg(feature = "liveliness")]
         if let Some(set) = faces.set_mut(face) {
             self.owe_tokens_of(set, face.id);
@@ -1552,15 +1544,22 @@ impl Registry {
         let _ = faces;
     }
 
-    /// The tables of `face` go with the face as [`Self::remove_face`] takes them, given back where
-    /// they lie, its record keeping its place for its departure, which its watchers are not told
-    /// yet. Only a face taken besides the dial (`listen`) departs.
+    /// The tables of `face` go with the face as [`Self::remove_face`] takes them, its legs with
+    /// them, given back where they lie, its record keeping its place for its departure, which its
+    /// watchers are not told yet. Only a face taken besides the dial (`listen`) departs.
     #[cfg(all(feature = "connectivity", feature = "listen"))]
-    pub(super) fn depart(&mut self, faces: &mut dyn FaceSets, face: HeldFace) {
+    pub(super) fn depart(
+        &mut self,
+        #[cfg(feature = "query")] legs: &mut Legs,
+        faces: &mut dyn FaceSets,
+        face: HeldFace,
+    ) {
         if face.id == DIAL_FACE {
             return;
         }
         self.writing();
+        #[cfg(feature = "query")]
+        legs.let_go_of(|id| id == face.id);
         if let Some(set) = faces.set_mut(face) {
             #[cfg(feature = "liveliness")]
             self.owe_tokens_of(set, face.id);
@@ -1569,11 +1568,17 @@ impl Registry {
     }
 
     /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
-    /// owed any more.
-    pub(super) fn faces_ended(&mut self) {
+    /// owed any more, and the legs on them in the state's `legs` go; the dial role's and the
+    /// session's own stay.
+    pub(super) fn faces_ended(
+        &mut self,
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] legs: &mut Legs,
+    ) {
         self.writing();
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         self.owed.clear();
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+        legs.let_go_of(|id| id != DIAL_FACE && !is_local(id));
     }
 
     /// Whether the peer of face `face` has ended its initial declarations since its link came up.
@@ -3093,7 +3098,13 @@ pub(super) mod test_faces {
         /// the face's record with its set.
         #[cfg(any(feature = "listen", feature = "group"))]
         pub(in crate::engine) fn remove(&mut self, registry: &mut Registry, face: HeldFace) {
-            registry.remove_face(self, face);
+            // The legs of a test's gets are its own, held apart from what its faces hold.
+            registry.remove_face(
+                #[cfg(feature = "query")]
+                &mut Legs::default(),
+                self,
+                face,
+            );
             if face.at() != 0 && self.ids.get(face.at()) == Some(&Some(face.id())) {
                 self.ids[face.at()] = None;
                 // SAFETY: the place held a whole set, released once, here.
@@ -3421,7 +3432,7 @@ mod tests {
     //! made: the session takes no memory but its arena.
     use super::test_faces::TestFaces;
     use super::*;
-    use crate::arena::{AllocatorMemory, GetTables, SessionArena};
+    use crate::arena::{AllocatorMemory, SessionArena};
     use wz_session_core::bounded::{seq_rows, BoundedVec, RowCounts, SeqPlace};
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, PeerTables};
     use wz_session_core::reply_stage::FinalStaging;
@@ -3502,18 +3513,16 @@ mod tests {
             .arena_mut()
             .lend_keys(4096, SessionLimits::defaults().max_keyexpr_bytes_held())
             .expect("the arena holds the key arena");
-        let (app, registry) = Registry::new(
+        let (app, registry, gets) = Registry::new(
             &SessionLimits::defaults(),
             arena.arena_mut(),
             keys,
-            rows,
-            test_peers(faces, pools, dial),
+            RegistryRows {
+                app: rows,
+                gets: test_gets(faces),
+                peers: test_peers(faces, pools, dial),
+            },
         )?;
-        // The legs of the session's gets, lent apart from the registry, as the open lends them.
-        #[cfg(feature = "query")]
-        let gets = Legs::lent(arena.arena_mut(), keys, test_gets(faces).legs())?;
-        #[cfg(not(feature = "query"))]
-        let gets = super::super::NoGets;
         Ok(Held {
             state: super::test_faces::state_of(app, registry, keys, gets),
             arena,
