@@ -96,8 +96,9 @@
 //!        3-party mesh convergence path). wz materializes through the newer-wins
 //!        gate on `latest` (its ts-only per-key record), NOT zenoh's
 //!        stored-`timestamp_last_non_wildcard_update` resurrection sweep
-//!        (core.rs:628-635 / aligner_reply.rs:483-515), because wz keeps no
-//!        per-key tlnwu. Divergence (only wz<->zenohd, only overlapping
+//!        (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+//!        @ `event.timestamp_last_non_wildcard_update` / aligner_reply.rs:483-515), because wz
+//!        keeps no per-key tlnwu. Divergence (only wz<->zenohd, only overlapping
 //!        out-of-order wildcards): for a key whose ts a WildcardPut raised, an
 //!        out-of-order event logically prior to that put but later than the key's
 //!        last concrete write — a WildcardDelete OR a plain Delete — is RETAINED
@@ -1290,8 +1291,9 @@ impl<B: StorageBackend> StorageState<B> {
     /// Builds this storage's replication [`Digest`] for the given Hot-era
     /// upper bound (the driver passes the current interval,
     /// `config.classify(now).0`). zenoh `Replication` builds the digest off
-    /// its `LogLatest` (core.rs:217-227 -> log.rs:544); wz builds it off the
-    /// authoritative storage state here.
+    /// its `LogLatest` (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+    /// @ `replication_guard.update(events.drain().map(|(_, event)| event));` -> log.rs:544); wz
+    /// builds it off the authoritative storage state here.
     ///
     /// The digest is built from [`latest`](StorageState) — the latest
     /// accepted timestamp per key — which **includes tombstones** (an
@@ -3115,7 +3117,9 @@ mod tests {
             // (t2 > t1) on the same keyexpr, then concrete Put demo/a=Y@t0.
             // The delete phase runs first and returns the (newer) wildcard-delete
             // before the put phase — a WildcardDelete overrides a WildcardPut
-            // (zenoh core.rs:662-669 asymmetry; service.rs:426 delete-phase-first).
+            // (zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
+            // @ `A Wildcard Update cannot override a Wildcard Delete.` asymmetry; service.rs:426
+            // delete-phase-first).
             let mut s = state();
             wput(&mut s, "demo/**", vec![0xAA], 10, 1);
             wdel(&mut s, "demo/**", 20, 1);

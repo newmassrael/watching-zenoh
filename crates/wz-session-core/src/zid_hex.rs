@@ -20,7 +20,8 @@ use alloc::vec::Vec;
 
 /// Normalise a (length-trimmed) `zid` to the full 16-byte little-endian array
 /// uhlc's `ID` canonically holds (`[u8; 16]`, `uhlc-0.8.1/src/id.rs:58-59`;
-/// `ID::to_le_bytes` returns the full `[u8; 16]`, id.rs:84). wz's wire /
+/// `ID::to_le_bytes` returns the full `[u8; 16]`, `uhlc-0.8.2/src/id.rs`
+/// @ `pub fn to_le_bytes(&self) -> [u8; Self::MAX_SIZE] {`). wz's wire /
 /// `crate::sample::TimestampHint` `zid` is those LE bytes with trailing zero
 /// high bytes dropped (zenoh-pico `_z_id_len`); zero-padding back to 16
 /// reproduces the canonical id exactly. The SSOT zid encoding shared by the
