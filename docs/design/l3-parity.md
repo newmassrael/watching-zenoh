@@ -516,3 +516,8 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   walk no chain, so they keep nothing. Tests: `network_message/request_read.rs` @
   `the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find`; `query/in_place.rs`'s
   tests hand the dispatch the walked entries (`RequestExts::walked`).
+- **Order after H2b.** D1 and D2 follow U1 S1, and E1 follows U1 K4: S1 moves the hand-out
+  (`hand_out_entered`, `hand_pinned`, `call_queryables`) into the pump, and K4 rewrites the
+  registry and engine surface that `declare_row` and `undeclare_row` sit in. D1 is written
+  against S1's pump, and E1 against K4's face rows: written first, the same bodies would be
+  written twice. P1, L1 and D3a (where `engine/told.rs` is free of U1) go first.
