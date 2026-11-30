@@ -165,15 +165,12 @@ In `crates/wz-runtime-coop/src/app_link.rs`:
   announces"), and `AppStreamSocket::try_read` flushes it before it reads. So a step bounded at
   nothing writes it, and a step waiting on the wake is ended by it. `Held::flush` and
   `AppWaits::wait` call `AppTransport::settle` first.
-- Room: a held remainder is bounded by the link's quota (`APP_LINK_QUEUE_BYTES`). A put off the
-  drive thread that finds no room answers as a full link does today: a droppable put is dropped, a
-  blocking one waits for room (`Held::wait_room`), which the drive thread's next step makes. An
-  application whose drive thread waits on such a put deadlocks; the header says so.
+- Room: a held remainder is bounded by the link's quota (`APP_LINK_QUEUE_BYTES`). A put, on any
+  thread, that finds no room fails at once and waits for nothing (5.5).
 - Datagram and group links (`AppDatagramSocket::send_to`,
   `AppGroupTransport::send_to_group`, `try_send_to_group`) go whole or not at all, and the
-  remainder is a byte stream with no datagram boundaries. Off the drive thread their send answers
-  as a full socket does (the datagram is not sent, as a best-effort send over a full buffer), until
-  the table keeps a queue of whole datagrams for them. Section 12 lists it.
+  remainder is a byte stream with no datagram boundaries. Off the drive thread their send is not
+  made and is counted (5.7), until the table keeps a queue of whole datagrams for them.
 
 ### 5.3 What this does not change
 
@@ -191,6 +188,57 @@ sockets have no thread rule. Holding those writes for the drive thread too would
 send paths staging bytes per face, a change of the engine's transmit walk that this lane leaves to
 section 12.
 
+### 5.5 No call waits for a program event (B1)
+
+A host may deliver the program transport's events (connected, writable, received, closed) through a
+callback on the same thread the application steps on. On such a host any call on the drive thread
+that waits for one of those events never returns: the event can only come once the call has. So in
+this mode no call of the library waits for a program event, on any thread:
+
+- **The open starts the dial and returns.** `z_open` of an application-driven session dials its
+  first endpoint (the transport's `open` is called on the drive thread) and returns `Z_OK` with the
+  session opening; the handshake runs in the steps that follow, as a redial's does. The cooperative
+  engine's open loops `open_turn` and `open_wait` until the link is up
+  (`crates/wz-capi-coop/src/engine/direct.rs` `CoopEngine::open_links`); in this mode it stops after
+  the first `drive_link(.., LinkInput::Open, ..)` and its `pay_site`, and the dial face's slot is
+  left to `read_faces`, which already completes a handshake begun by a redial. A config the open
+  would have to scout for (no locator) is refused with `ZEXT_ERR_UNSUPPORTED`: a scout waits for its
+  answers. The application learns the session is up from the step report's `faces_up` (6.2).
+- **A put never waits for room.** On a bound transport every wait of the cooperative app link for
+  a program event is a look of no time (`Held::wait_readable`, `Held::wait_writable`,
+  `Held::wait_room`, `until_writable`, `AppWaits::wait`'s entries on the transport's links,
+  `AppWaits::wait_room`, the open's bounded wait `wait_while_bound`). A put whose bytes the program
+  does not take now is held up to the link's quota; past the quota it fails at once
+  (`Z_ERR_TRANSPORT_TX_FAILED`), whatever its congestion control, instead of blocking.
+- **The step never waits.** The session's own wait bound (`CoopConfig::idle_wait_ms`) is 0 for an
+  application-driven session, so `Core::idle_wait` and the direct form's `link_wait` look and do not
+  wait, and `zext_session_step`'s `timeout_ms` has no effect in the mode: the application waits, on
+  its own host, for `next_due_ms` or its own events (6.2).
+- **The close writes what it can.** `z_close` offers each Close to the program once; what the
+  program does not take now is dropped with the link, which is closed (`close` called) in the
+  same call. The peers' leases end what a lost Close leaves.
+
+### 5.6 A step from inside a transport call (B2)
+
+A program may call back into the library from inside its transport callbacks (`open`, `send`,
+`close`, `drained`) or from inside a subscriber's callback a step runs. A step made there would
+re-enter a step or a door that holds the session, so it is refused at once with a new code,
+`ZEXT_ERR_STEP_REENTERED` (-29), and nothing is done:
+
+- `AppTransport` marks the program call under way (the calling thread's word, in the table, set
+  before and cleared after each of `open`, `send`, `close`, `drained`, through one
+  `AppTransport::call` that every call goes through; the cooperative link's `Held::send_once`
+  calls it instead of `port().send`), and `AppTransport::in_program_call()` reads it.
+- The session's handle marks a step under way on the drive thread (`PicoSessionHandle`, a flag set
+  for the length of `zext_session_step` and `zext_session_step_report`).
+- The step doors answer `ZEXT_ERR_STEP_REENTERED` when either mark is set for the calling thread.
+
+### 5.7 Datagram sends off the drive thread
+
+A datagram or group send made off the drive thread is not made and not silently dropped: the table
+counts it (`AppLinkTable::sends_not_made`), and the step report hands the count since the last
+report to the application (`sends_not_made`, 6.2), so a lost datagram is always seen.
+
 ## 6. The step door
 
 ### 6.1 One step body, two drivers
@@ -198,7 +246,8 @@ section 12.
 The application-driven step is `SessionDrive::step_once` of the cooperative engine, unchanged: the
 same `read_within` the read task's loop reaches, with the application's bound. No second session
 loop is written. On U1's one-session-core shape (`docs/design/u1-one-session-core.md` at
-`2877f0eddd`, and `docs/design/u1-table-core.md`: the step split by lock into `SessionState::look` and
+`2877f0eddd`, and `docs/design/u1-table-core.md`: the step split by lock into
+`SessionState::look` and
 `FaceRead::walk`) the two drivers stay two callers of that one
 step: the read task's loop and the door.
 
@@ -206,8 +255,10 @@ step: the read task's loop and the door.
 
 ```c
 typedef struct zext_session_step_report_t {
-    uint32_t next_due_ms;  /* how long the session can go unstepped */
-    bool     handed;       /* the step ran at least one callback */
+    uint32_t next_due_ms;    /* how long the session can go unstepped */
+    uint32_t sends_not_made; /* datagrams not sent off the drive thread */
+    uint16_t faces_up;       /* links up: the open is done once > 0 */
+    bool     handed;         /* the step ran at least one callback */
 } zext_session_step_report_t;
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
                                     uint32_t timeout_ms,
@@ -215,21 +266,25 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 ```
 
 - The step is `zext_session_step`'s, with the same answers, plus `Z_ERR_NULL` for a NULL report
-  and the drive thread refusal of 4. `zext_session_step` stays as it is.
+  the drive thread refusal of 4 and the re-entry refusal of 5.6. `zext_session_step` stays as it
+  is for a library-driven session; in the mode it never waits (5.5).
 - `next_due_ms`: the bound the session's own wait would take if it were made now with no bound of
   the application's, read under the session's lock after the step and not waited: 0 when input is
   held for the next step; otherwise the earliest of the session's dues (the lease check and the
   keep-alive of each link, a redial's wait, a get's deadline, a replay's next turn, a periodic job,
-  a group's next turn), capped by the config's idle wait (`CoopConfig::idle_wait_ms`, zenoh-pico's
-  socket timeout), in milliseconds of the session's clock: the time base's when the config named
-  one. The engine already computes this bound for its wait (`Core::idle_wait` in the round form;
-  `link_wait` over `faces_due_us` and the session's due, `Core::left_due_ms`, in the direct form);
-  the report reads the same computation through a new `SessionDrive::step_report(most_ms)`
-  (`crates/wz-capi-port/src/drive.rs`, a provided method answering `Unsupported` as `step_once`
-  does), implemented on `CoopEngine` by factoring the due out of the wait in each form rather than
-  by computing it a second way.
+  a group's next turn), not capped by the session's own wait bound (0 in the mode, 5.5), in
+  milliseconds of the session's clock (the time base's when the config named one), `UINT32_MAX`
+  past what the field holds. The engine already gathers these dues for its wait (`Core::idle_wait`
+  in the round form; `link_wait` over `faces_due_us` and the session's due, `Core::left_due_ms`,
+  in the direct form) before it caps them by its bound; the report reads that gathered due through
+  a new `SessionDrive::step_report(most_ms)` (`crates/wz-capi-port/src/drive.rs`, a provided
+  method answering `Unsupported` as `step_once` does), implemented on `CoopEngine` by factoring
+  the due out of the wait in each form rather than by computing it a second way.
 - `handed`: whether `CoopEngine::deliver` handed anything out during the step, which
   `read_within` already reads (`handed`).
+- `faces_up`: how many of the session's links are up after the step; the application-driven open
+  returns before the first is (5.5).
+- `sends_not_made`: 5.7.
 
 An application sleeps for `next_due_ms` (or until its own work or its transport's input wakes it)
 and steps again.
@@ -241,11 +296,12 @@ Every due is served inside a step, on the drive thread, as the read task serves 
 - **Input**: read and handed to the callbacks before the step returns, on the drive thread.
 - **Keep-alive and lease**: the lease of each link is checked and its keep-alive sent when due by
   the session's clock; a link whose peer's lease ran out is closed.
-- **Reconnect**: a dial face whose link was lost is dialled again by the step that finds it due,
-  and its declarations are sent again over the new link; the transport's `open` is called inside
-  that step.
-- **Close**: `z_close` on the drive thread writes the Closes and closes the links there; what calls
-  on other threads queued (5.1) is settled first.
+- **Open and reconnect**: the first dial is begun by `z_open` and its handshake completed by the
+  steps (5.5); a dial face whose link was lost is dialled again by the step that finds it due, and
+  its declarations are sent again over the new link; the transport's `open` is called inside that
+  step.
+- **Close**: `z_close` on the drive thread settles what calls on other threads queued (5.1), offers
+  the Closes once and closes the links there, waiting for nothing (5.5).
 - **Time**: with a time base, every due is read on the program's time, and `next_due_ms` is in it.
 
 ## 8. Locks
@@ -260,8 +316,8 @@ held for one table method at a time, never across a program call (the module's r
 
 Nothing is read and nothing is sent but what the application's own calls send. The peers' leases of
 this session run out after their lease time and they close their links; the session finds its links
-closed at its next step and redials. Held bytes stay held up to the link's quota; blocking puts on
-other threads wait. The header and `docs/periodic-run-api.md` say that an application-driven session
+closed at its next step and redials. Held bytes stay held up to the link's quota; puts past it
+fail at once. The header and `docs/periodic-run-api.md` say that an application-driven session
 is kept alive only while it is stepped at least once per keep-alive interval, which
 `next_due_ms` gives.
 
@@ -285,8 +341,12 @@ they did is read, no sleep decides an outcome.
 | `calls_of_the_drive_off_its_thread_are_refused` | `zext_session_step`, `zext_session_step_report`, `z_close` from a joined thread answer `ZEXT_ERR_NOT_DRIVE_THREAD` and the session is still open | a missing thread check |
 | `the_drive_door_refuses_what_it_does_not_take` | NULL config, an unknown value: `Z_ERR_NULL`, `Z_EINVAL`; the tokio engine's build answers `ZEXT_ERR_UNSUPPORTED` (gated on `engine-tokio`) | an unchecked value |
 | `the_step_report_tells_the_next_due` | after a step with nothing held, `next_due_ms` equals the keep-alive interval left on the time base; with input held, 0; `handed` true for a step that ran a callback, false otherwise | a due computed apart from the wait |
-| session core unit tests | `perform` off the drive thread performs wakes only and keeps closes in order; `settle` on it performs them; `begin_open` off it calls nothing; a second bind from another thread is refused, a release of the last binder unbinds | the gate's branches |
-| cooperative app link unit tests | `send_once` off the drive thread takes no ticket and leaves the link writable; the bytes are held and `ready` answers the link ready | a blocked mark that strands the bytes |
+| `no_call_waits_for_a_transport_event` | in a world whose program transport delivers its events (connected, received, writable) only between the test's steps, never from inside a call of the library: `z_open` returns with `faces_up` 0, the steps that follow bring the link up, a put past the link's quota answers `Z_ERR_TRANSPORT_TX_FAILED` at once, `z_close` returns; a watchdog fails the test if any call has not returned after a bound of wall time (a hang detector only; nothing passes by time) | any wait for a program event on the drive thread: the open's handshake loop, a put's wait for room, the close's write |
+| `a_step_from_inside_a_transport_call_is_refused` | the recording transport's `send` calls `zext_session_step` and `zext_session_step_report`: both answer `ZEXT_ERR_STEP_REENTERED` and the outer step completes; the same from inside a subscriber's callback | a missing re-entry mark |
+| `a_datagram_off_the_drive_thread_is_counted` | a put over a datagram link made on a joined thread records no `send`; the next report's `sends_not_made` is 1, the one after 0 | a datagram dropped with no count |
+| `an_application_driven_open_that_would_scout_is_refused` | a config with no locator: `z_open` answers `ZEXT_ERR_UNSUPPORTED` and calls no transport | an open that waits on a scout |
+| session core unit tests | `perform` off the drive thread performs wakes only and keeps closes in order; `settle` on it performs them; `begin_open` off it calls nothing; a second bind from another thread is refused, a release of the last binder unbinds; `in_program_call` is true inside each program call and false after it | the gate's branches |
+| cooperative app link unit tests | `send_once` off the drive thread takes no ticket and leaves the link writable; the bytes are held and `ready` answers the link ready; on a bound transport `wait_room`, `wait_writable` and `wait_readable` return at once | a blocked mark that strands the bytes; a wait on a bound transport |
 
 A thread of the library's would show as a recorded call from a thread other than the test's; the
 property test therefore also covers "the session starts no library thread that touches the link"
@@ -298,11 +358,11 @@ Each step is one commit that keeps every existing test, with its own tests.
 
 | step | change | files and functions |
 |---|---|---|
-| A1 | the gate in the transport | `crates/wz-session-core/src/app_transport.rs`: `AppTransport::with_thread_reader`, `DriveGate`, `bind_drive`, `release_drive`, `may_call`, `settle`, `perform`, `begin_open`; `crates/wz-session-core/src/app_link_table.rs`: `next_due_where`; `crates/wz-capi-pico/src/app_transport.rs` `zext_transport_new` (gives the reader) |
-| A2 | the cooperative link honours it | `crates/wz-runtime-coop/src/app_link.rs`: `Held::send_once`, `Held::flush`, `Held::send_all` (wake), `AppWaits::wait` |
-| A3 | the mode and the drive thread | `crates/wz-capi-pico/src/config.rs` (`ConfigState::drive`), new `crates/wz-capi-pico/src/drive_mode.rs` (`zext_drive_t`, `zext_config_drive`), `crates/wz-capi-pico/src/session.rs` (`open_request`, `PicoSessionHandle`, `z_close`, `zp_start_read_task`, `zp_stop_read_task`, `zp_read_task_is_running`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step`), `crates/wz-capi-pico/src/result.rs` (two codes), `crates/wz-capi-pico/src/lib.rs` (the module), `crates/wz-capi-core/include/zext.h` |
+| A1 | the gate in the transport | `crates/wz-session-core/src/app_transport.rs`: `AppTransport::with_thread_reader`, `DriveGate`, `bind_drive`, `release_drive`, `may_call`, `settle`, `perform`, `begin_open`, `call`, `in_program_call`, `waits_are_looks`; `crates/wz-session-core/src/app_link_table.rs`: `next_due_where`, `bind_drive`, the call mark, `sends_not_made`; `crates/wz-capi-pico/src/app_transport.rs` `zext_transport_new` (gives the reader) |
+| A2 | the cooperative link honours it | `crates/wz-runtime-coop/src/app_link.rs`: `Held::send_once` (through `AppTransport::call`), `Held::flush`, `Held::send_all` (wake), the waits of 5.5 (`Held::wait_readable`, `wait_writable`, `wait_room`, `until_writable`, `AppWaits::wait`, `AppWaits::wait_room`, `wait_while_bound`), `AppDatagramSocket::send_to` and the group sends (5.7) |
+| A3 | the mode, the drive thread, the open that does not wait | `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::open_links` stops after the first dial; `CoopConfig` says so, beside `idle_wait_ms` 0), `crates/wz-capi-coop/src/engine.rs` (the round form's `open_links` refuses the mode: the host build is the direct form), `crates/wz-capi-pico/src/config.rs` (`ConfigState::drive`), new `crates/wz-capi-pico/src/drive_mode.rs` (`zext_drive_t`, `zext_config_drive`), `crates/wz-capi-pico/src/session.rs` (`open_request`, `PicoSessionHandle`, `z_close`, `zp_start_read_task`, `zp_stop_read_task`, `zp_read_task_is_running`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step`), `crates/wz-capi-pico/src/result.rs` (three codes), `crates/wz-capi-pico/src/lib.rs` (the module), `crates/wz-capi-core/include/zext.h` |
 | A4 | the report | `crates/wz-capi-port/src/drive.rs` (`StepReport`, `SessionDrive::step_report`), `crates/wz-capi-coop/src/engine.rs` (`CoopEngine::step_report`, the due factored out of `Core::idle_wait` and the direct form's wait), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step_report_t`, `zext_session_step_report`), `zext.h` |
-| A5 | the property tests and the docs | `crates/wz-capi-pico/src/sim_world.rs` (a recording transport, a drive-mode open), a new test module beside it; `docs/periodic-run-api.md`, `crates/wz-capi-pico/package/README.md`, `zext.h` (the stale Windows lines of 2) |
+| A5 | the property tests and the docs | `crates/wz-capi-pico/src/sim_world.rs` (a recording transport, a drive-mode open, a mode that delivers the program's events only between steps), a new test module beside it; `docs/periodic-run-api.md`, `crates/wz-capi-pico/package/README.md`, `zext.h` (the stale Windows lines of 2) |
 
 Outside the pico ABI's own modules: `wz-session-core` (A1), `wz-runtime-coop` (A2), `wz-capi-port`
 and `wz-capi-coop` (A4). The new exports (`zext_config_drive`, `zext_session_step_report`) are
@@ -311,19 +371,22 @@ for the main session to add where `zext_session_step` is counted
 `scripts/lib/feature_public_surface_census.py`, the symbol census of the integration tests), which
 this lane does not run.
 
-## 12. Open points for review
+## 12. Review
 
-1. **Datagram and group links off the drive thread** are dropped as by a full socket (5.2) until
-   the table keeps whole datagrams. Acceptable for a first landing, or a blocker?
+The review of the first version of this note (from the integrator's side) added 5.5 and 5.6 as
+blocking, and agreed the rest for a first landing, with 5.7 in place of a silent drop:
+
+1. **Datagram and group links off the drive thread** are not sent and are counted (5.7) until the
+   table keeps whole datagrams.
 2. **The host's sockets** keep writes of other application threads on those threads (5.4). P is
    stated for the program's transport only.
-3. **`z_close` and `zext_session_step` off the drive thread are refused**, not deferred (4). A
+3. **`z_close` and the step doors off the drive thread are refused**, not deferred (4). A
    `z_session_drop` cannot answer: dropped off the drive thread, the session's link closes stay
    queued on the transport (5.1) and are made at the transport's next call on the drive thread, or
-   never if none comes; the header states drop on the drive thread as part of the mode's contract.
+   by the last `release_drive`; the header states drop on the drive thread as part of the mode's
+   contract.
 4. **The single-threaded arm** has no read task, so it is application-driven by construction, but
-   it binds no drive thread and its other-thread calls write on their threads. The gate of 5.1 could
-   be bound by `zp_spin_once`'s first call there; not in this lane's steps.
+   it binds no drive thread and its other-thread calls write on their threads. Not in this lane's
+   steps.
 5. **The drive thread is the opener.** A program that opens on one thread and steps on another is
-   refused; a door that hands the drive to another thread (`zext_session_drive_here`) is possible
-   later if a real use needs it.
+   refused; a door that hands the drive to another thread is possible later if a real use needs it.
