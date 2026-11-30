@@ -48,7 +48,7 @@
 //! pico supports declaring subscribers before any peer connects: declarations
 //! live in the session's local tables and are pushed to each peer as it joins
 //! (`src/transport/unicast/accept.c:148-149`). Here that falls out of the
-//! registry for free — [`SharedSession::declare_subscriber_on_links`] records a
+//! registry for free — `SharedSession::declare_subscriber_on_links` records a
 //! `SubEntry` in the SSOT and declares it on whatever faces exist (possibly
 //! none); [`SharedSession::face_up`] replays the whole SSOT onto each new
 //! face.
@@ -1261,7 +1261,7 @@ fn announce_subscriber_on(
 }
 
 /// What one link was told of a C subscription, whose row the registry's entry holds: dropped
-/// after the row (`SharedSession::undeclare_subscriber`), so no drive loop announces the
+/// after the row (`SharedSession::retract_subscriber`), so no drive loop announces the
 /// subscription after its retraction.
 struct FaceSub {
     _announced: SubscriberAnnouncement<TokioRuntime>,
@@ -1920,7 +1920,7 @@ fn tell_liveliness(
 
 /// A C-declared liveliness SUBSCRIPTION — the fifth SSOT. Shares `SubId` space
 /// with the ordinary subscriptions because both are handed back to C as a
-/// `z_owned_subscriber_t`; `undeclare_subscriber` therefore looks in both maps.
+/// `z_owned_subscriber_t`; `retract_subscriber` therefore looks in both maps.
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
@@ -5409,7 +5409,7 @@ impl SharedSession {
     /// Record a C keyexpr declaration in the SSOT and announce it on every live
     /// face, returning the allocated mapping id (never 0).
     ///
-    /// Same declare-before-peer semantics as [`Self::declare_subscriber_on_links`]: with
+    /// Same declare-before-peer semantics as `Self::declare_subscriber_on_links`: with
     /// no face yet, nothing goes on the wire and the entry is still recorded,
     /// so every FUTURE face replays it in [`Self::face_up`].
     ///
@@ -5738,13 +5738,13 @@ impl SharedSession {
     /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
-    /// Shares [`SubId`] space with [`Self::declare_subscriber_on_links`] on purpose: C
+    /// Shares [`SubId`] space with `Self::declare_subscriber_on_links` on purpose: C
     /// gets back a `z_owned_subscriber_t` either way, so one id space is what
-    /// lets [`Self::undeclare_subscriber`] serve both without the caller
+    /// lets [`Self::undeclare_entity`] serve both without the caller
     /// having to remember which kind it holds.
     ///
     /// Refused (`NoEntityId`) when the session has handed out every `u32` entity id: nothing is
-    /// declared, as [`Self::declare_subscriber_on_links`] refuses.
+    /// declared, as `Self::declare_subscriber_on_links` refuses.
     ///
     /// Limited to the links of `links` (policy `entity-link-restriction`): its interest is
     /// declared to the nodes behind those links only, so it hears no token of a node behind
@@ -6020,7 +6020,7 @@ impl SharedSession {
 
     /// R2579 — every session a DECLARATION made through this registry reaches:
     /// the faces AND the face-independent local plane. The read-side twin of
-    /// what [`Self::declare_subscriber_on_links`] and [`Self::declare_queryable_on_links`] write,
+    /// what `Self::declare_subscriber_on_links` and [`Self::declare_queryable_on_links`] write,
     /// which both end with `self.local.declare_*`.
     ///
     /// ⚠ The plane is named in prose rather than linked: the field is PRIVATE,
@@ -6677,7 +6677,7 @@ impl SharedSession {
     /// join one. Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no
     /// entity id left, or a declaration its key names with no room for one more holder; every
     /// `_on_links` declaration of this registry answers so.
-    pub fn declare_subscriber_on_links(
+    pub(crate) fn declare_subscriber_on_links(
         &self,
         keyexpr: String,
         wire: WireKey,
@@ -7372,8 +7372,10 @@ impl SharedSession {
 
     /// Drop a C subscription: remove it from the SSOT so no future face
     /// replays it, and drop every face's wz subscriber for it (each emitting
-    /// its wire undeclare).
-    pub fn undeclare_subscriber(&self, id: SubId) {
+    /// its wire undeclare). What tells when its callback has been let go of is
+    /// handed back, for an undeclaration that waits for it
+    /// ([`Self::undeclare_entity`]) to wait on.
+    fn retract_subscriber(&self, id: SubId) -> Option<SinkRelease> {
         let staging = self.local.registration_staging();
         let mut released = None;
         let mut dropped = Vec::new();
@@ -7459,40 +7461,67 @@ impl SharedSession {
         }
         // The row's going re-judged the half's matching watches; the listeners hear it here.
         self.local.drain_registration_fires(staging);
-        // The port's contract: the undeclare returns once the callback has been let go of, unless
-        // this thread delivers for this session.
-        if let Some(released) = released {
+        released
+    }
+
+    /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
+    /// go of, unless this thread delivers for this session: the port's contract
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
+    pub fn undeclare_entity(&self, id: EntityId) {
+        if let Some(released) = self.retract_entity(id) {
             released.wait();
         }
     }
 
+    /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
+    /// its end, and the callback is let go of as it ends
+    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    pub(crate) fn undeclare_entity_detached(&self, id: EntityId) {
+        // Nothing waits on it: the callback goes with the last call that holds it.
+        let _released = self.retract_entity(id);
+    }
+
     /// Retract the entity `id` names, of whichever kind: the registry hands every kind its id
     /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
-    /// read off the list that holds it, and its kind's own undeclaration retracts it. An id no
-    /// list holds does nothing.
-    pub fn undeclare_entity(&self, id: EntityId) {
-        let undeclare: Option<fn(&Self, EntityId)> = {
+    /// read off the list that holds it, and its kind's own retraction retracts it. What tells
+    /// when a subscriber's callback has been let go of is handed back; the other kinds' are let
+    /// go of as they are retracted.
+    fn retract_entity(&self, id: EntityId) -> Option<SinkRelease> {
+        enum Kind {
+            Subscriber,
+            Queryable,
+            Token,
+        }
+        let kind = {
             let guard = self.lock();
             if guard.subs.iter().any(|entry| entry.id == id)
                 || guard.live_subs.iter().any(|entry| entry.id == id)
             {
-                Some(Self::undeclare_subscriber)
+                Some(Kind::Subscriber)
             } else if guard.qbls.iter().any(|entry| entry.id == id) {
-                Some(Self::undeclare_queryable)
+                Some(Kind::Queryable)
             } else if guard.tokens.iter().any(|entry| entry.id == id) {
-                Some(Self::undeclare_liveliness_token)
+                Some(Kind::Token)
             } else {
                 None
             }
         };
-        // Its own undeclaration takes the lock again: none is held across it.
-        if let Some(undeclare) = undeclare {
-            undeclare(self, id);
+        // Its own retraction takes the lock again: none is held across it.
+        match kind? {
+            Kind::Subscriber => self.retract_subscriber(id),
+            Kind::Queryable => {
+                self.undeclare_queryable(id);
+                None
+            }
+            Kind::Token => {
+                self.undeclare_liveliness_token(id);
+                None
+            }
         }
     }
 
     /// Keep what tells when subscriber `id`'s callback has been let go of, for its undeclare to
-    /// wait on ([`Self::undeclare_subscriber`]).
+    /// wait on ([`Self::undeclare_entity`]).
     pub(crate) fn keep_sink_release(&self, id: SubId, release: SinkRelease) {
         self.lock().sink_releases.push((id, release));
     }
@@ -7580,7 +7609,7 @@ impl SharedSession {
     }
 
     /// Record a C queryable in the SSOT and declare it on every live face of `links` (policy
-    /// `entity-link-restriction`; see [`Self::declare_subscriber_on_links`]), announced to every
+    /// `entity-link-restriction`; see `Self::declare_subscriber_on_links`), announced to every
     /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
     /// library does (`None` retracts by id alone): the registry's half of the port's one
     /// declaration of a queryable ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]), with
@@ -7675,7 +7704,7 @@ impl SharedSession {
 
     /// Drop a C queryable: remove it from the SSOT so no future face replays
     /// it, and drop every face's wz queryable for it (each emitting its wire
-    /// `Declare(UndeclQueryable)`). Mirror of [`Self::undeclare_subscriber`],
+    /// `Declare(UndeclQueryable)`). Mirror of `Self::retract_subscriber`,
     /// including the drop-outside-the-lock discipline.
     pub fn undeclare_queryable(&self, id: QblId) {
         let staging = self.local.registration_staging();
@@ -7694,7 +7723,7 @@ impl SharedSession {
                 dropped_entry = Some(guard.qbls.remove(pos));
             }
             // R311y557 — the local plane's copy comes out in the same walk and
-            // into the same out-of-lock drop list (see `undeclare_subscriber`
+            // into the same out-of-lock drop list (see `retract_subscriber`
             // for why the plane's handle can be the last one alive).
             for face in guard.declaration_targets() {
                 if let Some(qbl) = face.qbls.remove(&id) {
@@ -7702,7 +7731,7 @@ impl SharedSession {
                 }
             }
         }
-        // Drop OUTSIDE the lock — see `undeclare_subscriber`: the last
+        // Drop OUTSIDE the lock — see `retract_subscriber`: the last
         // `Arc<CQueryClosure>` release runs the C `drop(context)`. The entry's row before any
         // link's announcement.
         drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
@@ -11863,6 +11892,41 @@ mod sink_release_tests {
         );
     }
 
+    /// The port's undeclare that does not wait retracts the subscriber as the waiting one does:
+    /// the entry and its release are taken, and with no call in flight the callback is let go of
+    /// as it returns. Turned red by a detached undeclare that retracts nothing, or that leaves the
+    /// release behind for a later undeclare to wait on.
+    #[test]
+    fn the_ports_detached_undeclare_retracts_the_subscriber() {
+        use wz_capi_port::SessionEngine;
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x13; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let flag = Arc::new(AtomicBool::new(false));
+        let id = SessionEngine::declare_entity_on_wire(
+            &shared,
+            "wz/release/detached",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink: sink_dropping(&flag),
+            },
+        )
+        .expect("an open session declares")
+        .id;
+        assert!(!flag.load(Ordering::SeqCst), "CONTROL: held while declared");
+        SessionEngine::undeclare_entity_detached(&shared, id);
+        assert!(flag.load(Ordering::SeqCst), "no call held it: let go of");
+        let guard = shared.lock();
+        assert!(guard.subs.is_empty(), "the entry is taken");
+        assert!(guard.sink_releases.is_empty(), "and its release with it");
+    }
+
     /// The port's one undeclaration retracts the entity of whichever kind its row names: the
     /// registry hands every kind its id from one count, so the id is in one list alone and that
     /// kind's own undeclaration runs, the others left standing; a row retracted already takes
@@ -12964,7 +13028,7 @@ mod plane_half_tests {
 
     /// A C subscription is one row of the plane's half, the registry entry's, and its
     /// undeclaration takes it out. Red when a face or the plane registers a row of its own beside
-    /// the entry's (two rows), or when `undeclare_subscriber` leaves the entry's row in.
+    /// the entry's (two rows), or when `retract_subscriber` leaves the entry's row in.
     #[tokio::test]
     async fn a_subscription_is_one_row_of_the_planes_half() {
         let shared = SharedSession::new(
@@ -13115,7 +13179,7 @@ mod plane_half_tests {
 
     /// A C liveliness subscription is one row of the plane's half, as a subscription is. Red when
     /// a face or the plane registers a row of its own beside the entry's, or when
-    /// `undeclare_subscriber` leaves the entry's row in.
+    /// `retract_subscriber` leaves the entry's row in.
     #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_liveliness_subscription_is_one_row_of_the_planes_half() {

@@ -1213,7 +1213,7 @@ impl Engine {
                 let id = router.node.forwarder().host_subscriber_from(
                     key,
                     tokio_engine::engine_locality(origin),
-                    sink(),
+                    Box::new(move |view: &dyn tokio_engine::SampleView| sink.call(view)),
                 );
                 Id::try_from(id).map_err(|_| {
                     zerror!("the router numbered a subscriber {id}, which is more than an id holds")
@@ -1235,25 +1235,27 @@ impl Engine {
                 } = subscription;
                 let wire = tokio_engine::wire_key_of(scope, suffix)
                     .keeping(wz_capi_port::lodge::Kept::shared(keeps));
-                // The registry's own door, not the port's: the port has no operation that takes
-                // a set of links, and for no restriction the two declare the same.
-                state
+                // Through the port's one entry, as every preset declares a subscriber.
+                let declared = state
                     .shared
-                    .declare_subscriber_on_links(
-                        key.to_owned(),
+                    .as_engine()
+                    .declare_entity_on_link_set(
+                        key,
                         wire,
-                        tokio_engine::engine_locality(origin),
                         links,
                         None,
-                        tokio_engine::subscriber_sink(
-                            callback,
-                            notifier,
-                            #[cfg(feature = "unstable")]
-                            timestamps,
-                        ),
+                        wz_capi_port::EntityOrder::Subscriber {
+                            allowed_origin: tokio_engine::engine_locality(origin),
+                            sink: tokio_engine::subscriber_sink(
+                                callback,
+                                notifier,
+                                #[cfg(feature = "unstable")]
+                                timestamps,
+                            ),
+                        },
                     )
-                    .map(|declared| declared.id)
-                    .map_err(|refused| zerror!("the engine refused a subscriber: {refused}").into())
+                    .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
+                tokio_engine::id_of(declared.id, "subscriber")
             }
         }
     }
@@ -1261,7 +1263,12 @@ impl Engine {
     /// Stop the delivery to the subscription `id` and let go of what it keeps.
     fn undeclare_subscriber(&self, id: Id) {
         match self {
-            Engine::Tokio(state) => state.shared.undeclare_subscriber(id),
+            // Returns at once, as upstream's undeclare does: one that is asked to wait for the
+            // callbacks waits on the subscriber's own group of them.
+            Engine::Tokio(state) => state
+                .shared
+                .as_engine()
+                .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
                 if id & RouterEngine::LIVELINESS_ID != 0 {
                     router
@@ -2014,8 +2021,9 @@ mod tokio_engine {
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
+    pub(super) use wz_capi_core::runtime::sink::SampleView;
     use wz_capi_core::{
-        faces::{FanoutError, LivelinessSink, SubscriberSink, WireKey},
+        faces::{FanoutError, LivelinessSink, WireKey},
         runtime::{
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
@@ -2024,13 +2032,12 @@ mod tokio_engine {
             sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
             session::{InterestForm, PublishOptions, QueryOptions},
             session_glue::{ConsolidationMode as EngineConsolidation, QueryTarget as EngineTarget},
-            sink::SampleView,
         },
     };
     use wz_capi_port::cancellation::CancellableFan;
     use wz_capi_port::{
-        HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
-        SessionEngine,
+        EntityRow, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
+        SessionEngine, SubscriberSink,
     };
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
@@ -2799,39 +2806,31 @@ mod tokio_engine {
     }
 
     /// What the engine hands the samples of a subscription to: the callback, called once for each
-    /// sample, from whichever thread the engine delivers on.
-    ///
-    /// The engine asks for a callback of its own for each face, so they share what the
-    /// subscription holds, and the notifier is let go with the last of them (and with a call that
-    /// is still running).
+    /// sample, from whichever thread the engine delivers on, through a shared borrow. The notifier
+    /// is let go with the callback, after its last call.
     pub(super) fn subscriber_sink(
         callback: Callback<Sample>,
         notifier: Option<SyncGroupNotifier>,
         #[cfg(feature = "unstable")] timestamps: Arc<TimestampSource>,
     ) -> SubscriberSink {
-        struct Delivery {
-            ordered: Arc<Ordered<Sample>>,
-            #[cfg(feature = "unstable")]
-            timestamps: Arc<TimestampSource>,
-        }
-        let delivery = Arc::new(Delivery {
-            ordered: Ordered::new(callback, notifier),
-            #[cfg(feature = "unstable")]
-            timestamps,
-        });
-        Arc::new(move || {
-            let delivery = Arc::clone(&delivery);
-            Box::new(move |view: &dyn SampleView| {
-                match sample_of(
-                    view,
-                    #[cfg(feature = "unstable")]
-                    Some(&delivery.timestamps),
-                ) {
-                    Ok(sample) => delivery.ordered.deliver(sample),
-                    Err(error) => tracing::error!("a sample could not be delivered: {error}"),
-                }
-            })
+        let ordered = Ordered::new(callback, notifier);
+        SubscriberSink::shared(move |view: &dyn SampleView| {
+            match sample_of(
+                view,
+                #[cfg(feature = "unstable")]
+                Some(&timestamps),
+            ) {
+                Ok(sample) => ordered.deliver(sample),
+                Err(error) => tracing::error!("a sample could not be delivered: {error}"),
+            }
         })
+    }
+
+    /// The id the API names an entity of the registry by: the registry names its entities by
+    /// their ids ([`EntityRow::by_id`]), so a row that names none is not one of its own.
+    pub(super) fn id_of(row: EntityRow, kind: &str) -> ZResult<Id> {
+        row.as_id()
+            .ok_or_else(|| zerror!("the engine named a {kind} by no id").into())
     }
 
     /// The sample the engine's view of a frame is.
@@ -10629,6 +10628,39 @@ mod tests {
                 "a callback is still running"
             );
             release.send(()).expect("the callback waits");
+            undeclare.join().expect("no panic").expect("undeclares");
+            put.join().expect("no panic").expect("puts");
+        }
+
+        /// An undeclaration that is not asked to wait returns while a callback still runs, as
+        /// upstream's does (`wait_callbacks: false` by default): the engine's own undeclare does
+        /// not wait for it. Red when the engine's undeclare waits for the calls in flight.
+        #[test]
+        fn an_undeclaration_that_does_not_wait_returns_while_a_callback_runs() {
+            let session = open(peer("a1b2f1")).wait().expect("opens");
+            let (entered_tx, entered) = mpsc::sync_channel::<()>(1);
+            let (release, released) = mpsc::channel::<()>();
+            let released = std::sync::Mutex::new(released);
+            let subscriber = session
+                .declare_subscriber("demo/nowait")
+                .callback(move |_| {
+                    entered_tx.send(()).expect("the test is listening");
+                    released.lock().unwrap().recv().expect("released");
+                })
+                .wait()
+                .expect("declares");
+            let publisher = session.clone();
+            let put = std::thread::spawn(move || publisher.put("demo/nowait", "v").wait());
+            entered.recv_timeout(WAIT).expect("the callback runs");
+            let (undeclared_tx, undeclared) = mpsc::channel::<()>();
+            let undeclare = std::thread::spawn(move || {
+                let result = subscriber.undeclare().wait();
+                undeclared_tx.send(()).expect("the test is listening");
+                result
+            });
+            let returned = undeclared.recv_timeout(WAIT);
+            release.send(()).expect("the callback waits");
+            returned.expect("the undeclaration returned while the callback ran");
             undeclare.join().expect("no panic").expect("undeclares");
             put.join().expect("no panic").expect("puts");
         }

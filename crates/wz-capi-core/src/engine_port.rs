@@ -418,6 +418,12 @@ impl SessionEngine for SharedSession {
         }
     }
 
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(id) = row.as_id() {
+            SharedSession::undeclare_entity_detached(self, id);
+        }
+    }
+
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
     }
