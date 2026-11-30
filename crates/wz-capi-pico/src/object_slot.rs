@@ -758,6 +758,18 @@ pub(crate) unsafe fn adopt_keep<T, K: KeptPast>(object: *const T) -> crate::ffi:
     unsafe { crate::ffi::KeptIn::adopt(count_of::<T, K>(object)) }
 }
 
+/// Whether the owner of the entity whose object is at `object` still holds it: `false` once its
+/// release let go of the place, which a keep still holds.
+///
+/// # Safety
+/// `object` is the object of an [`Answering<T, K>`] place [`Slot::take_entity`] placed and filled,
+/// which its owner, or a hold or a keep counted in it, holds.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn owner_holds<T, K: KeptPast>(object: *const T) -> bool {
+    // SAFETY: the caller's.
+    unsafe { count_of::<T, K>(object) }.owner_holds()
+}
+
 /// The count of the entity whose object is at `object`, for a value lodged in the place's kept part
 /// that the place counts (`crate::ffi::PART_COUNTS`): kept in the place, beside the value.
 ///

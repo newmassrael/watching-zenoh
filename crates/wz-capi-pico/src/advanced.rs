@@ -3390,6 +3390,8 @@ mod tests {
             // SAFETY: as above.
             let held = unsafe { &*state };
             assert!(held.block.has_job(), "the heartbeat's job stands");
+            // SAFETY: as above.
+            let beat = || unsafe { crate::advanced_block::beat_at(state) };
             let put = || {
                 held.block.publish(
                     &held.publisher,
@@ -3400,25 +3402,12 @@ mod tests {
                     wz_session_core::sample::SampleKind::Put,
                 )
             };
-            assert!(
-                !held.block.beat(),
-                "nothing published (sporadic: {sporadic})"
-            );
+            assert!(!beat(), "nothing published (sporadic: {sporadic})");
             assert_eq!(put(), Ok(()));
-            assert!(
-                held.block.beat(),
-                "a sample was published (sporadic: {sporadic})"
-            );
-            assert_eq!(
-                held.block.beat(),
-                !sporadic,
-                "nothing published since the last beacon"
-            );
+            assert!(beat(), "a sample was published (sporadic: {sporadic})");
+            assert_eq!(beat(), !sporadic, "nothing published since the last beacon");
             assert_eq!(put(), Ok(()));
-            assert!(
-                held.block.beat(),
-                "the counter moved (sporadic: {sporadic})"
-            );
+            assert!(beat(), "the counter moved (sporadic: {sporadic})");
             // SAFETY: the publisher is live and owned here, and given up by this call.
             let code = unsafe {
                 ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))

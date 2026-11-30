@@ -14,8 +14,9 @@
 //! crate, sent through the plain publisher's own `publish`, and retracted in zenoh-pico's order. The
 //! session's engine is not kept here: every call is handed the one the row's place reaches.
 
-use alloc::sync::{Arc, Weak};
+use alloc::sync::Arc;
 use core::ffi::c_void;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // The cooperative engine is its own type, so its periodic jobs are the trait's methods in scope;
@@ -82,9 +83,8 @@ pub(crate) struct Block {
     /// Every time the session gives, which orders each sample's time, as a program's
     /// `z_timestamp_new` is ordered.
     time: SessionTime,
-    /// The counter of sequence numbers, with the heartbeat's beacon; counted, because the
-    /// heartbeat's job reaches it weakly while it may run past the retraction.
-    sequenced: Option<Arc<Sequenced>>,
+    /// The counter of sequence numbers, for a publisher that numbers its samples.
+    next: Option<KeptCounter>,
     /// The heartbeat's job on the session's table of periodic jobs.
     ticker: Option<TickerId>,
     cache: Option<Cache>,
@@ -104,16 +104,26 @@ struct Cache {
     key_cached: AtomicBool,
 }
 
-/// The counter a sequenced publisher numbers its samples from, and the heartbeat's beacon that
-/// says the last number taken.
-struct Sequenced {
-    /// The number the next sample takes.
-    next: AtomicU32,
-    beacon: Option<Beacon>,
+/// The counter a sequenced publisher numbers its samples from, where it lies in its place's kept
+/// part ([`AdvPubKept::next`]), beside the beacon that reads it.
+struct KeptCounter(NonNull<AtomicU32>);
+
+// SAFETY: the counter is an atomic, which any thread may read and write, and the place's kept
+// part it lies in stands at least as long as the block in the place's object does.
+unsafe impl Send for KeptCounter {}
+// SAFETY: as `Send`.
+unsafe impl Sync for KeptCounter {}
+
+impl KeptCounter {
+    /// The counter, which stands while the block holding this does.
+    fn get(&self) -> &AtomicU32 {
+        // SAFETY: the kept part of the block's place stands while the block does (`Self`).
+        unsafe { self.0.as_ref() }
+    }
 }
 
-/// The publisher a heartbeat is sent on, retracted when its last holder lets it go: the block, or
-/// a run of the job under way when the block was retracted.
+/// The publisher a heartbeat is sent on, retracted when the heartbeat's job lets go of its place
+/// ([`beacon_let_go`]), after the job's last run.
 struct Beacon {
     engine: EngineHold,
     publisher: PlainPublisher,
@@ -128,7 +138,7 @@ impl Drop for Beacon {
     }
 }
 
-impl Sequenced {
+impl AdvPubKept {
     /// Send the beacon one run of the heartbeat's job owes: whether one was sent.
     fn beat(&self) -> bool {
         let Some(beacon) = &self.beacon else {
@@ -150,33 +160,44 @@ impl Sequenced {
     }
 }
 
-/// One run of a heartbeat's job: the beacon its block owes, and `false`, which ends the job, once
-/// the block is gone.
+/// One run of a heartbeat's job: the beacon the publisher owes, and `false`, which ends the job,
+/// once its owner let go of the publisher's place. The run reads the place's kept part alone,
+/// which the job's keep holds, so a run its owner's release did not wait for (one on another
+/// thread while the owner delivers for the session, or the run the release was made inside) reads
+/// nothing the release dropped.
 ///
 /// # Safety
-/// `context` is a weak count of a [`Sequenced`] ([`Weak::into_raw`]), not yet let go of by
-/// [`beacon_let_go`].
-unsafe fn beacon_run(context: *mut c_void) -> bool {
-    // SAFETY: the caller's; the count is lent to this run and stays the job's.
-    let weak = core::mem::ManuallyDrop::new(unsafe {
-        Weak::from_raw(context.cast_const().cast::<Sequenced>())
-    });
-    match weak.upgrade() {
-        Some(sequenced) => {
-            sequenced.beat();
-            true
+/// `context` is the object of an `Answering<T, AdvPubKept>` place a keep of which the job holds
+/// (`Block::declare_rest`), not yet let go of by [`beacon_let_go`].
+unsafe fn beacon_run<T>(context: *mut c_void) -> bool {
+    let place = context.cast_const().cast::<T>();
+    // SAFETY: the caller's: the keep holds the place, its count and its kept part.
+    unsafe {
+        if !crate::object_slot::owner_holds::<T, AdvPubKept>(place) {
+            return false;
         }
-        None => false,
+        (*crate::object_slot::kept_at::<T, AdvPubKept>(place)).beat();
     }
+    true
 }
 
-/// Let go of a heartbeat job's weak count, once the engine let go of the job.
+/// The heartbeat's job let go of its place, after its last run: the beacon goes, its publisher
+/// retracted, and then the job's keep, which gives the place back if its owner went first.
 ///
 /// # Safety
 /// As [`beacon_run`], once, after the last run returned.
-unsafe fn beacon_let_go(context: *mut c_void) {
-    // SAFETY: the caller's.
-    drop(unsafe { Weak::from_raw(context.cast_const().cast::<Sequenced>()) });
+unsafe fn beacon_let_go<T>(context: *mut c_void) {
+    let place = context.cast::<T>();
+    // SAFETY: the caller's: no run reads the beacon any more, and the keep parted for the job is
+    // taken back once, here.
+    unsafe {
+        drop(
+            (*crate::object_slot::kept_at::<T, AdvPubKept>(place))
+                .beacon
+                .take(),
+        );
+        drop(crate::object_slot::adopt_keep::<T, AdvPubKept>(place));
+    }
 }
 
 /// Give `options` what every publish of this ABI carries: reliable, and the destination a pico put
@@ -205,16 +226,23 @@ type CacheOf = CacheRows;
 #[cfg(feature = "engine-tokio")]
 type CacheOf = CacheStore;
 
-/// What an advanced publisher's place keeps past its object for the queryable of its cache, which
-/// answers out of the cache while a keep of the place is held: the cache's rows in the session's
-/// ring, plain data its publisher writes once, before the queryable stands.
+/// What an advanced publisher's place keeps past its object for the queryable of its cache and the
+/// heartbeat's job, each of which holds a keep of the place: the cache's rows in the session's
+/// ring, the counter of sequence numbers and the beacon, written once at the declaration before
+/// the queryable or the job stands.
 #[derive(Default)]
 pub(crate) struct AdvPubKept {
     #[cfg(not(feature = "engine-tokio"))]
     cache: Option<CacheRows>,
+    /// The number the next sample takes, which the block's puts take ([`KeptCounter`]) and the
+    /// heartbeat's job reads.
+    next: AtomicU32,
+    /// The heartbeat's beacon, taken out by the job's let-go ([`beacon_let_go`]).
+    beacon: Option<Beacon>,
 }
 
-// The rows are plain data, which the place lets go of with nothing to end.
+// The rows and the counter are plain data, and the beacon goes with the job that reads it, so the
+// place lets go of what it keeps with nothing to end.
 impl crate::object_slot::KeptPast for AdvPubKept {}
 
 /// The rows of a cache of `config` in `engine`'s session's ring, registered before anything is
@@ -472,7 +500,7 @@ impl Block {
         let block = Self {
             hlc,
             time,
-            sequenced: None,
+            next: None,
             ticker: None,
             cache: None,
             token: None,
@@ -528,11 +556,14 @@ impl Block {
         if options.sequencing != Sequencing::SequenceNumber {
             return Ok(());
         }
+        // SAFETY: the caller's: the kept part lies in the place, which stands at least as long as
+        // the block in its object.
+        let kept = unsafe { crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place) };
+        // SAFETY: as above; the counter is reached through its own pointer, apart from the rest.
+        self.next = Some(KeptCounter(unsafe {
+            NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).next))
+        }));
         let Some((period_ms, sporadic)) = options.heartbeat else {
-            self.sequenced = Some(Arc::new(Sequenced {
-                next: AtomicU32::new(0),
-                beacon: None,
-            }));
             return Ok(());
         };
         // The heartbeat's publisher is declared with pico's defaults, not the program's options
@@ -540,25 +571,28 @@ impl Block {
         // `z_publisher_options_default(&heatbeat_opts);`).
         let beacon = PlainPublisher::declare(session, adv_keyexpr, PublisherQos::pico_default())
             .map_err(|_| Z_ERR_GENERIC)?;
-        let sequenced = Arc::new(Sequenced {
-            next: AtomicU32::new(0),
-            beacon: Some(Beacon {
+        // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
+        // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
+        // back, once, after the last run, and the beacon's atomics and publisher may be used from
+        // any thread.
+        let tick = unsafe {
+            (*kept).beacon = Some(Beacon {
                 engine: EngineHold::clone(session.engine),
                 publisher: beacon,
                 sporadic,
                 sent: AtomicU32::new(0),
-            }),
-        });
-        let context = Weak::into_raw(Arc::downgrade(&sequenced))
-            .cast_mut()
-            .cast::<c_void>();
-        // SAFETY: the context is a weak count of a `Sequenced`, whose atomics and publisher may be
-        // used from any thread, read by `beacon_run` until `beacon_let_go` lets it go once.
-        let tick = unsafe { Tick::raw(beacon_run, context, Some(beacon_let_go)) };
-        // An engine that runs no periodic job lets the tick go, and the publisher sends no
-        // heartbeat.
+            });
+            let _parted =
+                crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
+            Tick::raw(
+                beacon_run::<AdvPubState>,
+                place.cast::<c_void>(),
+                Some(beacon_let_go::<AdvPubState>),
+            )
+        };
+        // An engine that runs no periodic job lets the tick go, and with it the beacon, and the
+        // publisher sends no heartbeat.
         self.ticker = session.engine.start_ticker(period_ms, tick).ok();
-        self.sequenced = Some(sequenced);
         Ok(())
     }
 
@@ -602,7 +636,7 @@ impl Block {
             SampleStamps {
                 zid: zid.as_slice(),
                 eid: publisher.entity_id(),
-                counter: self.sequenced.as_ref().map(|sequenced| &sequenced.next),
+                counter: self.next.as_ref().map(KeptCounter::get),
             },
             keep.as_ref(),
             || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
@@ -644,12 +678,11 @@ impl Block {
         if let Some(token) = self.token.take() {
             engine.undeclare_entity(token);
         }
-        // The job first, then the block's count: a run under way holds the beacon to its end and
-        // retracts it then, and none starts after the job stopped.
+        // The job, whose let-go retracts the beacon: at once when no run is under way, else after
+        // the run, which reads only what the job's keep holds; none starts after the job stopped.
         if let Some(ticker) = self.ticker.take() {
             engine.stop_ticker(ticker);
         }
-        drop(self.sequenced.take());
         if let Some(Cache {
             queryable, store, ..
         }) = self.cache.take()
@@ -663,17 +696,9 @@ impl Block {
     /// The number the next sample takes, `None` for a publisher that numbers none.
     #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
     pub(crate) fn next_number(&self) -> Option<u32> {
-        self.sequenced
+        self.next
             .as_ref()
-            .map(|sequenced| sequenced.next.load(Ordering::Relaxed))
-    }
-
-    /// Run the heartbeat's job once, as the engine runs it: whether a beacon was sent.
-    #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
-    pub(crate) fn beat(&self) -> bool {
-        self.sequenced
-            .as_ref()
-            .is_some_and(|sequenced| sequenced.beat())
+            .map(|next| next.get().load(Ordering::Relaxed))
     }
 
     /// Whether the heartbeat's job stands on the session's table.
@@ -681,6 +706,17 @@ impl Block {
     pub(crate) fn has_job(&self) -> bool {
         self.ticker.is_some()
     }
+}
+
+/// Run the heartbeat's job of the advanced publisher whose state is at `state` once, as the engine
+/// runs it: whether a beacon was sent.
+///
+/// # Safety
+/// `state` is a live advanced publisher's state, whose owner holds it.
+#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+pub(crate) unsafe fn beat_at(state: *const AdvPubState) -> bool {
+    // SAFETY: the caller's: the place's kept part stands while its owner holds it.
+    unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(state)).beat() }
 }
 
 /// The number of a `_time` selector, read by the C library's own reader as zenoh-pico reads it:
@@ -857,30 +893,74 @@ mod time_head_tests {
 mod tests {
     use super::*;
 
-    /// A job whose block is gone answers `false`, which ends it, and sends nothing; while the block
-    /// stands it goes on. Turned red by a run that does not upgrade its weak count (a run past the
-    /// block's retraction), or one that ends a job whose block stands.
+    /// A heartbeat's job that runs after its publisher's owner let go of the place answers
+    /// `false`, which ends it, and sends nothing; while the owner holds the place it goes on, and
+    /// its let-go gives the place back. Turned red by a run that reads the place its owner let go
+    /// of (`beacon_run` with no `owner_holds`), one that ends a job whose publisher stands, or a
+    /// let-go that keeps the place.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn a_beacon_job_whose_publisher_is_gone_ends() {
-        let sequenced = Arc::new(Sequenced {
+    fn a_beacon_that_runs_after_its_publisher_went_sends_nothing_and_ends() {
+        use crate::object_slot::{keep_entity, retire_entity, Answering, Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        // How many advanced publisher places `engine` has free: each claimed, then all given back.
+        let free = |engine: &EngineHold| {
+            let claimed: alloc::vec::Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::AdvancedPublisher))
+                    .collect();
+            claimed.len()
+        };
+        let places = free(&engine);
+
+        let kept = AdvPubKept {
             next: AtomicU32::new(3),
-            beacon: None,
-        });
-        let context = Weak::into_raw(Arc::downgrade(&sequenced))
-            .cast_mut()
-            .cast::<c_void>();
-        // SAFETY: the context is a weak count of a `Sequenced`, let go of below, once.
-        assert!(unsafe { beacon_run(context) }, "the block stands");
-        assert_eq!(
-            sequenced.next.load(Ordering::Relaxed),
-            3,
-            "a run takes no number"
+            ..AdvPubKept::default()
+        };
+        let object = Slot::take_entity(&engine, Kind::AdvancedPublisher)
+            .expect("an advanced publisher's place")
+            .fill(Answering::keeping(0u64, kept))
+            .cast::<u64>();
+        // SAFETY: `object` was filled for an `Answering<u64, AdvPubKept>` just above and its owner
+        // holds it; the keep is parted for the job as a declaration parts it.
+        let context = unsafe {
+            let _parted = keep_entity::<u64, AdvPubKept>(object).into_place();
+            object.cast::<c_void>()
+        };
+        // SAFETY: the job's keep holds the place.
+        assert!(
+            unsafe { beacon_run::<u64>(context) },
+            "the publisher stands"
         );
-        drop(sequenced);
         // SAFETY: as above.
-        assert!(!unsafe { beacon_run(context) }, "the block is gone");
+        let next = unsafe { &(*crate::object_slot::kept_at::<u64, AdvPubKept>(object)).next };
+        assert_eq!(next.load(Ordering::Relaxed), 3, "a run takes no number");
+        // SAFETY: the owner lets go of `object` once, here.
+        unsafe { retire_entity::<u64, AdvPubKept>(object) };
+        assert_eq!(free(&engine), places - 1, "the job's keep holds the place");
+        // SAFETY: as above.
+        assert!(
+            !unsafe { beacon_run::<u64>(context) },
+            "the publisher is gone"
+        );
         // SAFETY: as above, after the last run.
-        unsafe { beacon_let_go(context) };
+        unsafe { beacon_let_go::<u64>(context) };
+        assert_eq!(
+            free(&engine),
+            places,
+            "the job's let-go gave the place back"
+        );
+
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
     /// The one put body numbers the block's samples from its counter, 0, 1, 2 in order, and a block
@@ -888,10 +968,7 @@ mod tests {
     /// block that declared none.
     #[test]
     fn the_counter_numbers_from_zero_and_no_beacon_beats_without_a_publisher() {
-        let sequenced = Sequenced {
-            next: AtomicU32::new(0),
-            beacon: None,
-        };
+        let kept = AdvPubKept::default();
         let mut numbers = [None; 3];
         for number in &mut numbers {
             let sent = publish_sample(
@@ -904,7 +981,7 @@ mod tests {
                 SampleStamps {
                     zid: &[0x01],
                     eid: 7,
-                    counter: Some(&sequenced.next),
+                    counter: Some(&kept.next),
                 },
                 None::<&KeepIn<'_>>,
                 || Ok(1),
@@ -917,7 +994,7 @@ mod tests {
             assert_eq!(sent, Ok(1));
         }
         assert_eq!(numbers, [Some(0), Some(1), Some(2)]);
-        assert!(!sequenced.beat());
+        assert!(!kept.beat());
     }
 }
 
