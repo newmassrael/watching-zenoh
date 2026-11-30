@@ -903,8 +903,8 @@ pub trait PlacesLink<K: AddedKind, N: CountKind>: SessionLinks<N> {
 }
 
 /// A stack of the tests whose links are read behind their tables places a wrapping stack's link
-/// so too, as an open set does: `places_behind_tables!(Stack)` for a stack of `OneTask`'s sessions.
-/// Only the wrapping stacks' tests name it.
+/// so too, held by its sink, as an owned open set does: `places_behind_tables!(Stack)` for a stack
+/// of `OneTask`'s sessions. Only the wrapping stacks' tests name it.
 #[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 macro_rules! places_behind_tables {
     ($stack:ty) => {
@@ -930,10 +930,11 @@ macro_rules! places_behind_tables {
             fn opened(
                 placed: Self::Placed,
             ) -> $crate::session_drive::OpenedLink<
-                $crate::ip_stack::HeapLink,
+                $crate::ip_stack::OwnedHeapLink,
                 $crate::link_cells::OneTask,
             > {
-                $crate::session_drive::OpenedLink::behind_tables(placed)
+                // Placed just now, the cell has the one handle.
+                $crate::ip_link::owned_open_opened(placed)
             }
         }
     };

@@ -201,6 +201,11 @@ where
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type HeapLink<N = OneTask> = crate::link_cells::CellRc<dyn SessionDatagramLink, N>;
 
+/// [`HeapLink`] held by one owner, its session's sink: a reference that counts nothing on the
+/// link, read behind the same table (`crate::ip_link::OwnedOpenSet`).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type OwnedHeapLink<N = OneTask> = crate::ip_link::OwnedLink<dyn SessionDatagramLink, N>;
+
 /// The link of [`IpLinks`] over the datagram sockets `U`, the plain streams `S` and the secure
 /// channels `T`, beside the kind of link the set `F` adds, as `F` hands it to its session
 /// (`SessionLinks::Pump`).

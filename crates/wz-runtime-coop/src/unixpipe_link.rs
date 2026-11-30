@@ -879,7 +879,7 @@ mod tests {
     use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
 
-    use crate::ip_stack::HeapLink;
+    use crate::ip_stack::OwnedHeapLink;
     use crate::session_drive::{Dialled, NoWaits, UnixpipePath};
 
     /// The bytes written into a FIFO and not read yet.
@@ -1016,21 +1016,21 @@ mod tests {
     }
 
     impl SessionLinks for NoLinks {
-        type Pump = HeapLink;
-        type Dial = Dialled<HeapLink>;
+        type Pump = OwnedHeapLink;
+        type Dial = Dialled<OwnedHeapLink>;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<HeapLink>;
+        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {
             NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<HeapLink>, LinkOpenError> {
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }
@@ -1050,7 +1050,7 @@ mod tests {
     }
 
     /// The text a link reports as the end it writes to.
-    fn dst(link: &OpenedLink<HeapLink>) -> Option<String> {
+    fn dst(link: &OpenedLink<OwnedHeapLink>) -> Option<String> {
         link.sink
             .link_endpoints()
             .map(|ends| String::from(ends.dst.as_str()))
