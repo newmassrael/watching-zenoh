@@ -559,13 +559,14 @@ upstream_tests! {
 #[test]
 #[ignore = "compiles one of upstream's zenoh-pico API tests against wz; run by run-ci Layer Z"]
 fn upstreams_admin_space_test_reaches_pico_internals_wz_does_not_export_zenohd_lane() {
-    // It builds its keyexprs and collects the replies with pico's private list, slist, string
-    // and keyexpr helpers.
+    // It collects the replies with pico's private list, slist and string helpers, and reads the
+    // session's private struct (`_Z_RC_IN_VAL(zs)->_tp`, `_mode`, `_admin_space_queryable_id`),
+    // which links and has no counterpart in an opaque handle. The keyexpr helpers it builds its
+    // keys with are pico's `api/primitives.h` and wz exports them.
     pinned(
         "z_api_admin_space_test",
         &Build::default(),
         &[
-            "_z_keyexpr_append_substr",
             "_z_list_find",
             "_z_list_free",
             "_z_list_len",
