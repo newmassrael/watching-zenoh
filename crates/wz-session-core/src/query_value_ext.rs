@@ -110,7 +110,7 @@ pub fn encode_query_value_ext<S: for<'x> ExtEntryFrom<'x>>(
 ///
 /// R3044 -- this reads the PLAIN shape only. A value whose ZBuf is a list of
 /// slices (the extension after a shared-memory marker) answers `None` here, by
-/// the entry's own `plain_zbuf`, and is read through the shared-memory receive
+/// the entry's own `value_parts`, and is read through the shared-memory receive
 /// state by the caller that owns one (`QueryableRegistry`). Handing this the
 /// slices' descriptor as though it were a value would deliver a few bytes of a
 /// buffer's address as the application's data.
@@ -123,16 +123,12 @@ pub fn decode_query_value_ext<E: ExtEntryView>(extensions: &[E]) -> Option<(Enco
 pub fn decode_query_value_ext_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     extensions: impl IntoIterator<Item = T>,
 ) -> Option<(EncodingHint, &'c [u8])> {
-    // The value is told by its identity (`body_eid::QUERY_VALUE`), as upstream tells
-    // it, and not by the id field its look-alikes share.
-    let bytes =
-        crate::ext_view::last_by_eid_in(extensions, crate::ext_header::body_eid::QUERY_VALUE)?
-            .plain_zbuf_in()?;
-    // The remainder after the encoding is the payload (pico takes
-    // `_z_zbuf_len(zbf)` after `_z_encoding_decode`); the split is
-    // `crate::encoding::split_value_body`'s, shared with the stats
-    // classifier that sizes the same payload.
-    crate::encoding::split_value_body(bytes)
+    let parts = decode_query_value_ext_parts_in(extensions)?;
+    let hint = EncodingHint {
+        packed_id: parts.packed_id,
+        schema: parts.schema.map(<[u8]>::to_vec),
+    };
+    Some((hint, parts.payload))
 }
 
 /// [`decode_query_value_ext`] with the encoding read where it lies too: its packed id, its
@@ -150,10 +146,12 @@ pub fn decode_query_value_ext_parts<E: ExtEntryView>(
 pub fn decode_query_value_ext_parts_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     extensions: impl IntoIterator<Item = T>,
 ) -> Option<crate::encoding::ValueParts<'c>> {
-    let bytes =
-        crate::ext_view::last_by_eid_in(extensions, crate::ext_header::body_eid::QUERY_VALUE)?
-            .plain_zbuf_in()?;
-    crate::encoding::split_value_body_parts(bytes)
+    // The value is told by its identity (`body_eid::QUERY_VALUE`), as upstream tells
+    // it, and not by the id field its look-alikes share. A Query's own entry reads the value as
+    // its encoding and its payload; a generic entry's ZBuf is split after the encoding, as pico
+    // takes `_z_zbuf_len(zbf)` after `_z_encoding_decode` (`ExtEntryView::value_parts`).
+    crate::ext_view::last_by_eid_in(extensions, crate::ext_header::body_eid::QUERY_VALUE)?
+        .value_parts_in()
 }
 
 #[cfg(test)]

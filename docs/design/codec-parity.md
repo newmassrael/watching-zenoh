@@ -292,6 +292,19 @@ red.)
   The consumers (`lent_request`'s hand-laid encoding head, the readers in `ext_view`,
   `query`, `query/in_place`, `request_build`, `ext_admit`, `dissect`) follow the
   regenerated tree in the next commit.
+- **C13, consumers (on the regenerated tree).** `lent_request` writes a get's chain as the codec's
+  parts: the value as `QueryValueParts` (its encoding and its payload) under its own arm, the
+  source info and the attachment as plain ZBufs under the arm no identity names. The hand-laid
+  encoding head (`value_pieces`, `ENCODING_HEAD_MAX`) and the get's own entry and body sources
+  (`GetEntry`, `GetBody`) are gone. The readers ask a Query's value for its fields
+  (`ExtEntryView::value_parts`, the split of a generic ZBuf kept as its default), so
+  `decode_query_value_ext`, the payload counts and the shared value read the codec's payload;
+  `query_ext_from_generic` reads a value's bytes as their fields and is fallible. The capture
+  plane sizes the payload after the codec's encoding. Tests: `ext_view::query_entry_tests` (new;
+  red if the value's arm is taken for another identity, or the default arm is built unchecked),
+  `lent_request::tests::a_plain_entry_is_the_arm_no_identity_names_and_never_the_value` (new),
+  every `lent_request` writer-against-builder test, `query_marker_identity`, `it_zenoh_pico_sys`
+  `layer3_request`.
 - **C4 (needs a regeneration).** `xtask` names the hot roots, `InlineDecode::Codecs` of
   `HOT_DECODE_CODECS` (the transport frame header, the frame, the Push), with
   `ColdCodecs::Tables`: the codecs their bodies read are printed held in place, every other codec

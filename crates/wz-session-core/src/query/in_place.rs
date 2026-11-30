@@ -774,6 +774,7 @@ mod tests {
                     value,
                 }),
             })
+            .expect("a test's entry is an entry of the Query's chain")
         };
         let source_info = |n: u8| {
             crate::source_info_ext::encode_source_info_ext_body(

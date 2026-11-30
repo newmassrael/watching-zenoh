@@ -5646,7 +5646,10 @@ mod payload_size_tests {
             zbuf_ext(body_ext_id::QUERY_ATTACHMENT, b"xyz"),
         ]
         .into_iter()
-        .map(crate::ext_view::query_ext_from_generic)
+        .map(|ext| {
+            crate::ext_view::query_ext_from_generic(ext)
+                .expect("a value and an attachment are entries of the Query's chain")
+        })
         .collect();
         assert!(
             encoding_len > 1,
@@ -6029,6 +6032,7 @@ mod mandatory_extension_rule_tests {
     /// One Query-chain entry: the generic one moved into the Query's own kind.
     fn query_entry(header: u8) -> crate::wire::parts::QueryExtEntryOwned {
         crate::ext_view::query_ext_from_generic(entry::<WireStorage>(header))
+            .expect("every identity's well-formed entry is an entry of the Query's chain")
     }
 
     /// `put` with its chain the one entry `header`, in the layout that entry requires: a Put
@@ -6693,6 +6697,7 @@ mod repeated_extension_tests {
         crate::ext_nodeid::sync_header_z(&mut request.header, true);
         let entry = |header: u8, bytes: &[u8]| {
             crate::ext_view::query_ext_from_generic(zbuf::<WireStorage>(header, bytes))
+                .expect("a test's entry is an entry of the Query's chain")
         };
         match &mut request.body {
             crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => {
@@ -7161,7 +7166,13 @@ mod repeated_extension_tests {
     ) -> Vec<(u8, Option<Vec<u8>>, Option<u64>)> {
         entries
             .iter()
-            .map(|e| (e.eid(), e.plain_zbuf().map(<[u8]>::to_vec), e.zint()))
+            .map(|e| {
+                // A Query's value is read as its fields: its payload stands for its body here.
+                let body = e
+                    .plain_zbuf()
+                    .or_else(|| e.value_parts().map(|value| value.payload));
+                (e.eid(), body.map(<[u8]>::to_vec), e.zint())
+            })
             .collect()
     }
 
@@ -7259,6 +7270,7 @@ mod repeated_extension_tests {
 
         let entry = |header: u8, bytes: &[u8]| {
             crate::ext_view::query_ext_from_generic(zbuf::<WireStorage>(header, bytes))
+                .expect("a test's entry is an entry of the Query's chain")
         };
         let mut request = crate::request_build::build_request_query(
             1,
