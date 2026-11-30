@@ -740,10 +740,6 @@ where
         on_added!(self, link => link.write_owed_now())
     }
 
-    fn takes_input(&self) -> bool {
-        on_added!(self, link => link.takes_input())
-    }
-
     fn keeps_input(&self) -> bool {
         on_added!(self, link => link.keeps_input())
     }
