@@ -725,7 +725,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// and holds no link: a look at it would move nothing, and the client's face's look serves the
 /// session's own bookkeeping. With no client, the dial role's face is the one a read turns all the
 /// same. The listener is read on the test's thread, the client handed to
-/// the world. Turned red by a read that turns a face at rest beside another (`DirectFace::rests`
+/// the world. Turned red by a read that turns a face at rest beside another (`FaceMarks::rests`
 /// in `CoopEngine::read_faces`, or a dial role that dials nothing not noted at rest by the open),
 /// or one that turns no face when every face rests. Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
@@ -1017,7 +1017,7 @@ fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
 /// next wakes it: the attached dial lies in the face's record, asked only by the face's own look,
 /// so a read that passed the row over would never dial. CONTROL: the row's first face, taken off
 /// the port, comes up and goes. Turned red by a row given a face and left at rest
-/// (`DirectFaces::hold_face` not ending `DirectFace::rests`). Run under each seed of `SEEDS`,
+/// (`DirectFaces::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[cfg(not(wz_round))]
 #[test]

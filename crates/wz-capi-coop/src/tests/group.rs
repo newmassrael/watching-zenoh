@@ -525,7 +525,7 @@ fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
 /// A put of a member that dials nothing, whose dial role's face rests from the open, tries no
 /// face's send place: the face holds no link that is up, and the put goes to the group by the
 /// groups alone. Turned red by a walk of the faces that tries a face at rest
-/// (`CoopEngine::on_face_legs` without its look at `DirectFace::rests`).
+/// (`CoopEngine::on_face_legs` without its look at the row's `FaceMarks::rests`).
 #[cfg(wz_face_places)]
 #[test]
 fn a_members_put_tries_no_send_place_of_a_face_at_rest() {

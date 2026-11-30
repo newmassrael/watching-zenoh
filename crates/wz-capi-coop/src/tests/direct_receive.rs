@@ -1747,7 +1747,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 }
 
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
-/// it rests beside another, `DirectFace::rests`), and each past it whose row holds a face, and no
+/// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
 /// row that holds none; each turned whole, or stepped with no look where its last look found it
 /// quiet (`CoopEngine::quiet_step`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
@@ -1880,13 +1880,15 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     });
 }
 
-/// What a read waits for is the earliest due of the faces as their slots hold it: each turn of a
-/// face shows its due outside its slot, so a read of several faces need not hold them to wait,
-/// and the read of the one face, which holds its slot across the wait, reads the due there. The
+/// What a read waits for is the earliest due of the faces as their rows hold it: the due is one
+/// column of each row's read half (`wz_session_core::face_read::FaceDue`), written by the holder
+/// of the face's slot and read with no lock, so a read of several faces need not hold them to
+/// wait, and the read of the one face, which holds its slot across the wait, reads it there. The
 /// session's link is up, so its pump is due at its keep-alive, never at no time. Turned red by a
-/// turn that leaves a moved due unnoted (`DirectFace::note_due` in `CoopEngine::face_turn`), or a
-/// wait that hands the session another due than the one it read (`CoopEngine::wait_due`,
-/// `CoopEngine::link_wait`).
+/// wait that reads a due other than its rows' (`CoopEngine::faces_due_us`,
+/// `CoopEngine::wait_due`) or hands the session another due than the one it read
+/// (`CoopEngine::link_wait`), or by a step that leaves its pump's due unwritten
+/// (`CoopEngine::pump_turn`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
@@ -1897,7 +1899,7 @@ fn a_read_waits_for_the_due_its_faces_hold() {
         for _ in 0..3 {
             let _ = SessionDrive::read(&*engine, false);
             let (waited, held) = engine.faces_due_waited_and_held();
-            assert_eq!(waited, held, "the due waited for is the due the slots hold");
+            assert_eq!(waited, held, "the due waited for is the due the rows hold");
             assert_ne!(held, u64::MAX, "a link that is up is due at its keep-alive");
         }
     });

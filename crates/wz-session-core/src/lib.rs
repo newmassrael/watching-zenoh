@@ -1294,6 +1294,11 @@ pub mod owned_row;
 /// it. Unconditional, no_std and no_alloc.
 pub mod due_word;
 
+/// The read half of a face's row: when the face is next due, and the marks a walk of many rows
+/// reads, each a word written by its fact's one holder and read with no lock. Unconditional,
+/// no_std and no_alloc.
+pub mod face_read;
+
 /// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
 /// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and
 /// [`tx_buf::SliceTxBuf`] is the fixed form a pool slot's storage is. No
