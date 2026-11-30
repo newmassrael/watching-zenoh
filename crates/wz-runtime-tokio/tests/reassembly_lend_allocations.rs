@@ -134,23 +134,6 @@ const FRAME_R: u8 = 0x25;
 const FRAGMENT_R: u8 = 0x26;
 const FRAGMENT_M: u8 = 0x40;
 
-/// The batch a whole Frame carries for one Put of [`PAYLOAD`], as the session's
-/// own heap path encodes it: the frame after its header byte and `VLE(sn)`.
-fn batch() -> Vec<u8> {
-    let link = Arc::new(Recorder(Mutex::new(Vec::new())));
-    let mut params = fixture_session_init_params();
-    params.initial_sn = 7;
-    params.batch_size = u16::MAX;
-    let actions = established_session_actions(link.clone(), params);
-    actions
-        .send_push_literal(KEY, &PAYLOAD, true)
-        .expect("the push is sent");
-    let frames = link.0.lock().expect("frames");
-    assert_eq!(frames.len(), 1, "one push is one frame");
-    // Header byte, then `VLE(7)`, one byte.
-    frames[0][2..].to_vec()
-}
-
 /// The batch cut into three reliable `Fragment` datagrams at SNs from `base_sn` on, each SN
 /// under 128 so its VLE is one byte.
 fn fragments(batch: &[u8], base_sn: u8) -> Vec<Vec<u8>> {

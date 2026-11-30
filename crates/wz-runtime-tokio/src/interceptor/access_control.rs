@@ -26,6 +26,7 @@ use std::any::Any;
 
 use wz_access_control::{AclFlow, AclMessage, AclPolicy, Permission};
 use wz_session_core::judged::{DataArm, DeclareArm, JudgedFacts, JudgedKind, RequestArm};
+use wz_session_core::link::LinkSubject;
 
 use super::{Interceptor, InterceptorCacheValue, InterceptorContext};
 

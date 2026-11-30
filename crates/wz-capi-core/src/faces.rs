@@ -4459,9 +4459,7 @@ impl SharedSession {
         if let Some(gossip) = &self.gossip {
             let lent;
             let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                    &**messages
-                }
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => messages,
                 IterationEvent::InPlace(record) if record.oam().is_some() => {
                     lent = record.to_message();
                     lent.as_slice()
