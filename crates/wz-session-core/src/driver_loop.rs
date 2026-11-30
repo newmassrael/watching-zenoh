@@ -627,18 +627,11 @@ impl<'a> InPlaceFragment<'a> {
 pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 
 /// Whether a record decoded into its owned message can reach the session's tables in this build.
-/// `false` in a build that lends only (`rx-lent-only`), whose tables read no owned message for an
-/// instrument of their own (a group's `multicast-declarations`), and
-/// whose group, if it joins one, lends its records as a link's are lent. That build is the cooperative C library's, whose receive is in place: a
+/// `false` in a build that lends only (`rx-lent-only`), whose links and groups lend every record
+/// they read. That build is the cooperative C library's, whose receive is in place: a
 /// `Poll(FramePayload)` it raises carries no message, and each table reads a batch through
 /// `owned_records`, so the tables' readers of owned messages are left out of its text.
-pub const OWNED_RECORDS: bool = !cfg!(all(
-    feature = "rx-lent-only",
-    any(
-        feature = "session-unicast",
-        not(feature = "session-multicast")
-    )
-));
+pub const OWNED_RECORDS: bool = !cfg!(feature = "rx-lent-only");
 
 /// The owned messages of a delivered batch, for a table that reads them: `messages` in a build
 /// whose tables take owned records ([`OWNED_RECORDS`]), and `None` in one that lends them all,
@@ -775,7 +768,6 @@ mod lent_delivery {
                     feature = "session-multicast",
                     feature = "alloc",
                     feature = "codec-declare",
-                    feature = "session-unicast",
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -784,7 +776,6 @@ mod lent_delivery {
                 #[cfg(all(
                     feature = "multicast-declarations",
                     feature = "codec-frame",
-                    feature = "session-unicast",
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -856,49 +847,21 @@ mod lent_delivery {
 /// is always empty, so an outcome dropped there (a handshake's, a refusal, an empty frame) links no
 /// drop of an owned message. A test build of this crate keeps the list, which its fixtures fill.
 /// `FrameRecords::new()` and [`frame_records`] are the spellings both forms share.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        test,
-        not(feature = "rx-lent-only"),
-        all(feature = "session-multicast", not(feature = "session-unicast"))
-    )
-))]
+#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"),)))]
 pub type FrameRecords = Vec<crate::network_message::NetworkMessage>;
 
-#[cfg(all(
-    feature = "alloc",
-    not(any(
-        test,
-        not(feature = "rx-lent-only"),
-        all(feature = "session-multicast", not(feature = "session-unicast"))
-    ))
-))]
+#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only"),))))]
 pub use no_records::{frame_records, FrameRecords};
 
 /// [`FrameRecords`] of a batch a copying decode made: the batch itself, where the tables read owned
 /// records.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        test,
-        not(feature = "rx-lent-only"),
-        all(feature = "session-multicast", not(feature = "session-unicast"))
-    )
-))]
+#[cfg(all(feature = "alloc", any(test, not(feature = "rx-lent-only"),)))]
 #[inline(always)]
 pub fn frame_records(messages: Vec<crate::network_message::NetworkMessage>) -> FrameRecords {
     messages
 }
 
-#[cfg(all(
-    feature = "alloc",
-    not(any(
-        test,
-        not(feature = "rx-lent-only"),
-        all(feature = "session-multicast", not(feature = "session-unicast"))
-    ))
-))]
+#[cfg(all(feature = "alloc", not(any(test, not(feature = "rx-lent-only"),))))]
 mod no_records {
     use alloc::vec::Vec;
 
@@ -1040,14 +1003,12 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
     ))]
     sender: u64,
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
     ))]
     past_sender_bound: bool,
     // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
@@ -1107,10 +1068,7 @@ pub enum RecordKind {
     )
 ))]
 #[cfg_attr(
-    not(any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )),
+    not(any(feature = "session-unicast", feature = "session-multicast")),
     allow(dead_code)
 )]
 #[derive(Clone, Copy, Debug)]
@@ -1174,10 +1132,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(
             all(
                 feature = "codec-frame",
-                any(
-                    feature = "session-unicast",
-                    all(feature = "session-multicast", not(feature = "alloc"))
-                ),
+                any(feature = "session-unicast", feature = "session-multicast"),
                 any(
                     all(feature = "codec-push", feature = "rx-push"),
                     feature = "codec-request",
@@ -1191,14 +1146,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close"
             ),
             all(
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-frame",
                 feature = "codec-join",
                 feature = "codec-close"
@@ -1257,14 +1210,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
             ))]
             sender: 0,
             #[cfg(all(
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
             ))]
             past_sender_bound: false,
             #[cfg(feature = "alloc")]
@@ -1333,7 +1284,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -1361,7 +1311,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "session-multicast",
             feature = "alloc",
             feature = "codec-declare",
-            feature = "session-unicast",
         ))]
         {
             self.sender
@@ -1370,7 +1319,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "session-multicast",
             feature = "alloc",
             feature = "codec-declare",
-            feature = "session-unicast",
         )))]
         {
             0
@@ -1382,7 +1330,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1400,7 +1347,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1417,7 +1363,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
     ))]
     pub(crate) fn is_past_sender_bound(&self) -> bool {
         self.past_sender_bound
@@ -1793,7 +1738,7 @@ pub trait EventSink {
             feature = "storage-profile",
             any(
                 all(feature = "session-slot", not(feature = "alloc")),
-                all(feature = "session-unicast", feature = "alloc",)
+                feature = "alloc"
             )
         ),
         all(
@@ -1837,7 +1782,7 @@ impl EventSink for Unread {
             feature = "storage-profile",
             any(
                 all(feature = "session-slot", not(feature = "alloc")),
-                all(feature = "session-unicast", feature = "alloc",)
+                feature = "alloc"
             )
         ),
         all(
@@ -1925,7 +1870,7 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
             feature = "storage-profile",
             any(
                 all(feature = "session-slot", not(feature = "alloc")),
-                all(feature = "session-unicast", feature = "alloc",)
+                feature = "alloc"
             )
         ),
         all(
@@ -1957,10 +1902,7 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
 /// no caller, so `test` is not a reason to compile it.
 #[cfg(all(
     feature = "codec-frame",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", feature = "session-multicast")
 ))]
 pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
@@ -1973,7 +1915,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -1982,7 +1923,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -1998,7 +1938,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "session-multicast",
             feature = "alloc",
             feature = "codec-declare",
-            feature = "session-unicast",
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2009,7 +1948,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
             feature = "session-multicast",
             feature = "alloc",
             feature = "codec-declare",
-            feature = "session-unicast",
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2023,7 +1961,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         #[cfg(all(
             feature = "multicast-declarations",
             feature = "codec-frame",
-            feature = "session-unicast",
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2032,7 +1969,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         #[cfg(all(
             feature = "multicast-declarations",
             feature = "codec-frame",
-            feature = "session-unicast",
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2065,7 +2001,6 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
 #[cfg(all(
     feature = "multicast-declarations",
     feature = "codec-frame",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-close",
     feature = "storage-profile"
@@ -2091,7 +2026,7 @@ fn member_literal(
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
-    feature = "session-unicast"
+    any(feature = "session-unicast", feature = "session-multicast")
 ))]
 #[inline(always)]
 pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
@@ -2126,10 +2061,7 @@ pub enum Admission {
 /// record is the caller's (it builds the outcome that reports it), so it is none here too.
 #[cfg(all(
     feature = "codec-frame",
-    any(
-        feature = "session-unicast",
-        all(feature = "session-multicast", not(feature = "alloc"))
-    )
+    any(feature = "session-unicast", feature = "session-multicast")
 ))]
 // Its arguments are read by the arm of a kind the build reads; a slot build that reads none has no arm.
 #[allow(unused_variables)]
@@ -2197,7 +2129,7 @@ pub(crate) fn lent_in_place<'r, 'f>(
         feature = "storage-profile",
         any(
             all(feature = "session-slot", not(feature = "alloc")),
-            all(feature = "session-unicast", feature = "alloc",)
+            feature = "alloc"
         )
     ),
     all(
@@ -2223,7 +2155,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2232,7 +2163,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2265,7 +2195,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                     feature = "session-multicast",
                     feature = "alloc",
                     feature = "codec-declare",
-                    feature = "session-unicast",
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -2274,7 +2203,6 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                 #[cfg(all(
                     feature = "multicast-declarations",
                     feature = "codec-frame",
-                    feature = "session-unicast",
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -2328,7 +2256,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "storage-profile",
         any(
             all(feature = "session-slot", not(feature = "alloc")),
-            all(feature = "session-unicast", feature = "alloc",)
+            feature = "alloc"
         )
     ),
     all(
@@ -2350,7 +2278,6 @@ pub struct LentWalk<'a> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2367,7 +2294,6 @@ pub struct LentWalk<'a> {
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2389,7 +2315,7 @@ pub struct LentWalk<'a> {
         feature = "storage-profile",
         any(
             all(feature = "session-slot", not(feature = "alloc")),
-            all(feature = "session-unicast", feature = "alloc",)
+            feature = "alloc"
         )
     ),
     all(
@@ -2425,7 +2351,6 @@ impl<'a> LentWalk<'a> {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2438,7 +2363,6 @@ impl<'a> LentWalk<'a> {
             #[cfg(all(
                 feature = "multicast-declarations",
                 feature = "codec-frame",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2453,7 +2377,6 @@ impl<'a> LentWalk<'a> {
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2495,7 +2418,6 @@ impl<'a> LentWalk<'a> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2517,7 +2439,6 @@ impl<'a> LentWalk<'a> {
     feature = "session-multicast",
     feature = "alloc",
     feature = "codec-declare",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-close",
     feature = "storage-profile"
@@ -2641,7 +2562,6 @@ pub fn reassembled_chain_outcome(
             feature = "session-multicast",
             feature = "codec-join",
             feature = "codec-close",
-            not(feature = "alloc")
         )
     )
 ))]
@@ -2653,7 +2573,6 @@ pub(crate) struct ChainFace<'a> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2668,7 +2587,6 @@ pub(crate) struct ChainFace<'a> {
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2686,7 +2604,6 @@ pub(crate) struct ChainFace<'a> {
             feature = "session-multicast",
             feature = "codec-join",
             feature = "codec-close",
-            not(feature = "alloc")
         )
     )
 ))]
@@ -2709,7 +2626,6 @@ impl<'a> ChainFace<'a> {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2722,7 +2638,6 @@ impl<'a> ChainFace<'a> {
             #[cfg(all(
                 feature = "multicast-declarations",
                 feature = "codec-frame",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2736,7 +2651,6 @@ impl<'a> ChainFace<'a> {
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2767,7 +2681,6 @@ impl<'a> ChainFace<'a> {
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2799,7 +2712,6 @@ impl<'a> ChainFace<'a> {
             feature = "session-multicast",
             feature = "codec-join",
             feature = "codec-close",
-            not(feature = "alloc")
         )
     )
 ))]
@@ -2843,7 +2755,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             feature = "session-multicast",
             feature = "alloc",
             feature = "codec-declare",
-            feature = "session-unicast",
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2856,7 +2767,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         #[cfg(all(
             feature = "multicast-declarations",
             feature = "codec-frame",
-            feature = "session-unicast",
             feature = "codec-join",
             feature = "codec-close",
             feature = "storage-profile"
@@ -2891,7 +2801,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "storage-profile",
                 any(
                     all(feature = "session-slot", not(feature = "alloc")),
-                    all(feature = "session-unicast", feature = "alloc",)
+                    feature = "alloc"
                 )
             ),
             all(
@@ -2915,7 +2825,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2926,7 +2835,6 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             #[cfg(all(
                 feature = "multicast-declarations",
                 feature = "codec-frame",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -2944,7 +2852,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
                 feature = "storage-profile",
                 any(
                     all(feature = "session-slot", not(feature = "alloc")),
-                    all(feature = "session-unicast", feature = "alloc",)
+                    feature = "alloc"
                 )
             ),
             all(
@@ -3424,7 +3332,6 @@ mod admission_tests {
                     feature = "session-multicast",
                     feature = "alloc",
                     feature = "codec-declare",
-                    feature = "session-unicast",
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -3433,7 +3340,6 @@ mod admission_tests {
                 #[cfg(all(
                     feature = "multicast-declarations",
                     feature = "codec-frame",
-                    feature = "session-unicast",
                     feature = "codec-join",
                     feature = "codec-close",
                     feature = "storage-profile"
@@ -3502,7 +3408,6 @@ mod admission_tests {
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"
@@ -3511,7 +3416,6 @@ mod admission_tests {
             #[cfg(all(
                 feature = "multicast-declarations",
                 feature = "codec-frame",
-                feature = "session-unicast",
                 feature = "codec-join",
                 feature = "codec-close",
                 feature = "storage-profile"

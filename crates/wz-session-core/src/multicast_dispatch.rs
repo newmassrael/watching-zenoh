@@ -1456,7 +1456,6 @@ fn absorb_declare_view_into(
 #[cfg(all(
     feature = "multicast-declarations",
     feature = "codec-frame",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-close",
     feature = "storage-profile"
@@ -1471,7 +1470,6 @@ pub(crate) struct MemberIngress<'a> {
 #[cfg(all(
     feature = "multicast-declarations",
     feature = "codec-frame",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-close",
     feature = "storage-profile"
@@ -1520,7 +1518,6 @@ impl crate::lent_ingress::LentIngress for MemberIngress<'_> {
 /// group's records are lent (`multicast_rx`'s `Frame` arm and the chain's walk).
 #[cfg(all(
     feature = "multicast-ingress-gate",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
@@ -1533,7 +1530,6 @@ pub(crate) struct GatedSink<'a, F: ?Sized> {
 
 #[cfg(all(
     feature = "multicast-ingress-gate",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
@@ -1549,7 +1545,6 @@ impl<'a, F: crate::driver_loop::EventSink + ?Sized> GatedSink<'a, F> {
 // The walk of a payload is the default one, over this sink, so it asks this sink's `admit`.
 #[cfg(all(
     feature = "multicast-ingress-gate",
-    feature = "session-unicast",
     feature = "codec-join",
     feature = "codec-frame",
     feature = "codec-close",
@@ -1819,7 +1814,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1841,7 +1835,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
-        feature = "session-unicast",
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -1872,7 +1865,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// records asks of each one it lends.
     #[cfg(all(
         feature = "multicast-ingress-gate",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-frame",
         feature = "codec-close",
@@ -2102,7 +2094,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// shared, as the member's scope is (`member_scope`).
     #[cfg(all(
         feature = "routing-namespace",
-        feature = "session-unicast",
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
@@ -2372,7 +2363,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -2391,7 +2381,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
-        feature = "session-unicast",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
@@ -3732,8 +3721,7 @@ pub(crate) fn ingest_multicast_fragment_counted<
     feature = "storage-profile",
     feature = "codec-frame",
     feature = "codec-join",
-    feature = "codec-close",
-    any(not(feature = "alloc"), feature = "session-unicast")
+    feature = "codec-close"
 ))]
 pub(crate) fn ingest_multicast_fragment_in_place<
     const MAX_PEERS: usize,
@@ -3788,11 +3776,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         .get()
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "session-unicast",
-    ))]
+    #[cfg(all(feature = "alloc", feature = "codec-declare",))]
     let mut scope = dispatcher.get().member_scope(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
@@ -3809,11 +3793,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut count,
     );
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "session-unicast",
-    ))]
+    #[cfg(all(feature = "alloc", feature = "codec-declare",))]
     let face = face.with_member(scope.as_deref_mut());
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
@@ -3869,21 +3849,8 @@ pub(crate) fn ingest_multicast_fragment_in_place<
 /// is not counted: the admission gates in front of every caller already
 /// refuse one, and upstream dispatches only what arrives through a known peer.
 ///
-/// Gated on the union of its two callers' gates: the reassembled-chain ingest
-/// above, and the RX dispatch module's owned decode, which a build whose group lends its
-/// records has none of.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "reassembly",
-        all(
-            feature = "codec-join",
-            feature = "codec-frame",
-            feature = "codec-close",
-            not(feature = "session-unicast")
-        )
-    )
-))]
+/// Gated on its one caller's gate: the reassembled-chain ingest above, which decodes a chain owned.
+#[cfg(all(feature = "alloc", feature = "reassembly"))]
 pub(crate) fn count_received_network_messages<
     const MAX_PEERS: usize,
     C,
