@@ -3760,9 +3760,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             at,
             LinkState {
                 #[cfg(feature = "transport-stats")]
-                tx: crate::transport_tx::LinkTx::placed(place, facts, seed.slot),
+                tx: crate::transport_tx::LinkTx::over_place(place, facts, seed.slot),
                 #[cfg(not(feature = "transport-stats"))]
-                tx: crate::transport_tx::LinkTx::placed(place, facts),
+                tx: crate::transport_tx::LinkTx::over_place(place, facts),
                 stamps: StampWords::new(),
                 due_ms: due,
                 #[cfg(any(
@@ -4163,7 +4163,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         read: impl FnOnce(Option<&crate::link::LinkSubject>) -> X,
     ) -> X {
-        self.link.tx.placed().with_subject(read)
+        self.link.tx.placed_facts().with_subject(read)
     }
 
     /// The kind this binding's link's subject named where the link was placed, `None` for a link
@@ -4263,7 +4263,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn link_endpoints_all(&self) -> Vec<crate::link::LinkEndpoints> {
         let render = |tx: &crate::transport_tx::LinkTx<R>| {
-            tx.placed()
+            tx.placed_facts()
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()))
                 .unwrap_or_default()
         };
@@ -4297,14 +4297,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !links.is_empty() {
                 for link in links.iter() {
-                    if !link.tx.placed().with_ends(&mut visit) {
+                    if !link.tx.placed_facts().with_ends(&mut visit) {
                         break;
                     }
                 }
                 return;
             }
         }
-        let _ = self.link.tx.placed().with_ends(&mut visit);
+        let _ = self.link.tx.placed_facts().with_ends(&mut visit);
     }
 
     /// `resource-snapshot` — what this session's receive path has counted: the
@@ -7043,7 +7043,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let ends = link
                 .tx
-                .placed()
+                .placed_facts()
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
             let slot = ends.map(|ends| {
                 self.tx.metrics(|metrics| {
@@ -7617,7 +7617,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         read: impl FnOnce(Option<crate::link::LinkEnds<'_>>) -> X,
     ) -> X {
-        self.link.tx.placed().with_ends(read)
+        self.link.tx.placed_facts().with_ends(read)
     }
 
     /// The peer's zid as the handshake carried it, lent to `f`, or `None` before

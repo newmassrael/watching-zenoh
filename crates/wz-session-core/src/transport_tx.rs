@@ -766,7 +766,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     ) -> Self {
         let place = R::place_link(driver);
         let facts = crate::link_facts::LinkFacts::placed_in::<R>(&place);
-        Self::placed(
+        Self::over_place(
             place,
             facts,
             #[cfg(feature = "transport-stats")]
@@ -777,7 +777,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// [`Self::new`] over a link already placed: `place`, whose link's facts are `facts`
     /// ([`crate::link_facts::LinkFacts::placed_in`]), for a maker that read them first.
     #[inline]
-    pub fn placed(
+    pub fn over_place(
         place: R::LinkPlace,
         facts: crate::link_facts::LinkFacts,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
@@ -821,7 +821,7 @@ impl<R: SessionRuntime> LinkTx<R> {
 
     /// Every fact of the link its placement copied, its ends and its subject among them.
     #[inline]
-    pub fn placed(&self) -> &crate::link_facts::PlacedFacts<R> {
+    pub fn placed_facts(&self) -> &crate::link_facts::PlacedFacts<R> {
         &self.facts
     }
 

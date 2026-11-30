@@ -646,7 +646,7 @@ that holds the link keeps it through the ask, which is refused and asked again.
 **K4e as built.** `SessionRuntime::link_driver` and its three implementations are gone. A
 bundle's link is placed first and its facts read through the place's hold
 (`LinkFacts::placed_in`), and `LinkSeed::open` writes the stats labels from those facts' ends;
-`LinkTx::placed` makes the half over them. The group's lent transmit resolves its driver through
+`LinkTx::over_place` makes the half over them. The group's lent transmit resolves its driver through
 its place (`hold_link`). The tokio crate's 57 `LinkSink: Send + Sync` bounds are dropped (each
 was paired with the bundle's own). `LinkSink` stays: it is the type a link is handed to a session
 in, which `place_link` places.
