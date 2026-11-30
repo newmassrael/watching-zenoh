@@ -121,8 +121,15 @@ pub trait Tickers: Send + Sync {
         Err(Refusal::NotBuilt)
     }
 
-    /// End the periodic job `id`. A tick already running is not interrupted, and none starts
-    /// after this returns. Ending one already ended, or one never started, does nothing.
+    /// End the periodic job `id`: none of its runs starts after this returns. A run in flight on
+    /// another thread is not interrupted and is waited for: this returns once that run has ended and
+    /// the job has been let go of, its drop run, as [`SessionEngine::undeclare_entity`] returns once
+    /// its callback has been. Made from inside that run, or where this thread delivers for this
+    /// engine ([`crate::EngineDeliveries::delivers_here`]), whose call the run may be waiting for,
+    /// it returns at once and the run's end lets the job go. The engine keeps this, so every ABI
+    /// over it means the same; [`crate::HeldTick`] is its one body for an engine that runs its jobs
+    /// in a task or a thread of their own. Ending one already ended, or one never started, does
+    /// nothing.
     fn stop_ticker(&self, id: TickerId) {
         let _ = id;
     }

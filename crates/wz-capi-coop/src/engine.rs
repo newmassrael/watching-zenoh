@@ -10890,8 +10890,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// take, and a job that ran is put back and the next taken under one more.
     #[cfg(feature = "ticker")]
     fn run_due_tickers(&self, started_ms: u64) {
+        let word = ticker::runner_word();
         let mut next = match self.live() {
-            Some(mut core) => core.0.tickers.take_next_due(started_ms),
+            Some(mut core) => core.0.tickers.take_next_due(started_ms, word),
             None => return,
         };
         while let Some((id, tick)) = next {
@@ -10900,13 +10901,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 Some(mut core) => {
                     let now_ms = core.0.clock.now_us() / 1000;
                     let done = core.0.tickers.rearm(id, tick, goes_on, now_ms);
-                    (done, core.0.tickers.take_next_due(started_ms))
+                    (done, core.0.tickers.take_next_due(started_ms, word))
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (Some(tick), None),
             };
             // Let go of with no lock held: what a job holds may take the session's lock as it goes.
-            drop(done);
+            // Its row stands until then, which is what a stop made on another thread waits on.
+            if let Some(done) = done {
+                drop(done);
+                if let Some(mut core) = self.live() {
+                    core.0.tickers.let_go(id);
+                }
+            }
             next = after;
         }
     }
@@ -14724,9 +14731,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
     #[cfg(feature = "ticker")]
     #[inline(never)]
     fn stop_ticker(&self, id: TickerId) {
-        let stopped = self.live().and_then(|mut core| core.0.tickers.stop(id));
-        // Let go of with no lock held, as a run's end lets a job go.
-        drop(stopped);
+        let word = ticker::runner_word();
+        let stopped = self.live().map(|mut core| core.0.tickers.stop(id, word));
+        match stopped {
+            // Let go of with no lock held, as a run's end lets a job go.
+            Some(ticker::Stopped::Taken(tick)) => drop(tick),
+            // A run on another thread: waited for until its runner has let the job go, unless
+            // this thread delivers for the session, whose call the run may be waiting for.
+            Some(ticker::Stopped::Running) if !self.deliveries.delivers_here() => {
+                while self.live().is_some_and(|core| core.0.tickers.holds(id)) {
+                    sleep_ms(1);
+                }
+            }
+            // Inside its own run, or not held: the run's end lets it go.
+            _ => {}
+        }
     }
 }
 
@@ -15087,8 +15106,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             Order::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscriber(keyexpr, wire, history, sink)
             }
-            // A kind this build keeps no row of: what the order handed goes with the refusal.
-            #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
+            // A kind this build keeps no row of, which another crate of the build turned on in the
+            // port: what the order handed goes with the refusal. Without that crate the kind is
+            // no variant of the order, and this arm is compiled to nothing.
             _ => Err(Declined::NotBuilt),
         }
     }
