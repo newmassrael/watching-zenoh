@@ -37,7 +37,7 @@
 //! reads the schema where the message holds it (`EncodingState::lent`), and a copy is made only
 //! where a program keeps the sample, the reply or the query.
 
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{c_char, c_void};
 
 use wz_session_core::sample::{BoundedEncoding, EncodingRef};
 
@@ -262,22 +262,6 @@ impl HeldEncoding {
         core::ptr::addr_of_mut!((*at).state)
             .write(EncodingState::lent(view.packed_id, view.schema));
     }
-
-    /// Replace the schema with `bytes`, the flag of the wire word following it; empty bytes take
-    /// the schema away. Refused, the encoding left as it was, when `bytes` is longer than the room.
-    ///
-    /// # Safety
-    /// `at` is a live `HeldEncoding` nothing else reads while this runs.
-    unsafe fn set_schema(at: *mut HeldEncoding, bytes: &[u8]) -> Result<(), NoRoom> {
-        let has_schema = !bytes.is_empty();
-        Self::write_at(
-            at,
-            EncodingRef {
-                packed_id: with_schema_flag((*at).kept.view().packed_id, has_schema),
-                schema: has_schema.then_some(bytes),
-            },
-        )
-    }
 }
 
 /// `packed_id` with bit 0, the wire word's schema flag, set when the encoding carries a schema and
@@ -501,11 +485,25 @@ pub(crate) unsafe fn take_moved_encoding(moved: *mut c_void) -> Option<OwnedEnco
 // --- exports ---------------------------------------------------------------
 
 /// Build an encoding from a NUL-terminated `id;schema` string (pico
-/// `z_encoding_from_str`).
+/// `z_encoding_from_str`): the substring form over the string's length, as pico's is.
 #[no_mangle]
 pub unsafe extern "C" fn z_encoding_from_str(
     encoding: *mut z_owned_encoding_t,
     s: *const c_char,
+) -> ZResult {
+    z_encoding_from_substr(encoding, s, crate::abi::c_str_len(s))
+}
+
+/// Build an encoding from an explicitly-sized `id;schema` substring (pico
+/// `z_encoding_from_substr`): the one split of an `id;schema` text and its keeping.
+///
+/// Out of line: the `_from_str` door ends in this one.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern "C" fn z_encoding_from_substr(
+    encoding: *mut z_owned_encoding_t,
+    s: *const c_char,
+    len: usize,
 ) -> ZResult {
     guarded(|| {
         if encoding.is_null() {
@@ -518,30 +516,6 @@ pub unsafe extern "C" fn z_encoding_from_str(
             return Z_OK;
         }
         // pico stores the bytes it is handed, UTF-8 or not, and so does this.
-        let bytes = CStr::from_ptr(s).to_bytes();
-        store_encoding(
-            encoding,
-            wz_session_core::encoding_hint::ref_from_bytes(bytes),
-        )
-    })
-}
-
-/// Build an encoding from an explicitly-sized `id;schema` substring (pico
-/// `z_encoding_from_substr`).
-#[no_mangle]
-pub unsafe extern "C" fn z_encoding_from_substr(
-    encoding: *mut z_owned_encoding_t,
-    s: *const c_char,
-    len: usize,
-) -> ZResult {
-    guarded(|| {
-        if encoding.is_null() {
-            return Z_ERR_NULL;
-        }
-        *encoding = z_owned_encoding_t::null_value();
-        if s.is_null() {
-            return Z_OK;
-        }
         let bytes = core::slice::from_raw_parts(s.cast::<u8>(), len);
         store_encoding(
             encoding,
@@ -630,13 +604,23 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
         // reinterprets the owned struct), so the handle it holds is the owned encoding's.
         let handle = (*encoding).handle;
         let current = handle.cast::<EncodingState>().as_ref();
+        // The encoding the set makes, whichever holds it: the id it had, the null encoding read as
+        // the default, with the schema flag following the bytes; empty bytes take the schema away.
+        let packed_id = current.map_or(u32::from(ENCODING_ID_DEFAULT) << 1, |state| {
+            state.view().packed_id
+        });
+        let has_schema = !bytes.is_empty();
+        let set = EncodingRef {
+            packed_id: with_schema_flag(packed_id, has_schema),
+            schema: has_schema.then_some(bytes),
+        };
         if let Some(state) = current.filter(|state| !is_constant(state)) {
             // An encoding of the pool: its state is the first field of its held encoding, which the
             // handle uniquely owns, and the schema is written into its own room.
             let held = (state as *const EncodingState)
                 .cast_mut()
                 .cast::<HeldEncoding>();
-            return match HeldEncoding::set_schema(held, bytes) {
+            return match HeldEncoding::write_at(held, set) {
                 Ok(()) => Z_OK,
                 Err(no_room) => no_room.code(),
             };
@@ -644,19 +628,8 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
         // A constant, or the null encoding pico reads as the default (its setter writes a schema
         // into one), takes the schema into an encoding of its own, written over the loan's handle;
         // the constant it read is no slot's and nothing lets it go.
-        let packed_id = match current {
-            Some(state) => state.view().packed_id,
-            None => u32::from(ENCODING_ID_DEFAULT) << 1,
-        };
-        let has_schema = !bytes.is_empty();
         let mut owned = z_owned_encoding_t::null_value();
-        let code = store_encoding(
-            &mut owned,
-            EncodingRef {
-                packed_id: with_schema_flag(packed_id, has_schema),
-                schema: has_schema.then_some(bytes),
-            },
-        );
+        let code = store_encoding(&mut owned, set);
         if code == Z_OK {
             (*encoding).handle = owned.handle;
         }
@@ -1212,6 +1185,52 @@ mod tests {
                     schema: None
                 }
             );
+            z_encoding_drop(z_encoding_move(&mut owned));
+        }
+    }
+
+    /// A schema set on an encoding that holds one replaces it, and an id the table names no
+    /// constant for keeps its number through every set, the schema flag following the bytes, in a
+    /// slot of its own. Turned red by a set that reads the id from the table, keeps the schema it
+    /// replaced, or leaves the flag of one taken away.
+    #[test]
+    fn a_set_schema_replaces_the_one_held_and_an_unlisted_id_keeps_its_number() {
+        let unlisted = u32::try_from(ENCODING_ID_TO_STR.len()).expect("the table's ids fit") + 7;
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: live locals; the handle is one `store_encoding` made.
+        unsafe {
+            assert_eq!(
+                store_encoding(
+                    &mut owned,
+                    EncodingRef {
+                        packed_id: unlisted << 1,
+                        schema: None
+                    }
+                ),
+                Z_OK
+            );
+            assert!(
+                !is_constant(&*owned.handle.cast::<EncodingState>()),
+                "no constant names the id"
+            );
+            for (schema, flag) in [(&b"first"[..], 1), (&b"second"[..], 1), (&b""[..], 0)] {
+                assert_eq!(
+                    z_encoding_set_schema_from_substr(
+                        z_encoding_loan_mut(&mut owned),
+                        schema.as_ptr().cast(),
+                        schema.len()
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    encoding_view(z_encoding_loan(&owned)).expect("held"),
+                    EncodingRef {
+                        packed_id: (unlisted << 1) | flag,
+                        schema: (flag == 1).then_some(schema)
+                    },
+                    "{schema:?}"
+                );
+            }
             z_encoding_drop(z_encoding_move(&mut owned));
         }
     }
