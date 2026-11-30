@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
-use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot};
+use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
@@ -220,13 +220,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// The row at cursor `at` of the established faces' links: each face's links in order, the
     /// faces in the order [`Self::face_snapshots`] lists them; `None` past the last. A caller
     /// walks the faces by asking `0`, `1`, ... until `None`. The session's lock is held only
-    /// while the one row is read, and the row holds everything in itself, so a caller may hand
-    /// each to a program's callback between two calls. A face that comes up or goes down between
+    /// while the one row is read, and the row is handed with the texts it names copied out of the
+    /// engine's table ([`LinkTexts`]), so a caller may hand each to a program's callback between
+    /// two calls. A face that comes up or goes down between
     /// two calls may be skipped or met twice: a reader that must miss none watches the faces
     /// ([`Self::watch_faces`]) before it walks them, and the watch's events cover the difference.
     /// The provided answer reads [`Self::face_snapshots`] for each row; an engine that reserves
     /// its memory answers from its faces in place.
-    fn face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
         for face in self.face_snapshots() {
             // Past this face's links the cursor moves on by them; within them it is the row.
@@ -256,7 +257,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// [`Self::begin_face_history`] left them, read as [`Self::face_link_at`] reads the faces that
     /// stand; `None` past the last. The provided answer, for an engine that tells no change, reads
     /// the faces that stand.
-    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         self.face_link_at(at)
     }
 

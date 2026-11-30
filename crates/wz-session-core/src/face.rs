@@ -82,10 +82,14 @@ impl LinkSnapshot {
     }
 
     /// The link of `row` as [`Self::of_row`] reads it, with what its snapshot says beyond the row
-    /// (`facts`): the same link [`FaceSnapshot::of_actions`] reads, where `facts` were read off
-    /// the same session (`SnapshotFacts::of_actions`).
-    pub fn of_row_with(row: &FaceLinkRow, facts: &SnapshotFacts) -> Option<Self> {
-        let mut link = Self::of_row(row)?;
+    /// (`facts`), its texts read from `texts`: the same link [`FaceSnapshot::of_actions`] reads,
+    /// where `facts` were read off the same session (`SnapshotFacts::of_actions`).
+    pub fn of_row_with<T: RowTexts + ?Sized>(
+        row: &FaceLinkRow,
+        texts: &T,
+        facts: &SnapshotFacts,
+    ) -> Option<Self> {
+        let mut link = Self::of_row(row, texts)?;
         link.interfaces = facts.interfaces.clone();
         link.cert_common_name = facts.cert_common_name.clone();
         link.priorities = facts.priorities;
@@ -97,18 +101,18 @@ impl LinkSnapshot {
     /// through rows builds a face's links from. What a row does not hold reads as not known (the
     /// NICs, the name on the peer's certificate, the band and the class the handshake
     /// negotiated), and a group's locator is the endpoint it was joined by without its metadata
-    /// and config, as the group is labelled where it is joined.
-    pub fn of_row(row: &FaceLinkRow) -> Option<Self> {
+    /// and config, as the group is labelled where it is joined. Its texts are read from `texts`.
+    pub fn of_row<T: RowTexts + ?Sized>(row: &FaceLinkRow, texts: &T) -> Option<Self> {
         if row.links == 0 {
             return None;
         }
-        let group = row.group.as_ref().map(|group| GroupLink {
-            locator: String::from(group.locator()),
-            endpoint: String::from(group.as_str()),
+        let group = row.group_endpoint(texts).map(|endpoint| GroupLink {
+            locator: String::from(group_locator(endpoint)),
+            endpoint: String::from(endpoint),
         });
         Some(Self {
-            src: row.src_text(),
-            dst: row.dst_text(),
+            src: row.src_text(texts),
+            dst: row.dst_text(texts),
             kind: row.kind,
             interfaces: None,
             mtu: row.mtu,
@@ -376,21 +380,21 @@ impl<const N: usize> core::fmt::Debug for InlineText<N> {
     }
 }
 
-/// A text as a [`FaceLinkRow`] holds it, always whole: in the row itself when it is at most `N`
-/// bytes, on the heap when it is longer. Only a heap engine reaches the heap form, for a locator
-/// of upstream's length that no row bound sizes (a unix socket path); an engine that reserves
-/// its memory refuses a link or a group whose text would not fit where it admits it, so its rows
-/// are read with nothing allocated.
+/// A text as a reader is handed it with a row ([`LinkTexts`]), always whole: in place when it is
+/// at most `N` bytes, on the heap when it is longer. Only a heap engine reaches the heap form, for
+/// a locator of upstream's length that no bound sizes (a unix socket path); an engine that
+/// reserves its memory refuses a link or a group whose text would not fit where it admits it, so
+/// its texts are copied out with nothing allocated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowTextOf<const N: usize> {
-    /// A text of at most `N` bytes, held in the row.
+    /// A text of at most `N` bytes, held in place.
     Inline(InlineText<N>),
     /// A longer text, on the heap.
     Spilled(String),
 }
 
 impl<const N: usize> RowTextOf<N> {
-    /// `text`, whole: in the row when it fits.
+    /// `text`, whole: in place when it fits.
     pub fn of(text: &str) -> Self {
         InlineText::of(text).map_or_else(|| Self::Spilled(String::from(text)), Self::Inline)
     }
@@ -403,7 +407,7 @@ impl<const N: usize> RowTextOf<N> {
         }
     }
 
-    /// Whether the text is held in the row, with nothing allocated.
+    /// Whether the text is held in place, with nothing allocated.
     pub fn is_inline(&self) -> bool {
         matches!(self, Self::Inline(_))
     }
@@ -417,35 +421,81 @@ impl<const N: usize> core::ops::Deref for RowTextOf<N> {
     }
 }
 
-/// A locator, or the name of a link's end, as a [`FaceLinkRow`] holds it: in the row up to
+/// A locator, or the name of a link's end, as a reader is handed it: in place up to
 /// [`crate::caps::MAX_LOCATOR_LEN`] bytes.
 pub type RowText = RowTextOf<{ crate::caps::MAX_LOCATOR_LEN }>;
 
-/// One end of a link its driver lent ([`LinkEnd`]), owned by a [`FaceLinkRow`]: the fact the
-/// end's locator is written from, which outlives the link.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A text a row names and does not hold ([`LentEnd::Named`], [`RowEnds::Written`]): an entry of
+/// the table of texts of whoever made the row, read through it ([`RowTexts`]). A row holds no text
+/// of its own, so it is a plain value in every build: copied by its bytes and dropped with nothing
+/// to free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextId(u16);
+
+impl TextId {
+    /// The entry `index` of a table of texts.
+    pub const fn new(index: u16) -> Self {
+        Self(index)
+    }
+
+    /// The entry of the table it names.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The endpoint a group was joined by, as a row of one of the group's members names it: the
+/// group's row in the session's list of the groups it joins, configured once, which every member's
+/// row names by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointId(u16);
+
+impl EndpointId {
+    /// The row `index` of the session's list of groups.
+    pub const fn new(index: u16) -> Self {
+        Self(index)
+    }
+
+    /// The row of the list it names.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The texts the handles of a row name, as whoever made the row holds them: what a row is read
+/// through, under the lock that holds the table, or as the texts copied out with it
+/// ([`LinkTexts`]). A handle the table holds no text for reads as the empty text.
+pub trait RowTexts {
+    /// The text `id` names.
+    fn text(&self, id: TextId) -> &str;
+
+    /// The endpoint the group `id` names was joined by.
+    fn endpoint(&self, id: EndpointId) -> &str;
+}
+
+/// The group's locator of the endpoint it was joined by: the endpoint without its metadata and
+/// config, as the group is labelled where it is joined.
+pub fn group_locator(endpoint: &str) -> &str {
+    endpoint.split(['#', '?']).next().unwrap_or(endpoint)
+}
+
+/// One end of a link its driver lent ([`LinkEnd`]), as a [`FaceLinkRow`] holds it: the fact the
+/// end's locator is written from, which outlives the link. A name is an entry of the table of
+/// texts of the row's maker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LentEnd {
     /// The address of an IP socket.
     Ip(core::net::SocketAddr),
     /// The name of an end of another family, as its kind writes it after the scheme.
-    Named(RowText),
+    Named(TextId),
 }
 
 impl LentEnd {
-    /// `end`, owned: a name copied into its row, or onto the heap past it, as [`RowTextOf::of`]
-    /// keeps a text.
-    pub fn of(end: LinkEnd<'_>) -> Self {
-        match end {
-            LinkEnd::Ip(at) => Self::Ip(at),
-            LinkEnd::Named(name) => Self::Named(RowText::of(name)),
-        }
-    }
-
-    /// The end, lent as its driver lends it.
-    pub fn lent(&self) -> LinkEnd<'_> {
+    /// The end, as its driver lent it, its name read from `texts`.
+    pub fn lent<T: RowTexts + ?Sized>(self, texts: &T) -> LinkEnd<'_> {
         match self {
-            Self::Ip(at) => LinkEnd::Ip(*at),
-            Self::Named(name) => LinkEnd::Named(name.as_str()),
+            Self::Ip(at) => LinkEnd::Ip(at),
+            Self::Named(name) => LinkEnd::Named(texts.text(name)),
         }
     }
 }
@@ -454,7 +504,7 @@ impl LentEnd {
 /// from when the row is read ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]), so an
 /// engine that tells its faces a row at a time writes no locator, and a reader writes each one
 /// once, where it hands it on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowEnds {
     /// No ends: the row of a face alone, or of a link whose driver lends none.
     None,
@@ -474,68 +524,167 @@ pub enum RowEnds {
         /// The address the member's datagrams come from.
         at: core::net::SocketAddr,
     },
-    /// Two locators held written whole, as an engine that reports its faces by their snapshots
-    /// keeps them.
+    /// Two locators written whole, as an engine that reports its faces by their snapshots keeps
+    /// them, each an entry of the table of texts.
     Written {
         /// This end's locator.
-        src: RowText,
+        src: TextId,
         /// The peer end's locator.
-        dst: RowText,
+        dst: TextId,
     },
 }
 
-impl RowEnds {
-    /// The ends `link` lends, owned; none for a link whose driver lends none.
-    pub fn lent(link: Option<LinkEnds<'_>>) -> Self {
+/// The names of the two ends of one link that a row names ([`LentEnd::Named`]), kept by an engine
+/// whose face holds one link, beside the face's row: that face's table of texts. Each name lies
+/// in place up to the locator's bound; an end of an IP socket keeps none.
+#[derive(Debug, Default)]
+pub struct EndNames {
+    names: [Option<RowText>; 2],
+}
+
+impl EndNames {
+    /// The ends `link` lends, their names kept here in place of what was kept before, as a row
+    /// names them; [`RowEnds::None`] for a link whose driver lends none.
+    pub fn keep(&mut self, link: Option<LinkEnds<'_>>) -> RowEnds {
+        self.names = [None, None];
         match link {
-            Some(link) => Self::Lent {
+            Some(link) => RowEnds::Lent {
                 kind: link.kind,
-                src: LentEnd::of(link.src),
-                dst: LentEnd::of(link.dst),
+                src: self.keep_end(0, link.src),
+                dst: self.keep_end(1, link.dst),
             },
-            None => Self::None,
+            None => RowEnds::None,
         }
     }
+
+    /// `end` as a row names it, its name, if it has one, kept in entry `at`.
+    fn keep_end(&mut self, at: u16, end: LinkEnd<'_>) -> LentEnd {
+        match end {
+            LinkEnd::Ip(addr) => LentEnd::Ip(addr),
+            LinkEnd::Named(name) => {
+                if let Some(entry) = self.names.get_mut(usize::from(at)) {
+                    *entry = Some(RowText::of(name));
+                }
+                LentEnd::Named(TextId(at))
+            }
+        }
+    }
+
+    /// The name `id` names, the empty text for none kept.
+    pub fn name(&self, id: TextId) -> &str {
+        self.names
+            .get(id.index())
+            .and_then(Option::as_ref)
+            .map_or("", RowText::as_str)
+    }
 }
 
-/// A group's endpoint held in place, its socket keys included: up to [`GROUP_ROW_LEN`] bytes, on
-/// the heap past them.
+/// A link's names as a table of texts that names no group: what a row of a unicast link is read
+/// through where its maker keeps nothing else.
+impl RowTexts for EndNames {
+    fn text(&self, id: TextId) -> &str {
+        self.name(id)
+    }
+
+    fn endpoint(&self, _id: EndpointId) -> &str {
+        ""
+    }
+}
+
+/// The texts a row names, copied out of the table of its maker with it, so a reader that holds no
+/// lock of the maker's (a watcher told the row, a caller that walks the faces) reads its
+/// locators: at most the two of its ends and its group's endpoint, each in place up to its bound.
+/// The row handed with them names these, by the handles [`Self::copied`] gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkTexts {
+    texts: [Option<RowText>; 2],
+    group: Option<GroupRowText>,
+}
+
+impl RowTexts for LinkTexts {
+    fn text(&self, id: TextId) -> &str {
+        self.texts
+            .get(id.index())
+            .and_then(Option::as_ref)
+            .map_or("", RowText::as_str)
+    }
+
+    fn endpoint(&self, _id: EndpointId) -> &str {
+        self.group.as_ref().map_or("", GroupRowText::as_str)
+    }
+}
+
+impl LinkTexts {
+    /// No text: what a row that names none is handed with.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// `row`, read through `from`, the table of texts of its maker, as a reader is handed it: the
+    /// texts its handles name copied here, and the row naming them here.
+    pub fn copied<T: RowTexts + ?Sized>(row: &FaceLinkRow, from: &T) -> (FaceLinkRow, Self) {
+        let mut texts = Self::none();
+        let mut copy = *row;
+        copy.ends = match row.ends {
+            RowEnds::Lent { kind, src, dst } => RowEnds::Lent {
+                kind,
+                src: texts.copy_end(0, src, from),
+                dst: texts.copy_end(1, dst, from),
+            },
+            RowEnds::Written { src, dst } => RowEnds::Written {
+                src: texts.hold(0, from.text(src)),
+                dst: texts.hold(1, from.text(dst)),
+            },
+            ends @ (RowEnds::None | RowEnds::Member { .. }) => ends,
+        };
+        copy.group = row
+            .group
+            .map(|group| texts.hold_endpoint(from.endpoint(group)));
+        (copy, texts)
+    }
+
+    /// Two locators written whole and the endpoint of the group under their link, as a snapshot
+    /// keeps them: the ends and the group a row names them by, and the texts.
+    pub fn written(
+        src: &str,
+        dst: &str,
+        group: Option<&str>,
+    ) -> (RowEnds, Option<EndpointId>, Self) {
+        let mut texts = Self::none();
+        let ends = RowEnds::Written {
+            src: texts.hold(0, src),
+            dst: texts.hold(1, dst),
+        };
+        let group = group.map(|endpoint| texts.hold_endpoint(endpoint));
+        (ends, group, texts)
+    }
+
+    /// `end` as the row copied names it, its name copied into entry `at`.
+    fn copy_end<T: RowTexts + ?Sized>(&mut self, at: u16, end: LentEnd, from: &T) -> LentEnd {
+        match end {
+            LentEnd::Ip(addr) => LentEnd::Ip(addr),
+            LentEnd::Named(name) => LentEnd::Named(self.hold(at, from.text(name))),
+        }
+    }
+
+    /// `text`, held in entry `at`, by the handle that names it.
+    fn hold(&mut self, at: u16, text: &str) -> TextId {
+        if let Some(entry) = self.texts.get_mut(usize::from(at)) {
+            *entry = Some(RowText::of(text));
+        }
+        TextId(at)
+    }
+
+    /// `endpoint`, held as the group's, by the handle that names it.
+    fn hold_endpoint(&mut self, endpoint: &str) -> EndpointId {
+        self.group = Some(GroupRowText::of(endpoint));
+        EndpointId(0)
+    }
+}
+
+/// A group's endpoint held in place, its socket keys included, as a reader is handed it: up to
+/// [`GROUP_ROW_LEN`] bytes, on the heap past them.
 pub type GroupRowText = RowTextOf<GROUP_ROW_LEN>;
-
-/// The endpoint a group was joined by, its socket keys included, held once for the group: each
-/// row of a member of the group counts it ([`FaceLinkRow::group`]), so a member's row copies no
-/// text of its group and a copy of a row is a count. The group's locator, this node's end of each
-/// member's link, is the endpoint without its metadata and config ([`Self::locator`]). The count
-/// is an atomic one: this module is built only where the target has pointer-width atomics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupEndpoint(Arc<str>);
-
-impl GroupEndpoint {
-    /// `endpoint`, held once.
-    pub fn of(endpoint: &str) -> Self {
-        Self(Arc::from(endpoint))
-    }
-
-    /// The endpoint.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The group's locator: the endpoint without its metadata and config, as the group is
-    /// labelled where it is joined.
-    pub fn locator(&self) -> &str {
-        let endpoint = self.as_str();
-        endpoint.split(['#', '?']).next().unwrap_or(endpoint)
-    }
-}
-
-impl core::ops::Deref for GroupEndpoint {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
 
 /// The bytes a group's endpoint held in place holds ([`GroupRowText`]): the longest endpoint the
 /// build joins a group by, [`crate::caps::MAX_GROUP_ENDPOINT_LEN`], or a raw Ethernet group's
@@ -553,11 +702,12 @@ pub const GROUP_ROW_LEN: usize =
 #[cfg(not(feature = "transport-link-raweth"))]
 pub const GROUP_ROW_LEN: usize = crate::caps::MAX_GROUP_ENDPOINT_LEN;
 
-/// One link of an established face, with the face it is under, as a reader takes it out of the
-/// session's lock to hand on: every field is held in the row, so reading the faces one row at a
-/// time allocates nothing. What a connectivity plane reports of a transport and of its link; the
+/// One link of an established face, with the face it is under: a plain value of facts and of
+/// handles, copied by its bytes, which names its texts in the table of its maker ([`RowTexts`])
+/// and holds none. A reader holding no lock of the maker's is handed it with those texts copied
+/// out ([`LinkTexts`]). What a connectivity plane reports of a transport and of its link; the
 /// fields an ABI that keeps a face's snapshot reads beyond them stay on [`FaceSnapshot`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FaceLinkRow {
     /// The peer's zid.
     pub zid: [u8; 16],
@@ -582,24 +732,22 @@ pub struct FaceLinkRow {
     pub kind: Option<LinkKind>,
     /// The negotiated outbound frame budget, clamped into a `u16`.
     pub mtu: u16,
-    /// The endpoint the session joined the group by, for a member of a joined group: counted, as
-    /// every row of the group's members names the one the group holds.
-    pub group: Option<GroupEndpoint>,
+    /// The endpoint the session joined the group by, for a member of a joined group: named by
+    /// its row of the session's list of groups, which every row of the group's members names.
+    pub group: Option<EndpointId>,
 }
 
 impl FaceLinkRow {
-    /// The `at`-th link of `face`, copied into a row; `None` past its last link.
-    pub fn of_snapshot(face: &FaceSnapshot, at: usize) -> Option<Self> {
+    /// The `at`-th link of `face`, its locators and its group's endpoint written into the texts
+    /// handed with it; `None` past its last link.
+    pub fn of_snapshot(face: &FaceSnapshot, at: usize) -> Option<(Self, LinkTexts)> {
         let link = face.links.get(at)?;
-        let ends = RowEnds::Written {
-            src: RowText::of(&link.src),
-            dst: RowText::of(&link.dst),
-        };
-        let group = link
-            .group
-            .as_ref()
-            .map(|group| GroupEndpoint::of(&group.endpoint));
-        Some(Self {
+        let (ends, group, texts) = LinkTexts::written(
+            &link.src,
+            &link.dst,
+            link.group.as_ref().map(|group| group.endpoint.as_str()),
+        );
+        let row = Self {
             zid: face.zid,
             whatami: face.whatami,
             is_qos: face.is_qos,
@@ -611,11 +759,12 @@ impl FaceLinkRow {
             kind: link.kind,
             mtu: link.mtu,
             group,
-        })
+        };
+        Some((row, texts))
     }
 
     /// The one row a face with no link is told by: the facts of `face` alone, no link
-    /// ([`Self::links`] `0`) and empty ends.
+    /// ([`Self::links`] `0`) and empty ends, which name no text.
     pub fn of_face_alone(face: &FaceSnapshot) -> Self {
         Self {
             zid: face.zid,
@@ -632,17 +781,17 @@ impl FaceLinkRow {
         }
     }
 
-    /// Hand `tell` each row of `face`, its links in order, or the one row of the face alone when
-    /// it has none: what a watcher of the faces' rows is told of a face an engine reports by its
-    /// snapshot.
-    pub fn each_of_snapshot(face: &FaceSnapshot, mut tell: impl FnMut(Self)) {
+    /// Hand `tell` each row of `face` with its texts, its links in order, or the one row of the
+    /// face alone when it has none: what a watcher of the faces' rows is told of a face an engine
+    /// reports by its snapshot.
+    pub fn each_of_snapshot(face: &FaceSnapshot, mut tell: impl FnMut(Self, LinkTexts)) {
         if face.links.is_empty() {
-            tell(Self::of_face_alone(face));
+            tell(Self::of_face_alone(face), LinkTexts::none());
             return;
         }
         for at in 0..face.links.len() {
-            if let Some(row) = Self::of_snapshot(face, at) {
-                tell(row);
+            if let Some((row, texts)) = Self::of_snapshot(face, at) {
+                tell(row, texts);
             }
         }
     }
@@ -653,141 +802,74 @@ impl FaceLinkRow {
         self.link.saturating_add(1) >= self.links
     }
 
-    /// Write the locator of this end of the row's link into `out`: nothing for a row with no
-    /// ends ([`RowEnds::None`]).
-    pub fn write_src<W: TextOut + ?Sized>(&self, out: &mut W) {
-        match &self.ends {
+    /// The endpoint the group of a member's row was joined by, read from `texts`.
+    pub fn group_endpoint<'t, T: RowTexts + ?Sized>(&self, texts: &'t T) -> Option<&'t str> {
+        self.group.map(|group| texts.endpoint(group))
+    }
+
+    /// Write the locator of this end of the row's link into `out`, its texts read from `texts`:
+    /// nothing for a row with no ends ([`RowEnds::None`]).
+    pub fn write_src<T: RowTexts + ?Sized, W: TextOut + ?Sized>(&self, texts: &T, out: &mut W) {
+        match self.ends {
             RowEnds::None => {}
-            RowEnds::Lent { kind, src, .. } => crate::link::write_locator(*kind, src.lent(), out),
+            RowEnds::Lent { kind, src, .. } => {
+                crate::link::write_locator(kind, src.lent(texts), out);
+            }
             RowEnds::Member { .. } => {
-                if let Some(group) = &self.group {
-                    out.push_str(group.locator());
+                if let Some(endpoint) = self.group_endpoint(texts) {
+                    out.push_str(group_locator(endpoint));
                 }
             }
-            RowEnds::Written { src, .. } => out.push_str(src),
+            RowEnds::Written { src, .. } => out.push_str(texts.text(src)),
         }
     }
 
-    /// Write the locator of the peer's end of the row's link into `out`: a group member's as
-    /// the kind of the group's members names it (a raweth group's by its MAC); nothing for a row
-    /// with no ends.
-    pub fn write_dst<W: TextOut + ?Sized>(&self, out: &mut W) {
-        match &self.ends {
+    /// Write the locator of the peer's end of the row's link into `out`, its texts read from
+    /// `texts`: a group member's as the kind of the group's members names it (a raweth group's by
+    /// its MAC); nothing for a row with no ends.
+    pub fn write_dst<T: RowTexts + ?Sized, W: TextOut + ?Sized>(&self, texts: &T, out: &mut W) {
+        match self.ends {
             RowEnds::None => {}
-            RowEnds::Lent { kind, dst, .. } => crate::link::write_locator(*kind, dst.lent(), out),
-            RowEnds::Member { at } => member_end(*at, self.group.as_deref(), out),
-            RowEnds::Written { dst, .. } => out.push_str(dst),
+            RowEnds::Lent { kind, dst, .. } => {
+                crate::link::write_locator(kind, dst.lent(texts), out);
+            }
+            RowEnds::Member { at } => member_end(at, self.group_endpoint(texts), out),
+            RowEnds::Written { dst, .. } => out.push_str(texts.text(dst)),
         }
     }
 
     /// The locator of this end, written now ([`Self::write_src`]).
-    pub fn src_text(&self) -> String {
+    pub fn src_text<T: RowTexts + ?Sized>(&self, texts: &T) -> String {
         let mut text = String::new();
-        self.write_src(&mut text);
+        self.write_src(texts, &mut text);
         text
     }
 
     /// The locator of the peer's end, written now ([`Self::write_dst`]).
-    pub fn dst_text(&self) -> String {
+    pub fn dst_text<T: RowTexts + ?Sized>(&self, texts: &T) -> String {
         let mut text = String::new();
-        self.write_dst(&mut text);
+        self.write_dst(texts, &mut text);
         text
     }
 }
 
 #[cfg(feature = "session-unicast")]
 impl FaceLinkRow {
-    /// How many links the face `actions` is the end of has, `0` while its INIT has not populated
-    /// the identity slots (the half-open face [`FaceSnapshot::of_actions`] refuses).
-    pub fn links_of<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> usize {
-        if actions.peer_session_zid().is_none() || actions.peer_whatami_wire().is_none() {
-            return 0;
-        }
-        let mut links: usize = 0;
-        actions.visit_link_ends(|_| {
-            // A count of the links a face holds, each a link the session admitted: it cannot
-            // reach the width of the count, and a saturated one would still be a bound.
-            links = links.saturating_add(1);
-            true
-        });
-        links
-    }
-
-    /// The `at`-th link of the face `actions` is the end of, read as
-    /// [`FaceSnapshot::of_actions`] reads it and written into the row; `None` for a half-open
-    /// face or past its last link.
-    pub fn of_actions<R: SessionRuntime, T: TimeSource>(
-        actions: &SessionLinkActions<R, T>,
-        at: usize,
-    ) -> Option<Self> {
-        let face = Self::face_of_actions(actions)?;
-        let mut links: usize = 0;
-        let mut ends = None;
-        actions.visit_link_ends(|link| {
-            if links == at {
-                ends = Some(RowEnds::lent(link));
-            }
-            // A count of the links a face holds, each a link the session admitted: it cannot
-            // reach the width of the count, and a saturated one would still be a bound.
-            links = links.saturating_add(1);
-            true
-        });
-        let ends = ends?;
-        Some(Self {
-            link: at,
-            links,
-            ends,
-            ..face
-        })
-    }
-
-    /// The first row of the face `actions` is the end of, the one [`Self::each_of_actions`] tells
-    /// first: its first link's, counting every link, or the one row of the face alone when it has
-    /// none; `None` for a half-open face. The links are walked once and no row is built for a link
-    /// past the first, so an engine whose face keeps one row reads it with nothing cloned.
+    /// The first row of the face `actions` is the end of: its first link's, counting every link,
+    /// the names of its ends kept in `names`, or the one row of the face alone when it has none;
+    /// `None` for a half-open face. The links are walked once and no row is built for a link past
+    /// the first, so an engine whose face keeps one row reads it with nothing cloned.
     pub fn first_of_actions<R: SessionRuntime, T: TimeSource>(
         actions: &SessionLinkActions<R, T>,
+        names: &mut EndNames,
     ) -> Option<Self> {
         let face = Self::face_of_actions(actions)?;
         let mut first = FirstLink::default();
         actions.visit_link_ends(|link| {
-            first.see(link);
+            first.see(link, names);
             true
         });
         Some(first.row_of(face))
-    }
-
-    /// Hand `tell` each row of the face `actions` is the end of, read as [`Self::of_actions`]
-    /// reads one, its links in order, or the one row of the face alone when it has none; none for
-    /// a half-open face. What a watcher of the faces' rows is told of a face that came up or went,
-    /// with nothing allocated for a link whose ends fit their rows.
-    pub fn each_of_actions<R: SessionRuntime, T: TimeSource>(
-        actions: &SessionLinkActions<R, T>,
-        mut tell: impl FnMut(Self),
-    ) {
-        let Some(face) = Self::face_of_actions(actions) else {
-            return;
-        };
-        let links = Self::links_of(actions);
-        if links == 0 {
-            tell(Self {
-                kind: None,
-                mtu: 0,
-                ..face
-            });
-            return;
-        }
-        let mut at: usize = 0;
-        actions.visit_link_ends(|link| {
-            tell(Self {
-                link: at,
-                links,
-                ends: RowEnds::lent(link),
-                ..face.clone()
-            });
-            at = at.saturating_add(1);
-            at < links
-        });
     }
 
     /// The facts of the face `actions` is the end of, with its transport's kind of link and MTU,
@@ -840,10 +922,11 @@ struct FirstLink {
 
 #[cfg(feature = "session-unicast")]
 impl FirstLink {
-    /// The next link of the walk, whose driver lent `link`.
-    fn see(&mut self, link: Option<LinkEnds<'_>>) {
+    /// The next link of the walk, whose driver lent `link`: the first one's ends kept, the names of
+    /// its ends in `names`.
+    fn see(&mut self, link: Option<LinkEnds<'_>>, names: &mut EndNames) {
         if self.ends.is_none() {
-            self.ends = Some(RowEnds::lent(link));
+            self.ends = Some(names.keep(link));
         }
         // A count of the links a face holds, each a link the session admitted: it cannot reach
         // the width of the count, and a saturated one would still be a bound.
@@ -870,14 +953,16 @@ impl FirstLink {
 
 #[cfg(feature = "session-multicast")]
 impl FaceLinkRow {
-    /// `member` of the group joined by `group` as its row, the transport
-    /// [`FaceSnapshot::of_group_member`] reports and its one link: from the group's locator to the
-    /// address the member's datagrams come from, held as the address. The row counts the group's
-    /// endpoint and copies no text of it, so an engine reads its members with nothing allocated.
-    /// `None` for a member whose JOIN named a role this node does not know.
+    /// `member` of a group as its row, the transport [`FaceSnapshot::of_group_member`] reports
+    /// and its one link: from the group's locator to the address the member's datagrams come from,
+    /// held as the address, on a link of `kind`, the kind the group's members are reached on
+    /// ([`member_link_kind`]). The row names the group's endpoint by `group`, its row of the
+    /// session's list of groups, and copies no text of it, so an engine reads its members with
+    /// nothing allocated. `None` for a member whose JOIN named a role this node does not know.
     pub fn of_group_member(
         member: &crate::multicast_dispatch::MulticastMember,
-        group: &GroupEndpoint,
+        group: EndpointId,
+        kind: Option<LinkKind>,
         is_shm: bool,
     ) -> Option<Self> {
         let whatami = member.whatami?.to_wire();
@@ -894,9 +979,9 @@ impl FaceLinkRow {
             link: 0,
             links: 1,
             ends: RowEnds::Member { at: member.locator },
-            kind: member_link_kind(group),
+            kind,
             mtu: 0,
-            group: Some(group.clone()),
+            group: Some(group),
         })
     }
 }
@@ -920,7 +1005,7 @@ fn member_end<W: TextOut + ?Sized>(at: core::net::SocketAddr, endpoint: Option<&
 /// The kind of a link to a member of the group joined by `endpoint`: none [`LinkKind`] names for
 /// a raweth group's, UDP for any other group's.
 #[cfg(feature = "session-multicast")]
-fn member_link_kind(endpoint: &str) -> Option<LinkKind> {
+pub fn member_link_kind(endpoint: &str) -> Option<LinkKind> {
     #[cfg(feature = "transport-link-raweth")]
     if endpoint.starts_with("reth/") {
         return None;
@@ -956,21 +1041,24 @@ pub type FaceEventSink = FaceWatcher<FaceSnapshot>;
 /// A face-lifecycle observer told a row at a time ([`FaceLinkRow`]): each link of a face that
 /// came up or went, its links in order, or the one row of a face with none, the face's facts in
 /// each, numbered by the change it tells ([`NumberedRow`]). The rows of one face are told one
-/// after another. A row holds everything in itself, so an engine that writes its rows in place
-/// tells them with nothing allocated.
+/// after another. A row is a plain value and its texts are copied in place, so an engine that
+/// reserves its memory tells them with nothing allocated.
 pub type FaceRowSink = FaceWatcher<NumberedRow>;
 
 /// A row of a face that came up or went, with the number of its change in the session's sequence
 /// of its faces' changes: the changes are numbered from 0 in the order they are told, and every
 /// row of one change carries its number. A watcher that starts after the first `n` changes were
 /// taken out to be told (a history read at that point) is owed exactly the rows numbered `n` and
-/// past.
+/// past. The texts the row names are handed with it, copied out of its maker's table
+/// ([`LinkTexts::copied`]), so the watcher, which holds no lock of the maker's, reads its locators.
 #[derive(Debug, Clone)]
 pub struct NumberedRow {
     /// The number of the change the row tells.
     pub at: u64,
     /// The row.
     pub row: FaceLinkRow,
+    /// The texts the row names.
+    pub texts: LinkTexts,
 }
 
 /// A count of a watcher of the faces told a `T` of each face that came up or went
@@ -1205,6 +1293,29 @@ impl FaceSnapshot {
 mod tests {
     use super::*;
 
+    /// A table of texts that holds the endpoints of the groups a session joins, as a session's
+    /// list of groups names them, and no name of an end.
+    struct Groups<'a>(&'a [&'a str]);
+
+    impl RowTexts for Groups<'_> {
+        fn text(&self, _id: TextId) -> &str {
+            ""
+        }
+
+        fn endpoint(&self, id: EndpointId) -> &str {
+            self.0.get(id.index()).copied().unwrap_or("")
+        }
+    }
+
+    /// A row is a plain value in every build: what holds it copies it by its bytes.
+    #[test]
+    fn a_row_is_a_plain_value() {
+        fn plain<T: Copy>() {}
+        plain::<FaceLinkRow>();
+        plain::<RowEnds>();
+        plain::<LentEnd>();
+    }
+
     /// A link read from its row with the facts kept beside it carries every fact the row does not
     /// hold, and the row's own. Turned red by a fact of [`SnapshotFacts`] left out of
     /// `LinkSnapshot::of_row_with`, which reads as not known.
@@ -1218,14 +1329,14 @@ mod tests {
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 1024)],
         };
-        let row = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
+        let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         let facts = SnapshotFacts {
             interfaces: Some(alloc::vec![String::from("eth0")]),
             cert_common_name: Some(String::from("peer")),
             priorities: Some((1, 6)),
             reliable: Some(true),
         };
-        let link = LinkSnapshot::of_row_with(&row, &facts).expect("a row of a link");
+        let link = LinkSnapshot::of_row_with(&row, &texts, &facts).expect("a row of a link");
         assert_eq!(link.interfaces, facts.interfaces);
         assert_eq!(link.cert_common_name, facts.cert_common_name);
         assert_eq!(link.priorities, Some((1, 6)));
@@ -1237,11 +1348,11 @@ mod tests {
         assert_eq!(link.mtu, 1024);
     }
 
-    /// The two locators a row of a face's snapshot holds written whole.
-    fn written(row: &FaceLinkRow) -> (&RowText, &RowText) {
-        match &row.ends {
-            RowEnds::Written { src, dst } => (src, dst),
-            other => panic!("a snapshot's row holds its locators written: {other:?}"),
+    /// The two locators the texts of a row of a face's snapshot hold written whole.
+    fn written(texts: &LinkTexts) -> (&RowText, &RowText) {
+        match &texts.texts {
+            [Some(src), Some(dst)] => (src, dst),
+            other => panic!("a snapshot's row is handed its locators written: {other:?}"),
         }
     }
 
@@ -1265,26 +1376,27 @@ mod tests {
     }
 
     /// A row is the face's transport and one of its links, each link at its own index, and none
-    /// past the last. Turned red by a row that reads another link than the one asked, or that
-    /// drops the group's endpoint.
+    /// past the last; its locators and its group's endpoint are the texts handed with it. Turned
+    /// red by a row that reads another link than the one asked, or that drops the group's
+    /// endpoint.
     #[test]
     fn a_row_holds_the_face_and_the_link_asked() {
         let face = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
-        let first = FaceLinkRow::of_snapshot(&face, 0).expect("the first link");
+        let (first, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the first link");
         assert_eq!(
             (first.zid, first.whatami, first.link, first.links),
             ([7; 16], 1, 0, 2)
         );
-        assert_eq!(first.src_text(), "tcp/127.0.0.1:1");
-        assert_eq!(first.dst_text(), "tcp/127.0.0.1:2");
+        assert_eq!(first.src_text(&texts), "tcp/127.0.0.1:1");
+        assert_eq!(first.dst_text(&texts), "tcp/127.0.0.1:2");
         assert_eq!((first.kind, first.mtu), (Some(LinkKind::Tcp), 2048));
         assert!(first.group.is_none());
-        let (src, dst) = written(&first);
+        let (src, dst) = written(&texts);
         assert!(src.is_inline() && dst.is_inline());
-        let second = FaceLinkRow::of_snapshot(&face, 1).expect("the second link");
+        let (second, texts) = FaceLinkRow::of_snapshot(&face, 1).expect("the second link");
         assert_eq!(second.link, 1);
         assert_eq!(
-            second.group.as_deref(),
+            second.group_endpoint(&texts),
             Some("udp/224.0.0.224:7447#iface=lo")
         );
         assert!(
@@ -1301,32 +1413,37 @@ mod tests {
     fn a_face_is_its_links_rows_in_order_or_one_row_of_the_face_alone() {
         let face = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
         let mut rows = Vec::new();
-        FaceLinkRow::each_of_snapshot(&face, |row| rows.push(row));
+        FaceLinkRow::each_of_snapshot(&face, |row, texts| rows.push((row, texts)));
         let read: Vec<_> = rows
             .iter()
-            .map(|row| (row.link, row.links, row.is_last_of_face()))
+            .map(|(row, _)| (row.link, row.links, row.is_last_of_face()))
             .collect();
         assert_eq!(read, [(0, 2, false), (1, 2, true)]);
-        assert_eq!(rows[1].src_text(), "udp/a", "the second link's row");
+        assert_eq!(
+            rows[1].0.src_text(&rows[1].1),
+            "udp/a",
+            "the second link's row"
+        );
 
         let alone = FaceSnapshot {
             links: Vec::new(),
             ..face
         };
         let mut rows = Vec::new();
-        FaceLinkRow::each_of_snapshot(&alone, |row| rows.push(row));
+        FaceLinkRow::each_of_snapshot(&alone, |row, texts| rows.push((row, texts)));
         assert_eq!(rows.len(), 1, "one row for a face with no link");
-        let row = &rows[0];
+        let (row, texts) = &rows[0];
         assert_eq!((row.zid, row.link, row.links), ([7; 16], 0, 0));
         assert!(row.is_last_of_face());
         assert_eq!(row.ends, RowEnds::None);
+        assert_eq!(*texts, LinkTexts::none(), "a face alone names no text");
         assert_eq!(
-            (row.src_text(), row.dst_text()),
+            (row.src_text(texts), row.dst_text(texts)),
             (String::new(), String::new())
         );
         assert_eq!((row.kind, row.mtu), (None, 0));
         assert!(
-            LinkSnapshot::of_row(row).is_none(),
+            LinkSnapshot::of_row(row, texts).is_none(),
             "a face alone has no link"
         );
     }
@@ -1339,11 +1456,12 @@ mod tests {
     fn a_snapshot_made_from_its_rows_holds_what_the_rows_hold() {
         let face = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
         let mut rows = Vec::new();
-        FaceLinkRow::each_of_snapshot(&face, |row| rows.push(row));
-        let mut again = FaceSnapshot::of_face_row(&rows[0]);
-        again
-            .links
-            .extend(rows.iter().filter_map(LinkSnapshot::of_row));
+        FaceLinkRow::each_of_snapshot(&face, |row, texts| rows.push((row, texts)));
+        let mut again = FaceSnapshot::of_face_row(&rows[0].0);
+        again.links.extend(
+            rows.iter()
+                .filter_map(|(row, texts)| LinkSnapshot::of_row(row, texts)),
+        );
         assert_eq!(
             (
                 again.zid,
@@ -1361,13 +1479,9 @@ mod tests {
         }
     }
 
-    /// A locator of the bound and the longest group endpoint within its own bound read whole from
-    /// rows that hold them in place; a locator past the bound still reads whole, from the heap,
-    /// which only a heap engine's link reaches. Turned red by a row that cuts a text short or
-    /// blanks it, which would name another peer, or by one that spills a text that fits.
-    /// In a build with the raweth transport a group's row holds a raw Ethernet group's endpoint
-    /// of that bound whole and in place, as it holds a UDP group's. Turned red by a row sized
-    /// from the UDP bound alone.
+    /// In a build with the raweth transport the texts of a group's row hold a raw Ethernet
+    /// group's endpoint of that bound whole and in place, as they hold a UDP group's. Turned red by
+    /// texts sized from the UDP bound alone.
     #[test]
     #[cfg(feature = "transport-link-raweth")]
     fn a_group_row_holds_a_raweth_endpoint_of_its_bound() {
@@ -1377,6 +1491,10 @@ mod tests {
         assert!(row.is_inline());
     }
 
+    /// A locator of the bound and the longest group endpoint within its own bound read whole from
+    /// the texts handed with a row, held in place; a locator past the bound still reads whole, from
+    /// the heap, which only a heap engine's link reaches. Turned red by texts that cut a text short
+    /// or blank it, which would name another peer, or that spill a text that fits.
     #[test]
     fn every_text_reads_whole_from_a_row_and_one_that_fits_is_held_in_place() {
         let fits = "t".repeat(crate::caps::MAX_LOCATOR_LEN);
@@ -1385,20 +1503,24 @@ mod tests {
         if let Some(group) = face.links[1].group.as_mut() {
             group.endpoint = endpoint.clone();
         }
-        let row = FaceLinkRow::of_snapshot(&face, 0).expect("the link");
-        assert_eq!(row.src_text(), fits);
+        let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the link");
+        assert_eq!(row.src_text(&texts), fits);
         assert!(
-            written(&row).0.is_inline(),
-            "a locator of the bound is held in the row"
+            written(&texts).0.is_inline(),
+            "a locator of the bound is held in place"
         );
-        let member = FaceLinkRow::of_snapshot(&face, 1).expect("the member's link");
-        let held = member.group.expect("the group's endpoint");
-        assert_eq!(held.as_str(), endpoint, "the group's endpoint reads whole");
+        let (member, texts) = FaceLinkRow::of_snapshot(&face, 1).expect("the member's link");
+        assert_eq!(
+            member.group_endpoint(&texts),
+            Some(endpoint.as_str()),
+            "the group's endpoint reads whole"
+        );
+        assert!(texts.group.as_ref().is_some_and(GroupRowText::is_inline));
 
         let long = "t".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
-        let row = FaceLinkRow::of_snapshot(&face_of(&long, "d"), 0).expect("the link");
-        assert_eq!(row.src_text(), long, "a longer locator reads whole");
-        assert!(!written(&row).0.is_inline());
+        let (row, texts) = FaceLinkRow::of_snapshot(&face_of(&long, "d"), 0).expect("the link");
+        assert_eq!(row.src_text(&texts), long, "a longer locator reads whole");
+        assert!(!written(&texts).0.is_inline());
     }
 
     /// A row's text held in place is a copy of its bytes: a copy of it reads the same text and is
@@ -1499,16 +1621,14 @@ mod tests {
         assert_eq!(link.auth_identifier(), None);
     }
 
-    /// A member of a UDP group is a multicast transport of its own, of its zid and role, with one
-    /// UDP link to the address its datagrams come from, over the group; a member whose role this
-    /// node does not know is no transport it can report.
-    /// A group member's row read in place is the row of its snapshot: it holds the address the
-    /// member's datagrams come from, not its locator, and reads as the snapshot's text, its group
-    /// the snapshot's by its locator and its endpoint. Turned red by a row that reports another
-    /// end, kind or label than the snapshot.
+    /// A group member's row is the row of its snapshot: it holds the address the member's datagrams
+    /// come from, not its locator, and names the group's endpoint by its row of the session's list
+    /// of groups, reading as the snapshot's text through that list, its group the snapshot's by its
+    /// locator and its endpoint. Turned red by a row that reports another end, kind or label than
+    /// the snapshot.
     #[cfg(feature = "session-multicast")]
     #[test]
-    fn a_group_members_row_is_the_row_of_its_snapshot_held_in_place() {
+    fn a_group_members_row_is_the_row_of_its_snapshot() {
         use crate::multicast_dispatch::MulticastMember;
         use crate::multicast_peer_lost::MulticastPeerId;
         let member = MulticastMember {
@@ -1524,9 +1644,12 @@ mod tests {
             true,
         )
         .expect("a member of a known role");
-        let snapshot = FaceLinkRow::of_snapshot(&face, 0).expect("its link");
-        let joined = GroupEndpoint::of(endpoint);
-        let row = FaceLinkRow::of_group_member(&member, &joined, true).expect("its row");
+        let (snapshot, held) = FaceLinkRow::of_snapshot(&face, 0).expect("its link");
+        let endpoints = ["udp/224.0.0.224:7447", endpoint];
+        let list = Groups(&endpoints);
+        let kind = member_link_kind(endpoint);
+        let row =
+            FaceLinkRow::of_group_member(&member, EndpointId::new(1), kind, true).expect("its row");
         assert_eq!(
             (row.zid, row.whatami, row.is_multicast, row.is_shm, row.link),
             (
@@ -1538,19 +1661,20 @@ mod tests {
             )
         );
         assert_eq!((row.kind, row.mtu), (snapshot.kind, snapshot.mtu));
-        assert_eq!(row.src_text(), snapshot.src_text());
-        assert_eq!(row.dst_text(), "udp/192.0.2.9:7447");
-        assert_eq!(row.dst_text(), snapshot.dst_text());
-        let RowEnds::Member { at } = &row.ends else {
+        assert_eq!(row.src_text(&list), snapshot.src_text(&held));
+        assert_eq!(row.dst_text(&list), "udp/192.0.2.9:7447");
+        assert_eq!(row.dst_text(&list), snapshot.dst_text(&held));
+        let RowEnds::Member { at } = row.ends else {
             panic!(
                 "a member's row holds its ends as a member's: {:?}",
                 row.ends
             );
         };
-        assert_eq!(*at, member.locator, "the member's address, not its text");
-        assert_eq!(row.group.as_deref(), Some(endpoint));
+        assert_eq!(at, member.locator, "the member's address, not its text");
+        assert_eq!(row.group, Some(EndpointId::new(1)), "the group's row");
+        assert_eq!(row.group_endpoint(&list), Some(endpoint));
         assert_eq!(
-            LinkSnapshot::of_row(&row).and_then(|link| link.group),
+            LinkSnapshot::of_row(&row, &list).and_then(|link| link.group),
             face.links.first().and_then(|link| link.group.clone()),
             "the group read off the row is the snapshot's"
         );
@@ -1558,16 +1682,16 @@ mod tests {
             whatami: None,
             ..member
         };
-        assert!(FaceLinkRow::of_group_member(&unknown, &joined, true).is_none());
+        assert!(FaceLinkRow::of_group_member(&unknown, EndpointId::new(1), kind, true).is_none());
     }
 
-    /// Every row of a group's members, and every copy of one, names the one endpoint the group
-    /// holds, and reads the group's locator off it as this node's end: the endpoint without its
-    /// metadata and config. Turned red by a member's row that copies the group's endpoint (its text
-    /// no longer the group's), or a locator read past a `?` or a `#`.
+    /// Every row of a group's members names the one endpoint the session's list holds by its row,
+    /// and reads the group's locator off it as this node's end: the endpoint without its metadata
+    /// and config. Turned red by a member's row that names another row of the list, or a locator
+    /// read past a `?` or a `#`.
     #[cfg(feature = "session-multicast")]
     #[test]
-    fn a_members_row_counts_the_endpoint_its_group_holds() {
+    fn a_members_row_names_the_endpoint_its_group_holds_by_its_row() {
         use crate::multicast_dispatch::MulticastMember;
         use crate::multicast_peer_lost::MulticastPeerId;
         let member = |byte: u8| MulticastMember {
@@ -1575,33 +1699,74 @@ mod tests {
             whatami: Some(crate::WhatAmI::Peer),
             locator: core::net::SocketAddr::from(([192, 0, 2, byte], 7447)),
         };
-        let joined = GroupEndpoint::of("udp/239.1.2.3:7447?prio=1-3#iface=lo");
-        let first = FaceLinkRow::of_group_member(&member(1), &joined, false).expect("a member");
-        let second = FaceLinkRow::of_group_member(&member(2), &joined, false).expect("a member");
-        let copy = first.clone();
+        let joined = "udp/239.1.2.3:7447?prio=1-3#iface=lo";
+        let endpoints = [joined];
+        let list = Groups(&endpoints);
+        let group = EndpointId::new(0);
+        let kind = member_link_kind(joined);
+        let first = FaceLinkRow::of_group_member(&member(1), group, kind, false).expect("a member");
+        let second =
+            FaceLinkRow::of_group_member(&member(2), group, kind, false).expect("a member");
+        let copy = first;
         for row in [&first, &second, &copy] {
-            let held = row.group.as_ref().expect("the group's endpoint");
-            assert_eq!(
-                held.as_str().as_ptr(),
-                joined.as_str().as_ptr(),
-                "the group's own endpoint, not a copy of its text"
-            );
-            assert_eq!(row.src_text(), "udp/239.1.2.3:7447");
+            assert_eq!(row.group, Some(group));
+            assert_eq!(row.src_text(&list), "udp/239.1.2.3:7447");
         }
-        assert_eq!(second.dst_text(), "udp/192.0.2.2:7447");
-        assert_eq!(
-            Arc::strong_count(&joined.0),
-            4,
-            "the group's and three rows' counts"
-        );
-        drop((first, second, copy));
-        assert_eq!(Arc::strong_count(&joined.0), 1, "the rows let theirs go");
+        assert_eq!(second.dst_text(&list), "udp/192.0.2.2:7447");
         for (endpoint, locator) in [
             ("udp/239.1.2.3:7447", "udp/239.1.2.3:7447"),
             ("udp/239.1.2.3:7447#iface=lo", "udp/239.1.2.3:7447"),
             ("udp/[ff02::1]:7447?rel=0", "udp/[ff02::1]:7447"),
         ] {
-            assert_eq!(GroupEndpoint::of(endpoint).locator(), locator, "{endpoint}");
+            assert_eq!(group_locator(endpoint), locator, "{endpoint}");
+        }
+    }
+
+    /// A row copied out of its maker's table with its texts reads as it read through the table,
+    /// a name past the bound whole too, and names the texts copied, not the table's: a group's
+    /// endpoint of any row of the list, a link's names of any entry. Turned red by a copy that
+    /// keeps the maker's handles (the copy then reads another entry, or none), or that cuts a text.
+    #[test]
+    fn a_row_copied_out_with_its_texts_reads_as_it_read_through_its_table() {
+        let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
+        let long = "p".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
+        let mut names = EndNames::default();
+        let row = FaceLinkRow {
+            ends: names.keep(Some(LinkEnds::named(LinkKind::Unixpipe, "/tmp/a", &long))),
+            links: 1,
+            ..FaceLinkRow::of_face_alone(&face_of("a", "b"))
+        };
+        let (copy, texts) = LinkTexts::copied(&row, &names);
+        assert_eq!(
+            (copy.src_text(&texts), copy.dst_text(&texts)),
+            (row.src_text(&names), row.dst_text(&names))
+        );
+        let ip = FaceLinkRow {
+            ends: names.keep(Some(LinkEnds::ip(LinkKind::Tcp, local, local))),
+            ..row
+        };
+        let (copy, texts) = LinkTexts::copied(&ip, &names);
+        assert_eq!(copy, ip, "an IP link's row names no text");
+        assert_eq!(texts, LinkTexts::none());
+        #[cfg(feature = "session-multicast")]
+        {
+            use crate::multicast_dispatch::MulticastMember;
+            use crate::multicast_peer_lost::MulticastPeerId;
+            let member = MulticastMember {
+                peer: MulticastPeerId::from_wire(&[1]),
+                whatami: Some(crate::WhatAmI::Peer),
+                locator: local,
+            };
+            let list = Groups(&["udp/224.0.0.1:1", "udp/239.1.2.3:7447#iface=lo"]);
+            let kind = member_link_kind(list.0[1]);
+            let row = FaceLinkRow::of_group_member(&member, EndpointId::new(1), kind, false)
+                .expect("a member");
+            let (copy, texts) = LinkTexts::copied(&row, &list);
+            assert_eq!(copy.group_endpoint(&texts), Some(list.0[1]));
+            assert_eq!(
+                (copy.src_text(&texts), copy.dst_text(&texts)),
+                (row.src_text(&list), row.dst_text(&list))
+            );
         }
     }
 
@@ -1629,10 +1794,17 @@ mod tests {
             (link.dst.as_str(), link.kind),
             ("reth/30:03:8c:c8:00:a1", None)
         );
-        let joined = GroupEndpoint::of(endpoint);
-        let row = FaceLinkRow::of_group_member(&member, &joined, false).expect("its row");
+        let endpoints = [endpoint];
+        let list = Groups(&endpoints);
+        let row = FaceLinkRow::of_group_member(
+            &member,
+            EndpointId::new(0),
+            member_link_kind(endpoint),
+            false,
+        )
+        .expect("its row");
         assert_eq!(
-            (row.dst_text().as_str(), row.kind),
+            (row.dst_text(&list).as_str(), row.kind),
             ("reth/30:03:8c:c8:00:a1", None)
         );
 
@@ -1676,9 +1848,10 @@ mod tests {
     }
 
     /// A row holds the ends its link's driver lent as facts, an IP end's address and another
-    /// family's name, and reads as the locators the driver's ends write, a name past the row's
-    /// bound whole too. Turned red by a row that writes another scheme, suffix or address than the
-    /// driver's ends, or that keeps the text of an end rather than its address.
+    /// family's name kept in the face's table of names, and reads as the locators the driver's ends
+    /// write, a name past the bound whole too. Turned red by a row that writes another scheme,
+    /// suffix or address than the driver's ends, or that keeps the text of an end rather than its
+    /// address.
     #[test]
     fn a_row_holds_the_ends_its_driver_lent_and_reads_as_their_locators() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
@@ -1689,33 +1862,39 @@ mod tests {
             LinkEnds::ip(LinkKind::UdpReliable, local, peer),
             LinkEnds::named(LinkKind::Unixpipe, "/tmp/a", &long),
         ];
+        let mut names = EndNames::default();
         for ends in lent {
             let row = FaceLinkRow {
-                ends: RowEnds::lent(Some(ends)),
+                ends: names.keep(Some(ends)),
                 ..FaceLinkRow::of_face_alone(&face_of("a", "b"))
             };
             let (mut src, mut dst) = (String::new(), String::new());
             ends.write_src(&mut src);
             ends.write_dst(&mut dst);
-            assert_eq!((row.src_text(), row.dst_text()), (src, dst), "{ends:?}");
+            assert_eq!(
+                (row.src_text(&names), row.dst_text(&names)),
+                (src, dst),
+                "{ends:?}"
+            );
             let RowEnds::Lent {
                 kind,
                 src: held_src,
                 dst: held_dst,
-            } = &row.ends
+            } = row.ends
             else {
                 panic!("a lent link's row holds its ends as lent: {:?}", row.ends);
             };
             assert_eq!(
-                (*kind, held_src.lent(), held_dst.lent()),
+                (kind, held_src.lent(&names), held_dst.lent(&names)),
                 (ends.kind, ends.src, ends.dst)
             );
         }
         assert_eq!(
-            RowEnds::lent(None),
+            names.keep(None),
             RowEnds::None,
             "a driver that lends no ends"
         );
+        assert_eq!(names.name(TextId::new(1)), "", "and keeps no name");
     }
 
     /// The first row of a face is its first link's, counting every link the walk saw, and a face
@@ -1733,26 +1912,27 @@ mod tests {
             mtu: 2048,
             ..FaceLinkRow::of_face_alone(&face_of("a", "b"))
         };
+        let mut names = EndNames::default();
         let mut first = FirstLink::default();
-        first.see(Some(LinkEnds::ip(LinkKind::Tcp, local, peer)));
-        first.see(Some(LinkEnds::ip(LinkKind::Tcp, local, other)));
-        first.see(None);
-        let row = first.row_of(face.clone());
+        first.see(Some(LinkEnds::ip(LinkKind::Tcp, local, peer)), &mut names);
+        first.see(Some(LinkEnds::ip(LinkKind::Tcp, local, other)), &mut names);
+        first.see(None, &mut names);
+        let row = first.row_of(face);
         assert_eq!((row.link, row.links), (0, 3));
         assert_eq!(
             row.ends,
-            RowEnds::lent(Some(LinkEnds::ip(LinkKind::Tcp, local, peer)))
+            EndNames::default().keep(Some(LinkEnds::ip(LinkKind::Tcp, local, peer)))
         );
         assert_eq!(
             (row.kind, row.mtu, row.zid),
             (Some(LinkKind::Tcp), 2048, face.zid)
         );
-        let alone = FirstLink::default().row_of(face.clone());
+        let alone = FirstLink::default().row_of(face);
         assert_eq!((alone.link, alone.links), (0, 0));
         assert_eq!(alone.ends, RowEnds::None);
         assert_eq!((alone.kind, alone.mtu, alone.zid), (None, 0, face.zid));
         let mut unlent = FirstLink::default();
-        unlent.see(None);
+        unlent.see(None, &mut names);
         let row = unlent.row_of(face);
         assert_eq!((row.links, row.ends, row.mtu), (1, RowEnds::None, 2048));
     }

@@ -106,9 +106,8 @@ use wz_session_mcu::group_drive::{
 #[cfg(feature = "connectivity")]
 use {
     super::FacePlane,
-    wz_session_core::face::{
-        FaceEventKind, FaceLinkRow, FaceSnapshot, GroupEndpoint, GroupMemberLink,
-    },
+    wz_session_core::face::{member_link_kind, EndpointId, FaceEventKind, FaceLinkRow},
+    wz_session_core::link::LinkKind,
     wz_session_core::multicast_dispatch::{MemberWatch, MulticastMember},
 };
 #[cfg(feature = "query")]
@@ -377,35 +376,34 @@ pub(super) type GroupStage<K, C, G> =
 pub(super) type GroupReplies<K, C, G> = MulticastReplySink<GroupStage<K, C, G>>;
 
 /// How the session reports a member of a group as a transport of its own: the endpoint the group
-/// was joined by, held once for every row of its members, whose locator this node's end of the
-/// member's link is labelled by too (the address the program's stack sends from is the stack's to
-/// know, as on the tokio engine's group over a program's stack), and whether its transports are
+/// was joined by, named by its row of the config's list of groups, which every row of its members
+/// names and whose locator this node's end of the member's link is labelled by too (the address
+/// the program's stack sends from is the stack's to know, as on the tokio engine's group over a
+/// program's stack), the kind of link its members are reached on, and whether its transports are
 /// shared-memory ones.
 #[cfg(feature = "connectivity")]
 pub(super) struct GroupLabel {
-    endpoint: GroupEndpoint,
+    group: EndpointId,
+    kind: Option<LinkKind>,
     is_shm: bool,
 }
 
 #[cfg(feature = "connectivity")]
 impl GroupLabel {
-    /// The label of the group `join` states.
-    pub(super) fn of(join: &GroupJoin) -> Self {
+    /// The label of the group `join` states in row `row` of the config's list of groups.
+    pub(super) fn of(join: &GroupJoin, row: usize) -> Self {
         Self {
-            endpoint: GroupEndpoint::of(&join.endpoint),
+            // The list's rows are fewer than the build's task cells; a row past a handle names no
+            // endpoint, and reads as none.
+            group: EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX)),
+            kind: member_link_kind(&join.endpoint),
             is_shm: join.is_shm,
         }
     }
 
-    /// `member` as a transport: the session core's snapshot of a group member, over the link its
-    /// group is.
-    fn snapshot(&self, member: &MulticastMember) -> Option<FaceSnapshot> {
-        let group = self.endpoint.locator();
-        FaceSnapshot::of_group_member(
-            member,
-            GroupMemberLink::of_group(group, member, group, self.endpoint.as_str()),
-            self.is_shm,
-        )
+    /// `member`'s row: the session core's row of a group member, over the link its group is.
+    fn row_of(&self, member: &MulticastMember) -> Option<FaceLinkRow> {
+        FaceLinkRow::of_group_member(member, self.group, self.kind, self.is_shm)
     }
 }
 
@@ -430,8 +428,7 @@ impl MemberEvents {
     /// The row the session's watchers are told `member` by; `None` for a member of no known
     /// role, which no row reports.
     fn row_of(&self, member: &MulticastMember) -> Option<FaceLinkRow> {
-        let label = &self.label;
-        FaceLinkRow::of_group_member(member, &label.endpoint, label.is_shm)
+        self.label.row_of(member)
     }
 }
 
@@ -1597,25 +1594,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             })
     }
 
-    /// The members the group holds, each as the transport it is reported as (`connectivity`); a
-    /// group whose session ended holds none.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn member_snapshots(&self) -> Vec<FaceSnapshot> {
-        if self.has_ended() {
-            return Vec::new();
-        }
-        let Some(table) = self.table() else {
-            return Vec::new();
-        };
-        table
-            .members_in_arrival()
-            .filter_map(|member| self.cells().events.label.snapshot(&member))
-            .collect()
-    }
-
     /// How many rows the group's members are read in (`connectivity`): one for each member of a
-    /// known role, as [`Self::member_snapshots`] lists them; a group whose session ended holds
-    /// none.
+    /// known role, in the order they came; a group whose session ended holds none.
     #[cfg(feature = "connectivity")]
     pub(super) fn member_rows(&self) -> usize {
         if self.has_ended() {
@@ -1641,8 +1621,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             .members_in_arrival()
             .filter(|member| member.whatami.is_some())
             .nth(at)?;
-        let label = &self.cells().events.label;
-        FaceLinkRow::of_group_member(&member, &label.endpoint, label.is_shm)
+        self.cells().events.label.row_of(&member)
     }
 
     /// The row of the `at`-th member the session's watchers were last told stands
@@ -2704,11 +2683,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(feature = "connectivity")]
     fn member_row(&self, at: usize) -> Option<FaceLinkRow> {
         GroupFace::member_row(self, at)
-    }
-
-    #[cfg(feature = "connectivity")]
-    fn member_snapshots(&self) -> Vec<FaceSnapshot> {
-        GroupFace::member_snapshots(self)
     }
 }
 

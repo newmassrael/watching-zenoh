@@ -92,7 +92,9 @@ impl RowWatcher for Gathering {
             if row.link == 0 {
                 *face = Some(FaceSnapshot::of_face_row(row));
             }
-            if let (Some(face), Some(link)) = (face.as_mut(), LinkSnapshot::of_row(row)) {
+            if let (Some(face), Some(link)) =
+                (face.as_mut(), LinkSnapshot::of_row(row, &told.texts))
+            {
                 face.links.push(link);
             }
             if row.is_last_of_face() {
@@ -166,8 +168,8 @@ mod tests {
             (FaceEventKind::Up, face(3, 2)),
             (FaceEventKind::Down, face(4, 0)),
         ] {
-            FaceLinkRow::each_of_snapshot(&told, |row| {
-                by_row.tell(kind, &NumberedRow { at: 0, row });
+            FaceLinkRow::each_of_snapshot(&told, |row, texts| {
+                by_row.tell(kind, &NumberedRow { at: 0, row, texts });
             });
         }
         assert_eq!(
@@ -201,11 +203,9 @@ mod tests {
             endpoint: String::from("udp/224.0.0.224:7447#iface=lo"),
         });
         let mut rows = Vec::new();
-        FaceLinkRow::each_of_snapshot(&member, |row| rows.push(row));
-        let first = NumberedRow {
-            at: 0,
-            row: rows[0].clone(),
-        };
+        FaceLinkRow::each_of_snapshot(&member, |row, texts| rows.push((row, texts)));
+        let (row, texts) = rows.swap_remove(0);
+        let first = NumberedRow { at: 0, row, texts };
         by_row.tell(FaceEventKind::Up, &first);
         let mut second = first;
         second.row.link = 1;
@@ -237,8 +237,8 @@ mod tests {
             2,
             "a copy still holds the gathering"
         );
-        FaceLinkRow::each_of_snapshot(&face(6, 1), |row| {
-            copy.tell(FaceEventKind::Up, &NumberedRow { at: 0, row })
+        FaceLinkRow::each_of_snapshot(&face(6, 1), |row, texts| {
+            copy.tell(FaceEventKind::Up, &NumberedRow { at: 0, row, texts })
         });
         drop(copy);
         assert_eq!(Arc::strong_count(&held), 1, "the last copy let it go");

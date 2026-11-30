@@ -16,7 +16,30 @@
 //! place holds one row.
 
 use super::*;
+use wz_capi_port::group::GroupJoin;
+use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, UntoldChange};
+
+/// The texts the rows of the session's faces name, as the session holds them: the names of a
+/// face's link's ends, which its record keeps ([`EndNames`]), and the endpoints of the groups the
+/// config lists, which a member's row names by its group's row of the list. What a row is read
+/// through under the session's lock, and copied out of with it for a reader that holds none.
+struct FaceTexts<'a> {
+    names: Option<&'a EndNames>,
+    groups: &'a [GroupJoin],
+}
+
+impl RowTexts for FaceTexts<'_> {
+    fn text(&self, id: TextId) -> &str {
+        self.names.map_or("", |names| names.name(id))
+    }
+
+    fn endpoint(&self, id: EndpointId) -> &str {
+        self.groups
+            .get(id.index())
+            .map_or("", |group| group.endpoint.as_str())
+    }
+}
 
 /// Whether a table of `held` places, `untold` of them held beside the dial role's for departures
 /// untold, that is full for `max_faces`, would have had room without those: what makes a refusal
@@ -28,6 +51,9 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
     held > max_faces && held.saturating_sub(untold()) <= max_faces
 }
 
+/// A change of a face as its place told it, the row with the texts it names copied out.
+type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
+
 /// Whether the place of `face`, departed, is owed to no one: its watchers were told it went.
 fn place_is_spent<C: ClockSource + 'static, L: CoopLinks + 'static>(face: &Face<C, L>) -> bool {
     face.departed && !face.untold.owes_departure()
@@ -38,21 +64,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// table made them: each face's place, then each group's member rows, the change of the lowest
     /// stamp taken out of its place. An arrival is told by the row the face came up with, read off
     /// its facts, or off its departure when that is untold too; a departure by the row it went as.
-    /// A departed face's place whose departure is told is let go of.
-    /// The change is answered with its stamp, which counts it among the changes taken.
-    pub(super) fn take_face_change(&mut self) -> Option<(u64, FaceEventKind, FaceLinkRow)> {
+    /// The row is numbered by the change's stamp, which counts it among the changes taken, and
+    /// handed with the texts it names copied out of the session's ([`LinkTexts::copied`]), so its
+    /// watchers read it with the session's lock let go of. A departed face's place whose departure
+    /// is told is let go of once its texts are copied.
+    pub(super) fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)> {
         // A change told by no row (an arrival whose row went with its facts before it was told,
         // a watch having come between) is told nothing: the next one is looked for.
         loop {
-            if let (at, Some((kind, row))) = self.take_first_untold()? {
-                return Some((at, kind, row));
+            if let (at, Some((kind, row, texts))) = self.take_first_untold()? {
+                return Some((kind, NumberedRow { at, row, texts }));
             }
         }
     }
 
     /// The change of the lowest stamp the places hold untold, taken out, with its stamp: `None`
     /// when none holds one, no row for a change told by none.
-    fn take_first_untold(&mut self) -> Option<(u64, Option<(FaceEventKind, FaceLinkRow)>)> {
+    fn take_first_untold(&mut self) -> Option<(u64, Option<Untaken>)> {
         // Where the first change lies: a face's place, or the member rows of the group at a place.
         enum First {
             Face(usize),
@@ -76,45 +104,81 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         let (stamp, first) = first?;
+        let groups = self.config.groups.as_slice();
         match first {
             First::Face(at) => {
                 let face = self.transport.links.face_mut(at)?;
                 let change = match face.untold.take_first()? {
                     UntoldChange::Came(went) => went
-                        .or_else(|| face.facts.as_ref()?.row.clone())
+                        .or_else(|| face.facts.as_ref()?.row)
                         .map(|row| (FaceEventKind::Up, row)),
                     UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
                 };
+                let texts = FaceTexts {
+                    names: Some(&face.names),
+                    groups,
+                };
+                let change = change.map(|(kind, row)| {
+                    let (row, texts) = LinkTexts::copied(&row, &texts);
+                    (kind, row, texts)
+                });
                 self.let_go_if_spent(at);
                 Some((stamp, change))
             }
             #[cfg(feature = "group")]
-            First::Group(at) => Some((stamp, self.transport.group_at(at)?.take_untold())),
+            First::Group(at) => {
+                let change = self
+                    .transport
+                    .group_at(at)?
+                    .take_untold()
+                    .map(|(kind, row)| {
+                        let texts = FaceTexts {
+                            names: None,
+                            groups,
+                        };
+                        let (row, texts) = LinkTexts::copied(&row, &texts);
+                        (kind, row, texts)
+                    });
+                Some((stamp, change))
+            }
         }
     }
 
     /// The row at cursor `at` of the links of the faces that stand (`SessionEngine::face_link_at`),
-    /// in the order [`Self::standing_faces`] lists them: each face's from what its link said as it
-    /// came up, then each group member's, copied into the row with nothing allocated.
-    pub(super) fn face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    /// in the order [`Self::standing_faces`] lists them, with the texts it names copied out: each
+    /// face's from what its link said as it came up, then each group member's, copied in place with
+    /// nothing allocated.
+    pub(super) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
-        let rows = self
-            .transport
-            .links
-            .faces()
-            .filter_map(|face| face.facts()?.standing_row());
-        for row in rows {
+        let groups = self.config.groups.as_slice();
+        for face in self.transport.links.faces() {
+            let Some(row) = face.facts().and_then(|facts| facts.standing_row()) else {
+                continue;
+            };
             // A face holds one link, the row its facts keep: past it the cursor moves on by one.
             match at.checked_sub(1) {
                 Some(rest) => at = rest,
-                None => return Some(row.clone()),
+                None => {
+                    let texts = FaceTexts {
+                        names: Some(&face.names),
+                        groups,
+                    };
+                    return Some(LinkTexts::copied(row, &texts));
+                }
             }
         }
         #[cfg(feature = "group")]
         for group in self.transport.groups() {
             match at.checked_sub(group.member_rows()) {
                 Some(rest) => at = rest,
-                None => return group.member_row(at),
+                None => {
+                    let row = group.member_row(at)?;
+                    let texts = FaceTexts {
+                        names: None,
+                        groups,
+                    };
+                    return Some(LinkTexts::copied(&row, &texts));
+                }
             }
         }
         None
@@ -122,12 +186,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The row at cursor `at` of the faces as the changes taken out announced them
     /// (`SessionEngine::announced_face_link_at`), read from what each place holds untold
-    /// (`Untold::announced`) and nothing kept beside it: a place whose arrival is untold is not
-    /// read, one whose departure alone is untold is read as the row it went as, and one that holds
-    /// nothing untold as its face stands; each face's place in order, then each group's member
-    /// rows. Read while a history holds the hand-out, so no change is taken out between two rows.
-    pub(super) fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+    /// (`Untold::announced`) and nothing kept beside it, with the texts it names copied out: a place
+    /// whose arrival is untold is not read, one whose departure alone is untold is read as the row it
+    /// went as, and one that holds nothing untold as its face stands; each face's place in order,
+    /// then each group's member rows. Read while a history holds the hand-out, so no change is taken
+    /// out between two rows.
+    pub(super) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
+        let groups = self.config.groups.as_slice();
         for (_, face) in self.transport.links.placed() {
             let row = match face.untold.announced() {
                 Announced::Absent => None,
@@ -140,13 +206,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // A face holds one link, the row its place reads: past it the cursor moves on by one.
             match at.checked_sub(1) {
                 Some(rest) => at = rest,
-                None => return Some(row.clone()),
+                None => {
+                    let texts = FaceTexts {
+                        names: Some(&face.names),
+                        groups,
+                    };
+                    return Some(LinkTexts::copied(row, &texts));
+                }
             }
         }
         #[cfg(feature = "group")]
         for group in self.transport.groups() {
             if let Some(row) = group.announced_member_row(&mut at) {
-                return Some(row);
+                let texts = FaceTexts {
+                    names: None,
+                    groups,
+                };
+                return Some(LinkTexts::copied(&row, &texts));
             }
         }
         None
@@ -154,8 +230,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The faces that stand (`SessionEngine::face_snapshots`): each face's as its link said it
     /// came up, then each member of a group the session joined, a transport of its own as both
-    /// upstreams report it (`group`).
+    /// upstreams report it, read from its row (`group`).
     pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {
+        let groups = self.config.groups.as_slice();
         let faces = self.transport.links.faces().filter_map(|face| {
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
@@ -166,14 +243,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some(Lend::Lent(link)) => link,
                 _ => SnapshotFacts::default(),
             };
-            face.facts()?.snapshot(&link)
+            let texts = FaceTexts {
+                names: Some(&face.names),
+                groups,
+            };
+            face.facts()?.snapshot(&link, &texts)
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(
-            self.transport
-                .groups()
-                .flat_map(|group| group.member_snapshots()),
-        );
+        let faces = faces.chain(self.transport.groups().flat_map(|group| {
+            let texts = FaceTexts {
+                names: None,
+                groups,
+            };
+            (0..group.member_rows()).filter_map(move |at| {
+                let row = group.member_row(at)?;
+                let mut face = FaceSnapshot::of_face_row(&row);
+                face.links.extend(LinkSnapshot::of_row(&row, &texts));
+                Some(face)
+            })
+        }));
         faces.collect()
     }
 

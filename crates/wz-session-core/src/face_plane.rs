@@ -32,7 +32,7 @@ use alloc::sync::Arc;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, CapacityFull, LendRefused};
-use crate::face::{FaceEventKind, FaceLinkRow, FaceRowSink, NumberedRow};
+use crate::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use crate::placed::Placed;
 use crate::plane_lock::{LockFamily, Pending, Queued};
 
@@ -310,7 +310,8 @@ impl<K: LockFamily> FacePlane<K> {
     }
 
     /// Take out, under the owner's lock, the next change the owner's `take` finds (the change of
-    /// the lowest stamp the places hold, with its stamp), for the hand-out to tell after the lock.
+    /// the lowest stamp the places hold, its row numbered by its stamp and handed with the texts it
+    /// names), for the hand-out to tell after the lock.
     /// While a history is read ([`Self::begin_history`]) nothing is taken and the plane stays
     /// owing, so the state a history reads is the one the changes taken so far announced; the
     /// history's end hands out what is owed. A change taken counts in what a history starts after
@@ -318,14 +319,14 @@ impl<K: LockFamily> FacePlane<K> {
     /// change, which is held under the same lock.
     pub fn take_next(
         &self,
-        take: impl FnOnce() -> Option<(u64, FaceEventKind, FaceLinkRow)>,
-    ) -> Option<(u64, FaceEventKind, FaceLinkRow)> {
+        take: impl FnOnce() -> Option<(FaceEventKind, NumberedRow)>,
+    ) -> Option<(FaceEventKind, NumberedRow)> {
         if self.paused() {
             return None;
         }
         let change = take();
         self.order.with(|order| match &change {
-            Some((at, _, _)) => order.taken = at.wrapping_add(1),
+            Some((_, told)) => order.taken = told.at.wrapping_add(1),
             None => order.owed = false,
         });
         change
@@ -364,17 +365,14 @@ impl<K: LockFamily> FacePlane<K> {
     /// looks again once it lets go, so a change held while it told is not left owed with no
     /// hand-out to tell it. While a history is read it hands nothing out and leaves what is owed
     /// to the history's end.
-    pub fn hand_out(
-        &self,
-        mut take: impl FnMut() -> Option<(u64, FaceEventKind, FaceLinkRow)>,
-    ) -> bool {
+    pub fn hand_out(&self, mut take: impl FnMut() -> Option<(FaceEventKind, NumberedRow)>) -> bool {
         let mut handed = false;
         while self.owed() && !self.paused() {
             let Some(_telling) = Telling::claim(self) else {
                 return handed;
             };
-            while let Some((at, kind, row)) = take() {
-                self.tell(kind, &NumberedRow { at, row });
+            while let Some((kind, told)) = take() {
+                self.tell(kind, &told);
                 handed = true;
             }
         }
@@ -558,7 +556,7 @@ impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::face::{LentEnd, RowEnds};
+    use crate::face::{FaceLinkRow, LentEnd, LinkTexts, RowEnds};
     use alloc::vec::Vec;
     // The host's mutex: a plane shared behind an `Arc` is reached from any thread, as an engine's is.
     use crate::plane_lock::StdLocks;
@@ -596,6 +594,7 @@ mod tests {
         NumberedRow {
             at: 0,
             row: row(zid),
+            texts: LinkTexts::none(),
         }
     }
 
@@ -718,11 +717,17 @@ mod tests {
     fn take_from<'a>(
         plane: &'a FacePlane<StdLocks>,
         places: &'a HeldPlaces,
-    ) -> impl FnMut() -> Option<(u64, FaceEventKind, FaceLinkRow)> + 'a {
+    ) -> impl FnMut() -> Option<(FaceEventKind, NumberedRow)> + 'a {
         move || {
             plane.take_next(|| {
-                take_stamped(&mut *places.lock().unwrap())
-                    .map(|(at, kind, zid)| (at, kind, row(zid)))
+                take_stamped(&mut *places.lock().unwrap()).map(|(at, kind, zid)| {
+                    let told = NumberedRow {
+                        at,
+                        row: row(zid),
+                        texts: LinkTexts::none(),
+                    };
+                    (kind, told)
+                })
             })
         }
     }

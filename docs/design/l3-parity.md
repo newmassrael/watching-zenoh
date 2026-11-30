@@ -544,3 +544,23 @@ reading on main's explain at its SHA is a lookup. Nothing below was built or mea
   `the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back`,
   `each_entity_table_names_its_kind_and_is_named_back`,
   `tables_that_keep_no_token_refuse_one_through_the_one_declaration`.
+- **L1 (a face's row a plain value in every build).** Written as the main session ruled, not as
+  section 6 first put it: a type that is `Copy` in one build and not another, with a refusal of long
+  locators beside it, is two forms of one row and a `clone` that one build rejects. So the row holds
+  no text: its texts are entries of tables that own them, named by handles. A link's end names are
+  the engine's table (`EndNames`, kept with the cooperative engine's face record and taken from its
+  facts as the link comes up); a group's endpoint is its row of the session's list of groups
+  (`EndpointId`), which every member's row names, the sharing `GroupEndpoint`'s count gave, with no
+  count. A reader under the engine's lock reads through the table (`RowTexts`); one that holds no
+  lock (a watcher, a walk of the faces) is handed the row with the texts it names copied out
+  (`LinkTexts::copied`), in place up to their bounds and spilled past them as before, so no heap
+  engine's locator is refused and none is cut. Removed: `GroupEndpoint` and its `Arc`; the texts in
+  `RowEnds` and `LentEnd` (now `TextId` handles); `FaceLinkRow`'s clone; `FaceLinkRow::of_actions`,
+  `each_of_actions` and `links_of`, which nothing called; `GroupLabel::snapshot` and
+  `member_snapshots` (the group's members' snapshots are read off their rows, one reading of a
+  member). Written: `TextId`, `EndpointId`, `RowTexts`, `EndNames`, `LinkTexts`, `group_locator`,
+  the engine's `FaceTexts`; the readers (`SessionEngine::face_link_at`, `announced_face_link_at`,
+  `NumberedRow::texts`) are handed the texts. Tests: `face.rs` @ `a_row_is_a_plain_value`,
+  `a_row_copied_out_with_its_texts_reads_as_it_read_through_its_table`,
+  `a_members_row_names_the_endpoint_its_group_holds_by_its_row`; the coop walks of
+  `tests/faces.rs` and `tests/group.rs` still allocate nothing.
