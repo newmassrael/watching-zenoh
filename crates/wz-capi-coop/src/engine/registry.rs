@@ -1750,7 +1750,7 @@ impl<P: DispatchParts> Dispatch<'_, P> {
         ))]
         self.state.decl_watches.heard_all();
         // Read only where the build has watches, and `face` only with the synced event.
-        let _ = (self.state.decl_watches, face);
+        let _ = (&self.state.decl_watches, face);
     }
 
     /// The next [`Self::dispatch_event_to`] is of a link whose peer's zid `peer` reads: what
@@ -2021,7 +2021,7 @@ impl<P: DispatchParts> Dispatch<'_, P> {
         // Handed out to be written, as `Self::with_face` hands a face's tables out.
         self.state.registry.writing();
         if let Some(set) = self.faces.set_mut(face) {
-            reconcile_face(self.state.app, set);
+            reconcile_face(&self.state.app, set);
         }
     }
 
