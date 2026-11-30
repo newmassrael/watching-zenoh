@@ -27,11 +27,13 @@ pub(super) fn read_request_view<'f>(
 ) -> Result<ExtAdmission, CodecError> {
     let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
     RequestView::decode_with(cursor, out, &mut hook)?;
+    // A Put or a Del, named by what it is not: the codec names those arms only where some crate
+    // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
     #[cfg(not(feature = "request-put-del"))]
-    if matches!(
+    if !matches!(
         out.body,
-        wz_codecs::request::RequestViewVariant::CodecZenohMsgPut(_)
-            | wz_codecs::request::RequestViewVariant::CodecZenohMsgDel(_)
+        wz_codecs::request::RequestViewVariant::CodecZenohQuery(_)
+            | wz_codecs::request::RequestViewVariant::Default { .. }
     ) {
         return Ok(crate::ext_admit::then_judge(hook.verdict(), || {
             ExtAdmission::Unjudged
