@@ -421,6 +421,84 @@ fn every_lent_kind_is_read_by_one_lend_and_takes_the_session_once() {
     });
 }
 
+/// One hand-off hands the records of one frame in the frame's order whatever their kinds: a Push,
+/// a Request and a Push carried by one frame reach the subscriber, the queryable and the subscriber
+/// again in that order, each callback with the session free. The CONTROL is that one frame carried
+/// the three (the Pushes' run is drained within it before the Request). Turned red by a hand-off
+/// that hands a Push's sample after a later record of its frame, or that holds the session across
+/// a callback.
+#[cfg(all(feature = "queryable", feature = "std", not(wz_round)))]
+#[test]
+fn one_hand_off_hands_a_frames_records_in_its_order() {
+    use wz_capi_port::QueryableSink;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        type Order = Arc<Mutex<Vec<(&'static str, bool)>>>;
+        let order: Order = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let seen = order.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/pushed",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                        let free = session
+                            .upgrade()
+                            .is_some_and(|engine| engine.session_is_free());
+                        seen.lock().unwrap().push(("sample", free));
+                    }),
+                },
+            )
+            .expect("the session declares the subscriber");
+        let session = EngineHold::downgrade(&engine);
+        let seen = order.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/between/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(move |_query, _out, _holder| {
+                        let free = session
+                            .upgrade()
+                            .is_some_and(|engine| engine.session_is_free());
+                        seen.lock().unwrap().push(("query", free));
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see both declarations", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        let within = engine.drains_within_frames();
+        router.send(Command::QueryBetweenPushes(
+            "demo/pushed",
+            11,
+            "demo/between/a",
+        ));
+        sim.reads_until(&engine, "both samples and the query", || {
+            order.lock().unwrap().len() >= 3
+        });
+        assert!(
+            engine.drains_within_frames() > within,
+            "CONTROL: one frame carried the three records"
+        );
+        assert_eq!(
+            *order.lock().unwrap(),
+            [("sample", true), ("query", true), ("sample", true)],
+            "the frame's records in its order, each with the session free"
+        );
+    });
+}
+
 /// Each sample of one frame is handed to its callback with the session's state free: a callback
 /// that takes the session (a put, a declaration) never waits on the read that called it. Turned
 /// red by a read that hands a record out while it holds the session.

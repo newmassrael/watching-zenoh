@@ -26,37 +26,31 @@ use super::*;
 
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
-use wz_session_core::driver_loop::InPlaceRecord;
+use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
+use wz_session_core::pubsub::LentPush;
 use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
-use super::registry::{LentRecord, RecordRoom};
-
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// Hand the Push `record` of face `face`, lent where its frame lies, to each subscriber its
-    /// key reaches, one call at a time with the session let go of: the sample over the frame, or,
-    /// for a Push the lent form does not represent, its owned projection. A closed session hands
-    /// nothing.
-    pub(super) fn hand_lent_push(&self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        let mut room = RecordRoom::new();
+    /// Hand the Push `record` of face `face`, read under `held` as `read` (`Dispatch::lend_record`,
+    /// its sample past the lock), to each subscriber its key reaches, one call at a time with the
+    /// session let go of: the sample over the frame, or, for a Push the lent form does not
+    /// represent, its owned projection, read here under `held`. `looked` is where the tests count
+    /// the Push's face lookups from.
+    pub(super) fn hand_lent_push(
+        &self,
+        mut held: LiveCore<'_, L, C>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        read: LentPush<'_>,
+        #[cfg(all(test, feature = "std"))] looked: u64,
+    ) {
         let owned: Option<Sample>;
-        let Some(mut held) = self.live() else {
-            return;
-        };
-        #[cfg(all(test, feature = "std"))]
-        let lookups = held.0.session.registry.lookups();
-        let mut hand = held.0.hand();
-        let push = hand.lend_record(face, record, &mut room);
         #[cfg(test)]
-        let lent = matches!(push, LentRecord::Sample(_));
-        let sample = match push {
-            LentRecord::Sample(sample) => {
-                // SAFETY: what the sample borrows outlives the walk below, which holds it no
-                // longer than this call: the frame is lent by the pump the read holds through it,
-                // `room` stays in this frame, and the face's peer and its buffer are neither
-                // written nor let go of while it runs (see the module's docs).
-                let sample = unsafe { past_the_lock(sample, record) };
+        let lent = matches!(read, Ok(Some(_)));
+        let sample = match read {
+            Ok(Some(sample)) => {
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
                 // takes a share of that buffer.
                 #[cfg(not(wz_on_use))]
@@ -66,14 +60,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 Some(sample)
             }
-            LentRecord::Projected(_) => {
+            Ok(None) => None,
+            Err(OwedToProjection) => {
                 owned = held.0.hand().project_push(face, record);
                 owned.as_ref().map(|projected| SampleRef::of(projected))
             }
-            _ => None,
         };
         #[cfg(all(test, feature = "std"))]
-        held.0.session.registry.counted_push(lookups);
+        held.0.session.registry.counted_push(looked);
         let Some(sample) = sample else {
             return;
         };
@@ -382,7 +376,7 @@ enum Handed<'h, 's> {
 /// # Safety
 ///
 /// Nothing the sample borrows is written or let go of while the result is held.
-unsafe fn past_the_lock<'r>(
+pub(super) unsafe fn past_the_lock<'r>(
     sample: SampleRef<'_>,
     _frame: &'r InPlaceRecord<'_, '_>,
 ) -> SampleRef<'r> {
