@@ -16,10 +16,18 @@
 //!
 //! The session half of the row (its number, its life, its peer's tables) is
 //! [`crate::face_row`]'s, under the session's lock.
+//!
+//! The walk of the face's read (`FaceRead::walk`) is the one body every read of a face steps its
+//! receive through, each record it reads handed to the session by one hand (`RecordHand`).
 
 use core::sync::atomic::Ordering;
 
 use crate::runtime_cell::WordCell;
+
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+mod walk;
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub use walk::{FaceRead, FaceRx, HandSink, ReadInput, RecordHand, Walked};
 
 /// When a face is next due, on the session's clock in microseconds: by its life (the link's
 /// dial, handshake, departure and backoff, which a look at the life moves) and by its pump (the

@@ -45,6 +45,7 @@ use critical_section::Mutex;
 use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
 use wz_session_core::drive::new_session_engine_in;
+use wz_session_core::drive::LentDatagram;
 use wz_session_core::drive::SessionEngine;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::IterationEvent;
@@ -2162,6 +2163,18 @@ impl<
             .take_input_now(&mut self.transport, now_ms, on_event)
     }
 
+    /// `datagram`, a unit of the link's input its owner read, handed to the session at `now_ms`
+    /// ([`LinkSession::walk_datagram`]).
+    pub fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        self.session
+            .walk_datagram(&mut self.transport, datagram, now_ms, on_event);
+    }
+
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
     pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
         self.session.due_ms(&mut self.transport, now_ms)
@@ -2361,6 +2374,24 @@ impl<
     ) -> bool {
         let turn = transport.input_at(now_ms);
         turn.ready() && matches!(self.take_or_lose(turn, on_event), Some((_, true)))
+    }
+
+    /// `datagram`, a unit of the link's input its owner read rather than the link lent inside a
+    /// call of its own, handed to the session at `now_ms` through `transport`, with none of the
+    /// bookkeeping of [`Self::service_due`]. Nothing is handed while the Router is not lent to the
+    /// receive. Its owner holds the datagram, so the walk keeps none of it when it stops.
+    pub fn walk_datagram<R: RxReassembly, F: EventSink>(
+        &mut self,
+        transport: &mut UnicastTransport<R>,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        let mut turn = transport.input_at(now_ms);
+        if turn.ready() {
+            let mut sink = wz_session_core::driver_loop::ReadSink::new(false, &mut *on_event);
+            turn.datagram_in(datagram, &mut self.engine, &self.actions, &mut sink);
+        }
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's

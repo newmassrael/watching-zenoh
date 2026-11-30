@@ -67,11 +67,15 @@ use wz_runtime_coop::session_drive::LinkOpenError;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
+use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::FaceDue;
+#[cfg(feature = "group")]
+use wz_session_core::face_read::HandSink;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{carry, LinkInput, LinkIo, Refused, SessionEnded};
@@ -313,7 +317,7 @@ pub(crate) struct FaceRecords<A> {
     /// The face's generation, which the queries it carries are answered under.
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
-    /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
+    /// Whether Pushes were dispatched whose drains are still owed ([`RecordHand::end_records`]).
     pub(super) after_pushes: bool,
     /// The engine's count of the changes the faces' kept Interests reconcile with, as it stood when
     /// this face last settled (`CoopEngine::owe_settles`).
@@ -385,7 +389,7 @@ pub(super) struct RecordsLent<'a, X> {
     /// The face's generation, which the queries it carries are answered under.
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
-    /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
+    /// Whether Pushes were dispatched whose drains are still owed ([`RecordHand::end_records`]).
     after_pushes: &'a mut bool,
     /// The face's count at its last settle (`FaceRecords::settled`), which outlives the step.
     #[cfg(wz_interest_future)]
@@ -924,7 +928,7 @@ enum RecordHanded {
     Deliver,
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for DirectSink<'_, L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for DirectSink<'_, L, C> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         // A record of a frame is handed by its kind, whichever caller lent it as an event.
         if let IterationEvent::InPlace(record) = event {
@@ -964,7 +968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
     fn fragment(&mut self, _fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {}
 
     /// A closed session takes no record past the one whose callback closed it.
-    // Where the build joins groups, whose walk is the links' walk of this sink, the closed word
+    // Where the build joins groups, whose walk is the links' walk of this hand, the closed word
     // stops either face's walk at the next record. A build of links alone asks nothing: its walk
     // then has no stop at all, the records after a close refused one by one (`CoopEngine::live`)
     // and the datagram let go with the closed session's link.
@@ -982,13 +986,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
         self.hold_again(held);
     }
 
-    /// The walk never stops on a full round: each record is handed out as it is read.
-    fn holds_datagram(&self) -> bool {
-        false
+    /// A run of a link's units ends once a callback closed the session.
+    fn reads_on(&self) -> bool {
+        !self.engine.closed.load(Ordering::Acquire)
     }
-
-    // No record reads a rejoined message past its walk: the message is let go of as each walk
-    // over it ends, as the sink's default does.
 }
 
 /// A group's pump in its row, whose slot a read that waits in the group's receive holds, stepped
@@ -1570,7 +1571,7 @@ impl ReadWait {
     }
 }
 
-/// What one step of a face's pump left (`CoopEngine::step_pump`).
+/// What one walk of a face's pump left (`CoopEngine::walk_pump`).
 struct PumpStep {
     /// Whether the pump ended.
     ended: bool,
@@ -1578,6 +1579,49 @@ struct PumpStep {
     due_us: u64,
     /// Whether the step took a unit of the link's input.
     took: bool,
+}
+
+/// A face's pump as the walk of its read drives it (`FaceRead::walk`): the face's Router, lent to
+/// the pump's receive for each unit it takes, and whether the pump's session was established
+/// before the walk.
+struct PumpRx<'p, L: CoopLinks + 'static, C: ClockSource + 'static> {
+    pump: &'p mut DirectPump<L, C>,
+    router: &'p mut SessionReassembly,
+    lend: &'p RouterLend<SessionReassembly, RouterPlace>,
+    settled: bool,
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for PumpRx<'_, L, C> {
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    ) {
+        let Self {
+            pump, router, lend, ..
+        } = self;
+        lend.lend_for(router, || pump.walk_datagram(datagram, now_ms, sink));
+    }
+
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        let Self {
+            pump, router, lend, ..
+        } = self;
+        lend.lend_for(router, || pump.take_input_now(now_ms, sink))
+    }
+
+    fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        self.pump.service_due(now_ms, sink).is_some()
+    }
+
+    fn holds_input(&self) -> bool {
+        self.pump.link().holds_input()
+    }
+
+    fn established(&self) -> bool {
+        self.settled
+    }
 }
 
 /// What the one take of the session's lock a read makes for the faces found quiet left them
@@ -2391,7 +2435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
 struct RouterCell(LendCell<SessionReassembly>);
 
 // SAFETY: the cell holds a pointer only while the holder of its face's read slot lends that face's
-// Router in it (`CoopEngine::step_pump`), and it is read and written only by that holder and by the
+// Router in it (`CoopEngine::walk_pump`), and it is read and written only by that holder and by the
 // face's pump inside the holder's step, with the slot held: by one thread at a time, which is all
 // a `Cell` asks. The Router it points at lies in the slot, behind the same lock.
 unsafe impl Send for RouterCell {}
@@ -4092,7 +4136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ended,
             due_us,
             took,
-        }) = self.step_pump(slot, face.read.due.pump_us(), pass.now_us, pass.now_ms)
+        }) = self.walk_pump(slot, face.read.due.pump_us(), pass.now_us, pass.now_ms)
         else {
             return true;
         };
@@ -4261,11 +4305,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             notes,
             records,
         } = pump.lend();
-        let mut sink = DirectSink::group(self, records, notes);
-        let ended = step.run(&mut sink, router, most, now_us);
+        let mut hand = DirectSink::group(self, records, notes);
+        let ended = step.run(&mut HandSink::new(&mut hand), router, most, now_us);
         #[cfg(feature = "threads")]
-        sink.let_go();
-        sink.end_records();
+        hand.let_go();
+        hand.end_records();
         ended
     }
 
@@ -4785,7 +4829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ended,
             due_us,
             took,
-        }) = self.step_pump(slot, face.read.due.pump_us(), now_us, now_ms)
+        }) = self.walk_pump(slot, face.read.due.pump_us(), now_us, now_ms)
         else {
             return;
         };
@@ -4797,13 +4841,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         face.read.due.set_pump_us(due_us);
     }
 
-    /// One step of the pump `slot` holds at `now_us` (`now_ms` on its session's epoch), due at
-    /// `due_us` by its face's row: its own
-    /// bookkeeping when it is due or owes what was asked of it from outside, then the units of its
-    /// input the link holds (`Self::take_held_input`), the slot's Router lent for them. Whether
-    /// the pump ended, when it is due next and whether the step took a unit of the link's input
-    /// (`PumpStep`); `None` while no pump is written.
-    fn step_pump(
+    /// The walk of the pump `slot` holds at `now_us` (`now_ms` on its session's epoch), due at
+    /// `due_us` by its face's row (`FaceRead::walk`): `Due` where that time came or something
+    /// was asked of its session from outside, `Resume` otherwise, the slot's Router lent to the
+    /// receive for each unit it takes (`PumpRx`). Whether the pump ended, when it is due next and
+    /// whether the walk took a unit of the link's input (`PumpStep`); `None` while no pump is
+    /// written.
+    fn walk_pump(
         &self,
         slot: &mut DirectSlot<L, C>,
         due_us: u64,
@@ -4818,63 +4862,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ..
         } = slot;
         let records = records.as_mut()?;
-        // Read before the step: a link the step establishes is brought up by the next look at its
-        // life, before which nothing behind its handshake is read.
         let settled = records.actions.is_established();
         // SAFETY: the records are held exactly while the pump is written in its place.
         let pump = unsafe { pump.assume_init_mut() };
-        let mut sink = DirectSink::link(self, records);
-        let mut took = false;
-        let ended = 'step: {
-            if (now_us >= due_us || pump.owes_out_of_band())
-                && pump.service_due(now_ms, &mut sink).is_some()
-            {
-                break 'step true;
-            }
-            took = lend.lend_for(router, || {
-                self.take_held_input(&mut *pump, now_ms, settled, &mut sink)
-            });
-            !took && pump.service_due(now_ms, &mut sink).is_some()
+        let input = if now_us >= due_us || pump.owes_out_of_band() {
+            ReadInput::Due
+        } else {
+            ReadInput::Resume
         };
-        let due_us = pump.due_ms(now_ms).map_or(u64::MAX, |due_ms| {
+        let mut rx = PumpRx {
+            pump,
+            router,
+            lend,
+            settled,
+        };
+        let mut read = FaceRead::over(&mut rx);
+        let mut hand = DirectSink::link(self, records);
+        let walked = read.walk(input, now_ms, &mut hand);
+        let taken = read.taken();
+        #[cfg(test)]
+        self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
+        let due_us = rx.pump.due_ms(now_ms).map_or(u64::MAX, |due_ms| {
             now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
         });
         Some(PumpStep {
-            ended,
+            ended: walked == Walked::Ended,
             due_us,
-            took,
+            took: taken != 0,
         })
-    }
-
-    /// Hand the pump the link's next unit of input at `now_ms`, then, on a link whose session was
-    /// `settled` (established) before the step, every unit the link already took from its stack
-    /// behind it: the wait, the look at the life and the gathering of the pump's deadlines are paid
-    /// once for what one receive brought, not once a batch, as zenoh-pico's read of a peer's socket
-    /// processes what the read left behind its first batch before it waits again
-    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `static z_result_t _zp_unicast_process_peer_event(`). What the link holds bounds the run,
-    /// so the next unit read from the stack waits for the next read, which serves what fell due
-    /// first. A unit of a link in its handshake is the last of its read: the life brings the link
-    /// up at its next look, and what follows the handshake is read after that. A run ends once a
-    /// callback closed the session. Whether a unit was taken.
-    #[inline(always)]
-    fn take_held_input<F: EventSink>(
-        &self,
-        pump: &mut DirectPump<L, C>,
-        now_ms: u64,
-        settled: bool,
-        sink: &mut F,
-    ) -> bool {
-        let mut took = false;
-        while pump.take_input_now(now_ms, sink) {
-            took = true;
-            #[cfg(test)]
-            self.takes.pump_reads.fetch_add(1, Ordering::Relaxed);
-            if !settled || !pump.link().holds_input() || self.closed.load(Ordering::Acquire) {
-                break;
-            }
-        }
-        took
     }
 
     /// Tell the link's life `input` at `now_us` and carry out its effects (`link_life::carry`)

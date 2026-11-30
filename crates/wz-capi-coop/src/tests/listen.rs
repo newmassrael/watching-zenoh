@@ -654,7 +654,7 @@ fn the_puts_of_one_stream_batch_are_handed_where_they_lie_in_a_few_reads() {
 /// look at the life and the pump's deadlines are paid once for the two. The listener is read on
 /// the test's thread, the client handed to the world. Turned red by a read that ends after the
 /// first batch while the link holds the second, or one that moves the links after each batch;
-/// with `direct`, by a step that takes one batch a read (`CoopEngine::take_held_input`). Run
+/// with `direct`, by a step that takes one batch a read (`FaceRead::walk`). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn a_read_goes_on_with_the_input_its_step_left_held() {
