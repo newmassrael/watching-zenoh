@@ -20044,44 +20044,56 @@ layer_e_ap_demo_round_trip() {
         _pico_cli_unavailable "Layer E" || return 1
         return 0
     fi
-    # R311y265 — build the DEFAULT wz-ap-demo rather than SKIPping when it is absent,
-    # the same rule E2 / E6 / E8 / Z now follow: SKIP on a FOREIGN binary (a machine may
-    # legitimately lack the zenoh-pico CLI), never on a wz binary we can just build.
-    # Layer A4 treats "this lane is in ci.yml" as evidence its proofs EXECUTED, so a
-    # hosted lane that can SKIP green on a missing wz binary would make the number lie.
-    # The workflow still builds the demo explicitly before this lane; that step is now a
-    # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
-    # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
-    # double whose only job is to never answer (its predecessor borrowed its
-    # silence from R311y337's defect and inverted when that was fixed). Built
-    # here under the same rule as the demo above: never SKIP on a wz binary we
-    # can build, or the lane goes green without proving anything.
-    (cd crates && cargo build -p wz-e2e-silent-peer --quiet) || return 1
-    # The §5.27 api-compat-pico drop-in witness needs the C-ABI `cdylib`
-    # ITSELF, not a Rust dependency on it: `tests/pico_c_examples_on_wz_capi_dropin.rs`
-    # compiles an upstream zenoh-pico example with `cc` and links it against
-    # `libwz_capi_pico.so`. wz-capi-pico is deliberately NOT a dev-dependency of
-    # wz-integration-tests — its `#[no_mangle]` `z_*` exports would collide with
-    # the REAL zenoh-pico ones this crate links via zenoh-pico-sys for the layer3
-    # codec-parity tests — so nothing in `cargo test -p wz-integration-tests`
-    # builds it, and on a fresh checkout the helper would panic on a missing .so.
-    # Built here under the same rule as the two binaries above: never SKIP (or
-    # crash) on a wz artifact we can just build.
-    #
-    # R311y534 — with `transport-link-tls`, and that feature is what makes the
-    # TLS drop-in legs POSSIBLE rather than merely nicer. `z_pub_tls.c` /
-    # `z_sub_tls.c` open `tls/` endpoints; without the feature the scheme parses
-    # and then fails at bind/dial with a typed `Unsupported`, so both legs would
-    # red on a wz that is otherwise correct. Selecting it here rather than in the
-    # crate default keeps the no-TLS build a real, tested configuration (the
-    # feature-arm builds in Layer C1bm), while the ONE artifact this lane's legs
-    # link carries every scheme they exercise. It is the tokio engine's channel (rustls), so the
-    # build names that engine; the cooperative engine's reference build carries `tls-mbedtls` below.
-    local tls_args
-    tls_args="$(pico_lib_tokio_args transport-link-tls)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $tls_args --quiet) || return 1
+    # A LEG LEDGER. The lane has three halves that read nothing of each other: the tokio
+    # engine's builds and its sweep, the defconfig's resolution, and the cooperative engine's
+    # builds and its sweep. Each step used to stop the lane at its first red, so a defect in one
+    # half hid every defect after it: from 2026-11-26 to 11-30 four reds surfaced one at a time,
+    # each only once the one before it was repaid (the defconfig comparison, a second panic
+    # handler, a missing clang, a wildcard subscriber held to an extension). Each leg now runs
+    # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
+    _runci_legs_open E || return 1
+    _e_build_wz_binaries() {
+        # R311y265 — build the DEFAULT wz-ap-demo rather than SKIPping when it is absent,
+        # the same rule E2 / E6 / E8 / Z now follow: SKIP on a FOREIGN binary (a machine may
+        # legitimately lack the zenoh-pico CLI), never on a wz binary we can just build.
+        # Layer A4 treats "this lane is in ci.yml" as evidence its proofs EXECUTED, so a
+        # hosted lane that can SKIP green on a missing wz binary would make the number lie.
+        # The workflow still builds the demo explicitly before this lane; that step is now a
+        # belt to this brace rather than the only thing standing between CI and a silent SKIP.
+        (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+        # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
+        # double whose only job is to never answer (its predecessor borrowed its
+        # silence from R311y337's defect and inverted when that was fixed). Built
+        # here under the same rule as the demo above: never SKIP on a wz binary we
+        # can build, or the lane goes green without proving anything.
+        (cd crates && cargo build -p wz-e2e-silent-peer --quiet) || return 1
+    }
+    _e_build_tokio_library() {
+        # The §5.27 api-compat-pico drop-in witness needs the C-ABI `cdylib`
+        # ITSELF, not a Rust dependency on it: `tests/pico_c_examples_on_wz_capi_dropin.rs`
+        # compiles an upstream zenoh-pico example with `cc` and links it against
+        # `libwz_capi_pico.so`. wz-capi-pico is deliberately NOT a dev-dependency of
+        # wz-integration-tests — its `#[no_mangle]` `z_*` exports would collide with
+        # the REAL zenoh-pico ones this crate links via zenoh-pico-sys for the layer3
+        # codec-parity tests — so nothing in `cargo test -p wz-integration-tests`
+        # builds it, and on a fresh checkout the helper would panic on a missing .so.
+        # Built here under the same rule as the two binaries above: never SKIP (or
+        # crash) on a wz artifact we can just build.
+        #
+        # R311y534 — with `transport-link-tls`, and that feature is what makes the
+        # TLS drop-in legs POSSIBLE rather than merely nicer. `z_pub_tls.c` /
+        # `z_sub_tls.c` open `tls/` endpoints; without the feature the scheme parses
+        # and then fails at bind/dial with a typed `Unsupported`, so both legs would
+        # red on a wz that is otherwise correct. Selecting it here rather than in the
+        # crate default keeps the no-TLS build a real, tested configuration (the
+        # feature-arm builds in Layer C1bm), while the ONE artifact this lane's legs
+        # link carries every scheme they exercise. It is the tokio engine's channel (rustls), so the
+        # build names that engine; the cooperative engine's reference build carries `tls-mbedtls` below.
+        local tls_args
+        tls_args="$(pico_lib_tokio_args transport-link-tls)" || return 1
+        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+        (cd crates && cargo build -p wz-capi-pico-lib $tls_args --quiet) || return 1
+    }
     # Open-debt items 918, 917 and 914 -- and wz's build of every other pico header arm,
     # which the `_st` drop-in legs and `pico_header_arm_layout`
     # link. pico's arms differ in the size of structs a C program allocates
@@ -20092,257 +20104,256 @@ layer_e_ap_demo_round_trip() {
     # so the build is what that header states, each into its own target directory
     # because every build is `libwz_capi_pico.so`. The pairs are the ones
     # `PicoHeaderArm` in wz-integration-tests names.
-    # The pinned Kconfig interpreter `--original-features` resolves the defconfig on is provisioned
-    # here, as Layer C1st does (the script is idempotent and hash-pinned): it lives in the
-    # checkout's target/, so a checkout the lane runs in for the first time (a build machine's
-    # slot) has none, and the lane failed there before it built anything.
-    bash scripts/provision-kconfiglib.sh >/dev/null || return 1
-    local arm arm_features
-    local -a arm_lib_args
-    for arm in st default local; do
-        # The tokio engine's build of the arm, which the cooperative arms below are compared with
-        # until the tokio engine leaves the C library (phase P5).
-        arm_features="$(python3 scripts/lib/wz_config.py --features pico --engine tokio \
-            "$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h")" || return 1
-        read -ra arm_lib_args <<< "$(pico_lib_args "$arm_features")"
-        (cd crates && cargo build -p wz-capi-pico-lib "${arm_lib_args[@]}" \
-            --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm" --quiet) || return 1
-    done
-    # R121e + R121f + R121f1 + R121g: bundle the integration tests
-    # into a single cargo invocation so the compilation/link step
-    # runs once and the lane timing stays predictable. `--test`
-    # accepts multiple binary names. Five tests cover the full
-    # AP MVP pubsub interop matrix:
-    #   ap_demo_round_trip          — wz acceptor + sub vs z_put
-    #   wz_publisher_to_zsub        — wz acceptor + pub vs z_sub
-    #                                 (literal-keyexpr Push, R121e)
-    #   wz_initiator_to_wz_acceptor — wz initiator + pub vs wz
-    #   wz_initiator_to_zsub        — wz initiator + pub vs z_sub
-    #                                 (peer-listen, R121f1 closure)
-    #   wz_publisher_aliased_to_zsub — wz acceptor + pub vs z_sub
-    #                                 with DECLARE-aliased Push
-    #                                 (R121g — bandwidth-efficient
-    #                                 repeated-keyexpr publisher
-    #                                 shape; verifies DeclKexpr
-    #                                 wire shape + peer keyexpr
-    #                                 table population).
-    # The R121g authoring round documented two wz-codec interop
-    # hazards in `build_declare_kexpr`: the B5-ν derived 0x40 bit
-    # for `WireexprLocal` must be suppressed (zenoh-pico's
-    # DeclKexpr has no flag at bit 6), and `_Z_DECL_KEXPR_FLAG_N
-    # (0x20)` must be author-set since the codec does not
-    # auto-derive it from suffix presence. Both are pinned by the
-    # unit-level wire-byte gate
-    # (`build_declare_kexpr_emits_zenoh_pico_compatible_wire_bytes`)
-    # and the integration test here.
-    # R235-hotfix — every binary-dep test in
-    # crates/wz-integration-tests/tests/ is marked `#[ignore = "..."]`
-    # so Layer C1 (`cargo test --workspace`) skips them on fresh CI
-    # checkouts where wz-ap-demo + zenoh-pico CLI are not built yet.
-    # Layer C0 enforces the discipline as a pre-flight gate. Here
-    # Layer E runs the ignored set via `-- --ignored`; new binary-dep
-    # tests are auto-included as long as they keep the convention,
-    # so the per-test `--test foo` list no longer needs hand-sync
-    # with the actual fileset. The legacy R121e+R121f+R121g+R121h
-    # five-test bundle is preserved in spirit — `--ignored` runs the
-    # superset (every binary-dep test in the crate) which matches
-    # the e2e gate intent.
-    # R311fg — exclude the `wz_e2e_*` facade-subset behavioural e2e
-    # family; those run in the dedicated Layer E2 lane against their
-    # own subset-pinned binaries (wz-e2e-pubsub etc.), not the full
-    # preset-ap-client wz-ap-demo this lane drives. The `--skip` is a
-    # test-name substring filter, so the `wz_e2e_` prefix convention
-    # keeps every future subset e2e out of this sweep with one pattern.
-    # R311nm — also exclude any `multicast` test: the wz->pico multicast
-    # JOIN+Push interop (wz_publisher_to_pico_multicast_zsub) is real-UDP
-    # multicast and environment-dependent (no multicast route → dropped
-    # IGMP join → env-flaky), so it is a required-gate hazard. It runs in
-    # the opt-in Layer M instead, alongside the wz<->wz multicast lanes.
-    # The `multicast` substring keeps every future multicast interop test
-    # out of this default sweep with one pattern (the wz_e2e_ analogue).
-    # R311ou — also exclude any `zenohd` test: the wz<->zenoh-full (zenohd)
-    # interop tests (wz_to_zenohd_router.rs) drive a HEAVY external reference
-    # router (zenohd v1.5.0, not a wz artifact) and are load-sensitive — under
-    # this default sweep's concurrent process pressure (cargo runs the whole
-    # --ignored set in parallel: 3 zenohd instances + their wz-ap-demo /
-    # z_pub / z_sub children alongside every other e2e), a wz-ap-demo handshake
-    # to zenohd can exceed the per-test readiness budget. Same required-gate
-    # hazard class as `multicast`; they run ONLY in the dedicated Layer Z
-    # (where the env + external binary are explicitly provisioned), which is
-    # their `#[ignore]`-declared home. The `zenohd` substring keeps every future
-    # zenohd interop test out of this default sweep with one pattern.
-    # R311qa / R311qc — also exclude `wz_router`: the router e2es need a SPECIFIC
-    # binary VARIANT this default-binary sweep does not provide. wz_router_multi_peer
-    # needs `--features routing-router` (Layer E3 builds it); wz_router_reject
-    # needs the DEFAULT build to assert the exit-2 reject (Layer E4 rebuilds it);
-    # wz_router_forward needs `--features routing-routes` (Layer E5 builds it).
-    # Each owns its variant in its dedicated lane, so all stay out of this sweep
-    # (whose binary is whichever variant a prior lane last built — not assertable
-    # here). The `wz_router` substring covers all three with one pattern.
-    # R311y449 — THAT PARENTHETICAL IS STALE, and it is the source R311y448
-    # copied its own false rationale from. Since R311y265 this lane builds the
-    # DEFAULT demo itself at :4985, so the sweep's binary IS assertable: it is the
-    # default one. The EXCLUSIONS above remain correct for the reason that
-    # actually holds — wz_router_multi_peer needs `--features routing-router` and
-    # wz_router_forward needs `--features routing-routes`, neither of which a
-    # default build has — not because the variant is unknown. Same for the
-    # `wz_peer` paragraph's "indeterminate binary" below. Do not propagate the
-    # indeterminacy premise into a new skip; R311y442's zenoh_ext block has the
-    # correct phrasing ("On THIS sweep's default binary").
-    # R311qk — same for `wz_peer`: wz_peer_mesh needs `--features routing-peer`
-    # (Layer E6 builds it), wz_peer_reject_without_feature needs the DEFAULT build
-    # for its exit-2 assertion (Layer E4 rebuilds it). On THIS sweep's
-    # indeterminate binary, a routing-peer-enabled build turns `--peer` into a
-    # peer SERVER that runs until SIGTERM — so the reject test's `.output()`
-    # blocks forever (the R311qg lane-wiring gap a full run-ci surfaced). The
-    # `wz_peer` substring keeps both out; they run only in E4 / E6.
-    # R311y278 — same for `wz_storage_host`: wz_storage_host_config_hotreload_state_flip_via_pico
-    # needs `--features adminspace-config-hotreload` (Layer E6h builds it) for the
-    # `--storage-host` run-mode. On THIS sweep's default binary that flag is rejected
-    # with exit 2, so the test's readiness barrier times out (the gap the y277 push's
-    # pre-push full run-ci surfaced: E6h ran the right binary, but this catch-all also
-    # ran it against the default one). The `wz_storage_host` substring keeps it out;
-    # it runs only in E6h.
-    # R311y442 — same for `zenoh_ext`: the wz<->zenoh-ext advanced-pubsub legs
-    # need a wz-ap-demo built `--features advanced` (Layer Z builds it) for the
-    # `--advanced-subscribe` / `--advanced-publish` CLI. On THIS sweep's default
-    # binary those flags are INERT, and the legs assert that explicitly rather
-    # than reading an empty sample set as success — so running them here would be
-    # a red with a correct diagnosis and a wrong lane. Every one of the names
-    # carries the `zenoh_ext` token FOR this skip; they run only in Z, where
-    # `_runci_guarded_test Z 12` pins that all of them executed. (R311y444-review,
-    # REVIEWER 3 — this documentation pin was left at 6 when the executable one
-    # moved to 10; y443 had moved both together, so the convention was one round
-    # old when this round broke it. Move BOTH or the skip block misinforms.)
-    # R311y448 — same for `inert`: wz_ap_demo_inert_flags asserts the DEFAULT
-    # build reports --advanced-* / --group-join as INERT, which is the exact
-    # inverse of what the zenoh_ext legs assert. It runs only in E4i, which
-    # rebuilds the default binary first and pins the count at 3.
-    # R311y449 CORRECTS THE REASON y448 recorded here. y448 wrote "on a binary
-    # this sweep inherited with `--features advanced` all three fail (measured)"
-    # — a NECESSITY claim, and it is false. This sweep inherits nothing: the lane
-    # builds the DEFAULT demo itself at :4985 (R311y265) before reaching here, so
-    # the three legs would have PASSED in this sweep. y448's measurement was real
-    # but describes a build this lane cannot present; it copied the stale
-    # pre-R311y265 premise from the wz_router/wz_peer paragraphs above instead of
-    # the correct adjacent one at the zenoh_ext block ("On THIS sweep's default
-    # binary"). The skip STAYS, on honest grounds: it avoids a duplicate run and
-    # keeps three process-spawning legs out of this ~49-test fully-parallel sweep.
-    # Contrast `--skip zenoh_ext`, whose necessity IS real.
-    # R311y443 — the token is a NAMING OBLIGATION on every future leg in that
-    # file, not a property of the four it started with. The two recovery legs
-    # added here were first named for what they do (`..._relay_induced_gap`),
-    # which reads better and would have put them on this sweep's default binary,
-    # where they fail with a correct INERT diagnosis in the wrong lane.
-    # R311y480 — also exclude `apfull`: `apfull_preset_pico_interop.rs` drives the
-    # `--no-default-features --features preset-ap-full` demo binary, which THIS lane
-    # does not build (it builds the default preset-ap-client one at :4985). Its leg 2
-    # needs `--peer`, so on this sweep's binary it would fail at spawn with exit 2 —
-    # a real failure for the wrong reason. Layer E9 owns that binary. Same one-substring
-    # convention as `wz_peer` / `wz_router` above; `--skip` matches the TEST FN name,
-    # and both fns are named `apfull_preset_*`.
-    # R311y481 — the token now covers a SECOND file, `apfull_query_plane_pico_interop.rs`
-    # (fns `apfull_query_*`), on the same grounds and with the same naming obligation
-    # R311y443 states: every future leg on the preset-ap-full binary must carry the
-    # `apfull` substring or it lands on THIS sweep's ap-client binary, where the two
-    # querier legs die at argv (no `--query-params` / `--query-attachment` key) and the
-    # reply-err leg silently answers nothing. Measured, not assumed: dropping
-    # `--skip apfull` takes this sweep 59 -> 64 and names exactly those five.
-    # R311y500 — `capi_c`, and this one excludes for an ARTIFACT reason rather than
-    # an argv one. The §5.27 zenoh-c legs run against `libwz_capi_c.so`, and WHICH
-    # ABI that file holds depends on the last lane that built it: Layer C1cc picks
-    # the arm by reading `Z_FEATURE_UNSTABLE_API` out of the installed header, and
-    # Layer C4's preset matrix later rebuilds the same path with DEFAULT features.
-    # C4 sat between C1cc and this sweep in ci.yml, so without this token Layer E
-    # would compile upstream's examples against a header whose `z_owned_bytes_t` is
-    # 32 bytes and link them to a cdylib built for 40 — a stack-layout mismatch,
-    # reported as whatever it happened to corrupt.
-    # R311y865 — PAST TENSE NOW, and the token stays anyway. C1cc moved to the
-    # `capi-c-arms` job and this sweep to `e2e-demo`, so producer and consumer are
-    # in different jobs and C4 is in neither's way: the clobber this token was
-    # written against cannot happen any more. What has NOT changed is ownership —
-    # C1cc runs these four legs, and a sweep that adopted them would run them a
-    # second time, which is the R311y838 double-run. Layer C0's naming gate lists
-    # the token, so removing it here would red there. C1cc owns these four legs and
-    # owns the arm selection with them. The token is the same NAMING OBLIGATION the
-    # families above carry, and R311y500 renamed both fixtures and one test fn so
-    # every fn in the family contains `capi_c`; Layer C0's naming gate lists the
-    # token, so a future leg that omits it fails there rather than here.
-    # R311y838 — `analyzer`, the LAST family this sweep was running on someone
-    # else's behalf. `pico_wire_dissection`'s single leg declares `Layer Ewire
-    # runs via --ignored` and Ewire does run it, count-guarded at 1; this sweep
-    # ran it a SECOND time because its fn name carried no token. Harmless only by
-    # accident — E provisions the same wz-ap-demo + z_put pair Ewire does — and
-    # the accident is the hazard: the sibling case in the same round was
-    # `query_consolidation_wire_byte_divergence`'s pico leg, owned by Layer Z,
-    # which this sweep also adopted and then PANICKED on a `wz-e2e-queryable`
-    # only Z builds. MEASURED before adding: of the 76 tests this sweep selects,
-    # exactly one fn contains `analyzer`, so the token moves that leg and nothing
-    # else. The sweep is not count-guarded, so there is no number to follow it.
-    # R2358 — `zenoh_zget` joins the list, and this time with a GATE behind it
-    # (`scripts/lib/layer_e_oracle_scope_gate.py`) rather than a fourth promise.
-    # R2350 added three tests that drive the zenoh CORE EXAMPLE `z_get`, a binary
-    # family this job never builds: it provisions the zenoh-pico CLI and
-    # wz-ap-demo and nothing else. Their `#[ignore]` reason says "Layer E runs
-    # via --ignored", which is what the sweep did -- so they were adopted by a
-    # lane that cannot supply their oracle and PANICKED on the missing binary
-    # instead of taking the honest skip path, six hosted runs in a row.
-    # DERIVED, not guessed: of the 123 ignored tests this sweep selects, exactly
-    # three live in a file that calls `zenoh_core_example_binary`, and this token
-    # removes exactly those three -- zero over-reach (no other selected test
-    # matches it, including the pico `..._serves_pico_zget` sibling this lane
-    # SHOULD run) and zero under-reach.
-    # R2804 — `fs_shared_dir`, for the family R2358's gate now CATCHES rather than
-    # trusts: `wz_fs_backend_shares_a_directory_with_upstream.rs` drives
-    # `oracles/fs-backend`, a wz-authored oracle linking upstream, which this job
-    # never builds. The gate's helper list had named only the two upstream
-    # example families, so `wz_zenoh_oracle_binary` reached this sweep unseen and
-    # E8t's `future-stamp` legs were kept out by their `wz_router` token alone --
-    # by name, not by the gate. The helper joined the list in the same round, and
-    # every fn in the new file carries this token; Layer E16 owns them.
-    # `sce_b6` -- the two link-emitter tests (`link_emitter_b6.rs`) drive the
-    # vendored sce-codegen, which this job never builds; Layer B owns them.
-    # R3362 -- `from_a_config_file`, for the tests that feed a key from a `--config`
-    # document and so need a demo built with `zenoh-config`, which this job's default
-    # demo is not (and cannot become: its `inert` tests assert absent features). Layer Z
-    # builds the demo they need and runs `wz_ap_demo_query_timeout_from_a_config_file`;
-    # the other files of the family already carry `wz_peer` or `wz_router`.
-    # `held_listener`, for the three tests that dial the `hold_a_listener` example with upstream's
-    # z_pub, z_sub and z_get. That example is built for each engine by Layer C1co, which names
-    # it in WZ_PICO_LISTENER_BIN and runs them; this job builds none, so the sweep took them and
-    # they panicked on the unset variable (hosted run of round 3809). The helper they call is
-    # in `layer_e_oracle_scope_gate.py`, and every fn of that file carries the token.
-    # `wz_dialer`, for the three tests of the other direction: the `dial_a_listener` example
-    # dials upstream's z_sub, z_pub and z_queryable run as listeners. Layer C1co builds that
-    # example for each engine and names it in WZ_PICO_DIALER_BIN; this job builds none.
-    # `netns`, for the tests that build a network namespace (`wz_scout_fanout_netns`,
-    # `wz_datagram_carrier_loss_netns`): Layer M runs them after probing that the host can build
-    # one. The sweep took them, and they panicked on a build machine without the capability while
-    # passing on hosted runners only because those happen to have it.
-    # `resets_the_router_it_holds`, for the fourth leg of the fixed-memory secure channel's witness
-    # (`wz_fixed_memory_tls_zenohd_interop.rs`, the test named `an_image_closes_and_resets_the_router_it_holds
-    # _by_its_zid_over_mutual_tls`): it drives the `tls,control` build of `deploy/host-slot-node` against
-    # zenohd, both of which Layer Z builds and runs it with, and this job builds neither. The other three
-    # fns of that file begin with `zenohd` and were kept out by that token; this one does not, so the sweep
-    # took it. `layer_e_oracle_scope_gate.py` found it.
-    # `zenoh_c_`, the module prefix of the zenoh-c family (`files::zenoh_c_*`): every test in it
-    # links the `libwz_capi_c.so` that `cargo build -p wz-capi-c` writes, which this job never
-    # builds, and each one's `#[ignore]` names its lane (C1cc, C1ce, M or P). Hosted E kept them
-    # quiet only because they first ask for a zenoh-c oracle its runner does not have; on a
-    # machine that has one, all 56 ran and refused the library an earlier lane had left in the
-    # checkout ("OLDER than the wz-capi-c sources it links", fleet run of 2026-11-08). The gate
-    # names the `wz_capi_c_*` resolvers now, and this token removes exactly those 56.
-    # `link_qos`, the module and every fn of `pico_link_qos_on_wz_capi.rs`: they measure what a
-    # stalled, lossy or cut link does to the real zenoh-pico and to the drop-in, read the timing
-    # of a stall and join multicast groups, so they run one at a time in Layer S and not in this
-    # parallel sweep.
-    (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
-        --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
-        --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
-        --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
-        --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
-        --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-        --skip link_qos) || return 1
+    _e_build_tokio_arms() {
+        local arm arm_features
+        local -a arm_lib_args
+        for arm in st default local; do
+            # The tokio engine's build of the arm, which the cooperative arms below are compared with
+            # until the tokio engine leaves the C library (phase P5).
+            arm_features="$(python3 scripts/lib/wz_config.py --features pico --engine tokio \
+                "$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h")" || return 1
+            read -ra arm_lib_args <<< "$(pico_lib_args "$arm_features")"
+            (cd crates && cargo build -p wz-capi-pico-lib "${arm_lib_args[@]}" \
+                --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm" --quiet) || return 1
+        done
+    }
+    _e_tokio_sweep() {
+        # R121e + R121f + R121f1 + R121g: bundle the integration tests
+        # into a single cargo invocation so the compilation/link step
+        # runs once and the lane timing stays predictable. `--test`
+        # accepts multiple binary names. Five tests cover the full
+        # AP MVP pubsub interop matrix:
+        #   ap_demo_round_trip          — wz acceptor + sub vs z_put
+        #   wz_publisher_to_zsub        — wz acceptor + pub vs z_sub
+        #                                 (literal-keyexpr Push, R121e)
+        #   wz_initiator_to_wz_acceptor — wz initiator + pub vs wz
+        #   wz_initiator_to_zsub        — wz initiator + pub vs z_sub
+        #                                 (peer-listen, R121f1 closure)
+        #   wz_publisher_aliased_to_zsub — wz acceptor + pub vs z_sub
+        #                                 with DECLARE-aliased Push
+        #                                 (R121g — bandwidth-efficient
+        #                                 repeated-keyexpr publisher
+        #                                 shape; verifies DeclKexpr
+        #                                 wire shape + peer keyexpr
+        #                                 table population).
+        # The R121g authoring round documented two wz-codec interop
+        # hazards in `build_declare_kexpr`: the B5-ν derived 0x40 bit
+        # for `WireexprLocal` must be suppressed (zenoh-pico's
+        # DeclKexpr has no flag at bit 6), and `_Z_DECL_KEXPR_FLAG_N
+        # (0x20)` must be author-set since the codec does not
+        # auto-derive it from suffix presence. Both are pinned by the
+        # unit-level wire-byte gate
+        # (`build_declare_kexpr_emits_zenoh_pico_compatible_wire_bytes`)
+        # and the integration test here.
+        # R235-hotfix — every binary-dep test in
+        # crates/wz-integration-tests/tests/ is marked `#[ignore = "..."]`
+        # so Layer C1 (`cargo test --workspace`) skips them on fresh CI
+        # checkouts where wz-ap-demo + zenoh-pico CLI are not built yet.
+        # Layer C0 enforces the discipline as a pre-flight gate. Here
+        # Layer E runs the ignored set via `-- --ignored`; new binary-dep
+        # tests are auto-included as long as they keep the convention,
+        # so the per-test `--test foo` list no longer needs hand-sync
+        # with the actual fileset. The legacy R121e+R121f+R121g+R121h
+        # five-test bundle is preserved in spirit — `--ignored` runs the
+        # superset (every binary-dep test in the crate) which matches
+        # the e2e gate intent.
+        # R311fg — exclude the `wz_e2e_*` facade-subset behavioural e2e
+        # family; those run in the dedicated Layer E2 lane against their
+        # own subset-pinned binaries (wz-e2e-pubsub etc.), not the full
+        # preset-ap-client wz-ap-demo this lane drives. The `--skip` is a
+        # test-name substring filter, so the `wz_e2e_` prefix convention
+        # keeps every future subset e2e out of this sweep with one pattern.
+        # R311nm — also exclude any `multicast` test: the wz->pico multicast
+        # JOIN+Push interop (wz_publisher_to_pico_multicast_zsub) is real-UDP
+        # multicast and environment-dependent (no multicast route → dropped
+        # IGMP join → env-flaky), so it is a required-gate hazard. It runs in
+        # the opt-in Layer M instead, alongside the wz<->wz multicast lanes.
+        # The `multicast` substring keeps every future multicast interop test
+        # out of this default sweep with one pattern (the wz_e2e_ analogue).
+        # R311ou — also exclude any `zenohd` test: the wz<->zenoh-full (zenohd)
+        # interop tests (wz_to_zenohd_router.rs) drive a HEAVY external reference
+        # router (zenohd v1.5.0, not a wz artifact) and are load-sensitive — under
+        # this default sweep's concurrent process pressure (cargo runs the whole
+        # --ignored set in parallel: 3 zenohd instances + their wz-ap-demo /
+        # z_pub / z_sub children alongside every other e2e), a wz-ap-demo handshake
+        # to zenohd can exceed the per-test readiness budget. Same required-gate
+        # hazard class as `multicast`; they run ONLY in the dedicated Layer Z
+        # (where the env + external binary are explicitly provisioned), which is
+        # their `#[ignore]`-declared home. The `zenohd` substring keeps every future
+        # zenohd interop test out of this default sweep with one pattern.
+        # R311qa / R311qc — also exclude `wz_router`: the router e2es need a SPECIFIC
+        # binary VARIANT this default-binary sweep does not provide. wz_router_multi_peer
+        # needs `--features routing-router` (Layer E3 builds it); wz_router_reject
+        # needs the DEFAULT build to assert the exit-2 reject (Layer E4 rebuilds it);
+        # wz_router_forward needs `--features routing-routes` (Layer E5 builds it).
+        # Each owns its variant in its dedicated lane, so all stay out of this sweep
+        # (whose binary is whichever variant a prior lane last built — not assertable
+        # here). The `wz_router` substring covers all three with one pattern.
+        # R311y449 — THAT PARENTHETICAL IS STALE, and it is the source R311y448
+        # copied its own false rationale from. Since R311y265 this lane builds the
+        # DEFAULT demo itself at :4985, so the sweep's binary IS assertable: it is the
+        # default one. The EXCLUSIONS above remain correct for the reason that
+        # actually holds — wz_router_multi_peer needs `--features routing-router` and
+        # wz_router_forward needs `--features routing-routes`, neither of which a
+        # default build has — not because the variant is unknown. Same for the
+        # `wz_peer` paragraph's "indeterminate binary" below. Do not propagate the
+        # indeterminacy premise into a new skip; R311y442's zenoh_ext block has the
+        # correct phrasing ("On THIS sweep's default binary").
+        # R311qk — same for `wz_peer`: wz_peer_mesh needs `--features routing-peer`
+        # (Layer E6 builds it), wz_peer_reject_without_feature needs the DEFAULT build
+        # for its exit-2 assertion (Layer E4 rebuilds it). On THIS sweep's
+        # indeterminate binary, a routing-peer-enabled build turns `--peer` into a
+        # peer SERVER that runs until SIGTERM — so the reject test's `.output()`
+        # blocks forever (the R311qg lane-wiring gap a full run-ci surfaced). The
+        # `wz_peer` substring keeps both out; they run only in E4 / E6.
+        # R311y278 — same for `wz_storage_host`: wz_storage_host_config_hotreload_state_flip_via_pico
+        # needs `--features adminspace-config-hotreload` (Layer E6h builds it) for the
+        # `--storage-host` run-mode. On THIS sweep's default binary that flag is rejected
+        # with exit 2, so the test's readiness barrier times out (the gap the y277 push's
+        # pre-push full run-ci surfaced: E6h ran the right binary, but this catch-all also
+        # ran it against the default one). The `wz_storage_host` substring keeps it out;
+        # it runs only in E6h.
+        # R311y442 — same for `zenoh_ext`: the wz<->zenoh-ext advanced-pubsub legs
+        # need a wz-ap-demo built `--features advanced` (Layer Z builds it) for the
+        # `--advanced-subscribe` / `--advanced-publish` CLI. On THIS sweep's default
+        # binary those flags are INERT, and the legs assert that explicitly rather
+        # than reading an empty sample set as success — so running them here would be
+        # a red with a correct diagnosis and a wrong lane. Every one of the names
+        # carries the `zenoh_ext` token FOR this skip; they run only in Z, where
+        # `_runci_guarded_test Z 12` pins that all of them executed. (R311y444-review,
+        # REVIEWER 3 — this documentation pin was left at 6 when the executable one
+        # moved to 10; y443 had moved both together, so the convention was one round
+        # old when this round broke it. Move BOTH or the skip block misinforms.)
+        # R311y448 — same for `inert`: wz_ap_demo_inert_flags asserts the DEFAULT
+        # build reports --advanced-* / --group-join as INERT, which is the exact
+        # inverse of what the zenoh_ext legs assert. It runs only in E4i, which
+        # rebuilds the default binary first and pins the count at 3.
+        # R311y449 CORRECTS THE REASON y448 recorded here. y448 wrote "on a binary
+        # this sweep inherited with `--features advanced` all three fail (measured)"
+        # — a NECESSITY claim, and it is false. This sweep inherits nothing: the lane
+        # builds the DEFAULT demo itself at :4985 (R311y265) before reaching here, so
+        # the three legs would have PASSED in this sweep. y448's measurement was real
+        # but describes a build this lane cannot present; it copied the stale
+        # pre-R311y265 premise from the wz_router/wz_peer paragraphs above instead of
+        # the correct adjacent one at the zenoh_ext block ("On THIS sweep's default
+        # binary"). The skip STAYS, on honest grounds: it avoids a duplicate run and
+        # keeps three process-spawning legs out of this ~49-test fully-parallel sweep.
+        # Contrast `--skip zenoh_ext`, whose necessity IS real.
+        # R311y443 — the token is a NAMING OBLIGATION on every future leg in that
+        # file, not a property of the four it started with. The two recovery legs
+        # added here were first named for what they do (`..._relay_induced_gap`),
+        # which reads better and would have put them on this sweep's default binary,
+        # where they fail with a correct INERT diagnosis in the wrong lane.
+        # R311y480 — also exclude `apfull`: `apfull_preset_pico_interop.rs` drives the
+        # `--no-default-features --features preset-ap-full` demo binary, which THIS lane
+        # does not build (it builds the default preset-ap-client one at :4985). Its leg 2
+        # needs `--peer`, so on this sweep's binary it would fail at spawn with exit 2 —
+        # a real failure for the wrong reason. Layer E9 owns that binary. Same one-substring
+        # convention as `wz_peer` / `wz_router` above; `--skip` matches the TEST FN name,
+        # and both fns are named `apfull_preset_*`.
+        # R311y481 — the token now covers a SECOND file, `apfull_query_plane_pico_interop.rs`
+        # (fns `apfull_query_*`), on the same grounds and with the same naming obligation
+        # R311y443 states: every future leg on the preset-ap-full binary must carry the
+        # `apfull` substring or it lands on THIS sweep's ap-client binary, where the two
+        # querier legs die at argv (no `--query-params` / `--query-attachment` key) and the
+        # reply-err leg silently answers nothing. Measured, not assumed: dropping
+        # `--skip apfull` takes this sweep 59 -> 64 and names exactly those five.
+        # R311y500 — `capi_c`, and this one excludes for an ARTIFACT reason rather than
+        # an argv one. The §5.27 zenoh-c legs run against `libwz_capi_c.so`, and WHICH
+        # ABI that file holds depends on the last lane that built it: Layer C1cc picks
+        # the arm by reading `Z_FEATURE_UNSTABLE_API` out of the installed header, and
+        # Layer C4's preset matrix later rebuilds the same path with DEFAULT features.
+        # C4 sat between C1cc and this sweep in ci.yml, so without this token Layer E
+        # would compile upstream's examples against a header whose `z_owned_bytes_t` is
+        # 32 bytes and link them to a cdylib built for 40 — a stack-layout mismatch,
+        # reported as whatever it happened to corrupt.
+        # R311y865 — PAST TENSE NOW, and the token stays anyway. C1cc moved to the
+        # `capi-c-arms` job and this sweep to `e2e-demo`, so producer and consumer are
+        # in different jobs and C4 is in neither's way: the clobber this token was
+        # written against cannot happen any more. What has NOT changed is ownership —
+        # C1cc runs these four legs, and a sweep that adopted them would run them a
+        # second time, which is the R311y838 double-run. Layer C0's naming gate lists
+        # the token, so removing it here would red there. C1cc owns these four legs and
+        # owns the arm selection with them. The token is the same NAMING OBLIGATION the
+        # families above carry, and R311y500 renamed both fixtures and one test fn so
+        # every fn in the family contains `capi_c`; Layer C0's naming gate lists the
+        # token, so a future leg that omits it fails there rather than here.
+        # R311y838 — `analyzer`, the LAST family this sweep was running on someone
+        # else's behalf. `pico_wire_dissection`'s single leg declares `Layer Ewire
+        # runs via --ignored` and Ewire does run it, count-guarded at 1; this sweep
+        # ran it a SECOND time because its fn name carried no token. Harmless only by
+        # accident — E provisions the same wz-ap-demo + z_put pair Ewire does — and
+        # the accident is the hazard: the sibling case in the same round was
+        # `query_consolidation_wire_byte_divergence`'s pico leg, owned by Layer Z,
+        # which this sweep also adopted and then PANICKED on a `wz-e2e-queryable`
+        # only Z builds. MEASURED before adding: of the 76 tests this sweep selects,
+        # exactly one fn contains `analyzer`, so the token moves that leg and nothing
+        # else. The sweep is not count-guarded, so there is no number to follow it.
+        # R2358 — `zenoh_zget` joins the list, and this time with a GATE behind it
+        # (`scripts/lib/layer_e_oracle_scope_gate.py`) rather than a fourth promise.
+        # R2350 added three tests that drive the zenoh CORE EXAMPLE `z_get`, a binary
+        # family this job never builds: it provisions the zenoh-pico CLI and
+        # wz-ap-demo and nothing else. Their `#[ignore]` reason says "Layer E runs
+        # via --ignored", which is what the sweep did -- so they were adopted by a
+        # lane that cannot supply their oracle and PANICKED on the missing binary
+        # instead of taking the honest skip path, six hosted runs in a row.
+        # DERIVED, not guessed: of the 123 ignored tests this sweep selects, exactly
+        # three live in a file that calls `zenoh_core_example_binary`, and this token
+        # removes exactly those three -- zero over-reach (no other selected test
+        # matches it, including the pico `..._serves_pico_zget` sibling this lane
+        # SHOULD run) and zero under-reach.
+        # R2804 — `fs_shared_dir`, for the family R2358's gate now CATCHES rather than
+        # trusts: `wz_fs_backend_shares_a_directory_with_upstream.rs` drives
+        # `oracles/fs-backend`, a wz-authored oracle linking upstream, which this job
+        # never builds. The gate's helper list had named only the two upstream
+        # example families, so `wz_zenoh_oracle_binary` reached this sweep unseen and
+        # E8t's `future-stamp` legs were kept out by their `wz_router` token alone --
+        # by name, not by the gate. The helper joined the list in the same round, and
+        # every fn in the new file carries this token; Layer E16 owns them.
+        # `sce_b6` -- the two link-emitter tests (`link_emitter_b6.rs`) drive the
+        # vendored sce-codegen, which this job never builds; Layer B owns them.
+        # R3362 -- `from_a_config_file`, for the tests that feed a key from a `--config`
+        # document and so need a demo built with `zenoh-config`, which this job's default
+        # demo is not (and cannot become: its `inert` tests assert absent features). Layer Z
+        # builds the demo they need and runs `wz_ap_demo_query_timeout_from_a_config_file`;
+        # the other files of the family already carry `wz_peer` or `wz_router`.
+        # `held_listener`, for the three tests that dial the `hold_a_listener` example with upstream's
+        # z_pub, z_sub and z_get. That example is built for each engine by Layer C1co, which names
+        # it in WZ_PICO_LISTENER_BIN and runs them; this job builds none, so the sweep took them and
+        # they panicked on the unset variable (hosted run of round 3809). The helper they call is
+        # in `layer_e_oracle_scope_gate.py`, and every fn of that file carries the token.
+        # `wz_dialer`, for the three tests of the other direction: the `dial_a_listener` example
+        # dials upstream's z_sub, z_pub and z_queryable run as listeners. Layer C1co builds that
+        # example for each engine and names it in WZ_PICO_DIALER_BIN; this job builds none.
+        # `netns`, for the tests that build a network namespace (`wz_scout_fanout_netns`,
+        # `wz_datagram_carrier_loss_netns`): Layer M runs them after probing that the host can build
+        # one. The sweep took them, and they panicked on a build machine without the capability while
+        # passing on hosted runners only because those happen to have it.
+        # `resets_the_router_it_holds`, for the fourth leg of the fixed-memory secure channel's witness
+        # (`wz_fixed_memory_tls_zenohd_interop.rs`, the test named `an_image_closes_and_resets_the_router_it_holds
+        # _by_its_zid_over_mutual_tls`): it drives the `tls,control` build of `deploy/host-slot-node` against
+        # zenohd, both of which Layer Z builds and runs it with, and this job builds neither. The other three
+        # fns of that file begin with `zenohd` and were kept out by that token; this one does not, so the sweep
+        # took it. `layer_e_oracle_scope_gate.py` found it.
+        # `zenoh_c_`, the module prefix of the zenoh-c family (`files::zenoh_c_*`): every test in it
+        # links the `libwz_capi_c.so` that `cargo build -p wz-capi-c` writes, which this job never
+        # builds, and each one's `#[ignore]` names its lane (C1cc, C1ce, M or P). Hosted E kept them
+        # quiet only because they first ask for a zenoh-c oracle its runner does not have; on a
+        # machine that has one, all 56 ran and refused the library an earlier lane had left in the
+        # checkout ("OLDER than the wz-capi-c sources it links", fleet run of 2026-11-08). The gate
+        # names the `wz_capi_c_*` resolvers now, and this token removes exactly those 56.
+        # `link_qos`, the module and every fn of `pico_link_qos_on_wz_capi.rs`: they measure what a
+        # stalled, lossy or cut link does to the real zenoh-pico and to the drop-in, read the timing
+        # of a stall and join multicast groups, so they run one at a time in Layer S and not in this
+        # parallel sweep.
+        (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
+            --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
+            --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
+            --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
+            --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
+            --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
+            --skip link_qos) || return 1
+    }
     # The same upstream C programs against the cooperative engine's library
     # (`docs/capi-pico-on-coop-engine.md`, the open item of step L4): one file, linked to a
     # build of wz-capi-pico of its own whose features are the reference arm's but for the
@@ -20364,19 +20375,18 @@ layer_e_ap_demo_round_trip() {
     # The count is exact, so a test that stops being selected is a failure and not a smaller pass.
     # Each is the C library's crate without `std` (`pico_nostd_args`), the one form the
     # cooperative engine's library has.
-    local coop_features nostd_args
-    local -a coop_lib_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h")" || return 1
-    read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-        $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
-    local defconfig_features
-    for arm in st default local; do
+    _e_build_coop_reference() {
+        local coop_features nostd_args
+        local -a coop_lib_args
+        nostd_args="$(pico_nostd_args)" || return 1
         coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h")" || return 1
+            "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h")" || return 1
+        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
+        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+        (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+            $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
+    }
+    _e_defconfig_is_the_default_arm() {
         # Each upstream defconfig passes its original's interop lane: the default arm is
         # zenoh-pico configured with no switch passed, so wz's build of it must be the build
         # configs/zenoh-pico_defconfig resolves to, and the default-arm leg of the sweep below is
@@ -20384,28 +20394,56 @@ layer_e_ap_demo_round_trip() {
         # cooperative one, so this build of the arm is the one held to it; the tokio engine's build
         # above names that engine's features in the place of `os-host` and is no build of the
         # defconfig. The job provisions the pinned interpreter; --original-features never skips.
-        if [[ "$arm" == default ]]; then
-            defconfig_features="$(python3 scripts/lib/wz_config.py --original-features zenoh-pico)" \
-                || return 1
-            if [[ "$defconfig_features" != "$coop_features" ]]; then
-                echo "  Layer E FAIL: wz's build of pico's default arm is not the build" >&2
-                echo "    configs/zenoh-pico_defconfig resolves to:" >&2
-                echo "    arm:       $coop_features" >&2
-                echo "    defconfig: $defconfig_features" >&2
-                return 1
-            fi
-        fi
-        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
-        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-        (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-            $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm-coop" --quiet) \
+        local arm_features defconfig_features
+        arm_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
+            "$WZ_ARTIFACTS/target/zenoh-pico-build-default/zenohpico/include/zenoh-pico/config.h")" \
             || return 1
-    done
-    wz_test_args wz-integration-tests pico_c_examples_on_wz_capi_dropin
-    _runci_guarded_test "E pico drop-in programs on the cooperative engine" 32 \
-        env WZ_PICO_ENGINE=coop \
-        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored \
-        --skip zenohd --skip header_arms || return 1
+        defconfig_features="$(python3 scripts/lib/wz_config.py --original-features zenoh-pico)" \
+            || return 1
+        if [[ "$defconfig_features" != "$arm_features" ]]; then
+            echo "  Layer E FAIL: wz's build of pico's default arm is not the build" >&2
+            echo "    configs/zenoh-pico_defconfig resolves to:" >&2
+            echo "    arm:       $arm_features" >&2
+            echo "    defconfig: $defconfig_features" >&2
+            return 1
+        fi
+    }
+    _e_build_coop_arms() {
+        local arm coop_features nostd_args
+        local -a coop_lib_args
+        nostd_args="$(pico_nostd_args)" || return 1
+        for arm in st default local; do
+            coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
+                "$WZ_ARTIFACTS/target/zenoh-pico-build-$arm/zenohpico/include/zenoh-pico/config.h")" \
+                || return 1
+            read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
+            # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+            (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+                $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$arm-coop" --quiet) \
+                || return 1
+        done
+    }
+    _e_coop_sweep() {
+        wz_test_args wz-integration-tests pico_c_examples_on_wz_capi_dropin
+        _runci_guarded_test "E pico drop-in programs on the cooperative engine" 32 \
+            env WZ_PICO_ENGINE=coop \
+            cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored \
+            --skip zenohd --skip header_arms
+    }
+    # The pinned Kconfig interpreter `--original-features` resolves the defconfig on is provisioned
+    # here, as Layer C1st does (the script is idempotent and hash-pinned): it lives in the
+    # checkout's target/, so a checkout the lane runs in for the first time (a build machine's
+    # slot) has none, and the lane failed there before it built anything.
+    _runci_leg kconfiglib -- bash scripts/provision-kconfiglib.sh >/dev/null
+    _runci_leg wz-binaries -- _e_build_wz_binaries
+    _runci_leg tokio-library -- _e_build_tokio_library
+    _runci_leg tokio-arms --after kconfiglib -- _e_build_tokio_arms
+    _runci_leg tokio-sweep --after wz-binaries,tokio-library,tokio-arms -- _e_tokio_sweep
+    _runci_leg coop-reference --after kconfiglib -- _e_build_coop_reference
+    _runci_leg defconfig --after kconfiglib -- _e_defconfig_is_the_default_arm
+    _runci_leg coop-arms --after kconfiglib -- _e_build_coop_arms
+    _runci_leg coop-sweep --after coop-reference,coop-arms -- _e_coop_sweep
+    _runci_legs_close
 }
 
 # ─── Layer E2 — facade-subset behavioural e2e vs zenoh-pico ──────────
