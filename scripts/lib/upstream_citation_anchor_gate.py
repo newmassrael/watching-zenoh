@@ -967,10 +967,11 @@ PICO_BARE_BUDGET = 125
 #: kept 61 citations out of this count (the storage replication notes' citations of upstream's
 #: replication core, the uhlc id module's, a massif fixture frame and a census row of a deleted
 #: lane). 60 are now a rooted path and a needle, the fixture frame carries no line table and the
-#: row names the commit that deleted its subject; the one left is in the session core's
-#: manifest, a comment on its bincode test dependency. Three more went with code the merged
-#: lanes removed.
-BASENAME_LINE_BUDGET = 1162
+#: row names the commit that deleted its subject. Three more went with code the merged lanes
+#: removed.
+#: 1162 -> 1161: the session core's manifest cites upstream's replication core by rooted path
+#: and needle on its bincode test dependency.
+BASENAME_LINE_BUDGET = 1161
 
 #: A LIVE invocation of the RESOLUTION arm. R2242 split this gate in two and,
 #: in doing so, made `--resolve` a flag someone can simply stop passing: delete
