@@ -7898,3 +7898,61 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .expect("CONTROL: a subscriber");
     assert_eq!(subscriber.id, 1, "no id spent");
 }
+
+/// An admitted entity takes the hold of each declaration its key names once, at its admission: a
+/// place dropped unput gives it back, a row put keeps it, a declaration that is both the key's
+/// prefix and its own is held once, and a refusal for one full count gives back the hold it took
+/// of the other.
+///
+/// # Control
+///
+/// The first put, which holds the prefix once. A place that takes its holds only at the put (or
+/// never gives them back) reds `given back`; one that holds a declaration twice reds `held once`;
+/// a refusal that keeps the prefix's hold reds `the prefix's hold given back`.
+#[test]
+fn an_entity_holds_each_declaration_once_from_its_admission() {
+    let mut tables = Tables::new();
+    let declared = tables.declare_keyexpr("demo/h").unwrap();
+    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    let form = KeyForm {
+        prefix: Some(declared.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let place = tables
+        .admit_subscriber("demo/h/x", Locality::Any, form)
+        .unwrap();
+    drop(place);
+    assert_eq!(holds(&tables, declared.handle), Some(1), "given back");
+    tables
+        .admit_subscriber("demo/h/x", Locality::Any, form)
+        .unwrap()
+        .put(1);
+    assert_eq!(
+        holds(&tables, declared.handle),
+        Some(2),
+        "CONTROL: the row holds it"
+    );
+    let both = KeyForm {
+        own: Some(OwnDeclaration::held(declared.handle)),
+        ..form
+    };
+    tables.declare_token("demo/h/y", both).unwrap();
+    assert_eq!(holds(&tables, declared.handle), Some(3), "held once");
+
+    let full = tables.declare_keyexpr("demo/h/f").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let refusing = KeyForm {
+        own: Some(OwnDeclaration::held(full.handle)),
+        ..form
+    };
+    let refused = tables
+        .declare_subscriber("demo/h/f", Locality::Any, refusing, 2)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
+    assert_eq!(
+        holds(&tables, declared.handle),
+        Some(3),
+        "the prefix's hold given back"
+    );
+}

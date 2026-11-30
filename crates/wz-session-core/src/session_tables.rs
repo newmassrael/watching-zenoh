@@ -2622,26 +2622,6 @@ where
     }
 }
 
-/// Hold the declaration `held` names once more, for a row put in its table after its count was
-/// found to have room ([`Declaring::holdable`]). A holder at the row's address that filled the
-/// count since is let be, as a count at its bound is.
-fn hold_keyexpr<P: Storage>(keyexprs: &Keyexprs<P>, held: Option<KeyexprHandle>) {
-    if let Some(held) = held {
-        if let Some(row) = keyexprs.get(held) {
-            let _ = row.head.count.retain(held);
-        }
-    }
-}
-
-/// Hold once more each declaration of the pair a row names ([`EntityKey::holds`]), for a row put in
-/// its table after their counts were found to have room ([`Declaring::holdable`]).
-// Out of line: one body for the rows of every kind, where each kind's put held its two of its own.
-#[inline(never)]
-fn hold_keyexprs<P: Storage>(keyexprs: &Keyexprs<P>, (prefix, named): HeldKeyexprs) {
-    hold_keyexpr(keyexprs, prefix);
-    hold_keyexpr(keyexprs, named);
-}
-
 /// The declarations a row holds, each once: the one its key is named by, and the one of the
 /// entity's own key when that is another ([`EntityKey::holds`]).
 pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
@@ -2864,99 +2844,10 @@ struct Declaring<'a, P: Storage> {
 }
 
 impl<'a, P: Storage> Declaring<'a, P> {
-    /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be. Refused
-    /// with [`RegisterError::KeyexprHoldsFull`], keeping nothing, when a declaration the row would
-    /// hold has as many holders as its count holds: a row that named it holding nothing would name
-    /// a declaration its last counted holder's going retracts.
-    fn entity_key(&self, text: &str, form: KeyForm) -> Result<EntityKey<P::Key>, RegisterError> {
-        let handed = form.handed();
-        // Each declaration is looked up once, and its count read off the row that look found.
-        let prefix = Self::holdable(
-            form.prefix.and_then(|prefix| {
-                self.keyexprs
-                    .get(prefix)
-                    .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
-                    .map(|row| (prefix, row.holds()))
-            }),
-            handed,
-        )?;
-        // The declaration of the entity's own key: the one the form states, at its handle, or else
-        // the one a named retraction names, found by its id once, here, and held by handle from
-        // here on. One no longer declared is not held, and a retraction that named it names the
-        // key whole.
-        let stated = form
-            .own
-            .and_then(|own| Some((own.handle, self.keyexprs.get(own.handle)?.holds())));
-        let named = Self::holdable(
-            stated.or_else(|| match form.retraction {
-                Retraction::Named(named) if named.mapping_id != 0 => {
-                    keyexpr_row_by_id(&*self.keyexprs, named.mapping_id)
-                        .map(|(handle, row)| (handle, row.holds()))
-                }
-                _ => None,
-            }),
-            handed,
-        )?;
-        let key = KeyMaker::shared(self.keys, text).map_err(unkept)?;
-        // A key the gate refuses is kept unproven, and each send of it judges it and refuses it
-        // as before.
-        #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-        let proven = crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(text).is_ok();
-        Ok(EntityKey {
-            key,
-            prefix,
-            named,
-            retraction: form.retraction,
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven,
-        })
-    }
-
-    /// A declaration found standing, with the holders its count has: its handle where the count
-    /// has room for one more, or where it is `handed`, whose count holds the row's hold already;
-    /// `None` where none was found, which is held by nothing; refused where its count is full.
-    fn holdable(
-        found: Option<(KeyexprHandle, KeyexprHolds)>,
-        handed: Option<KeyexprHandle>,
-    ) -> Result<Option<KeyexprHandle>, RegisterError> {
-        match found {
-            Some((handle, holds)) if holds == KeyexprHolds::MAX && Some(handle) != handed => {
-                Err(RegisterError::KeyexprHoldsFull)
-            }
-            stands => Ok(stands.map(|(handle, _)| handle)),
-        }
-    }
-
-    /// The id and the key of an entity declared on `text` as `form` asks, into a table with
-    /// room for its row (`room`): the first refusal met when there is none, with nothing kept.
-    // Out of line: one body admits every kind of entity, so each kind a build links adds only the
-    // insert of its own row (`EntityPlace::put`), not another copy of the key's admission.
-    #[inline(never)]
-    fn keyed(
-        &mut self,
-        room: bool,
-        text: &str,
-        form: KeyForm,
-    ) -> Result<(EntityId, EntityKey<P::Key>), RegisterError> {
-        if !room {
-            return Err(RegisterError::TableFull);
-        }
-        let key = self.entity_key(text, form)?;
-        Ok((self.mint()?, key))
-    }
-
-    /// The next entity id, or `0` for a row numbered by none.
-    fn mint(&mut self) -> Result<EntityId, RegisterError> {
-        match self.next_entity.as_deref_mut() {
-            Some(ids) => ids.take().ok_or(RegisterError::IdsExhausted),
-            None => Ok(0),
-        }
-    }
-
     /// Admit an entity on `text` into `table`, as `form` asks: a slot of the table taken for its
-    /// row, its key kept, the declarations the key names with room for one more holder, and its
-    /// id; the first refusal met when one fails, with nothing kept. Nothing the row holds besides
-    /// is handed here, so a refusal moves nothing of the caller's: [`EntityPlace::put`] takes it.
+    /// row, its key kept, a hold taken of each declaration the key names, and its id; the first
+    /// refusal met when one fails, with nothing kept. Nothing the row holds besides is handed here,
+    /// so a refusal moves nothing of the caller's: [`EntityPlace::put`] takes it.
     fn admit<K, R, const N: usize>(
         self,
         table: &'a mut SlotMap<K, R, N, P>,
@@ -2967,53 +2858,197 @@ impl<'a, P: Storage> Declaring<'a, P> {
     }
 
     /// [`Self::admit`] into a table that holds rows of several kinds, where the entity's kind has
-    /// room under its own bound only when `room`.
+    /// room under its own bound only when `room`. Each step that may refuse comes before the holds
+    /// are taken, so a hold is given back only where its own count refused another, and the id is
+    /// taken last, where nothing refuses it.
     fn admit_if<K, R, const N: usize>(
-        mut self,
+        self,
         room: bool,
         table: &'a mut SlotMap<K, R, N, P>,
         text: &str,
         form: KeyForm,
     ) -> Result<EntityPlace<'a, K, R, N, P>, RegisterError> {
-        let (id, key) = self.keyed(room && !table.is_full(), text, form)?;
+        let Self {
+            keys,
+            keyexprs,
+            next_entity,
+        } = self;
+        let keyexprs: &'a Keyexprs<P> = keyexprs;
+        let admitted = admit_key(
+            keys,
+            keyexprs,
+            next_entity.as_deref(),
+            room && !table.is_full(),
+            text,
+            form,
+        )?;
         // A table that has no slot after all (a growable one that could not grow) refuses as a
-        // full one; the key is let go of here and the id is spent, as before a refused insert.
+        // full one; the key is let go of here, and no hold or id was taken.
         let vacant = table.vacant().ok_or(RegisterError::TableFull)?;
+        let holds = TakenHolds::take(admitted.holds)?;
+        let id = match next_entity {
+            // Found to be left by the admission of the key, under the same borrow of the ids.
+            Some(ids) => ids.take().ok_or(RegisterError::IdsExhausted)?,
+            None => 0,
+        };
         Ok(EntityPlace {
             vacant,
-            keyexprs: self.keyexprs,
             id,
-            key,
-            handed: form.handed(),
+            key: admitted.key,
+            holds,
         })
     }
 }
 
-/// An entity admitted to its table ([`Declaring::admit`]): its id, its key, and the slot its row
-/// is written in, with the declarations the key names, which the row holds once it is written.
-/// Dropped unput, the slot is free again and the key let go of.
+/// A declaration a row is to hold, found once at the row's admission: its handle and the count of
+/// holders at its row's address, which the admission takes the row's hold of.
+#[derive(Clone, Copy)]
+struct FoundDeclaration<'a> {
+    handle: KeyexprHandle,
+    count: &'a KeyexprCount,
+}
+
+/// An entity's key as its admission kept it ([`admit_key`]), and the declarations it names whose
+/// holds the row is to take: none of one the caller handed the row its hold of, and each once.
+struct KeyAdmitted<'a, Key> {
+    key: EntityKey<Key>,
+    holds: [Option<FoundDeclaration<'a>>; 2],
+}
+
+/// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
+/// declarations it names found once each, into a table with room for its row (`room`) and with an
+/// id left where the row is numbered (`next_entity`): the first refusal met when there is none,
+/// with nothing kept. A declaration no longer declared is not held, and a retraction that named it
+/// names the key whole.
+// Out of line: one body admits every kind of entity, so each kind a build links adds only the
+// insert of its own row (`EntityPlace::put`), not another copy of the key's admission.
+#[inline(never)]
+fn admit_key<'a, P: Storage>(
+    keys: &P::Keys,
+    keyexprs: &'a Keyexprs<P>,
+    next_entity: Option<&EntityIds>,
+    room: bool,
+    text: &str,
+    form: KeyForm,
+) -> Result<KeyAdmitted<'a, P::Key>, RegisterError> {
+    if !room {
+        return Err(RegisterError::TableFull);
+    }
+    let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
+        handle,
+        count: &row.head.count,
+    };
+    let prefix = form.prefix.and_then(|prefix| {
+        keyexprs
+            .get(prefix)
+            .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
+            .map(|row| found(prefix, row))
+    });
+    // The declaration of the entity's own key: the one the form states, at its handle, or else
+    // the one a named retraction names, found by its id once, here, and held by handle from here
+    // on.
+    let named = form
+        .own
+        .and_then(|own| Some(found(own.handle, keyexprs.get(own.handle)?)))
+        .or_else(|| match form.retraction {
+            Retraction::Named(named) if named.mapping_id != 0 => {
+                keyexpr_row_by_id(keyexprs, named.mapping_id)
+                    .map(|(handle, row)| found(handle, row))
+            }
+            _ => None,
+        });
+    let key = KeyMaker::shared(keys, text).map_err(unkept)?;
+    if next_entity.is_some_and(|ids| ids.next().is_none()) {
+        return Err(RegisterError::IdsExhausted);
+    }
+    // A key the gate refuses is kept unproven, and each send of it judges it and refuses it as
+    // before.
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+    let proven = crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(text).is_ok();
+    // The hold the caller handed is counted already, and the row takes none of its own of it; a
+    // declaration that is both the key's prefix and its own is held once.
+    let handed = form.handed();
+    let unhanded =
+        |held: Option<FoundDeclaration<'a>>| held.filter(|held| Some(held.handle) != handed);
+    let named_apart =
+        named.filter(|named| prefix.map(|prefix| prefix.handle) != Some(named.handle));
+    Ok(KeyAdmitted {
+        key: EntityKey {
+            key,
+            prefix: prefix.map(|prefix| prefix.handle),
+            named: named.map(|named| named.handle),
+            retraction: form.retraction,
+            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+            proven,
+        },
+        holds: [unhanded(prefix), unhanded(named_apart)],
+    })
+}
+
+/// The holds an admitted row took of the declarations its key names, each counted once, at the
+/// admission ([`Declaring::admit_if`]): the row's from its put on ([`Self::keep`]), given back when
+/// the row is dropped unput.
+struct TakenHolds<'a> {
+    taken: [Option<FoundDeclaration<'a>>; 2],
+}
+
+impl<'a> TakenHolds<'a> {
+    /// A hold of each of `wanted`, taken in turn: refused with
+    /// [`RegisterError::KeyexprHoldsFull`], each hold taken given back, where a count holds as many
+    /// holders as it can, as a row that named the declaration holding nothing would name one its
+    /// last counted holder's going retracts. A declaration retracted since it was found takes no
+    /// hold, as one that went is held by nothing.
+    fn take(wanted: [Option<FoundDeclaration<'a>>; 2]) -> Result<Self, RegisterError> {
+        let mut holds = Self {
+            taken: [None, None],
+        };
+        for (taken, found) in holds.taken.iter_mut().zip(wanted) {
+            let Some(found) = found else {
+                continue;
+            };
+            match found.count.retain(found.handle) {
+                Ok(()) => *taken = Some(found),
+                Err(RowHoldRefused::Full) => return Err(RegisterError::KeyexprHoldsFull),
+                Err(RowHoldRefused::Released) => {}
+            }
+        }
+        Ok(holds)
+    }
+
+    /// The holds, the row's from here on.
+    fn keep(mut self) {
+        self.taken = [None, None];
+    }
+}
+
+impl Drop for TakenHolds<'_> {
+    fn drop(&mut self) {
+        // A hold taken here is the declaration's last only where every other holder let go since,
+        // which a holder outside the session's lock may: that one is kept, as the table alone lets
+        // go of a declaration's last hold (`KeyexprCount::release_shared`).
+        for found in self.taken.iter().flatten() {
+            let _ = found.count.release_shared(found.handle);
+        }
+    }
+}
+
+/// An entity admitted to its table ([`Declaring::admit`]): its id, its key, the slot its row is
+/// written in, and the holds of the declarations the key names, which the row keeps once it is
+/// written. Dropped unput, the slot is free again, the key let go of and the holds given back.
 struct EntityPlace<'a, K, R, const N: usize, P: Storage> {
     vacant: Vacant<'a, K, R, N, P>,
-    keyexprs: &'a Keyexprs<P>,
     id: EntityId,
     key: EntityKey<P::Key>,
-    /// The declaration whose hold the declaring caller handed the row ([`KeyForm::handed`]),
-    /// counted already: the row takes none of its own of it.
-    handed: Option<KeyexprHandle>,
+    holds: TakenHolds<'a>,
 }
 
 impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
-    /// Write the row `make` builds of the entity's id and key in the slot taken for it, and hold
-    /// the declarations its key names: what the entity is declared as.
+    /// Write the row `make` builds of the entity's id and key in the slot taken for it, the holds
+    /// taken at its admission its own: what the entity is declared as.
     fn put(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
-        let (prefix, named) = self.key.holds();
-        let handed = self.handed;
-        let unhanded = |held: Option<KeyexprHandle>| held.filter(|&held| Some(held) != handed);
         let (handle, row) = self.vacant.insert(make(self.id, self.key));
         let key = row.row_key();
-        // The counts were found to have room when the entity was admitted; the hold the caller
-        // handed is the row's from here on, counted already.
-        hold_keyexprs(self.keyexprs, (unhanded(prefix), unhanded(named)));
+        self.holds.keep();
         Declared {
             handle,
             id: self.id,
