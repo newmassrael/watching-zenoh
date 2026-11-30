@@ -2346,8 +2346,9 @@ impl Sim {
             if done() {
                 return;
             }
-            SessionDrive::step_once(engine, most_ms)
-                .expect("a session without its read task steps");
+            if let Err(refused) = SessionDrive::step_once(engine, most_ms) {
+                panic!("{what}: a session without its read task steps: {refused:?}");
+            }
             if WORLD.with(World::turns_now) {
                 self.turn();
             }
@@ -3659,9 +3660,12 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     owned::<<<SimIpLinks as crate::ComposedLinks>::Closed as SessionLinks<crate::LinkCount>>::Pump>(
     );
 
-    // A session that dials again once its link is lost: without a redial wait it ends there.
+    // A session that dials again once its link is lost: without a redial wait it ends there. Its
+    // first round after the loss is dialled with no stand-in to answer, so the link comes up again
+    // past that round's deadline and the redial wait, each short here.
     let config = |sim: &Sim| CoopConfig {
         redial_ms: Some(50),
+        open_timeout_ms: 300,
         ..sim.config()
     };
     each_seed(|seed| {
@@ -3690,11 +3694,14 @@ fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
 ) {
     assert_eq!(engine.faces_up(), 1, "{what}: the dial role's link is up");
     let received = counting_subscriber(engine);
-    sim.steps_until(engine, 0, "the stand-in to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
-    });
+    sim.steps_until(
+        engine,
+        0,
+        &format!("{what}: the stand-in to see the subscriber"),
+        || router.seen(|s| s.declares >= 1),
+    );
     router.push("demo/owned", b"v");
-    sim.steps_until(engine, 0, "the push", || {
+    sim.steps_until(engine, 0, &format!("{what}: the push"), || {
         received.load(Ordering::SeqCst) == 1
     });
     assert!(
@@ -3703,15 +3710,20 @@ fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
     );
     router.send(Command::Close);
     drop(router);
-    sim.reads_until(engine, "the link to be lost", || engine.faces_up() == 0);
+    sim.reads_until(engine, &format!("{what}: the link to be lost"), || {
+        engine.faces_up() == 0
+    });
     assert!(
         !SessionDrive::is_closed(engine),
         "{what}: the session outlives its link"
     );
     let _router = sim.stand_in(CatchAll::None);
-    sim.steps_with_time(engine, 10, "the link to be dialled again", || {
-        engine.faces_up() == 1
-    });
+    sim.steps_with_time(
+        engine,
+        10,
+        &format!("{what}: the link to be dialled again"),
+        || engine.faces_up() == 1,
+    );
 }
 
 /// A stand-in listening on TCP takes the session that dials it over a stream of the world: the

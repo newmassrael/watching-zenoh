@@ -2098,12 +2098,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for PlacedActions<L,
 // drops the parts, the actions being of the session's lock kind as in their cell they were.
 unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceParts for DirectParts<L, C> {}
 
+/// What a link's making hands the face's send part (`DirectParts::holding`), carried to the place
+/// in one value.
+struct PartsMade<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    /// The link's wire.
+    wire: WireOf<C, L>,
+    /// The actions the link placed in the face's row.
+    placed: PlacedActions<L, C>,
+    /// The link's cell, where the face's gate holds the link.
+    held: Option<LinkCellOf<L>>,
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectParts<L, C> {
-    /// The parts of the link whose wire is the first, holding the actions the link placed in the
-    /// face's row and the link's cell where the face's gate holds the link.
-    fn holding(
-        (wire, placed, held): (WireOf<C, L>, PlacedActions<L, C>, Option<LinkCellOf<L>>),
-    ) -> Self {
+    /// The parts of the link `made` made.
+    fn holding(made: PartsMade<L, C>) -> Self {
+        let PartsMade { wire, placed, held } = made;
         Self {
             wire: Some(wire),
             _placed: placed,
@@ -5440,7 +5449,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, and what was owed to the last link is let go of
         // (`FaceSite::hold`).
-        let carried = OnThisThread((wire, PlacedActions::of(face), link_cell));
+        let carried = OnThisThread(PartsMade {
+            wire,
+            placed: PlacedActions::of(face),
+            held: link_cell,
+        });
         let parts = FaceHeld::gather(move || DirectParts::holding(carried.get()));
         slot.fill_site(&face.site, parts);
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
