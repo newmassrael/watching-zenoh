@@ -143,6 +143,9 @@ type MemberTable = MulticastDispatcher<GROUP_MEMBERS>;
 /// the member (`TablePlace`).
 type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS>;
 
+/// The join a group's row holds ([`GroupSlot`]), with the place of its row in the face table.
+type RowJoin<K, C, G> = (usize, GroupFace<K, C, G>);
+
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
 /// the config states and kept where it lies for the session's life: the group's current join, held
 /// from its first by the place of its row in the face table; the transport, transmit state and
@@ -153,7 +156,7 @@ type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS
 pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     // The join goes first, then what its handles reached, the row in its own order, then the
     // member table.
-    held: core::cell::UnsafeCell<Option<(usize, GroupFace<K, C, G>)>>,
+    held: core::cell::UnsafeCell<Option<RowJoin<K, C, G>>>,
     /// The place of the group's session, where the read steps it, which the group's read slot
     /// alone reaches (`GroupPump`), across the group's joins.
     #[cfg(not(wz_round))]
@@ -183,7 +186,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// The join the row holds, with the place of its row in the face table.
-    fn held(&self) -> Option<&(usize, GroupFace<K, C, G>)> {
+    fn held(&self) -> Option<&RowJoin<K, C, G>> {
         // SAFETY: the join is changed only with the table held alone (`GroupTable`'s `&mut`),
         // so no reference to it is live beside this shared one.
         unsafe { &*self.held.get() }.as_ref()
@@ -516,7 +519,7 @@ where
         transport: G,
         cells: JoinCells<X>,
         make: impl FnOnce(FaceLink<G>) -> Option<GroupCore<K, C, G>>,
-    ) -> Option<(FaceLink<G>, GroupStage<K, C, G>, GroupShared<'static, X>)> {
+    ) -> Option<JoinHandles<K, C, G, X>> {
         let link_at = self.link.get().cast::<FaceLinkCell<G>>();
         let core_at = self.core.get().cast::<GroupCore<K, C, G>>();
         let cells_at = self.cells.get().cast::<JoinCells<X>>();
@@ -587,6 +590,10 @@ type FaceLink<G> = GroupLink<G>;
 
 /// The cell of the stack's group transport, placed in the group's row ([`GroupRow`]).
 type FaceLinkCell<G> = GroupLinkCell<G>;
+
+/// The handles a join holds what it placed in its group's row by (`GroupRow::place`): its
+/// transport, its transmit state and its cells.
+type JoinHandles<K, C, G, X> = (FaceLink<G>, GroupStage<K, C, G>, GroupShared<'static, X>);
 
 /// The group's transport as its session holds it, in either form: the half that sends in the cell
 /// the group's face shares, which a publish on any thread writes through, and the half that
