@@ -1503,6 +1503,12 @@ pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
 
+/// The engine a test opens over the closed set the engine composes of `SimIpLinks`
+/// (`ComposedLinks::Closed`): each link held by its sink alone where the read steps each link in
+/// its face's row (`crate::engine::LinkHandles`).
+#[cfg(not(wz_round))]
+pub(super) type ClosedIpEngine = CoopEngine<<SimIpLinks as crate::ComposedLinks>::Closed, SetClock>;
+
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
 /// asked, and how many waits in a row found the world still. A thread no simulation runs on (a
 /// read task the engine started) turns nothing and records nothing.
@@ -1848,6 +1854,24 @@ impl Sim {
             key_ids,
         )
         .inspect(|engine| opened_on(engine, host))
+    }
+
+    /// [`Self::open_ip`] over the closed set the engine composes of the same links
+    /// ([`ClosedIpEngine`]).
+    #[cfg(not(wz_round))]
+    pub(super) fn open_ip_closed(&self, config: CoopConfig) -> EngineHold<ClosedIpEngine> {
+        let engine = CoopEngine::open(
+            IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
+                .counted_by::<crate::LinkCount>()
+                .waited_by_owner()
+                .closed_as(),
+            self.clock(),
+            self.entropy_on(SESSION_HOST),
+            config,
+        )
+        .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
     }
 
     /// The links of a session on the simulated network.
@@ -3609,6 +3633,45 @@ fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_so
         router.push("demo/ip", b"v");
         sim.steps_until(&engine, 0, "the push", || {
             received.load(Ordering::SeqCst) == 1
+        });
+    });
+}
+
+/// A session over the closed set the engine composes of its own IP links, where the read steps
+/// each link in its face's row and each link is held by its sink alone (`OwnedHandles`), meets
+/// the stand-in, loses its link when the stand-in closes it, and meets the next stand-in on a new
+/// one. Every read of a link through a reference that counts nothing is asserted, in a debug
+/// build, to fall inside its owner's life (`CellRef`), so a face that let a link go before its
+/// pump, its wire's facts or a send that held its place fails here. Turned red by such an order,
+/// or by a closed set the engine composes that is not owned in this form. Run under each seed of
+/// `SEEDS`.
+#[cfg(not(wz_round))]
+#[test]
+fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
+    use wz_runtime_coop::session_drive::{OwnedHandles, SharedPump};
+    fn owned<P: SharedPump<crate::LinkCount, Handles = OwnedHandles>>() {}
+    owned::<<<SimIpLinks as crate::ComposedLinks>::Closed as SessionLinks<crate::LinkCount>>::Pump>(
+    );
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_closed(sim.config());
+        assert_eq!(engine.faces_up(), 1, "the dial role's link is up");
+        let received = counting_subscriber(&engine);
+        sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        router.push("demo/owned", b"v");
+        sim.steps_until(&engine, 0, "the push", || {
+            received.load(Ordering::SeqCst) == 1
+        });
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
+            engine.faces_up() == 1
         });
     });
 }

@@ -310,7 +310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// `tx` ([`super::send_through`]), read off its row as it is sent ([`tell`]): whether the
     /// link took it, a place with nothing to send counting as taken. `None` while the face holds
     /// no link, or `tx` no wire.
-    fn emit(&self, at: usize, place: usize, tx: super::LinkTx<'_, C, SinkOf<L>>) -> Option<bool> {
+    fn emit(&self, at: usize, place: usize, tx: super::LinkTxOf<'_, C, L>) -> Option<bool> {
         let wire = self.transport.links.face(at)?.link.wire()?;
         let tables = super::tables(&self.session.app);
         let declared = declared_at(tables, place);
@@ -329,7 +329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         at: usize,
         now_ms: u64,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         if !ReplayPacing::REACHABLE {
             return self.tell_in_one_lap(at, tx);
@@ -364,11 +364,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// lap with no wire to tell it through stops at its first place.
     /// The lap is ended by the `DeclareFinal` of the initial interest when its link owes one
     /// ([`Self::end_initial_interest`]).
-    pub(super) fn tell_in_one_lap(
-        &mut self,
-        at: usize,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
-    ) -> TurnEnd {
+    pub(super) fn tell_in_one_lap(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         if let Some(face) = self.transport.links.face_mut(at) {
             face.replay.lap_owed = false;
         }
@@ -377,7 +373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// [`Self::tell_in_one_lap`] without the Final: the declarations of the lap.
-    fn tell_lap(&self, at: usize, tx: super::LinkTx<'_, C, SinkOf<L>>) -> TurnEnd {
+    fn tell_lap(&self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         for place in 0..self.sequence_len() {
             match self.emit(at, place, tx) {
                 Some(true) => {}
@@ -414,7 +410,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         at: usize,
         end: TurnEnd,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         let due = self
             .transport
@@ -450,7 +446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &self,
         _at: usize,
         end: TurnEnd,
-        _tx: super::LinkTx<'_, C, SinkOf<L>>,
+        _tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         end
     }
@@ -465,19 +461,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         at: usize,
         now_ms: u64,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         let end = self.tell_turn(at, now_ms, tx);
         self.end_initial_interest(at, end, tx)
     }
 
     /// [`Self::replay_turn`] without the Final: the declarations of one turn.
-    fn tell_turn(
-        &mut self,
-        at: usize,
-        now_ms: u64,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
-    ) -> TurnEnd {
+    fn tell_turn(&mut self, at: usize, now_ms: u64, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         // A place with no face has no replay to send.
         let Some(Face { replay, .. }) = self.transport.links.face(at) else {
             return TurnEnd::Kept;
@@ -530,7 +521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         declared: DeclaredRow,
         on_refusal: OnRefusal,
         undo: Option<Retract<'_>>,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) -> bool {
         let place = self.place_of(declared);
         let app = &self.session.app;
@@ -559,7 +550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`CoopEngine::live_on_link`): a refusal leaves it stored.
     // Out of line: one body for every caller of a declaration that is not undone.
     #[inline(never)]
-    pub(super) fn announce(&mut self, declared: DeclaredRow, tx: super::LinkTx<'_, C, SinkOf<L>>) {
+    pub(super) fn announce(&mut self, declared: DeclaredRow, tx: super::LinkTxOf<'_, C, L>) {
         self.announce_row(declared, OnRefusal::Forget, None, tx);
     }
 
@@ -569,7 +560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         declared: DeclaredRow,
         undo: Retract<'_>,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) -> bool {
         self.announce_row(declared, OnRefusal::Undo, Some(undo), tx)
     }
@@ -584,7 +575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         interest: Option<EntityId>,
         rank: Option<usize>,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) {
         if let Some(at) = rank {
             let place = self.place(DeclaredTable::Interests, at);
@@ -603,7 +594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         place: usize,
         retract: Option<Retract<'_>>,
-        tx: super::LinkTx<'_, C, SinkOf<L>>,
+        tx: super::LinkTxOf<'_, C, L>,
     ) {
         // A group's row is told it as the group was told what went (`Retract::tell_group`).
         #[cfg(feature = "group")]
@@ -935,7 +926,7 @@ fn with_group_entity(
 #[cfg(not(wz_round))]
 fn tell_on<L: CoopLinks + 'static, C: ClockSource + 'static>(
     wire: &super::direct::DirectWire<L, C>,
-    tx: super::LinkTx<'_, C, SinkOf<L>>,
+    tx: super::LinkTxOf<'_, C, L>,
     retract: Retract<'_>,
 ) {
     if let Some(held) = tx.held_wire(wire) {
@@ -981,7 +972,7 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     on_refusal: OnRefusal,
     send: &dyn SendTo<C, SinkOf<L>>,
     undo: Option<Retract<'_>>,
-    tx: super::LinkTx<'_, C, SinkOf<L>>,
+    tx: super::LinkTxOf<'_, C, L>,
 ) -> bool {
     // Whether the replay of `face` is past the declaration, so its link is told it now: in a
     // build that reaches no pace, once the lap its link came up with ran.

@@ -589,7 +589,7 @@ TL3c in their narrower form, below):
 | stage | change | crates |
 |---|---|---|
 | TL3a | the handle a pump shares its link by named by the stack (`SharedPump::Handles`, a `HandleKind`), `CountedHandles` (`CellRc`) for every stack: the seam, no byte moves | wz-runtime-coop (`session_drive`, `faces`, `transport`, `transport/state`, `ip_link`, `either_links`), wz-capi-coop (`CoopLinks`), wz-session-lwip, wz-fuzz |
-| TL3b | a second kind, `OwnedHandles`: the sink is the link's one owner (`CellOwner`), the pump's, the gates' and the face's handles are references that count nothing (`CellRef`); `ClosedSet<X, K, H>` takes the kind, `IpLinks::closed_owned` composes it; `RowCell` holds the stack's sink, so where it is the owner its drop lets the link go | wz-runtime-coop |
+| TL3b | a second kind, `OwnedHandles`: the sink is the link's one owner (`CellOwner`), the pump's, the gates' and the face's handles are references that count nothing (`CellRef`); `ClosedSet<X, K, H>` takes the kind, `IpLinks::closed_as` composes it by type; `RowCell` holds the stack's sink, so where it is the owner its drop lets the link go | wz-runtime-coop |
 | TL3c | the direct form composes its closed set over `OwnedHandles` and `CoopLinks` pins that kind; every count on a face link's cell and the clones in `place_link_session` and `build_wire` go | wz-capi-coop |
 
 The open into a place (`SessionLinks::begin_initiator` and `LinkListener::accept` given where the
