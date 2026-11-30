@@ -2185,6 +2185,11 @@ impl<
     pub fn owes_out_of_band(&self) -> bool {
         self.session.owes_out_of_band()
     }
+
+    /// Whether the session is established ([`LinkSession::is_established`]).
+    pub fn is_established(&self) -> bool {
+        self.session.is_established()
+    }
 }
 
 impl<
@@ -2420,6 +2425,12 @@ impl<
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
         self.actions.out_of_band_owed()
+    }
+
+    /// Whether the session is established, its handshake over and not yet closed: read off its
+    /// actions, the one record of it.
+    pub fn is_established(&self) -> bool {
+        self.actions.is_established()
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end

@@ -3585,7 +3585,7 @@ type RegistryLend = StepLend<Registered, PlacedRef<LendCell<Registered>>>;
 
 /// Whose chains a reassembly Router of the session holds. Where the read steps each face's pump
 /// itself (no `wz_round`), each face has a Router of its own, lent to that face's pump alone
-/// (`direct::RouterCell`): a link's face holds its one peer's chains, and a group's face its
+/// (`direct::LinkRx`): a link's face holds its one peer's chains, and a group's face its
 /// members', each a peer of the face keyed by its row in the group's dispatcher
 /// (`multicast_chain_key`), staged in the session's chain buffers under the session's one bound
 /// as a link's are. So a build that joins groups keys every face's chains by peer, a link's face

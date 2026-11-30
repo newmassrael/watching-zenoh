@@ -104,24 +104,66 @@ pub trait FaceRx {
     fn established(&self) -> bool;
 }
 
-/// The read half's walk of one face over its receive `R`, and the units of the link's input its
-/// walks took.
-pub struct FaceRead<'r, R> {
-    rx: &'r mut R,
+/// The read half's walk of one face: the face's receive `R`, which the read owns where the face's
+/// row holds it, what the hand each walk hands records to is made of (`B`), owned beside the
+/// receive, and the units of the link's input its walks took, counted modulo `usize` so the
+/// difference of two readings is the units taken between them.
+pub struct FaceRead<R, B = ()> {
+    rx: R,
+    beside: B,
     taken: usize,
 }
 
-impl<'r, R: FaceRx> FaceRead<'r, R> {
-    /// The read of the face whose receive is `rx`, no unit taken yet.
-    pub fn over(rx: &'r mut R) -> Self {
-        Self { rx, taken: 0 }
+impl<R> FaceRead<R> {
+    /// The read of the face whose receive is `rx`, nothing beside it, no unit taken yet.
+    pub fn over(rx: R) -> Self {
+        Self::new(rx, ())
+    }
+}
+
+impl<R, B> FaceRead<R, B> {
+    /// The read of the face whose receive is `rx` and whose hands are made of `beside`, no unit
+    /// taken yet.
+    pub const fn new(rx: R, beside: B) -> Self {
+        Self {
+            rx,
+            beside,
+            taken: 0,
+        }
     }
 
-    /// The units of the link's input the walks of this read took.
+    /// The face's receive.
+    pub fn rx(&self) -> &R {
+        &self.rx
+    }
+
+    /// The face's receive, to change between walks.
+    pub fn rx_mut(&mut self) -> &mut R {
+        &mut self.rx
+    }
+
+    /// What the hands of the face's walks are made of.
+    pub fn beside(&self) -> &B {
+        &self.beside
+    }
+
+    /// What the hands of the face's walks are made of, to change between walks.
+    pub fn beside_mut(&mut self) -> &mut B {
+        &mut self.beside
+    }
+
+    /// The face's receive and what its hands are made of, apart.
+    pub fn parts_mut(&mut self) -> (&mut R, &mut B) {
+        (&mut self.rx, &mut self.beside)
+    }
+
+    /// The units of the link's input the walks of this read took, modulo `usize`.
     pub fn taken(&self) -> usize {
         self.taken
     }
+}
 
+impl<R: FaceRx, B> FaceRead<R, B> {
     /// Walk `input` at `now_ms`, each record handed to `hand` before the next is read.
     ///
     /// A run of what the link holds goes on, on a link whose session was established before the
@@ -137,42 +179,96 @@ impl<'r, R: FaceRx> FaceRead<'r, R> {
         now_ms: u64,
         hand: &mut H,
     ) -> Walked {
-        // Read before the walk: a link the walk establishes is brought up by the next look at its
-        // life, before which nothing behind its handshake is read.
-        let settled = self.rx.established();
-        let mut sink = HandSink::new(hand);
-        match input {
-            ReadInput::Batch(datagram) => {
-                self.rx.walk_datagram(datagram, now_ms, &mut sink);
-                self.taken = self.taken.saturating_add(1);
-                return if sink.hand.owes() {
-                    Walked::Owed
-                } else {
-                    Walked::Done
-                };
+        walk_rx(&mut self.rx, &mut self.taken, input, now_ms, hand)
+    }
+
+    /// [`Self::walk`] with the hand `hand` makes of what is owned beside the receive: `None`,
+    /// with nothing walked, where it makes none.
+    pub fn walk_beside<'s, H: RecordHand>(
+        &'s mut self,
+        input: ReadInput<'_>,
+        now_ms: u64,
+        hand: impl FnOnce(&'s mut B) -> Option<H>,
+    ) -> Option<Walked> {
+        let Self { rx, beside, taken } = self;
+        let mut hand = hand(beside)?;
+        Some(walk_rx(rx, taken, input, now_ms, &mut hand))
+    }
+}
+
+/// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
+/// `hand`, each unit taken counted in `taken`.
+fn walk_rx<R: FaceRx, H: RecordHand>(
+    rx: &mut R,
+    taken: &mut usize,
+    input: ReadInput<'_>,
+    now_ms: u64,
+    hand: &mut H,
+) -> Walked {
+    // Read before the walk: a link the walk establishes is brought up by the next look at its
+    // life, before which nothing behind its handshake is read.
+    let settled = rx.established();
+    let mut sink = HandSink::new(hand);
+    match input {
+        ReadInput::Batch(datagram) => {
+            rx.walk_datagram(datagram, now_ms, &mut sink);
+            *taken = taken.wrapping_add(1);
+            return if sink.hand.owes() {
+                Walked::Owed
+            } else {
+                Walked::Done
+            };
+        }
+        ReadInput::Due => {
+            if rx.serve(now_ms, &mut sink) {
+                return Walked::Ended;
             }
-            ReadInput::Due => {
-                if self.rx.serve(now_ms, &mut sink) {
-                    return Walked::Ended;
-                }
-            }
-            ReadInput::Resume => {}
         }
-        let mut took = false;
-        while self.rx.take_held(now_ms, &mut sink) {
-            took = true;
-            self.taken = self.taken.saturating_add(1);
-            if sink.hand.owes() || !settled || !self.rx.holds_input() || !sink.hand.reads_on() {
-                break;
-            }
+        ReadInput::Resume => {}
+    }
+    let mut took = false;
+    while rx.take_held(now_ms, &mut sink) {
+        took = true;
+        *taken = taken.wrapping_add(1);
+        if sink.hand.owes() || !settled || !rx.holds_input() || !sink.hand.reads_on() {
+            break;
         }
-        if sink.hand.owes() {
-            return Walked::Owed;
-        }
-        if !took && self.rx.serve(now_ms, &mut sink) {
-            return Walked::Ended;
-        }
-        Walked::Done
+    }
+    if sink.hand.owes() {
+        return Walked::Owed;
+    }
+    if !took && rx.serve(now_ms, &mut sink) {
+        return Walked::Ended;
+    }
+    Walked::Done
+}
+
+/// A receive the read borrows is walked as the receive itself: a walk over a receive owned
+/// elsewhere.
+impl<R: FaceRx + ?Sized> FaceRx for &mut R {
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    ) {
+        (**self).walk_datagram(datagram, now_ms, sink);
+    }
+
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        (**self).take_held(now_ms, sink)
+    }
+
+    fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        (**self).serve(now_ms, sink)
+    }
+
+    fn holds_input(&self) -> bool {
+        (**self).holds_input()
+    }
+
+    fn established(&self) -> bool {
+        (**self).established()
     }
 }
 
@@ -404,6 +500,49 @@ mod tests {
         assert_eq!(walked, Walked::Done);
         assert_eq!(read.taken(), 1);
         assert_eq!((rx.batches, rx.held, rx.served), (1, 2, 0));
+    }
+
+    /// A hand that counts what it is handed in a count it borrows.
+    struct Tally<'a>(&'a mut usize);
+
+    impl RecordHand for Tally<'_> {
+        fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+            *self.0 += 1;
+        }
+
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {
+            *self.0 += 1;
+        }
+    }
+
+    /// A read that owns its receive and makes each walk's hand of what it owns beside it walks
+    /// as a borrowed one does, counts across its walks, and walks nothing where no hand is made.
+    /// Turned red by a walk made with no hand, or a count that starts again at each walk.
+    #[test]
+    fn an_owned_read_makes_its_hand_of_what_lies_beside_it() {
+        let mut read = FaceRead::new(Rx::holding(2, true), Some(0_usize));
+        assert_eq!(
+            read.walk_beside(ReadInput::Resume, 0, |count| count.as_mut().map(Tally)),
+            Some(Walked::Done)
+        );
+        assert_eq!(read.taken(), 2);
+        assert_eq!(*read.beside(), Some(2), "each unit handed");
+        read.rx_mut().held = 1;
+        *read.beside_mut() = None;
+        assert_eq!(
+            read.walk_beside(ReadInput::Resume, 0, |count| count.as_mut().map(Tally)),
+            None,
+            "no hand, no walk"
+        );
+        assert_eq!((read.taken(), read.rx().held), (2, 1));
+        let (rx, count) = read.parts_mut();
+        rx.held = 0;
+        *count = Some(0);
+        assert_eq!(
+            read.walk_beside(ReadInput::Resume, 0, |count| count.as_mut().map(Tally)),
+            Some(Walked::Done)
+        );
+        assert_eq!(read.rx().served, 1, "a walk that took nothing served");
     }
 
     /// Turned red by a sink that hands the receive another record of a frame after one that owes.

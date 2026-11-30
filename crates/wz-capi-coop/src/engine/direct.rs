@@ -1581,48 +1581,106 @@ struct PumpStep {
     took: bool,
 }
 
-/// A face's pump as the walk of its read drives it (`FaceRead::walk`): the face's Router, lent to
-/// the pump's receive for each unit it takes, and whether the pump's session was established
-/// before the walk.
-struct PumpRx<'p, L: CoopLinks + 'static, C: ClockSource + 'static> {
-    pump: &'p mut DirectPump<L, C>,
-    router: &'p mut SessionReassembly,
-    lend: &'p RouterLend<SessionReassembly, RouterPlace>,
-    settled: bool,
+/// The receive of a face's link as the face's row holds it, under the face's read slot: the pump,
+/// written in its place as the link is placed (`CoopEngine::place_link_session`), and the face's
+/// Router, which a group's session of the row stages its members' chains in too. The Router is lent
+/// to the pump's receive for each unit it takes through the row's own cell, which the pump was
+/// handed at its placing and no other face's pump looks in, so a read that steps this face's pump
+/// on one thread and a read that steps another face's on another each find their own face's
+/// Router. Walked by the face's read (`FaceRead`) only while the records beside it are held,
+/// exactly while the pump is written (`DirectSlot::pump`).
+struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    pump: MaybeUninit<DirectPump<L, C>>,
+    router: SessionReassembly,
+    lend: LendCell<SessionReassembly>,
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for PumpRx<'_, L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
+    /// The receive of a row whose Router is `router`, no pump written, nothing lent.
+    fn new(router: SessionReassembly) -> Self {
+        Self {
+            pump: MaybeUninit::uninit(),
+            router,
+            lend: core::cell::Cell::new(None),
+        }
+    }
+
+    /// The written pump, `pump`'s place, with the Router lent where its receive looks for it for
+    /// the length of `step`.
+    fn lent<T>(
+        pump: &mut MaybeUninit<DirectPump<L, C>>,
+        router: &mut SessionReassembly,
+        lend: &LendCell<SessionReassembly>,
+        step: impl FnOnce(&mut DirectPump<L, C>) -> T,
+    ) -> T {
+        // SAFETY: the receive is walked only while the records beside it are held, exactly while
+        // the pump is written in its place (`DirectSlot::pump`).
+        let pump = unsafe { pump.assume_init_mut() };
+        RouterLend::over(lend).lend_for(router, || step(pump))
+    }
+
+    /// The place a link's pump is written in, and the handle on the cell its receive looks for
+    /// the Router in. The row lies where it was made for the session's life, so the cell does
+    /// too, longer than any pump it is handed to; the pump is dropped by the holder of the row's
+    /// read slot (`DirectSlot::drop_pump`), never inside a lend.
+    fn placing(
+        &mut self,
+    ) -> (
+        &mut MaybeUninit<DirectPump<L, C>>,
+        RouterLend<SessionReassembly, RouterPlace>,
+    ) {
+        // SAFETY: the cell lies in the row, unmoved until the row is dropped, after its pump
+        // (`DirectFace::init_at`); it is written by the lend alone, through shared references.
+        let place = unsafe { PlacedRef::of_place(NonNull::from(&self.lend)) };
+        (&mut self.pump, RouterLend::over(place))
+    }
+
+    /// Whether the Router is lent where the row's pump looks for it now.
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    fn router_lent(&self) -> bool {
+        self.lend.get().is_some()
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
     fn walk_datagram<F: EventSink>(
         &mut self,
         datagram: LentDatagram<'_>,
         now_ms: u64,
         sink: &mut F,
     ) {
-        let Self {
-            pump, router, lend, ..
-        } = self;
-        lend.lend_for(router, || pump.walk_datagram(datagram, now_ms, sink));
+        let Self { pump, router, lend } = self;
+        Self::lent(pump, router, lend, |pump| {
+            pump.walk_datagram(datagram, now_ms, sink)
+        });
     }
 
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        let Self {
-            pump, router, lend, ..
-        } = self;
-        lend.lend_for(router, || pump.take_input_now(now_ms, sink))
+        let Self { pump, router, lend } = self;
+        Self::lent(pump, router, lend, |pump| pump.take_input_now(now_ms, sink))
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        self.pump.service_due(now_ms, sink).is_some()
+        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
+        unsafe { self.pump.assume_init_mut() }
+            .service_due(now_ms, sink)
+            .is_some()
     }
 
     fn holds_input(&self) -> bool {
-        self.pump.link().holds_input()
+        // SAFETY: as `Self::lent`'s.
+        unsafe { self.pump.assume_init_ref() }.link().holds_input()
     }
 
     fn established(&self) -> bool {
-        self.settled
+        // SAFETY: as `Self::lent`'s.
+        unsafe { self.pump.assume_init_ref() }.is_established()
     }
 }
+
+/// The receive column of a face's row: the read that walks the link's receive, and beside it
+/// what each step of the pump is handed, held exactly while the pump is written.
+type LinkColumn<L, C> = FaceRead<LinkRx<L, C>, Option<LinkRecords<C, SinkOf<L>>>>;
 
 /// What the one take of the session's lock a read makes for the faces found quiet left them
 /// (`CoopEngine::quiet_pass`): the reading of the clock their steps are made at, and what the
@@ -1999,15 +2057,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> SendParts for DirectParts
 pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The face's row in the session's table of faces, which its life and its link lie at.
     at: usize,
-    /// The pump of the link, written while `records` is held.
-    pump: MaybeUninit<DirectPump<L, C>>,
-    /// What each step of the pump is handed, held exactly while the pump is written.
-    records: Option<LinkRecords<C, SinkOf<L>>>,
-    /// The face's Router, which the pump's receive is lent for each read.
-    router: SessionReassembly,
-    /// Where the Router is lent to the pump's receive: the face's own cell
-    /// (`DirectFace::router_cell`), which no other face's pump looks in.
-    lend: RouterLend<SessionReassembly, RouterPlace>,
+    /// The row's receive column: the link's pump and the face's Router, walked by the face's read,
+    /// and beside them what each step of the pump is handed, held exactly while the pump is
+    /// written.
+    transport: LinkColumn<L, C>,
     /// The link a dial made until its handshake is begun, with what the dial named of the
     /// endpoint it reached beside its life's row: nothing in a build without `listen`, whose
     /// endpoint is the life's row alone.
@@ -2071,6 +2124,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         unsafe { &self.read.as_ref().due }
     }
 
+    /// What each step of the link's pump is handed: `None` while no pump is written.
+    #[inline(always)]
+    fn records(&self) -> Option<&LinkRecords<C, SinkOf<L>>> {
+        self.transport.beside().as_ref()
+    }
+
+    /// The link's pump, `None` while none is written.
+    #[inline(always)]
+    fn pump(&self) -> Option<&DirectPump<L, C>> {
+        self.records()?;
+        // SAFETY: the records are held exactly while the pump is written in its place
+        // (`CoopEngine::place_link_session`, `Self::drop_pump`).
+        Some(unsafe { self.transport.rx().pump.assume_init_ref() })
+    }
+
+    /// Whether the link's session is established, read off the read's own handle on its actions,
+    /// so a look lends nothing of the face's send place. `false` while no pump is written.
+    #[inline(always)]
+    fn established(&self) -> bool {
+        self.records()
+            .is_some_and(|records| records.actions.is_established())
+    }
+
+    /// The face's Router.
+    #[inline(always)]
+    fn router(&self) -> &SessionReassembly {
+        &self.transport.rx().router
+    }
+
+    /// The face's Router, to sweep or end chains of.
+    #[inline(always)]
+    fn router_mut(&mut self) -> &mut SessionReassembly {
+        &mut self.transport.rx_mut().router
+    }
+
     /// Tell `site`, the face's send place, what the step of the pump begun at `mark` left of
     /// the link, read off the read's own handles on it (the pump's link and the records' actions),
     /// so a look at the face lends nothing of the place: whether the link owes its stack a write,
@@ -2079,11 +2167,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// took a unit of the link's input, a step that took none leaving none to read at once
     /// (`ReadFacts::after_step`). Nothing while no pump is written.
     fn tell_facts(&self, site: &DirectSite<L, C>, mark: WriteMark, took: bool) {
-        let Some(records) = self.records.as_ref() else {
+        let (Some(records), Some(pump)) = (self.records(), self.pump()) else {
             return;
         };
-        // SAFETY: the records are held exactly while the pump is written in its place.
-        let link = unsafe { self.pump.assume_init_ref() }.link();
+        let link = pump.link();
         let facts = site.facts();
         facts.read_wrote(mark, link);
         let actions = &records.actions;
@@ -2107,11 +2194,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// Drop the pump, when one is written, and what its steps are handed: its deadlines go with
     /// it. The wire stays, for the session's record of the link to close.
     fn drop_pump(&mut self) {
-        if self.records.take().is_some() {
+        let (rx, records) = self.transport.parts_mut();
+        if records.take().is_some() {
             // SAFETY: the records are held exactly while the pump is written in its place
             // (`CoopEngine::place_link_session`), and no step of it is under way: a step holds
             // the slot borrowed, as this does.
-            unsafe { self.pump.assume_init_drop() };
+            unsafe { rx.pump.assume_init_drop() };
         }
         // A deadline of the pump left behind would have each read's wait end at once while no
         // pump is stepped to move it on.
@@ -2238,7 +2326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     #[cfg(feature = "group")]
     fn leave_group(&mut self) {
         if let Some(pump) = self.group.take() {
-            pump.leave(&mut self.router);
+            pump.leave(self.router_mut());
         }
     }
 
@@ -2430,18 +2518,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
     }
 }
 
-/// The cell a face's Router is lent in for each step of the face's pump, where the pump's receive
-/// looks for it (`DirectSlot::lend`).
-struct RouterCell(LendCell<SessionReassembly>);
-
-// SAFETY: the cell holds a pointer only while the holder of its face's read slot lends that face's
-// Router in it (`CoopEngine::walk_pump`), and it is read and written only by that holder and by the
-// face's pump inside the holder's step, with the slot held: by one thread at a time, which is all
-// a `Cell` asks. The Router it points at lies in the slot, behind the same lock.
-unsafe impl Send for RouterCell {}
-// SAFETY: as `Send`: no thread that does not hold the face's read slot reaches the cell.
-unsafe impl Sync for RouterCell {}
-
 /// The face of a session whose read steps the one link itself: the link's session and what its
 /// life is carried out with ([`DirectSlot`]), behind the form's lock, which a read holds while it
 /// steps the pump; and what the link's end shares with the read.
@@ -2466,10 +2542,6 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// written before it, ahead of the reading.
     #[cfg(wz_face_places)]
     up_at_take: AtomicU64,
-    /// Where the face's Router is lent to its pump for each step (`DirectSlot::lend`): the face's
-    /// own, so a read that steps this face's pump on one thread and a read that steps another
-    /// face's on another each lend and find their own face's Router.
-    router_cell: RouterCell,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
     /// rows reads, each read with no lock: a read of several faces waits for the earliest of them
@@ -2582,22 +2654,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            addr_of_mut!((*at).router_cell).write(RouterCell(core::cell::Cell::new(None)));
-            // The cell lies in the face, where the face does until it is dropped; the slot, which
-            // holds the handle and each pump's copy of it, is dropped with the face, and a handle
-            // does nothing with the cell in its drop.
-            let lend = RouterLend::over(PlacedRef::of_place(NonNull::new_unchecked(addr_of_mut!(
-                (*at).router_cell.0
-            ))));
             <CoopForm as LockForm>::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).slot)),
                 |slot| {
                     slot.write(Confined(DirectSlot {
                         at: row,
-                        pump: MaybeUninit::uninit(),
-                        records: None,
-                        router,
-                        lend,
+                        transport: FaceRead::new(LinkRx::new(router), None),
                         opened: None,
                         refusal: None,
                         brought_up: false,
@@ -3199,7 +3261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
         // The lost link's chains end with it: the next link's fragments would be spliced onto
         // them. The face's Router keys its link's chains by no peer (`ChainPeers::LINK_KEYED`),
         // so the empty key names them all, and no zid is read for it.
-        let _ended = self.slot.router.abort_peer(&[]);
+        let _ended = self.slot.router_mut().abort_peer(&[]);
         if let Some(id) = self.slot.face_id(self.core) {
             self.core.lose_face_link(at, id);
             // A get whose last leg the face held ended with it: the delivery after the read hands
@@ -3217,7 +3279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, now_us: u64) {
-        if let Some(facts) = self.slot.records.as_ref().map(FaceRecords::up_facts) {
+        if let Some(facts) = self.slot.records().map(FaceRecords::up_facts) {
             self.core.bring_up_with(self.slot.at(), now_us, facts);
         }
         self.slot.brought_up = true;
@@ -3359,11 +3421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> Result<bool, OpenError> {
         self.pump_turn(face, slot, now_us, now_ms);
         // A step that ended the pump made the life due at once (`Self::pump_turn`).
-        let moved = now_us >= face.read.due.life_us()
-            || slot
-                .records
-                .as_ref()
-                .is_some_and(|records| records.actions.is_established());
+        let moved = now_us >= face.read.due.life_us() || slot.established();
         let mut up = false;
         if moved {
             #[cfg(test)]
@@ -4117,7 +4175,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // A link's due word that came (re-armed from elsewhere, or a deadline to judge) is read by
         // a whole turn, whose step reads the link's deadlines and holds the word again.
-        if slot.router.due_ms() != u64::MAX
+        if slot.router().due_ms() != u64::MAX
             || pass.now_us >= face.read.due.pump_us()
             || pass.now_us >= face.wait_due_us(self.direct.epoch_us)
         {
@@ -4142,7 +4200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         slot.tell_facts(&face.site, mark, took);
         face.read.due.set_pump_us(due_us);
-        if ended || slot.router.due_ms() != u64::MAX {
+        if ended || slot.router().due_ms() != u64::MAX {
             face.read.marks.mark_quiet(None);
         }
         if ended {
@@ -4221,7 +4279,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .unwrap_or(core::num::NonZeroUsize::MIN)
         };
         // The group's members are peers of its face: their chains lie in the face's Router.
-        let DirectSlot { group, router, .. } = &mut *slot;
+        let DirectSlot {
+            group, transport, ..
+        } = &mut *slot;
+        let router = &mut transport.rx_mut().router;
         let Some(pump) = group.as_mut().filter(|pump| pump.holds_session()) else {
             return true;
         };
@@ -4637,18 +4698,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The read's last step of the link, made with nothing of the session held, may have ended
         // its session: the face no longer stands from here on. Read off the read's own handle on
         // the link's actions, so the look lends nothing of the face's send place.
-        let established = slot
-            .records
-            .as_ref()
-            .is_some_and(|records| records.actions.is_established());
-        core.end_closed_facts(slot.at(), established);
+        core.end_closed_facts(slot.at(), slot.established());
         if let Some(wait) = wait {
             self.hand_back_wait(core, wait);
         }
         let now_us = core.now_us();
         let now_ms = core.session_time.ms_at(now_us);
         let input = slot.next_input(core, &face.end, now_us);
-        let chains_due = now_ms >= slot.router.due_ms();
+        let chains_due = now_ms >= slot.router().due_ms();
         // The life moves on only by what the link brings or at its own time: a link that is up
         // and brings nothing is not looked at for the rest of the bookkeeping.
         let moves_link = input != LinkInput::Tick || now_us >= face.read.due.life_us();
@@ -4664,7 +4721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(test)]
             core.services.set(core.services.get() + 1);
             if chains_due {
-                slot.router.sweep(now_ms);
+                slot.router_mut().sweep(now_ms);
             }
             core.sweep_gets(now_us);
             // A get the sweep timed out is handed out by the delivery after the read.
@@ -4720,9 +4777,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(any(feature = "listen", feature = "group"))]
             face.read.marks.set_rests(
                 face.read.due.life_us() == u64::MAX
-                    && slot.records.is_none()
+                    && slot.records().is_none()
                     && slot.opened.is_none()
-                    && slot.router.due_ms() == u64::MAX
+                    && slot.router().due_ms() == u64::MAX
                     && record.is_none_or(|row| {
                         matches!(row.row.life.phase(), LinkPhase::Idle | LinkPhase::Closed)
                             && !matches!(row.link, Link::Dialing(_))
@@ -4790,11 +4847,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             && lone_link
             && slot.opened.is_none()
             && !face.end.over()
-            && slot.router.due_ms() == u64::MAX
-            && slot
-                .records
-                .as_ref()
-                .is_some_and(|records| records.actions.is_established())
+            && slot.router().due_ms() == u64::MAX
+            && slot.established()
             && !core.transport.links.ports_to_ask()
             && !core.ledger.owes(now_us, core.seen());
         if !quiet {
@@ -4842,9 +4896,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The walk of the pump `slot` holds at `now_us` (`now_ms` on its session's epoch), due at
-    /// `due_us` by its face's row (`FaceRead::walk`): `Due` where that time came or something
-    /// was asked of its session from outside, `Resume` otherwise, the slot's Router lent to the
-    /// receive for each unit it takes (`PumpRx`). Whether the pump ended, when it is due next and
+    /// `due_us` by its face's row (`FaceRead::walk_beside`): `Due` where that time came or
+    /// something was asked of its session from outside, `Resume` otherwise, the row's Router lent
+    /// to the receive for each unit it takes (`LinkRx`). Whether the pump ended, when it is due next and
     /// whether the walk took a unit of the link's input (`PumpStep`); `None` while no pump is
     /// written.
     fn walk_pump(
@@ -4854,35 +4908,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         now_us: u64,
         now_ms: u64,
     ) -> Option<PumpStep> {
-        let DirectSlot {
-            pump,
-            records,
-            router,
-            lend,
-            ..
-        } = slot;
-        let records = records.as_mut()?;
-        let settled = records.actions.is_established();
-        // SAFETY: the records are held exactly while the pump is written in its place.
-        let pump = unsafe { pump.assume_init_mut() };
-        let input = if now_us >= due_us || pump.owes_out_of_band() {
+        let input = if now_us >= due_us || slot.pump()?.owes_out_of_band() {
             ReadInput::Due
         } else {
             ReadInput::Resume
         };
-        let mut rx = PumpRx {
-            pump,
-            router,
-            lend,
-            settled,
-        };
-        let mut read = FaceRead::over(&mut rx);
-        let mut hand = DirectSink::link(self, records);
-        let walked = read.walk(input, now_ms, &mut hand);
-        let taken = read.taken();
+        let read = &mut slot.transport;
+        let before = read.taken();
+        let walked = read.walk_beside(input, now_ms, |records| {
+            records
+                .as_mut()
+                .map(|records| DirectSink::link(self, records))
+        })?;
+        let taken = read.taken().wrapping_sub(before);
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
-        let due_us = rx.pump.due_ms(now_ms).map_or(u64::MAX, |due_ms| {
+        // SAFETY: the records are held exactly while the pump is written in its place, and the
+        // walk, which they were handed to, leaves them held.
+        let pump = unsafe { read.rx_mut().pump.assume_init_mut() };
+        let due_us = pump.due_ms(now_ms).map_or(u64::MAX, |due_ms| {
             now_us.saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
         });
         Some(PumpStep {
@@ -5046,8 +5090,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let held = HeldFace::new(0, face_id);
         let end = face.end_handle();
-        // The link's session is made under the session's lock, its pump in the slot's place, which
-        // the read that makes it holds.
+        // The link's session is made under the session's lock, its pump in the row's receive
+        // column, which the read that makes it holds.
+        let (place, lend) = slot.transport.rx_mut().placing();
         let mut calls = LinkMaking {
             #[cfg(any(feature = "queryable", feature = "shared-key-ids", wz_round))]
             session: &mut core.session,
@@ -5075,9 +5120,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 timeouts: core.config.timeouts,
             },
             PumpPlace {
-                place: &mut slot.pump,
+                place,
                 end,
-                lend: slot.lend.clone(),
+                lend,
                 // SAFETY: the row lies where it was made for the session's life, longer than any
                 // link it holds, and the word is written by the link it is lent to, as its form
                 // allows (`RowWord`); a link let go of may still have it read anew (a close's
@@ -5102,7 +5147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
         core.link_tables(held, reads_key_ids);
-        slot.records = Some(dispatch);
+        *slot.transport.beside_mut() = Some(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         face.read.marks.set_rests(false);
         // No publish whose take came before is sent on the link the place is given now: the zero
@@ -6034,7 +6079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.0.session_time.ms_at(core.0.clock.now_us())
         };
         let mut held = <CoopForm as LockForm>::lock(&self.direct.dial().slot);
-        f(&mut held.0.router, now_ms)
+        f(held.0.router_mut(), now_ms)
     }
 
     /// Run `f` on the reassembly Router of the face at row `row` of the face table, with the time
@@ -6052,7 +6097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.0.session_time.ms_at(core.0.clock.now_us())
         };
         let mut held = <CoopForm as LockForm>::lock(&face.slot);
-        Some(f(&mut held.0.router, now_ms))
+        Some(f(held.0.router_mut(), now_ms))
     }
 
     /// How many faces of the face table, but the one at row `row`, find a Router lent where
@@ -6062,14 +6107,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn faces_lent_beside(&self, row: usize) -> Option<usize> {
         let face = self.direct.face_at(row)?;
         let mut held = <CoopForm as LockForm>::lock(&face.slot);
-        let DirectSlot { router, lend, .. } = &mut held.0;
-        Some(lend.lend_for(router, || {
+        let LinkRx { router, lend, .. } = held.0.transport.rx_mut();
+        Some(RouterLend::over(&*lend).lend_for(router, || {
             self.direct
                 .iter()
                 .filter(|&other| {
                     !core::ptr::eq(other, face)
                         && <CoopForm as LockForm>::try_lock(&other.slot)
-                            .is_some_and(|other| other.0.lend.is_lent())
+                            .is_some_and(|other| other.0.transport.rx().router_lent())
                 })
                 .count()
         }))
