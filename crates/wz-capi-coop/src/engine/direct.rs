@@ -64,6 +64,7 @@ use wz_runtime_coop::faces::{
     Dial, DialNamed, FaceAt, FaceSite, LinkEnd, ReadFacts, SendParts, WireParts, WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
+use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::session_runtime::RowCell;
 #[cfg(not(feature = "threads"))]
@@ -3486,11 +3487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
 
     /// Every row of the table, made or not, in the order of the face table's places: `None` for a
     /// row not made yet where the tables take their memory on use.
-    #[cfg(all(
-        test,
-        feature = "std",
-        any(all(feature = "group", feature = "app-transport"), feature = "listen")
-    ))]
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
     pub(super) fn row_faces(&self) -> impl Iterator<Item = Option<&DirectFace<L, C>>> {
         #[cfg(not(wz_on_use))]
         {

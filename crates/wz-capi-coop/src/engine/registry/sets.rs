@@ -56,9 +56,7 @@ pub(in crate::engine) struct SetSource {
     limits: SessionLimits,
     /// Whether the dial role's face has a peer: `false` for a session that dials nothing.
     dial: bool,
-    /// How many places the session's faces take: one for each set the plan counts. Read by the
-    /// tests that build a face table of their own; the session's table counts its own places.
-    #[cfg(test)]
+    /// How many places the session's faces take: one for each set the plan counts.
     places: usize,
 }
 
@@ -87,7 +85,6 @@ impl SetSource {
             peer: peers.rows,
             limits,
             dial: peers.dial,
-            #[cfg(test)]
             places,
         })
     }
@@ -103,13 +100,11 @@ impl SetSource {
             peer: peers.rows,
             limits,
             dial: peers.dial,
-            #[cfg(test)]
             places: peers.sets(),
         }
     }
 
     /// How many places the session's faces take.
-    #[cfg(test)]
     pub(super) fn places(&self) -> usize {
         self.places
     }

@@ -3065,7 +3065,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "peer tables" {
             ours.count * faces
-        } else if ["room places", "face rows"].contains(&theirs.part()) {
+        } else if theirs.part() == "room places" {
             // Its dial role's face holds a place all the same, first, beside the faces'.
             ours.count * (1 + faces)
         } else if FACE_PARTS.contains(&theirs.part()) {
