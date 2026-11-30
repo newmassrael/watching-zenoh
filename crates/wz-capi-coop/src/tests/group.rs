@@ -249,8 +249,8 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
     });
     assert_eq!(rows, 1, "the other member, one link");
     assert_eq!(allocations, 0, "the walk allocates nothing");
-    let row = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
-    assert_eq!(row.group.as_deref(), Some(endpoint.as_str()));
+    let (row, texts) = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
+    assert_eq!(row.group_endpoint(&texts), Some(endpoint.as_str()));
     assert!(row.is_multicast);
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);

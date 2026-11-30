@@ -726,6 +726,85 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   read; then the quiet pass's one take. `pump_wait` answers a `ControlFlow`: `Break` with the read's
   answer, `Continue` with what the wait leaves the turn. Removed: `read_pass` and `KeptPass`. `KeptWaits` stays as
   the pump's state across its passes.
+- **S1g-4a, the slot keeps no pointer into its row.** `DirectSlot` held two pointers into the face
+  whose slot it is (`read`, the read half, and `row_due`, the row's due word), so its methods could
+  write the row's words without the row. They are gone: every method that writes the row's words
+  takes the row (`DirectFace`), whose fields a holder of the slot reaches as it reaches the slot
+  (`drop_pump`, `drop_link`, `let_go`, `let_go_receive`, `owes_placing`, `clear`, `seat_group`,
+  `next_input`, `wait_due`, `group_turn`). The slot's own drop drops the pump alone
+  (`drop_receive`): the row, dropped with it, ends what its words held. Next, S1g-4b: the slot's
+  columns move into the row's read column type, one per lock (TL4 below), and `DirectSlot` goes.
+- **TL4 in S1g-4, by the hold that writes each field.** With `threads` a face is reached under two
+  holds: its read slot (the pump's step: receipts, the lease, keep-alives) and its send place (every
+  send: sequence numbers, lent slots). One hold for both would put the send place around the pump's
+  step, and a step hands records out to callbacks that send (`DirectSink::drain_pushes`), which
+  would then wait on the place their own read holds. So the halves are split by the hold that
+  writes each field: `LinkState::tx` (`transport_tx::LinkTx`, the transmit half) is written only
+  under the send place, and a write the pump owes it (a keep-alive, an acknowledgement) takes the
+  place for that write alone, after its records, as a send does; the stamps and the due
+  (`StampWords`, `DueWord`) are already words, written by the read and read by anyone. Before the
+  locks inside `LinkTx` come out, each field the step writes is listed against its hold, and the
+  session's kernel likewise; a field both holds write stays a word. Without `threads` both holds
+  are the confined form's cells already.
+- **TL4's field split, the inventory (read on `02a2916bcc`).** Every lock of a link's two halves
+  that the direct form reaches, with its writers (`session_actions.rs` `sa:`, `transport_tx.rs`
+  `tt:`) and the hold each writer runs under there: the read slot (the pump's step, the handshake,
+  the look), the send place (a send of the program's, a replay's turn) or the session's lock (a
+  placement, an aggregate's join). The hold is read off the caller's role in the direct engine and
+  is to be confirmed at each code step by the step's own test.
+
+  | field | writers | holds | split |
+  |---|---|---|---|
+  | `LinkState::transport_deletion_taken` (`R::Mutex<bool>`) | `peer_deleted_transport` sa:9357, `reset_for_reopen` sa:15870; read by `take_transport_deleted`, `out_of_band_signalled`, `out_of_band_owed` | read slot | a word, the read's |
+  | `LinkState::close_reason` (`R::Mutex<Option<CloseReason>>`) | `stage_close_reason` sa:16582 (the machine's duty), `send_close_frame_with_reason` sa:17184, `reset_for_reopen` sa:15865 | read slot, and the send place where the program closes | a word: two holds write it (built: \`LinkState::close_reason\` and \`set_close_reason\` over \`CloseReason::word_of\`) |
+  | `LinkState::link_lease` (`R::Mutex<Option<LinkLease>>`) | `install_link_admission` sa:9503, `install_placed_link_admission` sa:9516; read by the admission checks sa:9529 to sa:9610 | session's lock, at the placement, before any step | a fact of the placement, as `PlacedFacts` |
+  | `LinkState::declared_reliability`, `priority_range` (`transport-multilink`) | `set_link_reliability` sa:6975, `set_link_priority_range` sa:6985; read by `reliability` sa:2301 and `TxRoute::select_link` tt:1091 | read slot, at establishment, before the send gate opens | facts written before the gate opens; not in the twin's build |
+  | `LinkState::shm_rx` (`session-extshm`) | `acknowledge_shm_slice` sa:8485 (a receive), the Open handshake sa:8782, sa:8815, `withdraw_shm_rx` sa:8711; `shm_take_handoff_update` sa:8833 (a send) | read slot and send place | stays a lock: one value both halves move |
+  | `LinkTx::shm_tx` (`session-extshm`) | `keep_declared_handoff` sa:8758 (the Open sent); read by `shm_tx_over` sa:11672 for each send | read slot, during the handshake, before the gate opens | a fact of the handshake |
+  | `LinkTx::stats_slot` (`transport-stats`) | `add_link` sa:7054, `del_link` sa:7089 | session's lock, at an aggregate's join | a fact of the placement and the join |
+  | `TransportTx::conduits` (`R::Mutex<BatchTx>` a priority) | `push` tt:1815 (a send), `drain_conduits` tt:1495 and `send_open_lent_batches` tt:1535 (a send's flush and the step's), `abort_lent_batches` sa:4591 and `move_lent_batches_off` sa:4621 (a loss, at the look) | send place, read slot, session's lock | the send place's: the step's flush and a loss take the place for that write, as a send does |
+  | `TransportTx::fragment_credit`, `lanes`, `metrics` | `set_fragment_credit` tt:210 (establishment), `take_fragment_credit` tt:243 (a send); `shape_lanes` tt:276 (placement); `metrics` tt:310 from sends, receives and the stats doors | establishment and the send place; placement; every hold | credit: the send place's once the gate opens; lanes: a fact; metrics: a lock (every hold records) |
+
+  The session's kernel (`SessionCore`: `facts`, `held_answer`, the four handshake chains, `auth`,
+  `egress_reply_gate`, `declaration_cache`, `declaration_sync`, `node_ids`, `OutOfBandState`) is
+  read the same way at the step that takes its locks out. The first code step made
+  `close_reason` a word: the read's tell of a link's facts at every step of its pump took its
+  lock (`DirectSlot::tell_facts`, `SessionLinkActions::close_reason`). `transport_deletion_taken`
+  is `transport-multilink`'s, not the twin's, and follows with the multilink facts. Next are
+  the conduits under the send place, whose test is a step's flush that finds the place held by a
+  send waiting for it rather than writing beside it.
+- **TL4's conduits, in three commits.** C1 (built): every take of a conduit's lock goes through
+  `TxConduits::with_conduit` and `try_with_conduit` (`transport_tx.rs`), the only code that names
+  the lock; the send's push, a drain, the lent batches' send, a group JOIN's `advertise`, the
+  loss's `abort_lent_batches`, `move_lent_batches_off` and the gauge `batch_staged_messages` call
+  them. C2: each take in the direct form with `threads` is made with the face's send place held,
+  checked where it is taken: a test build's take asks the runtime whether the calling thread holds
+  the place (a mark the place's hold writes), and the suites run with the check. The takes that do
+  not hold it today are named by that run; the reading of their callers says which: the loss's
+  `abort_lent_batches` and the reconnect's `move_lent_batches_off` are made at the look, under
+  the session's lock, which a send takes after the place, so they become owed to the place and paid
+  after the lock as `DirectSlot::pay_site` pays the place's change; a flush of the writer's window
+  made by the pump's step takes the place for the flush alone. C3: the conduit's lock is the
+  runtime's choice (a lock kind of its own beside `Runtime::Mutex`), every runtime but the direct
+  form's keeping its mutex, the direct form's a cell whose every take C2's check proved under the
+  place: one lock fewer on every send, and a droppable send's try of a conduit, which another send
+  of the face can no longer hold, becomes its try of the place, which `LinkRooms` already answers.
+- **TL4's conduits, read by C2: they keep their lock.** C2's check (`c27998ce91`, reverted) named
+  the takes of a conduit made outside the face's send place: the pump step's keep-alive
+  (`FaceRx::serve` to `drive::judge_keepalive` to the session's send) and every write of a
+  group's (its step's JOIN through `GroupTxStage`, its program's sends). A group has no other hold
+  than its conduits' locks: its senders on any thread and its step meet there, which is why its
+  limits drop a message behind a held conduit at once (`GroupTxCore::new`). A face's step could
+  take the place for its keep-alive only by waiting on it, and a sender holds the place across its
+  wait for room on the link: the read would then stop reading for as long as a send waits for the
+  peer to read, and two peers sending into full buffers would wait on each other until
+  `wait_before_close`. zenoh-pico's reader never takes its transmit lock (its keep-alive is its
+  lease task's); the direct read is both, so its step must not wait on the place. A conduit is
+  therefore written under two holds, the place's sends and the read's step, and by TL4's own rule
+  it stays a lock: an uncontended one on a send, since the place already orders a face's sends,
+  contended only by the step's keep-alive and flush. C3 is not made. C1's funnel
+  (`TxConduits::with_conduit`, `try_with_conduit`) stays: the one place the conduit's lock is
+  named.
 
 The commits still to write, in this order:
 

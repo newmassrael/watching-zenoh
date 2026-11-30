@@ -1492,14 +1492,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // the priority selects its conduit, so the drain and the staging
             // seam agree by construction on which conduit is which.
             let priority = TxConduits::<R>::conduit_priority(idx);
-            let conduit = self.tx.conduits.conduit(priority);
             let drain = |batch: &mut BatchTx| self.flush_conduit(priority, batch);
             if wait {
-                R::with_mutex_mut(conduit, drain);
+                self.tx.conduits.with_conduit(priority, drain);
             } else {
                 // `None`: held by a sender, who will ask again. Nothing is open in this call's
                 // view of that conduit that the sender's own call does not own.
-                every_conduit &= R::try_with_mutex_mut(conduit, drain).is_some();
+                every_conduit &= self.tx.conduits.try_with_conduit(priority, drain).is_some();
             }
         }
         every_conduit
@@ -1532,10 +1531,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 continue;
             }
             let priority = TxConduits::<R>::conduit_priority(idx);
-            taken |= R::try_with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
-                self.flush_conduit(priority, batch)
-            })
-            .is_some();
+            taken |= self
+                .tx
+                .conduits
+                .try_with_conduit(priority, |batch| self.flush_conduit(priority, batch))
+                .is_some();
         }
         taken
     }
@@ -1812,12 +1812,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             };
             self.write(batch, on.held, on.priority, on.reserved, emit, body)
         };
-        let conduit = self.tx.conduits.conduit(on.priority);
+        let conduits = &self.tx.conduits;
         let held_drop = match take {
-            ConduitTake::Wait => return Pushed::Written(R::with_mutex_mut(conduit, write)),
+            ConduitTake::Wait => {
+                return Pushed::Written(conduits.with_conduit(on.priority, write));
+            }
             #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
             ConduitTake::Once => {
-                return match R::try_with_mutex_mut(conduit, write) {
+                return match conduits.try_with_conduit(on.priority, write) {
                     Some(pushed) => Pushed::Written(pushed),
                     None => Pushed::NotTaken,
                 };
@@ -1828,8 +1830,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let _ = held_drop;
         let mut write = Some(write);
         loop {
-            let taken =
-                R::try_with_mutex_mut(conduit, |batch| write.take().map(|write| write(batch)));
+            let taken = conduits
+                .try_with_conduit(on.priority, |batch| write.take().map(|write| write(batch)));
             match taken {
                 Some(Some(pushed)) => return Pushed::Written(pushed),
                 // The write runs in the one call that takes the lock.
@@ -3578,16 +3580,15 @@ impl<R: SessionRuntime> GroupTx<R> {
     pub fn advertise(&self, on: &mut crate::sn::MulticastTxConduits) {
         for wire in 0..Priority::NUM {
             let priority = Priority::from_wire(wire as u8);
-            R::with_mutex_mut(
-                self.tx.conduits.conduit(priority),
-                |_batch: &mut BatchTx| {
+            self.tx
+                .conduits
+                .with_conduit(priority, |_batch: &mut BatchTx| {
                     #[cfg(feature = "transport-batching")]
                     self.route().flush_conduit(priority, _batch);
                     for reliable in [true, false] {
                         on.set_next(priority, reliable, self.next_sn(priority, reliable));
                     }
-                },
-            );
+                });
         }
         if let Some(driver) = self.link.hold() {
             crate::link::BoxedLinkDriver::tx_fence(&*driver);
@@ -4523,6 +4524,43 @@ impl<R: SessionRuntime> TxConduits<R> {
         conduit_row(&self.sending, priority)
     }
 
+    /// Run `f` on the conduit `priority` rides, under its lock, waiting for a holder: one of the
+    /// two takes of a conduit, so whatever a conduit's lock becomes (a lock, or the send place of
+    /// the face that holds the session, `docs/design/u1-one-session-core.md` TL4) is chosen here
+    /// alone. See [`Self::conduit_of`] for which conduit that is.
+    #[inline(always)]
+    pub(crate) fn with_conduit<U>(
+        &self,
+        priority: Priority,
+        f: impl FnOnce(&mut BatchTx) -> U,
+    ) -> U {
+        R::with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
+    }
+
+    /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
+    /// holds the conduit now. Its takers are a send of a network message and a batch's drain.
+    #[cfg(any(
+        feature = "transport-batching",
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    #[inline(always)]
+    pub(crate) fn try_with_conduit<U>(
+        &self,
+        priority: Priority,
+        f: impl FnOnce(&mut BatchTx) -> U,
+    ) -> Option<U> {
+        R::try_with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
+    }
+
     /// The conduit `priority` rides. With `transport-qos` this is zenoh's
     /// `TransmissionPipeline::stage_in[priority]`
     /// (`io/zenoh-transport/src/common/pipeline.rs`) — each priority
@@ -4539,8 +4577,12 @@ impl<R: SessionRuntime> TxConduits<R> {
     ///
     /// Read by every build: a group's JOIN reads each conduit under its lock
     /// (`GroupTx::advertise`) whether or not the build sends a network message.
-    pub(crate) fn conduit(&self, priority: Priority) -> &R::Mutex<BatchTx> {
-        conduit_row(&self.conduits, priority)
+    #[inline(always)]
+    fn conduit_of(
+        conduits: &[R::Mutex<BatchTx>; TX_CONDUITS],
+        priority: Priority,
+    ) -> &R::Mutex<BatchTx> {
+        conduit_row(conduits, priority)
     }
 
     /// `priority` -> conduit index. The wire priority byte IS the index under

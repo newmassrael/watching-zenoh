@@ -58,6 +58,45 @@ pub enum CloseReason {
     ConnectionToSelf = 7,
 }
 
+impl CloseReason {
+    /// Every reason, at its wire value.
+    const ALL: [CloseReason; 8] = [
+        CloseReason::Generic,
+        CloseReason::Unsupported,
+        CloseReason::Invalid,
+        CloseReason::MaxSessions,
+        CloseReason::MaxLinks,
+        CloseReason::Expired,
+        CloseReason::Unresponsive,
+        CloseReason::ConnectionToSelf,
+    ];
+
+    /// `reason` as one word that names none as well: `0` for none, the wire value and one for a
+    /// reason. What a link keeps its staged reason in, so its holders write and read it with a
+    /// store and a load and no lock (`crate::session_actions::LinkState::close_reason`).
+    #[inline]
+    pub const fn word_of(reason: Option<CloseReason>) -> u64 {
+        match reason {
+            None => 0,
+            Some(CloseReason::Generic) => 1,
+            Some(CloseReason::Unsupported) => 2,
+            Some(CloseReason::Invalid) => 3,
+            Some(CloseReason::MaxSessions) => 4,
+            Some(CloseReason::MaxLinks) => 5,
+            Some(CloseReason::Expired) => 6,
+            Some(CloseReason::Unresponsive) => 7,
+            Some(CloseReason::ConnectionToSelf) => 8,
+        }
+    }
+
+    /// The reason `word` names ([`Self::word_of`]): none for `0` and for a word no reason is.
+    #[inline]
+    pub fn of_word(word: u64) -> Option<CloseReason> {
+        let code = usize::try_from(word.checked_sub(1)?).ok()?;
+        Self::ALL.get(code).copied()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::CloseReason;
@@ -81,5 +120,22 @@ mod tests {
             assert_eq!(reason as u8, wire, "{reason:?}");
         }
         assert_eq!(CloseReason::default(), CloseReason::Generic);
+    }
+
+    /// Every reason and none come back from the word they are kept in, each word apart; a word no
+    /// reason is names none. Turned red by a word of a reason that reads back as another, or by
+    /// none and `Generic` sharing a word.
+    #[test]
+    fn a_reason_kept_in_a_word_reads_back_as_itself() {
+        let mut words = std::collections::BTreeSet::new();
+        assert_eq!(CloseReason::of_word(CloseReason::word_of(None)), None);
+        assert!(words.insert(CloseReason::word_of(None)));
+        for reason in CloseReason::ALL {
+            let word = CloseReason::word_of(Some(reason));
+            assert_eq!(CloseReason::of_word(word), Some(reason), "{reason:?}");
+            assert!(words.insert(word), "{reason:?} shares a word");
+        }
+        assert_eq!(CloseReason::of_word(9), None, "past the last reason");
+        assert_eq!(CloseReason::of_word(u64::MAX), None);
     }
 }

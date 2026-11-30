@@ -328,7 +328,13 @@ impl SessionEngine for SharedSession {
         self.face_record.begin_history(self, register);
     }
 
-    fn announced_face_link_at(&self, at: usize) -> Option<wz_session_core::face::FaceLinkRow> {
+    fn announced_face_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
         self.face_record.announced_face_link_at(at)
     }
 

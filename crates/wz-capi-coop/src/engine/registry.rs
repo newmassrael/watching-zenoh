@@ -624,10 +624,18 @@ unsafe fn let_go_set(row: &mut RowHold) {
 /// holds it, found by the face's place and id ([`HeldFace`]), and the faces held beside it. A face
 /// whose place is kept for its departure untold holds no set any walk or lookup reads.
 pub(super) trait FaceSets {
-    /// The set of the face `face` names, while that face holds its place.
+    /// The set of the face `face` names, while that face holds its place: read by the gets' legs
+    /// (`query`), the tokens' history (`liveliness`), the synced event and the direct read's key
+    /// gate (`not(wz_round)`), and by no build of the round with none of them.
+    #[cfg(any(
+        feature = "query",
+        feature = "liveliness",
+        feature = "declarations-synced-event",
+        not(wz_round)
+    ))]
     fn set(&self, face: HeldFace) -> Option<&FaceRow>;
 
-    /// [`Self::set`], to write.
+    /// The set of the face `face` names, to write, while that face holds its place.
     fn set_mut(&mut self, face: HeldFace) -> Option<&mut FaceRow>;
 
     /// Hand `with` the set of the face `face` names, to write, and the sets of the other faces
@@ -2703,8 +2711,8 @@ impl Dispatch<'_> {
     }
 
     /// [`Self::dispatch_to`] for one record of face `face` lent where its frame lies
-    /// ([`Self::dispatch_record`]).
-    #[cfg(not(feature = "queryable"))]
+    /// ([`Self::dispatch_record`]): the direct read's, which a form that keeps the round has not.
+    #[cfg(all(not(feature = "queryable"), not(wz_round)))]
     pub(super) fn dispatch_record_to<S>(
         &mut self,
         face: HeldFace,
@@ -3069,6 +3077,12 @@ pub(super) mod test_faces {
     }
 
     impl FaceSets for TestFaces {
+        #[cfg(any(
+            feature = "query",
+            feature = "liveliness",
+            feature = "declarations-synced-event",
+            not(wz_round)
+        ))]
         fn set(&self, face: HeldFace) -> Option<&FaceRow> {
             let held = self.ids.get(face.at())? == &Some(face.id());
             // SAFETY: a held place holds a whole set.
