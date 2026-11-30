@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Layer E's cooperative drop-in leg held a wildcard subscriber to an answer zenoh-pico does not give: two real pico programs in the same shape (a peer subscriber on demo/**, a client declaring a publisher) deliver nothing, 3 of 3, while an exact key delivers. The answer is wz's own beyond the preset (interest-answer, always on the tokio engine), so the library's facts note now lists what a build does beyond the preset, and the leg holds a build to the extension or to the preset, the real pico pair running first as the control. Layer E becomes a leg ledger, so its tokio half, the defconfig and its cooperative half each run whatever the others did. An acknowledgement of a red run names every job that failed in it. A scheduled watch cancels a CI or Platform run that stands queued with no job past 45 minutes. Two module docs clippy reads as broken lists are repaid.
+'''
+changes = '''
+- wz-abi-stamp beyond_preset fact; wz-capi-pico lists interest-answer; harness wz_capi_pico_beyond_preset.
+- pico_c_examples_on_wz_capi_dropin: the declared-publisher leg holds the preset or the extension.
+- scripts/run-ci.sh: Layer E on a leg ledger of nine legs; stalled_run_watch selftest leg.
+- hosted_red_ack.py --job and previous-run-gate.sh read and require each failed job; hosted-red-acks.md.
+- stalled_run_watch.py and .github/workflows/stalled-run-watch.yml; storage_config and zenoh_config docs.
+'''
+verification = '''
+- The declared-publisher leg: 3 of 3 with the preset build (control included) and 3 of 3 with interest-answer.
+- Layer E on the ledger ran all nine legs: 7 passed; tokio-sweep failed on a clang-less host, coop-sweep on zping.
+- clippy for every crate the doc landings touched; facts test with and without interest-answer.
+- hosted_red_ack selftest 21/21, stalled_run_watch selftest 8/8, the static gate bundle 197 with none failed.
+'''
+carry = '''
+- zping on the cooperative engine loses one reply: with the real pico pong, a counter stops one short of what was sent while every reply is on the wire (3 of 3 on this workstation, passes on another host); a receive-path race between the program thread and the read task, the next item.
+- Layer E's clang leg needs a host with clang; bx has no declaration of it yet.
+'''
