@@ -1880,158 +1880,9 @@ impl z_owned_publisher_t {
 
 // --- subscriber ------------------------------------------------------------
 
-/// Behind a `z_owned_subscriber_t` handle, a subscriber's or a liveliness subscriber's, and behind a
-/// `z_owned_queryable_t` a queryable's: the C
-/// subscription's id in the session's SSOT. Letting go of it retracts the subscription — removing
-/// it from the SSOT (so no future face replays it) and dropping every live face's wz subscriber,
-/// which emits each wire undeclare and lets the row's callback go (→ the C `drop(context)`). The
-/// C closure lies in the row ([`subscriber_sink`]), so its place holds the state alone and goes
-/// back with its handle.
-pub(crate) struct SubscriberState {
-    /// The session's engine, on the tokio engine, whose places are its pools' and hold none. On the
-    /// cooperative engine the place's lender holds it
-    /// ([`entity_engine`](crate::object_slot::entity_engine)).
-    #[cfg(feature = "engine-tokio")]
-    shared: crate::session::EngineHold,
-    /// The declaration, once made: the place is filled before the subscriber is declared, as the
-    /// closure its row calls lies in it, and one whose declaration was refused is let go of with
-    /// none.
-    declared: Option<DeclaredSubscriber>,
-    /// The loan `z_subscriber_keyexpr` hands back: the key as the session's record of the
-    /// subscription keeps it, with the declaration the record holds that the key begins with
-    /// ([`crate::keyexpr::record_loan`]).
-    pub(crate) loaned_keyexpr: z_loaned_keyexpr_t,
-}
-
-/// A subscriber's declaration: its row in the session ([`wz_capi_port::EntityRow`]), whose record
-/// of the subscription keeps its key and its entity id.
-///
-/// The declaration pico makes for the subscription's own key (the non-wild prefix for an
-/// ordinary subscriber, the whole key for a liveliness one) is held by the session's record of
-/// the subscription from its declaration on, and let go of after the subscription is retracted,
-/// which is upstream's order; the door keeps no copy of the key.
-pub(crate) struct DeclaredSubscriber {
-    row: EntityRow,
-    /// The session and the declaration the record holds that the key begins with, as the
-    /// declaration lent it ([`wz_capi_port::Declared::key`]): what the loan of the key names, and
-    /// what a key made of the loan holds.
-    record: crate::keyexpr::RecordKey,
-}
-
-impl DeclaredSubscriber {
-    /// The subscription `row` names, its key not lent yet (`bind_subscriber`).
-    pub(crate) fn new(row: EntityRow) -> Self {
-        Self {
-            row,
-            record: crate::keyexpr::RecordKey::UNLENT,
-        }
-    }
-}
-
-/// Point the cached loan of the subscriber at `state` at `lent`, the key the session's record of
-/// the subscription keeps as its declaration answered it, once declared and placed.
-///
-/// A subscription already gone when its declaration returned answers no key: no loan is bound,
-/// and `z_subscriber_keyexpr` lends the empty loan it was filled with.
-///
-/// # Safety
-/// `state` is a live subscriber [`fill_subscriber_place`] filled in a place
-/// [`Slot::take_entity`](crate::object_slot::Slot::take_entity) took, read through the pointer it
-/// was filled at, and its owner holds it.
-unsafe fn bind_subscriber(state: *mut SubscriberState, lent: wz_capi_port::KeyView) {
-    if lent.is_absent() {
-        return;
-    }
-    // The record names the engine where the subscriber reaches it, standing while the state does.
-    // SAFETY: the caller's.
-    let record = crate::keyexpr::RecordKey::lent(
-        unsafe { crate::object_slot::entity_engine(state) },
-        lent.own,
-    );
-    // SAFETY: the caller's: the state is live and its owner holds it.
-    let state = unsafe { &mut *state };
-    let Some(declared) = state.declared.as_mut() else {
-        return;
-    };
-    declared.record = record;
-    state.loaned_keyexpr = crate::keyexpr::record_loan(lent, &declared.record);
-}
-
-/// A subscriber reaches its session's engine through its place: the one count the place's lender
-/// keeps on the cooperative engine, so the subscriber holds no count of its own beside it.
-impl crate::object_slot::SessionEntity for SubscriberState {
-    #[cfg(not(feature = "engine-tokio"))]
-    type Placed = Self;
-
-    #[cfg(feature = "engine-tokio")]
-    fn kept_engine(&self) -> &crate::session::EngineHold {
-        &self.shared
-    }
-}
-
-impl SubscriberState {
-    /// The subscription's row, once declared.
-    pub(crate) fn row(&self) -> Option<EntityRow> {
-        self.declared.as_ref().map(|declared| declared.row)
-    }
-
-    /// The declaration the key was lent with ([`crate::keyexpr::RecordKey::own`]), once declared:
-    /// what a queryable's test reads where its state keeps it.
-    #[cfg(all(
-        test,
-        feature = "queryable",
-        feature = "peer",
-        not(feature = "engine-tokio")
-    ))]
-    pub(crate) fn lent_own(&self) -> Option<Option<wz_capi_port::OwnKey>> {
-        self.declared.as_ref().map(|declared| declared.record.own())
-    }
-}
-
-/// Fill `slot` with a subscriber of `engine` not declared yet. On the cooperative engine the
-/// place's lender already holds `engine` (`crate::object_slot::entity_engine`), so the state
-/// takes no count.
-pub(crate) fn fill_subscriber_place(
-    slot: crate::object_slot::Slot<SubscriberState>,
-    engine: &crate::session::EngineHold,
-) -> *mut SubscriberState {
-    #[cfg(not(feature = "engine-tokio"))]
-    let _ = engine;
-    slot.fill(SubscriberState {
-        #[cfg(feature = "engine-tokio")]
-        shared: crate::session::EngineHold::clone(engine),
-        declared: None,
-        loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-    })
-}
-
-/// The subscriber at `state` as its declaration answered: declared, its handle bound; or refused,
-/// its row having let go of the closure, its owner letting go of the place with the state.
-///
-/// # Safety
-/// `state` is a live subscriber [`fill_subscriber_place`] filled, whose owner holds it.
-pub(crate) unsafe fn settle_subscriber(
-    state: *mut SubscriberState,
-    declared: Result<wz_capi_port::Declared<EntityRow>, ZResult>,
-) -> Result<*mut SubscriberState, ZResult> {
-    match declared {
-        Ok(declared) => {
-            // SAFETY: the caller's: the owner holds the state.
-            unsafe {
-                (*state).declared = Some(DeclaredSubscriber::new(declared.id));
-                bind_subscriber(state, declared.key);
-            }
-            Ok(state)
-        }
-        Err(code) => {
-            // SAFETY: the caller's: the owner lets go of it once, here.
-            unsafe { crate::object_slot::release_entity(state) };
-            Err(code)
-        }
-    }
-}
-
-/// Owned subscriber (pico `z_owned_subscriber_t`). Handle model (see publisher).
+/// Owned subscriber (pico `z_owned_subscriber_t`), a subscriber's or a liveliness subscriber's:
+/// the entity's handle, its session's engine and its row ([`crate::entity_handle::EntityHandle`]),
+/// in the block pico's layout pads to four words.
 #[repr(C)]
 pub struct z_owned_subscriber_t {
     pub(crate) handle: *mut c_void,
@@ -2081,22 +1932,6 @@ unsafe fn free_publisher(h: *mut c_void) {
         .retract(crate::object_slot::entity_engine(state));
     crate::object_slot::release_entity(state);
 }
-/// Let go of a subscriber: its subscription is retracted, which returns once its row's callback
-/// has been let go of after its last call (pico's `_z_sync_group_wait`), unless it is made from
-/// inside a callback of this session, as the engine keeps the port's contract
-/// ([`wz_capi_port::SessionEngine::undeclare_entity`]); the key goes after, and the place
-/// with it, as the closure lies in the row.
-///
-/// # Safety
-/// `h` must be a live `SubscriberState` handle, let go of once.
-pub(crate) unsafe fn free_subscriber(h: *mut c_void) {
-    let state = h as *mut SubscriberState;
-    if let Some(row) = (*state).row() {
-        crate::object_slot::entity_engine(state).undeclare_entity(row);
-    }
-    crate::object_slot::release_entity(state);
-}
-
 impl_handle_ownership7!(
     z_owned_publisher_t,
     z_loaned_publisher_t,
@@ -2115,7 +1950,7 @@ impl_handle_ownership7!(
     z_owned_subscriber_t,
     z_loaned_subscriber_t,
     z_moved_subscriber_t,
-    free_subscriber,
+    entity,
     z_internal_subscriber_null,
     z_internal_subscriber_check,
     z_subscriber_loan,
@@ -3692,8 +3527,8 @@ pub unsafe extern "C" fn z_declare_publisher(
 static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
-    declare: declare_publisher_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_publisher_row, None),
+    background: false,
 };
 
 /// The publisher's kind of the declaration body: the options' moved encoding taken, the
@@ -3867,16 +3702,16 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: declare_subscriber_row,
-    background: None,
+    declare: crate::door::Declare::Entity(declare_subscriber_row),
+    background: false,
 };
 
 /// The background subscriber door's row.
 static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: declare_subscriber_row,
-    background: Some(let_go_subscriber),
+    declare: crate::door::Declare::Entity(declare_subscriber_row),
+    background: true,
 };
 
 /// Adopt a moved sample closure and null its block, as pico does (`_z_closure_sample_t closure =
@@ -3892,24 +3727,15 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
     closure
 }
 
-/// Let go of the place of a subscriber of either kind that keeps no handle: the row keeps the
-/// closure until the session's close lets it go, so the place goes back at once, with no wait.
-///
-/// # Safety
-/// `state` is a declared subscriber a subscriber row's kind answered, let go of once.
-pub(crate) unsafe fn let_go_subscriber(state: *mut c_void) {
-    crate::object_slot::release_entity(state.cast::<SubscriberState>());
-}
-
-/// The subscriber's kind of the declaration body: the moved closure adopted, the subscriber's
-/// place taken from its session before anything is declared, so a session with no place left
-/// declares nothing, the closure handed to its row, the subscription's own key declared and the
-/// subscription recorded and announced. A background subscriber's row holds its session's count
-/// open until it lets the closure go, which the session's close waits on.
+/// The subscriber's kind of the declaration body: the moved closure adopted, the closure handed to
+/// its row, the subscription's own key declared and the subscription recorded and announced, and
+/// its handle answered: the session's engine and the row, the key's loan written in the row
+/// ([`crate::entity_handle::EntityHandle`]). A background subscriber keeps no handle: its row
+/// holds its session's count open until it lets the closure go, which the session's close waits
+/// on.
 ///
 /// The closure is consumed on every path: any refusal below drops it and runs the C
-/// `drop(context)`, and a refused declaration lets go of the row's callback, which drops it, and
-/// of the place.
+/// `drop(context)`, and a refused declaration lets go of the row's callback, which drops it.
 ///
 /// Out of line: two rows name it, and a build that inlines the door body at each door keeps one
 /// copy of it.
@@ -3923,25 +3749,19 @@ unsafe fn declare_subscriber_row(
     callback: *mut c_void,
     options: *const c_void,
     background: bool,
-) -> Result<*mut c_void, ZResult> {
+) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
     let closure = adopt_sample_closure(callback.cast());
     // A closed session takes no declaration, and the closure this call consumed runs its drop.
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     let engine = engine_held(handle);
-    let Some(slot) = crate::object_slot::Slot::<SubscriberState>::take_entity(
-        engine,
-        crate::object_slot::Kind::Subscriber,
-    ) else {
-        return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
-    };
     let session = background.then(|| crate::session::session_let_go(zs));
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = subscriber_sink(closure, session);
-    let state = fill_subscriber_place(slot, engine);
-    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options.cast(), sink);
-    settle_subscriber(state, declared).map(|state| state.cast::<c_void>())
+    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options.cast(), sink)?;
+    Ok((!background)
+        .then(|| crate::entity_handle::EntityHandle::declared(engine, declared.id, declared.key)))
 }
 
 /// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: one request to
@@ -4469,118 +4289,13 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// A subscriber's place goes back with its owner, even while its row still holds the closure
-    /// (an undeclare from inside a callback of its session, or a background subscriber's
-    /// declaration): the closure lies in the row, whose letting go runs the C drop once, later.
-    /// Turned red by a place that waits for the row, or a C drop run with the place.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
-    #[test]
-    fn a_subscribers_place_goes_back_with_its_owner_while_its_row_holds_the_closure() {
-        use crate::object_slot::{release_entity, Kind, Slot};
-        use crate::session::{
-            engine_held, listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
-        };
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
-            DROPS.fetch_add(1, Ordering::SeqCst);
-        }
-
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame.
-        let handle = unsafe { session_handle(z_session_loan(&session)) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many subscriber places `engine` has free: each claimed, then all given back.
-        let free = |engine: &crate::session::EngineHold| {
-            let claimed: alloc::vec::Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Subscriber))
-                    .collect();
-            claimed.len()
-        };
-        let places = free(&engine);
-        assert!(places > 0, "the session's limit admits subscribers");
-
-        let slot =
-            Slot::<SubscriberState>::take_entity(&engine, Kind::Subscriber).expect("a place");
-        let closure = CClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop));
-        let sink = subscriber_sink(closure, None);
-        let state = fill_subscriber_place(slot, &engine);
-        assert_eq!(free(&engine), places - 1, "the state holds its place");
-        // SAFETY: the state's owner lets go of it once, here.
-        unsafe { release_entity(state) };
-        assert_eq!(free(&engine), places, "the place went back with its owner");
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            0,
-            "the row still holds the closure"
-        );
-        drop(sink);
-        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
-
-        drop(engine);
-        // SAFETY: the session is live and owned here, and given up by this call.
-        unsafe { z_session_drop(z_session_move(&mut session)) };
-    }
-
-    /// A subscriber reaches its session's engine through the count its place's lender keeps, and
-    /// takes none of its own: filling the place leaves the engine's count where the take put it, the
-    /// engine reached is the session's, and the release gives back the place's one count. Turned red
-    /// by a subscriber's state that holds the engine again (`fill_subscriber_place`) or a lender
-    /// read at another offset (`crate::object_slot::lent_engine`).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
-    #[test]
-    fn a_subscriber_reaches_its_engine_through_its_places_one_count() {
-        use crate::object_slot::{release_entity, Kind, Slot};
-        use crate::session::{
-            engine_held, listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
-            EngineHold,
-        };
-
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame.
-        let handle = unsafe { session_handle(z_session_loan(&session)) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        let before = EngineHold::holders(&engine);
-        let slot =
-            Slot::<SubscriberState>::take_entity(&engine, Kind::Subscriber).expect("a place");
-        let taken = EngineHold::holders(&engine);
-        assert_eq!(
-            taken,
-            before + 1,
-            "CONTROL: the place's lender holds the engine"
-        );
-        let state = fill_subscriber_place(slot, &engine);
-        assert_eq!(
-            EngineHold::holders(&engine),
-            taken,
-            "the state takes no count of its own"
-        );
-        // SAFETY: the state was filled in a place `take_entity` took, and stands until it is
-        // released below.
-        let reached = unsafe { crate::object_slot::entity_engine(state) };
-        assert!(
-            EngineHold::ptr_eq(reached, &engine),
-            "the place's engine is the session's"
-        );
-        // SAFETY: the state's owner lets go of it once, here.
-        unsafe { release_entity(state) };
-        assert_eq!(
-            EngineHold::holders(&engine),
-            before,
-            "the place's one count went back"
-        );
-        drop(engine);
-        // SAFETY: the session is live and owned here, and given up by this call.
-        unsafe { z_session_drop(z_session_move(&mut session)) };
-    }
-
     /// A publisher and its matching listener, a querier, a liveliness token and a queryable each
     /// reach their session's engine through the count their place's lender keeps, and take none of
     /// their own: each declaration adds its place's one count, and each undeclaration gives it
     /// back. Turned red by a state or a write filter that holds the engine again
-    /// (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`, `TokenState`,
-    /// `SubscriberState`), or an undeclaration that leaves its place standing.
+    /// (`PublisherState`, `WriteFilter`, `MatchingListenerState`, `QuerierState`, `TokenState`), a
+    /// queryable's handle that takes more than its one count, or an undeclaration that leaves its
+    /// place standing.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
@@ -4696,12 +4411,16 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(counted(), 1, "the queryable's place alone holds the engine");
+            assert_eq!(
+                counted(),
+                1,
+                "the queryable's handle alone holds the engine"
+            );
             assert_eq!(
                 z_undeclare_queryable(z_queryable_move(&mut queryable)),
                 Z_OK
             );
-            assert_eq!(counted(), 0, "the queryable gave its place's count back");
+            assert_eq!(counted(), 0, "the queryable's handle gave its count back");
         }
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -4727,7 +4446,6 @@ mod tests {
             z_internal_keyexpr_check, z_keyexpr_clone, z_keyexpr_drop, z_keyexpr_loan,
             z_keyexpr_move,
         };
-        use crate::object_slot::{Kind, Slot};
         use crate::session::{
             engine_held, listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
@@ -4740,26 +4458,34 @@ mod tests {
         let engine = engine_held(handle).clone();
         let key = "demo/lent/sub/**";
         let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
-        let slot =
-            Slot::<SubscriberState>::take_entity(&engine, Kind::Subscriber).expect("a place");
-        let sink = subscriber_sink(CClosure::uncounted(core::ptr::null_mut(), None, None), None);
-        let state = fill_subscriber_place(slot, &engine);
-        // SAFETY: `caller` is a live loan whose key is `key`, with no options; `state` is the place
-        // filled above, which this frame holds.
-        let (state, record) = unsafe {
-            let declared =
-                declare_subscriber_in(handle, &engine, &caller, key, core::ptr::null(), sink);
-            let record = declared.as_ref().map(|declared| declared.key).ok();
-            (settle_subscriber(state, declared), record)
-        };
-        let state = state.expect("declared");
-        let record = record.expect("the declaration answers the record's key");
-        let owned = z_owned_subscriber_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        };
-        let loaned = &owned as *const z_owned_subscriber_t as *const z_loaned_subscriber_t;
+        // SAFETY: an owned subscriber of zero bits is null.
+        let mut owned: z_owned_subscriber_t = unsafe { core::mem::zeroed() };
+        // SAFETY: every pointer is to a live value of this frame; the closure calls nothing.
+        unsafe {
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&session),
+                    &mut owned,
+                    &caller,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+        }
+        // SAFETY: the block is this frame's.
+        let loaned = unsafe { z_subscriber_loan(&owned) };
+        // SAFETY: the block holds the subscriber's handle until it is let go of below.
+        let row = unsafe { crate::entity_handle::entity_of(loaned.cast()) }
+            .expect("the block holds its handle")
+            .row();
         let shared = crate::session::EngineHold::as_ref(&engine);
+        let record = wz_capi_port::SessionEngine::entity_key(shared, row);
         let own = record.own.expect("the record holds the own declaration");
         assert_eq!(
             wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
@@ -4775,28 +4501,36 @@ mod tests {
         // names stands while the record holds the declaration.
         unsafe {
             let lent = crate::session::z_subscriber_keyexpr(loaned);
+            assert_eq!(
+                lent.cast::<usize>(),
+                wz_capi_port::SessionEngine::entity_key_loan(shared, row)
+                    .expect("the row's words")
+                    .as_ptr()
+                    .cast::<usize>()
+                    .cast_const(),
+                "the loan lies in the row's own words"
+            );
             assert_eq!((*lent)._start, record.start, "the bytes the record keeps");
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
-            assert_ne!((*lent)._handle, 0, "the loan names the declaration's row");
-            assert_eq!((*lent)._handle, own.row_address());
+            assert_eq!((*lent)._handle, 0, "slot 2 holds no mark of a view's");
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
                 wire.mapping_id, own.mapping,
                 "named on the wire by the declaration"
             );
 
-            let count = &*((*lent)._handle as *const KeyexprCount);
+            let count = &*(own.row_address() as *const KeyexprCount);
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
             assert_eq!(
                 Some(count.holds()),
                 holds.checked_add(1),
-                "the copy holds it"
+                "the copy holds it, read where the row holds the declaration"
             );
             assert_eq!(
                 (*z_keyexpr_loan(&copy))._handle,
-                (*lent)._handle,
+                own.row_address(),
                 "at its row"
             );
             assert_eq!(
@@ -4820,7 +4554,7 @@ mod tests {
             assert_eq!(count.holds(), holds, "CONTROL: the test's holds went back");
         }
         // SAFETY: the subscriber made above, let go of once here.
-        unsafe { free_subscriber(owned.handle) };
+        unsafe { z_subscriber_drop(z_subscriber_move(&mut owned)) };
         assert_eq!(
             wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
             None,

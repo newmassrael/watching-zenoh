@@ -399,12 +399,12 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
         )),
         Kind::Subscriber => Some((
             EntityKind::Subscriber,
-            InSession::<crate::pubsub::SubscriberState>::LAYOUT,
+            InSession::<crate::entity_handle::EntityHandle>::LAYOUT,
         )),
         #[cfg(feature = "queryable")]
         Kind::Queryable => Some((
             EntityKind::Queryable,
-            InSession::<crate::pubsub::SubscriberState>::LAYOUT,
+            InSession::<crate::entity_handle::EntityHandle>::LAYOUT,
         )),
         #[cfg(feature = "liveliness")]
         Kind::LivelinessToken => Some((
@@ -414,7 +414,7 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
         #[cfg(feature = "liveliness")]
         Kind::LivelinessSubscriber => Some((
             EntityKind::LivelinessSubscriber,
-            InSession::<crate::pubsub::SubscriberState>::LAYOUT,
+            InSession::<crate::entity_handle::EntityHandle>::LAYOUT,
         )),
         #[cfg(feature = "query")]
         Kind::Querier => Some((
@@ -1707,7 +1707,7 @@ mod tests {
         holds::<u64>();
         holds::<[u8; 13]>();
         holds::<crate::pubsub::PublisherState>();
-        holds::<crate::pubsub::SubscriberState>();
+        holds::<crate::entity_handle::EntityHandle>();
     }
 
     /// A lent place whose fill is refused goes back to the session that lent it, its lender read
@@ -1788,14 +1788,14 @@ mod tests {
     #[ignore = "a measurement printed for reading, not a check"]
     fn print_the_parts_of_the_publisher_and_subscriber_places() {
         use core::mem::size_of;
-        let parts: [(&str, usize); 22] = [
+        let parts: [(&str, usize); 21] = [
             (
                 "publisher place",
                 InSession::<crate::pubsub::PublisherState>::LAYOUT.size(),
             ),
             (
                 "subscriber place",
-                InSession::<crate::pubsub::SubscriberState>::LAYOUT.size(),
+                InSession::<crate::entity_handle::EntityHandle>::LAYOUT.size(),
             ),
             ("PublisherState", size_of::<crate::pubsub::PublisherState>()),
             ("PlainPublisher", size_of::<crate::pubsub::PlainPublisher>()),
@@ -1823,12 +1823,8 @@ mod tests {
                 size_of::<crate::abi::z_loaned_keyexpr_t>(),
             ),
             (
-                "SubscriberState",
-                size_of::<crate::pubsub::SubscriberState>(),
-            ),
-            (
-                "Option<DeclaredSubscriber>",
-                size_of::<Option<crate::pubsub::DeclaredSubscriber>>(),
+                "EntityHandle",
+                size_of::<crate::entity_handle::EntityHandle>(),
             ),
             ("OpenClosures", size_of::<crate::ffi::OpenClosures>()),
             ("Option<HeldIn>", size_of::<Option<crate::ffi::HeldIn>>()),

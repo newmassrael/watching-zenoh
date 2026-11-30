@@ -48,10 +48,7 @@ use crate::keyexpr::{declared_of, DeclaredKeyexpr};
 // build that reaches it as the port's object calls them on that object.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
-use crate::pubsub::{
-    fill_subscriber_place, liveliness_sink, settle_subscriber, z_moved_closure_sample_t,
-    z_owned_subscriber_t, CClosure, SubscriberState,
-};
+use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t, CClosure};
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, z_loaned_session_t, EngineHold};
@@ -218,8 +215,8 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
 static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
-    declare: declare_token_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_token_row, None),
+    background: false,
 };
 
 /// The token's kind of the declaration body: its place taken from its session before it is
@@ -366,24 +363,25 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
 static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: declare_liveliness_subscriber_row,
-    background: None,
+    declare: crate::door::Declare::Entity(declare_liveliness_subscriber_row),
+    background: false,
 };
 
-/// The background liveliness subscriber door's row.
+/// The background liveliness subscriber door's row: no handle will undeclare it, and the row keeps
+/// the closure until the session's close lets it go.
 static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: declare_liveliness_subscriber_row,
-    background: Some(crate::pubsub::let_go_subscriber),
+    declare: crate::door::Declare::Entity(declare_liveliness_subscriber_row),
+    background: true,
 };
 
 /// The liveliness subscriber's kind of the declaration body: the moved closure adopted (pico's
-/// consume-on-all-paths contract, so every refusal below runs its C `drop(context)`), the
-/// subscriber's place taken from its session before anything is declared, so a session with no
-/// place left declares nothing, and the subscriber declared there
-/// ([`declare_liveliness_subscriber_in`]). A background subscriber's closure holds its session's
-/// count open until it is let go of, which the session's close waits on.
+/// consume-on-all-paths contract, so every refusal below runs its C `drop(context)`), and the
+/// subscriber declared ([`declare_liveliness_subscriber_in`]), its handle answered
+/// ([`crate::entity_handle::EntityHandle`]), none for a background door. A background
+/// subscriber's closure holds its session's count open until it is let go of, which the session's
+/// close waits on.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a sample closure and liveliness subscriber options.
@@ -393,7 +391,7 @@ unsafe fn declare_liveliness_subscriber_row(
     callback: *mut c_void,
     options: *const c_void,
     background: bool,
-) -> Result<*mut c_void, ZResult> {
+) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
     let closure = crate::pubsub::adopt_sample_closure(callback.cast());
     // A closed session takes no declaration; the closure consumed above runs its drop.
     let (handle, ke) =
@@ -402,28 +400,24 @@ unsafe fn declare_liveliness_subscriber_row(
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     let history = !options.is_null() && (*options).history;
     let engine = engine_held(handle);
-    let slot = crate::object_slot::Slot::<SubscriberState>::take_entity(
-        engine,
-        crate::object_slot::Kind::LivelinessSubscriber,
-    )
-    .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let session = background.then(|| crate::session::session_let_go(zs));
-    declare_liveliness_subscriber_in(
+    let declared = declare_liveliness_subscriber_in(
         engine,
-        slot,
         ke,
         declared_of(keyexpr),
         closure,
         history,
         session,
-    )
-    .map(|state| state.cast::<c_void>())
+    )?;
+    Ok((!background)
+        .then(|| crate::entity_handle::EntityHandle::declared(engine, declared.id, declared.key)))
 }
 
-/// Declare a liveliness subscriber of `engine` on `keyexpr` in its place, `slot`, its row
-/// holding `closure`, with `session`, the hold a background subscriber's session's close waits
-/// on, let go of after the closure. Answers the subscriber's state, declared, which its owner lets go of; a refused
-/// declaration lets go of the row's callback, which drops the closure, and of the place.
+/// Declare a liveliness subscriber of `engine` on `keyexpr`, its row holding `closure`, with
+/// `session`, the hold a background subscriber's session's close waits on, let go of after the
+/// closure. Answers its row and its key as the declaration lent it, for its handle
+/// ([`crate::entity_handle::EntityHandle::declared`]); a refused declaration lets go of the row's
+/// callback, which drops the closure.
 ///
 /// R2959 — pico declares the WHOLE key for a liveliness subscriber and sends its interest on that
 /// declaration (`vendor/zenoh-pico/src/net/liveliness.c` @
@@ -436,17 +430,15 @@ unsafe fn declare_liveliness_subscriber_row(
 /// no owner (`CClosure::uncounted`).
 pub(crate) unsafe fn declare_liveliness_subscriber_in(
     engine: &EngineHold,
-    slot: crate::object_slot::Slot<SubscriberState>,
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
     closure: CClosure,
     history: bool,
     session: Option<wz_capi_port::LetGo>,
-) -> Result<*mut SubscriberState, ZResult> {
+) -> Result<wz_capi_port::Declared<wz_capi_port::EntityRow>, ZResult> {
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = liveliness_sink(closure, session);
-    let state = fill_subscriber_place(slot, engine);
     let request = wz_capi_port::DeclareRequest {
         keyexpr,
         own: wz_capi_port::OwnPrefix::Whole,
@@ -458,10 +450,9 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     };
     // The session's record holds the declaration the key is announced on from here on, by the
     // hold the engine's key step took; the key is lent from the record.
-    let declared = engine
+    engine
         .declare_entity(request)
-        .map_err(|refused| declare_refusal_code(refused, Door::Entity));
-    settle_subscriber(state, declared)
+        .map_err(|refused| declare_refusal_code(refused, Door::Entity))
 }
 
 // --- liveliness GET ---------------------------------------------------------

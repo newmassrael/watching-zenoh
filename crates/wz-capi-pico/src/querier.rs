@@ -408,8 +408,8 @@ pub unsafe extern "C" fn z_declare_querier(
 static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_querier_t>(),
-    declare: declare_querier_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_querier_row, None),
+    background: false,
 };
 
 /// The moved encoding of querier options, taken: `None` for NULL options.

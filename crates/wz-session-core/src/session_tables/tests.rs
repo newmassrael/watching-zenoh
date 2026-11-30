@@ -2744,8 +2744,9 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         .handle;
     let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
     assert_eq!(
-        KEY_LOAN_WORDS, 6,
-        "the loan's four words and the engine's two: the rest is the row's own"
+        KEY_LOAN_WORDS,
+        6 + 8 / core::mem::size_of::<usize>(),
+        "the loan's four words, the engine's two and the row's word: the rest is the row's own"
     );
     assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
     let at = tables

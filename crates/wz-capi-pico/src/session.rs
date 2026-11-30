@@ -4366,16 +4366,13 @@ pub unsafe extern "C" fn z_querier_id(
 pub unsafe extern "C" fn z_subscriber_keyexpr(
     subscriber: *const crate::pubsub::z_loaned_subscriber_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    crate::ffi::guard_val(|| {
-        match crate::abi::handle_ref::<
-            crate::pubsub::z_loaned_subscriber_t,
-            crate::pubsub::SubscriberState,
-        >(subscriber)
-        {
-            Some(state) => &state.loaned_keyexpr as *const crate::abi::z_loaned_keyexpr_t,
+    // The loan lies in the subscription's row, where its declaration wrote it.
+    crate::ffi::guard_val(
+        || match crate::entity_handle::entity_of(subscriber.cast()) {
+            Some(handle) => handle.key_loan(),
             None => core::ptr::null(),
-        }
-    })
+        },
+    )
 }
 
 /// A subscriber's global entity id (pico `z_subscriber_id`).
@@ -4395,24 +4392,22 @@ pub unsafe extern "C" fn z_subscriber_id(
     row_entity_id(subscriber.cast())
 }
 
-/// The global id of an entity whose handle names its session's row of it: a subscriber's and a
-/// queryable's, whose handles both name a subscriber's state. One body for every such door, the
-/// eid read off the session's record of the row and the zid off the session, never a copy the
-/// handle keeps; a closed session holds no record, and the null id is answered, as zenoh-pico
-/// answers an entity of a closed session.
+/// The global id of an entity whose block holds its handle, its session's engine and its row
+/// ([`crate::entity_handle::EntityHandle`]): a subscriber's, a liveliness subscriber's and a
+/// queryable's. One body for every such door, the eid read off the session's record of the row and
+/// the zid off the session, never a copy the handle keeps; a closed session holds no record, and
+/// the null id is answered, as zenoh-pico answers an entity of a closed session.
 ///
 /// # Safety
-/// `loaned` is null or a live loaned subscriber or queryable, whose first word is its handle.
+/// `loaned` is null or a live loaned subscriber or queryable.
 #[cfg(feature = "unstable-api")]
 #[inline(never)]
 unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global_id_t {
     entity_id_of(
-        crate::abi::handle_at::<c_void, crate::pubsub::SubscriberState>(loaned).and_then(|state| {
-            // SAFETY: the caller's: a live loaned entity names a live state.
-            let engine = unsafe { crate::object_slot::entity_engine(state) };
-            // SAFETY: as above.
-            let row = unsafe { (*state).row() }?;
-            let eid = wz_capi_port::SessionEngine::entity_id_of(&**engine, row)?;
+        // SAFETY: the caller's.
+        unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
+            let engine = handle.engine();
+            let eid = wz_capi_port::SessionEngine::entity_id_of(&**engine, handle.row())?;
             Some((engine.zid(), eid))
         }),
     )

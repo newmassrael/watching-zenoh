@@ -1892,7 +1892,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
 /// publisher-detection key of `subscriber`'s key, made as the plain liveliness subscriber is. `out`
 /// is the handle the owned form writes; the background form has none, so it refuses a closed
 /// session (the count it keeps is read only while the session is open), its closure holds the
-/// session's count open until the row lets go of it, and its owner lets go of the place at once.
+/// session's count open until the row lets go of it. No place of the session's is taken for it.
 /// Consumes the moved closure on every path.
 ///
 /// R2959 — upstream builds this listener with the plain `z_liveliness_declare_subscriber`
@@ -1933,15 +1933,7 @@ unsafe fn detect_publishers_on(
         };
         let ke = key.prefix();
         let history = !options.is_null() && (*options).history;
-        // The subscriber's place is taken from its session before anything is declared, so a
-        // session with no place left refuses the declaration and declares nothing.
         let engine = state.subscriber().engine().clone();
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            &engine,
-            crate::object_slot::Kind::LivelinessSubscriber,
-        ) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
         // SAFETY: the count kept in the state is its session's, read only for the background
         // form, whose session was found open above.
         let session = match out {
@@ -1950,21 +1942,21 @@ unsafe fn detect_publishers_on(
                 .session
                 .map(|count| unsafe { crate::session::session_hold_let_go(count) }),
         };
-        // Its closure lies in the place, as a session's own liveliness subscriber's does, and its
-        // handle is let go of as that one's is.
+        // Its closure lies in its row, as a session's own liveliness subscriber's does, and its
+        // handle is that one's ([`crate::entity_handle::EntityHandle`]); a background one keeps
+        // none, its row letting the closure go.
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, slot, ke, None, closure, history, session,
+            &engine, ke, None, closure, history, session,
         ) {
-            Ok(placed) => {
-                match out {
-                    Some(handle) => {
-                        *handle = z_owned_subscriber_t {
-                            handle: placed as *mut c_void,
-                            _pad: [core::ptr::null_mut(); 3],
-                        };
-                    }
-                    // No handle will undeclare it: its owner lets go of it at once, with no wait.
-                    None => crate::object_slot::release_entity(placed),
+            Ok(declared) => {
+                if let Some(handle) = out {
+                    handle.cast::<crate::entity_handle::EntityHandle>().write(
+                        crate::entity_handle::EntityHandle::declared(
+                            &engine,
+                            declared.id,
+                            declared.key,
+                        ),
+                    );
                 }
                 Z_OK
             }
@@ -3913,12 +3905,11 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// An advanced subscriber's background publisher detection takes a liveliness subscriber's
-    /// place of the session for its declaration and gives it back at once, its row holding the
-    /// closure, which is let go of by the time the session's close returns; one asked for once the
-    /// session is closed is refused with its closure dropped. Turned red by a detection whose place
-    /// is kept past its declaration (no handle will give it back), or whose closure the close does
-    /// not let go of.
+    /// An advanced subscriber's background publisher detection takes no place of the session, its
+    /// row holding the closure, which is let go of by the time the session's close returns; one asked
+    /// for once the session is closed is refused with its closure dropped. Turned red by a detection
+    /// that keeps a place (no handle will give it back), or whose closure the close does not let go
+    /// of.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_background_publisher_detections_closure_lies_in_its_row_until_the_close() {
@@ -3986,7 +3977,7 @@ mod tests {
         assert_eq!(
             free(&engine, Kind::LivelinessSubscriber),
             detections,
-            "the background detection's place goes back at once: no handle gives it back"
+            "the background detection keeps no place: no handle would give it back"
         );
         assert_eq!(detect_drops.load(Ordering::SeqCst), 0);
         drop(engine);

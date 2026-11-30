@@ -32,6 +32,28 @@ pub(crate) type DeclareKind = unsafe fn(
     bool,
 ) -> Result<*mut c_void, ZResult>;
 
+/// A kind that keeps no place: its declaration answers the entity's handle, its session's engine
+/// and its row ([`crate::entity_handle::EntityHandle`]), which the door writes into the owned
+/// block, or none for a background door, whose row keeps the closure and lets it go itself. Its
+/// last value says whether the door keeps no handle.
+pub(crate) type DeclareEntity =
+    unsafe fn(
+        *const z_loaned_session_t,
+        *const z_loaned_keyexpr_t,
+        *mut c_void,
+        *const c_void,
+        bool,
+    ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult>;
+
+/// How a kind's declaration hands the door what its owned block holds.
+pub(crate) enum Declare {
+    /// A place of the session's arena, written as the block's handle; for a background door let
+    /// go of by the release the row names once declared.
+    Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
+    /// An entity's handle, written whole as the block ([`DeclareEntity`]).
+    Entity(DeclareEntity),
+}
+
 /// One door that declares an entity: its row of the one body [`declare`].
 pub(crate) struct DeclareRow {
     /// Whether the door moves a closure in, which it refuses when null.
@@ -40,10 +62,9 @@ pub(crate) struct DeclareRow {
     /// background door.
     pub(crate) out_bytes: u16,
     /// The kind's declaration.
-    pub(crate) declare: DeclareKind,
-    /// For a background door, the release of the kind's place once declared, the row keeping the
-    /// closure; `None` for a door that hands the place back as its handle.
-    pub(crate) background: Option<unsafe fn(*mut c_void)>,
+    pub(crate) declare: Declare,
+    /// Whether the door keeps no handle: it is handed no block.
+    pub(crate) background: bool,
 }
 
 /// The body of every door that declares an entity. An owned door with a null out-parameter, and a
@@ -78,27 +99,44 @@ pub(crate) unsafe fn declare(
     callback: *mut c_void,
     options: *const c_void,
 ) -> ZResult {
-    if row.background.is_none() && out.is_null() {
+    if !row.background && out.is_null() {
         return Z_ERR_NULL;
     }
     if row.takes_closure && callback.is_null() {
         return Z_ERR_NULL;
     }
-    if row.background.is_none() {
+    if !row.background {
         // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
-    // SAFETY: the caller's, which the row's kind relies on.
-    let state =
-        match unsafe { (row.declare)(zs, keyexpr, callback, options, row.background.is_some()) } {
-            Ok(state) => state,
-            Err(code) => return code,
-        };
-    match row.background {
-        // SAFETY: the place the kind answered, declared, which its owner lets go of once, here.
-        Some(let_go) => unsafe { let_go(state) },
-        // SAFETY: the caller's: `out` is a writable block whose first word is the handle.
-        None => unsafe { out.cast::<*mut c_void>().write(state) },
+    match row.declare {
+        Declare::Place(kind, let_go) => {
+            // SAFETY: the caller's, which the row's kind relies on.
+            let state = match unsafe { kind(zs, keyexpr, callback, options, row.background) } {
+                Ok(state) => state,
+                Err(code) => return code,
+            };
+            match let_go.filter(|_| row.background) {
+                // SAFETY: the place the kind answered, declared, which its owner lets go of once,
+                // here.
+                Some(let_go) => unsafe { let_go(state) },
+                // SAFETY: the caller's: `out` is a writable block whose first word is the handle.
+                None => unsafe { out.cast::<*mut c_void>().write(state) },
+            }
+        }
+        Declare::Entity(kind) => {
+            // SAFETY: the caller's, which the row's kind relies on.
+            match unsafe { kind(zs, keyexpr, callback, options, row.background) } {
+                // SAFETY: the caller's: `out` is a writable block at least as large as a handle
+                // (`TypeFacts::of_entity` holds every entity kind's block to it).
+                Ok(Some(handle)) => unsafe {
+                    out.cast::<crate::entity_handle::EntityHandle>()
+                        .write(handle)
+                },
+                Ok(None) => {}
+                Err(code) => return code,
+            }
+        }
     }
     Z_OK
 }
@@ -153,8 +191,8 @@ mod tests {
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
         out_bytes: out_bytes::<[usize; 3]>(),
-        declare: placing_kind,
-        background: None,
+        declare: Declare::Place(placing_kind, None),
+        background: false,
     };
 
     /// An owned door with no out-parameter, and a door that moves a closure in with none, are
@@ -250,8 +288,8 @@ mod tests {
         let row = DeclareRow {
             takes_closure: false,
             out_bytes: out_bytes::<[usize; 4]>(),
-            declare: placing_kind,
-            background: Some(record_let_go),
+            declare: Declare::Place(placing_kind, Some(record_let_go)),
+            background: true,
         };
         LET_GO.store(0, Ordering::SeqCst);
         // SAFETY: no out-parameter; the kind reads no pointer.
@@ -268,5 +306,71 @@ mod tests {
         assert_eq!(rc, Z_OK);
         assert_eq!(BACKGROUND.load(Ordering::SeqCst), 1);
         assert_eq!(LET_GO.load(Ordering::SeqCst), PLACE);
+    }
+
+    /// An entity kind that answers no handle, for a background door, or refuses, for a null
+    /// session.
+    unsafe fn handle_less_kind(
+        zs: *const z_loaned_session_t,
+        _keyexpr: *const z_loaned_keyexpr_t,
+        _callback: *mut c_void,
+        _options: *const c_void,
+        background: bool,
+    ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
+        if zs.is_null() {
+            return Err(crate::result::Z_ERR_GENERIC);
+        }
+        assert!(background, "only the background door is asked here");
+        Ok(None)
+    }
+
+    /// A door of an entity kind leaves its owned block null when the kind refuses, and a
+    /// background one writes nothing where it was handed no block. Turned red by a body that
+    /// writes a handle for a refusal or for a background door.
+    #[test]
+    fn an_entity_kind_writes_no_handle_it_was_not_answered() {
+        let owned = DeclareRow {
+            takes_closure: false,
+            out_bytes: out_bytes::<[usize; 3]>(),
+            declare: Declare::Entity(handle_less_kind),
+            background: false,
+        };
+        let mut out = [0xAAusize; 4];
+        // SAFETY: a live block of this frame; the kind refuses a null session.
+        let rc = unsafe {
+            declare(
+                &owned,
+                core::ptr::null(),
+                out.as_mut_ptr().cast(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(rc, crate::result::Z_ERR_GENERIC);
+        assert_eq!(
+            out,
+            [0, 0, 0, 0xAA],
+            "a refused declaration leaves its block null"
+        );
+
+        let background = DeclareRow {
+            takes_closure: false,
+            out_bytes: out_bytes::<[usize; 3]>(),
+            declare: Declare::Entity(handle_less_kind),
+            background: true,
+        };
+        // SAFETY: no block; the kind reads no pointer.
+        let rc = unsafe {
+            declare(
+                &background,
+                SESSION,
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(rc, Z_OK, "a background door keeps no handle");
     }
 }

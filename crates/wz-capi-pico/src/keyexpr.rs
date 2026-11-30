@@ -277,6 +277,56 @@ const _: () = assert!(
         && core::mem::align_of::<RecordKey>() > RECORD_TAG
 );
 
+/// The bits slot 3 of a key lent from an entity's row carries ([`write_row_loan`]): the words of
+/// the row past the loan, where the engine's holder and the row's word lie, are at the address
+/// without them. Slot 2 of such a loan is zero, so the canon marks a view keeps there
+/// ([`PROVEN_CANON`], [`PROVEN_PICO_SAFE`]) are clear: the row's text was a `str` when it was
+/// kept and is read as it is, and a key the row lends is judged where a door names it.
+const ROW_TAG: usize = 2;
+
+const _: () = assert!(
+    core::mem::align_of::<usize>() > (RECORD_TAG | ROW_TAG)
+        && core::mem::size_of::<z_loaned_keyexpr_t>() == 4 * core::mem::size_of::<usize>()
+        && core::mem::size_of::<crate::session::EngineHold>() <= 2 * core::mem::size_of::<usize>()
+        && wz_session_core::session_tables::KEY_LOAN_WORDS * core::mem::size_of::<usize>()
+            >= core::mem::size_of::<z_loaned_keyexpr_t>()
+                + 2 * core::mem::size_of::<usize>()
+                + core::mem::size_of::<u64>()
+);
+
+/// Write the loan of the key `key` of the entity `row` of `engine`'s session into the row's own
+/// words, `words`: the loan first (the key's text where the row keeps it, slot 2 zero, slot 3 the
+/// address of the words past it with [`ROW_TAG`]), then the bits of a holder of the engine,
+/// which name it by its address and hold no count of it (the entity's handle holds that), then
+/// the row's word. What else the loan names, the declaration the key is lent with, is read where
+/// the row holds it ([`wz_capi_port::SessionEngine::entity_key`]), not copied here.
+///
+/// # Safety
+/// `words` are the row's own words, standing while the entity does, written by no one else; the
+/// engine stands while the loan is lent, as the entity's handle holds a count of it.
+pub(crate) unsafe fn write_row_loan(
+    words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    key: KeyView,
+    engine: &crate::session::EngineHold,
+    row: wz_capi_port::EntityRow,
+) {
+    let at = words.as_ptr().cast::<usize>();
+    // SAFETY: the caller's: the words are the row's, the loan's four and the tail past them within
+    // them (the assertion above).
+    unsafe {
+        let tail = at.add(4);
+        tail.cast::<ManuallyDrop<crate::session::EngineHold>>()
+            .write(ManuallyDrop::new(core::ptr::read(engine)));
+        tail.add(2).cast::<u64>().write_unaligned(row.bits());
+        at.cast::<z_loaned_keyexpr_t>().write(z_loaned_keyexpr_t {
+            _start: key.start,
+            _len: key.len,
+            _handle: 0,
+            _state: tail.cast::<u8>().wrapping_add(ROW_TAG).cast::<c_void>(),
+        });
+    }
+}
+
 /// What `ke` lends ([`Lent`]): the one reading of slot 3 every door that copies, extends or
 /// names a caller's key goes through.
 ///
@@ -287,9 +337,33 @@ unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
         return Lent::VIEW;
     }
     let state = (*ke)._state;
-    if (state as usize) & RECORD_TAG == 0 {
+    let tag = state as usize & (RECORD_TAG | ROW_TAG);
+    if tag == 0 {
         // SAFETY: an untagged slot 3 is a kept key, live while the loan is (the caller's).
         return unsafe { &*(state as *const DeclaredKeyexpr) }.lent();
+    }
+    if tag == ROW_TAG {
+        // SAFETY: slot 3 so tagged is the address of the row's words past the loan
+        // ([`write_row_loan`]): a holder's bits of the engine, which stands while the entity does
+        // and so while the loan is lent (the caller's), then the row's word.
+        let (session, row) = unsafe {
+            let tail = state.cast::<u8>().wrapping_sub(ROW_TAG).cast::<usize>();
+            (
+                &*tail.cast::<crate::session::EngineHold>(),
+                wz_capi_port::EntityRow::from_bits(tail.add(2).cast::<u64>().read_unaligned()),
+            )
+        };
+        // The declaration the key is lent with is the row's, read where the row holds it.
+        let key = wz_capi_port::SessionEngine::entity_key(
+            crate::session::EngineHold::as_ref(session),
+            row,
+        );
+        return Lent {
+            kept: None,
+            engine: Some(session),
+            named: view_bytes((*ke)._start, (*ke)._len).unwrap_or_default(),
+            covering: key.own.map(|own| Covering::record(session, own)),
+        };
     }
     // SAFETY: a tagged slot 3 is the record's key the tag was added to (`record_loan`), which
     // stands in its entity's state while the loan does (the caller's).

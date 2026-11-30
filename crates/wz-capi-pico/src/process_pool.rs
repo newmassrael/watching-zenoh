@@ -743,12 +743,13 @@ impl Plan {
         #[cfg(feature = "engine-tokio")]
         {
             plan = plan.with::<crate::pubsub::PublisherState>(Kind::Publisher, objects.publishers);
-            plan =
-                plan.with::<crate::pubsub::SubscriberState>(Kind::Subscriber, objects.subscribers);
+            plan = plan
+                .with::<crate::entity_handle::EntityHandle>(Kind::Subscriber, objects.subscribers);
         }
         #[cfg(all(feature = "engine-tokio", feature = "queryable"))]
         {
-            plan = plan.with::<crate::pubsub::SubscriberState>(Kind::Queryable, objects.queryables);
+            plan = plan
+                .with::<crate::entity_handle::EntityHandle>(Kind::Queryable, objects.queryables);
         }
         #[cfg(all(feature = "engine-tokio", feature = "liveliness"))]
         {
@@ -756,7 +757,7 @@ impl Plan {
                 Kind::LivelinessToken,
                 objects.liveliness_tokens,
             );
-            plan = plan.with::<crate::pubsub::SubscriberState>(
+            plan = plan.with::<crate::entity_handle::EntityHandle>(
                 Kind::LivelinessSubscriber,
                 objects.liveliness_subscribers,
             );
@@ -2566,13 +2567,13 @@ mod tests {
         row(
             "subscriber",
             Kind::Subscriber,
-            core::mem::size_of::<crate::pubsub::SubscriberState>(),
+            core::mem::size_of::<crate::entity_handle::EntityHandle>(),
         );
         #[cfg(feature = "queryable")]
         row(
             "queryable",
             Kind::Queryable,
-            core::mem::size_of::<crate::pubsub::SubscriberState>(),
+            core::mem::size_of::<crate::entity_handle::EntityHandle>(),
         );
         #[cfg(feature = "liveliness")]
         {
@@ -2584,7 +2585,7 @@ mod tests {
             row(
                 "liveliness_subscriber",
                 Kind::LivelinessSubscriber,
-                core::mem::size_of::<crate::pubsub::SubscriberState>(),
+                core::mem::size_of::<crate::entity_handle::EntityHandle>(),
             );
         }
         row(

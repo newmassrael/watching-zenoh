@@ -2275,32 +2275,32 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: declare_transport_listener_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_transport_listener_row, None),
+    background: false,
 };
 
 /// The background transport listener door's row.
 static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: declare_transport_listener_row,
-    background: Some(let_go_listener),
+    declare: crate::door::Declare::Place(declare_transport_listener_row, Some(let_go_listener)),
+    background: true,
 };
 
 /// The link listener door's row.
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: declare_link_listener_row,
-    background: None,
+    declare: crate::door::Declare::Place(declare_link_listener_row, None),
+    background: false,
 };
 
 /// The background link listener door's row.
 static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: declare_link_listener_row,
-    background: Some(let_go_listener),
+    declare: crate::door::Declare::Place(declare_link_listener_row, Some(let_go_listener)),
+    background: true,
 };
 
 /// Let go of the handle of a listener no handle will undeclare: the listener stays, its place
