@@ -1346,7 +1346,7 @@ pub fn parse_inbound(bytes: &[u8]) -> Result<InboundFrame, InboundParseError> {
 /// *this decoder cannot say where that message ends* — an unrecognised MID has
 /// no length this build knows how to skip — so a caller walking a batch must
 /// stop and report the rest as unaccounted rather than guess a boundary.
-/// [`InboundFrame::Frame`] and `Fragment` legitimately return `bytes.len()`. A
+/// `InboundFrame::Frame` and `Fragment` legitimately return `bytes.len()`. A
 /// `Fragment`'s payload is the rest of its unit (upstream reads it as
 /// `reader.read_zslice(reader.remaining())`). A `Frame`'s records end where a
 /// message that is not a network one begins, which only a walk of the records
@@ -1392,7 +1392,7 @@ fn refuse_unnamed_zid(frame: &InboundFrame) -> Result<(), InboundParseError> {
 }
 
 /// [`parse_inbound_consuming`] over a unit that can be SHARED: a
-/// [`InboundFrame::Frame`]'s payload is a range of `unit` rather than a copy of
+/// `InboundFrame::Frame`'s payload is a range of `unit` rather than a copy of
 /// it, so on a lent unit (see [`RxBytes::lend`]) the payload and the messages
 /// later decoded out of it are all references to the one storage the link read
 /// into.

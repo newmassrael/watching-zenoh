@@ -472,7 +472,7 @@ pub const fn reacts_to_gap(
 /// [`RxSn`] per `Priority` conduit when `transport-qos` compiles (zenoh's
 /// per-(priority,reliability) `TransportPriorityRx`,
 /// `io/zenoh-transport/src/unicast/universal/rx.rs`), else the single R311ke
-/// conduit. The RX mirror of [`crate::transport_tx::FrameTxConduits`]: the
+/// conduit. The RX mirror of `crate::transport_tx::FrameTxConduits`: the
 /// array SHAPE is compile-time behind the feature (no runtime `is_qos` heap
 /// sizing on an MCU no-alloc build), and a non-QoS session admits only
 /// `conduit[Priority::DEFAULT]` (the send seam forces `priority = Data` when
@@ -797,7 +797,7 @@ impl<W: WordCell> RxConduitWords<W> {
 /// `Join.ext_qos`, `commons/zenoh-protocol/src/transport/join.rs`
 /// @ `pub ext_qos: Option<ext::QoSType>`).
 ///
-/// DIVERGENCE from the unicast [`crate::transport_tx::FrameTxConduits`]: that
+/// DIVERGENCE from the unicast `crate::transport_tx::FrameTxConduits`: that
 /// mirror is shared through `&` (the runtime's word: atomic where the writer task
 /// and the caller are threads); the multicast drive loop is a SINGLE task
 /// that owns `&mut` its conduits, so a plain non-atomic [`TxSn`] is sufficient

@@ -1060,7 +1060,7 @@ pub enum QueryReply {
         /// the stored value's encoding back so a querier renders it exactly
         /// as published — zenoh `q.reply(..).encoding(entry.encoding)`
         /// (`storages_mgt/service.rs:575-577`). Threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::encoding`].
+        /// `crate::response_build::ResponseReplyBuilder::encoding`.
         encoding: Option<EncodingHint>,
         /// Optional value timestamp carried on the inner `MsgPut` (the
         /// `_Z_FLAG_Z_P_T` T-flag). `None` emits no timestamp; `Some`
@@ -1068,7 +1068,7 @@ pub enum QueryReply {
         /// storage uses so a querier can order the versions it replies
         /// (zenoh `q.reply(..).timestamp(entry.timestamp)`,
         /// `storages_mgt/service.rs:575-577 (wildcard) / :609-611 (non-wild)`). Threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::timestamp`].
+        /// `crate::response_build::ResponseReplyBuilder::timestamp`.
         timestamp: Option<TimestampHint>,
         /// Optional `(zid bytes, eid)` carried as the envelope-level
         /// responder ext on the emitted Response. `None` skips the ext;
@@ -1087,7 +1087,7 @@ pub enum QueryReply {
         /// `replication/core/aligner_query.rs:340-358`). Put-only (zenoh-pico
         /// gates `has_attachment` on `_is_put`), so it rides the Put arm even
         /// for a value-less metadata reply (an empty-payload Put). Threaded
-        /// into [`crate::response_build::ResponseReplyBuilder::attachment`].
+        /// into `crate::response_build::ResponseReplyBuilder::attachment`.
         attachment: Option<Vec<u8>>,
         /// Optional inner-body `source_info` ext (id 0x01: `(zid, eid, sn)`)
         /// carried on the inner Put/Del body. `None` emits no source_info
@@ -1098,7 +1098,7 @@ pub enum QueryReply {
         /// (zenoh replies the cached `Sample` whole, so its `SourceInfo`
         /// rides back). Emitted iff `reply-source-info` is on (the
         /// advanced-recovery gate); threaded into
-        /// [`crate::response_build::ResponseReplyBuilder::source_info`].
+        /// `crate::response_build::ResponseReplyBuilder::source_info`.
         source_info: Option<SourceInfo>,
         /// R2594 — the Response-envelope `ext_qos` this reply goes out with.
         /// Staged from the responder, which holds its QUERY's QoS: upstream's

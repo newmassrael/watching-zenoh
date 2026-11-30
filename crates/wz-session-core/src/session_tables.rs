@@ -3130,7 +3130,7 @@ pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     /// Write the subscriber's row, calling `callback`, in the slot it was admitted to: it hears
     /// from here on. What it is declared as; refused, with `callback` handed back, as
-    /// [`EntityPlace::put`] refuses.
+    /// `EntityPlace::put` refuses.
     pub fn put(
         self,
         callback: F::Subscriber,

@@ -1981,7 +1981,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// reply read where its responder described it (`LocalReplyView`).
     /// Used by `crate::session::Session::query`'s loopback branch to
     /// fan a `QueryReply` (produced by a local queryable through
-    /// [`crate::query::QueryableRegistry::local_query`]) into every
+    /// `crate::query::QueryableRegistry::local_query`) into every
     /// pending registration whose `rid` matches, mirroring exactly
     /// the wire-arrival fan in `Self::dispatch_response` without the
     /// wire-decode + keyexpr-resolution prefix (the loopback caller
