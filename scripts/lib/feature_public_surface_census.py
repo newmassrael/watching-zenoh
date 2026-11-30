@@ -2200,6 +2200,11 @@ def macro_call_is_expression(line: str) -> bool:
     (`CALL_OR_PATH`); so is a value followed by `?` or an operator. A group that does not close
     on its line is left a macro invocation: the line alone cannot say, and counting it is the
     over-reporting direction.
+
+    A `(..)` or `[..]` group that closes with nothing after it on its line is no item either:
+    such a macro in item position needs its `;` right after the group, so the statement goes on
+    below, as `addr_of_mut!((*at).x)` does when rustfmt wraps its `.write(v);` onto the next
+    line, or the call is a block's value. Only a `{..}` group stands as an item with nothing after.
     """
     found = MACRO_CALL.match(line)
     if found is None:
@@ -2208,7 +2213,9 @@ def macro_call_is_expression(line: str) -> bool:
     if close is None:
         return False
     rest = _without_line_comment(line[close + 1 :]).strip()
-    return rest != "" and not rest.startswith(";")
+    if rest == "":
+        return line[found.end() - 1] in "(["
+    return not rest.startswith(";")
 
 
 def after_attributes(text: str) -> str | None:
@@ -4445,6 +4452,9 @@ def attribute_selftest() -> int:
         ("a method on a macro's value", "addr_of_mut!((*at).x).write(None);", "not-an-item"),
         ("a macro's value with `?`", "try_thing!(x)?;", "not-an-item"),
         ("a ) in a string inside the group", 'm!(")").f();', "not-an-item"),
+        ("a macro's value whose method call wraps", "addr_of_mut!((*at).x)", "not-an-item"),
+        ("a bracket macro's value ending its line", "vec![a, b] // the tail", "not-an-item"),
+        ("a brace macro ending its line", "helper! { a }", "macro-invocation"),
     ]
     patterns = [
         ("a match arm that binds its value", "unixpipe @ Self::Unixpipe { .. } => unixpipe,",
