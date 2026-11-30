@@ -671,6 +671,87 @@ fn a_listeners_undeclaration_on_another_thread_waits_for_its_running_call() {
     reader.join().expect("the reader returns");
 }
 
+/// An undeclaration waits for its own listener's running call alone: while one listener's callback
+/// runs on another thread, a second listener, in no call, is undeclared at once and its callback
+/// let go of. Turned red by a wait on any listener's call rather than the undeclared one's.
+#[cfg(all(feature = "key-matching-listener", feature = "threads"))]
+#[test]
+fn a_listeners_undeclaration_waits_for_no_other_listeners_call() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let called = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let running = {
+        let called = Arc::clone(&called);
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        MatchingSink::shared(move |_matching: bool| {
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx.lock().unwrap().recv();
+            called.store(true, Ordering::SeqCst);
+        })
+    };
+    let running_id = engine
+        .declare_matching_listener(FilterPlane::Subscribers, "demo/own/m", running, false)
+        .expect("a row is free");
+    let idle_token = Arc::new(());
+    let idle_alive = Arc::downgrade(&idle_token);
+    let idle = engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "demo/other/m",
+            MatchingSink::shared(move |_matching: bool| {
+                let _ = &idle_token;
+            }),
+            false,
+        )
+        .expect("a row is free");
+    super::until(&engine, "the router to see the Interests", || {
+        router.seen(|s| s.interests) >= 2
+    });
+    router.send(super::Command::DeclareSubscriber(1, "demo/own/**"));
+    let reader = {
+        let engine = engine.clone();
+        let called = Arc::clone(&called);
+        std::thread::spawn(move || {
+            while !called.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first listener is called");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = engine.clone();
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            engine.undeclare_matching_listener(idle);
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !returned.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        returned.load(Ordering::SeqCst),
+        "the idle listener's undeclaration waits for no other call"
+    );
+    assert!(idle_alive.upgrade().is_none(), "its callback was let go of");
+    release.send(()).expect("the first listener's call waits");
+    undeclarer.join().expect("the undeclaration returns");
+    reader.join().expect("the reader returns");
+    engine.undeclare_matching_listener(running_id);
+}
+
 /// Two listeners owed their verdict in one delivery, the first undeclaring itself from inside its
 /// call: the hand-out that finds the first's row gone lets its callback go and goes on to the
 /// second, which is told once. Turned red by a hand-out that stops at a listener whose row went

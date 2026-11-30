@@ -1877,12 +1877,6 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// found none owed, written under the session's lock: a delivery that reads it clear takes no
     /// lock to look for one.
     matching_owed: AtomicBool,
-    /// How many matching listeners' callbacks are out of their rows for a call on a thread that
-    /// delivers, written under the session's lock as one is taken out and after the lock once it
-    /// is put back or let go of: an undeclaration that took a listener whose callback was out
-    /// waits for the count to reach none, so it returns with the callback let go of.
-    #[cfg(feature = "threads")]
-    matching_out: core::sync::atomic::AtomicUsize,
     /// The queries waiting for their callbacks and the Finals held for them (`query`).
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
@@ -3649,12 +3643,14 @@ impl RowCallback for MatchingCall {
         match call {}
     }
 
+    // A row whose callback is out for a call is kept retired until the call returns and lets it
+    // go (`owed_matching`), so its undeclaration can wait for that, as an entity's does.
     fn retire(&self) -> bool {
-        true
+        self.sink.is_some()
     }
 
     fn drained(&self) -> bool {
-        true
+        self.sink.is_some()
     }
 }
 
@@ -10128,8 +10124,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(wz_round))]
             addr_of_mut!((*at).releases).write(RowReleases::new());
             addr_of_mut!((*at).matching_owed).write(AtomicBool::new(false));
-            #[cfg(feature = "threads")]
-            addr_of_mut!((*at).matching_out).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
             #[cfg(feature = "query")]
@@ -10203,8 +10197,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(wz_round))]
                     releases: _,
                 matching_owed: _,
-                #[cfg(feature = "threads")]
-                    matching_out: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
                 #[cfg(feature = "query")]
@@ -11507,8 +11499,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         called: Option<(MatchingListenerHandle, MatchingSink)>,
     ) -> Option<(MatchingListenerHandle, bool, MatchingSink)> {
-        #[cfg(feature = "threads")]
-        let returned = called.is_some();
         let (gone, next) = match self.live() {
             Some(mut core) => {
                 let tables = tables_mut(&mut core.0.session.app);
@@ -11518,8 +11508,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // its own is out, so what the put back replaces is none.
                 let gone = called.and_then(|(handle, sink)| {
                     match tables.matching_listener_callback_mut(handle) {
-                        Some(call) => call.sink.replace(sink),
-                        None => Some(sink),
+                        Some(call) => call.sink.replace(sink).map(|sink| (sink, None)),
+                        // Undeclared during the call, its row was kept retired for it: let go of
+                        // with the callback, which tells the undeclaration waiting on it.
+                        None => Some((sink, tables.release_matching_listener(handle))),
                     }
                 });
                 let next = tables.take_owed_matching(&mut 0, |call| call.sink.take());
@@ -11528,37 +11520,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if next.is_none() {
                     self.matching_owed.store(false, Ordering::Release);
                 }
-                // Counted out under the lock it was taken under, so an undeclaration that finds
-                // it out finds it counted.
-                #[cfg(feature = "threads")]
-                if next.is_some() {
-                    self.matching_out.fetch_add(1, Ordering::AcqRel);
-                }
                 (gone, next)
             }
             // The session closed during the call: the callback goes with no row to go to.
-            None => (called.map(|(_, sink)| sink), None),
+            None => (called.map(|(_, sink)| (sink, None)), None),
         };
+        let released = gone.as_ref().is_some_and(|(_, row)| row.is_some());
         drop(gone);
-        // Back or let go of: an undeclaration waiting on it is told, with no lock held.
+        // An undeclaration waiting on the row is told, with no lock held.
         #[cfg(feature = "threads")]
-        if returned {
-            self.matching_out.fetch_sub(1, Ordering::AcqRel);
+        if released {
             self.deliveries.tell_let_go();
         }
+        #[cfg(not(feature = "threads"))]
+        let _ = released;
         next
-    }
-
-    /// Return once no matching listener's callback is out for a call, for an undeclaration that
-    /// took a listener whose callback was out: at once on a thread that delivers now, whose call
-    /// is below on its stack and lets the callback go as it returns. With one thread that is the
-    /// only thread a call runs on, so there is nothing to wait for.
-    fn wait_for_matching_call(&self) {
-        #[cfg(feature = "threads")]
-        if !self.deliveries.delivers_here() {
-            self.deliveries
-                .wait_let_go(|| self.matching_out.load(Ordering::Acquire) != 0);
-        }
     }
 
     /// A matching listener declared on the write filter `filter`, the first the table holds;
@@ -11572,10 +11548,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .map(|(handle, _)| handle)
     }
 
-    /// Undeclare the matching listener `handle`, then return once its callback is let go of.
+    /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
+    /// row kept retired for a call of it that runs is let go of as that call returns, which this
+    /// waits for, as an entity's undeclaration does.
     fn undeclare_listener(&self, handle: MatchingListenerHandle) {
         if self.unwatch(WatchedRow::Listener(handle)) {
-            self.wait_for_matching_call();
+            self.wait_until_let_go(&|tables: &CoopTables| {
+                tables.matching_listeners().holds_slot(handle)
+            });
         }
     }
 
@@ -13102,7 +13082,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// with it, at the place that filter held in the replay's order, and the declaration its key
     /// was named by is given back as a holder's is. The groups a filter asked are told the asking
     /// ended. A listener's row is let go of after the lock, nothing it was owed handed. Answers
-    /// whether the listener's callback was out for a call, which lets it go as the call returns.
+    /// whether the listener's row stays retired until a call of its callback that runs returns,
+    /// which lets it go.
     // Out of line: the port's undeclarations of filters and listeners are this one call.
     #[inline(never)]
     fn unwatch(&self, what: WatchedRow) -> bool {
@@ -13134,14 +13115,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         });
                     }
                 }
-                unwatched.row
+                Some(unwatched.row)
             })
             .flatten();
-        let out = gone
-            .as_ref()
-            .is_some_and(|row| row.callback().sink.is_none());
+        // Unwatched with no row handed back: a listener whose callback is out for a call, whose
+        // row the call lets go of as it returns.
+        let deferred = matches!(gone, Some(None));
         drop(gone);
-        out
+        deferred
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire as
