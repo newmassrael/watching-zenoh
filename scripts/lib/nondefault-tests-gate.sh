@@ -977,9 +977,9 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # its keyexprs with it. The group still reads its records where the datagram lies, each under
     # its member's tag, so the module's other tests, a get and its answer among them, run there too.
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::group::"
-    # The engine's own tests of a group, each in a build a row above makes: the members a
-    # connectivity watcher is told of, kept as tombs until their departure is told
-    # (`engine::group::told_tests::`, `connectivity`); a member's key, its group above its place
+    # The engine's own tests of a group, each in a build a row above makes: a member's departure
+    # held in its group's member table across the place's sessions until it is told
+    # (`engine::group::place_tests::`, `connectivity`); a member's key, its group above its place
     # (`engine::member_key_tests::`); the receive buffer each group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
@@ -988,7 +988,8 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # them (the `WZ_COOP_VALUE_LOCKS` rows below, which run the engine's copy among the round's
     # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
     # named here so the leg refuses to run nothing.
-    "wz-capi-coop|hook|app-transport,group,connectivity|engine::group::told_tests::"
+    "wz-capi-coop|hook|app-transport,group,connectivity|\
+engine::group::place_tests::a_places_member_table_keeps_a_departure_across_its_sessions"
     "wz-capi-coop|hook|app-transport,group|engine::member_key_tests::"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
@@ -998,20 +999,17 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     "wz-session-core|hook|sealed-commands,session-unicast,session-close-ingress,secure-channel|lifecycle_query::tests::sealed::"
     "wz-session-mcu|hook|sealed-commands,alloc,adminspace-fixed,session-slot,lifecycle-close|admin_fixed::sealed_tests::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool"
-    "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_until_its_set_is_given_back"
+    "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers"
     # The tests of a group in the form whose read steps each face's link session itself
     # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
     # tests on `std` is unless the environment withholds the value locks): the receive half split
     # out of a group's transport and the read that waits in it to its deadline
-    # (`engine::group::side_tests::`), the mark a send on a group makes
-    # (`engine::sending_on_tests::`), and the groups' leg a session that joined none is not handed
-    # (`tests::direct_receive::`). Over the build of the `app-transport,group` rows above. NOT YET
-    # MEASURED.
+    # (`engine::group::side_tests::`) and the mark a send on a group makes
+    # (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above. NOT
+    # YET MEASURED.
     "wz-capi-coop|hook|app-transport,group|engine::group::side_tests::"
     "wz-capi-coop|hook|app-transport,group|\
 engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
-    "wz-capi-coop|hook|app-transport,group|\
-tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # The node's message reading (`resource-snapshot`): what a link received, and what a group
     # received, kept across a join again and the close. One build for both rows.
     "wz-capi-coop|hook|app-transport,group,resource-snapshot|tests::congestion::the_sessions_message_reading_counts_what_its_link_received"
