@@ -1805,7 +1805,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 /// A stack whose set of links is open: the sink of each link it opens is read behind
 /// [`BoxedLinkDriver`]'s table ([`SharedPump::Sink`]), which is the driver a session of the
 /// heap profile's handle sends through ([`SessionHandle`] at its default driver, the handle
-/// [`spawn_session`] runs). A node that opens such sessions over whichever stack it is given asks
+/// [`session_task`] runs). A node that opens such sessions over whichever stack it is given asks
 /// its stack for this; a stack whose set is closed sends through its own type, and a session over
 /// it is one whose actions are keyed on that type. Its links' handles are counted
 /// ([`CountedHandles`]), so the sink is a counted handle on the link's cell.
@@ -2875,7 +2875,8 @@ enum Opened {
 /// other task in the pool — and the local set's own runtime pass — gets a
 /// turn each time round. The returned value is the same [`DriverOutcome`]
 /// `run_session` returns; reach it through the [`CoopLocalJoinHandle`] the
-/// spawn hands back.
+/// spawn of it hands back. Its caller keeps what owns the link for as long as the task runs; a
+/// session whose task owns its link is `crate::owned_session::spawn_owned_session`'s.
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 pub async fn session_task<C, L, F>(
     runtime: CoopRuntime<C>,
@@ -2901,47 +2902,6 @@ where
         }
         yield_now().await;
     }
-}
-
-/// Spawn one MCU session onto `local` and return its join handle.
-///
-/// The convenience form of `session_task` + [`CoopLocalSet::spawn_local`],
-/// and the call site a deploy `main()` writes. The runtime the session is
-/// built against is the local set's own, so a caller cannot accidentally
-/// pump one runtime while the session rides another.
-///
-/// `link` and `on_event` must be `'static` here where `run_session` takes
-/// any: a detached task cannot borrow the caller's stack. An observer that
-/// needs to publish out of the task should capture an `Rc<RefCell<..>>` —
-/// `!Send` is fine, which is the whole point of the local set.
-///
-/// Absent under `session-slot`: it builds the pump inside the task's future and
-/// answers a handle where a spawn can be refused. The slot profile's form is
-/// `PumpSlots::claim` and `spawn_pump`.
-#[cfg(not(feature = "session-slot"))]
-pub fn spawn_session<C, L, F>(
-    local: &CoopLocalSet<C>,
-    link: L,
-    actions: SessionHandle<C>,
-    entropy: SessionEntropy,
-    clock: CoopTime<C>,
-    config: SessionDriveConfig,
-    on_event: F,
-) -> CoopLocalJoinHandle<DriverOutcome>
-where
-    C: ClockSource + 'static,
-    L: SessionDatagramLink + 'static,
-    F: FnMut(IterationEvent<'_, '_>) + 'static,
-{
-    local.spawn_local(session_task(
-        local.runtime().clone(),
-        link,
-        actions,
-        entropy,
-        clock,
-        config,
-        on_event,
-    ))
 }
 
 /// What writes a session's reassembly Router in its pump's field
@@ -2972,7 +2932,7 @@ impl<D, H> MakeRouter<wz_session_core::unicast_rx::RouterLend<D, H>>
     }
 }
 
-/// [`spawn_session`] over a reassembly Router its maker builds: a session whose fragment chains
+/// A session's task over a reassembly Router its maker builds: a session whose fragment chains
 /// stage into buffers its session's arena lent.
 ///
 /// The task is a [`RouterSessionTask`] whose cell is claimed first and whose parts are then
@@ -2986,7 +2946,7 @@ impl<D, H> MakeRouter<wz_session_core::unicast_rx::RouterLend<D, H>>
 /// reads as a shut runtime would say the session ended.
 /// Out of line: the task's future is built here, apart from the frame and body of the caller.
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-#[inline]
+#[inline(never)]
 pub fn spawn_session_with_router<C, L, R, M, F, K, D>(
     local: &CoopLocalSet<C>,
     fields: PumpFields<C, L, D, K>,
@@ -3002,35 +2962,7 @@ where
     K: LockKind,
     D: BoxedLinkDriver + ?Sized + 'static,
 {
-    spawn_held_session_with_router(local, (), fields, make_router, on_event)
-}
-
-/// [`spawn_session_with_router`] whose task holds `hold` besides, dropped after the session's
-/// pump, whether the session ended or the task was dropped before: what keeps the link the pump
-/// reads where the pump's own handles count nothing on it (`GatedHold` of a link that runs as a
-/// task). A task the runtime refuses drops `hold` after what the pump was to be made of, as
-/// `hold` is declared before them.
-/// Out of line, as the task's future is built apart from the caller's frame.
-#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-#[inline(never)]
-pub fn spawn_held_session_with_router<C, L, R, M, F, K, D, G>(
-    local: &CoopLocalSet<C>,
-    hold: G,
-    fields: PumpFields<C, L, D, K>,
-    make_router: M,
-    on_event: F,
-) -> Result<CoopLocalJoinHandle<DriverOutcome>, crate::executor::SpawnRefusal>
-where
-    C: ClockSource + 'static,
-    L: SessionDatagramLink + 'static,
-    R: RxReassembly + 'static,
-    M: MakeRouter<R> + 'static,
-    F: EventSink + 'static,
-    K: LockKind,
-    D: BoxedLinkDriver + ?Sized + 'static,
-    G: 'static,
-{
-    let mut task = local.claim_local::<RouterSessionTask<C, L, R, M, F, K, D, G>>()?;
+    let mut task = local.claim_local::<RouterSessionTask<C, L, R, M, F, K, D>>()?;
     // The local set's runtime, read under the lock type of the session's values and as sending
     // through the type of its link's sink.
     let runtime: CoopRuntime<C, D, K> = local.runtime().retyped();
@@ -3044,7 +2976,6 @@ where
         core::ptr::addr_of_mut!((*parts).fields).write(fields);
         core::ptr::addr_of_mut!((*parts).make_router).write(make_router);
         core::ptr::addr_of_mut!((*at).on_event).write(on_event);
-        core::ptr::addr_of_mut!((*at)._hold).write(hold);
         core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
         Ok(task.start_in())
     }
@@ -3081,19 +3012,10 @@ where
 /// type an engine can name, so the bytes of its cell are a constant of the types it is made of
 /// ([`router_session_task_bytes`]) and a runtime can reserve cells of that size before the session
 /// opens. It builds the session's pump in its own memory at its first poll, then steps the session
-/// once each poll and yields, as a loop of [`SessionPump::step`] and [`yield_now`] does. What it
-/// holds besides (`G`, [`spawn_held_session_with_router`]) goes after the pump.
+/// once each poll and yields, as a loop of [`SessionPump::step`] and [`yield_now`] does.
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-pub struct RouterSessionTask<
-    C,
-    L,
-    R,
-    M,
-    F,
-    K = crate::sync::Shared,
-    D = dyn BoxedLinkDriver,
-    G = (),
-> where
+pub struct RouterSessionTask<C, L, R, M, F, K = crate::sync::Shared, D = dyn BoxedLinkDriver>
+where
     C: ClockSource + 'static,
     L: SessionDatagramLink + 'static,
     R: RxReassembly + 'static,
@@ -3103,9 +3025,6 @@ pub struct RouterSessionTask<
     /// What the pump is made of until the task first runs, and then the pump, in the same bytes.
     place: TaskPlace<C, L, R, M, K, D>,
     on_event: F,
-    /// Dropped after the pump, as the fields are in the order declared. Never read: what it keeps
-    /// is its drop.
-    _hold: G,
     /// The pump is built in `place` and points into itself: the task stays where it is polled.
     _pinned: core::marker::PhantomPinned,
 }
@@ -3124,7 +3043,7 @@ struct PumpParts<C: ClockSource + 'static, L, M, K: LockKind, D: BoxedLinkDriver
 }
 
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-impl<C, L, R, M, F, K, D, G> core::future::Future for RouterSessionTask<C, L, R, M, F, K, D, G>
+impl<C, L, R, M, F, K, D> core::future::Future for RouterSessionTask<C, L, R, M, F, K, D>
 where
     C: ClockSource + 'static,
     L: SessionDatagramLink + 'static,
@@ -3182,22 +3101,6 @@ where
     D: BoxedLinkDriver + ?Sized + 'static,
 {
     crate::executor::cell_bytes_for::<RouterSessionTask<C, L, R, M, F, K, D>>()
-}
-
-/// [`router_session_task_bytes`] for a task that holds `G` besides
-/// ([`spawn_held_session_with_router`]).
-#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-pub const fn router_held_task_bytes<C, L, R, M, F, K, D, G>() -> usize
-where
-    C: ClockSource + 'static,
-    L: SessionDatagramLink + 'static,
-    R: RxReassembly + 'static,
-    M: MakeRouter<R>,
-    F: EventSink,
-    K: LockKind,
-    D: BoxedLinkDriver + ?Sized + 'static,
-{
-    crate::executor::cell_bytes_for::<RouterSessionTask<C, L, R, M, F, K, D, G>>()
 }
 
 /// The bytes a task's pump is built in, which hold what the pump is made of until it is: the parts
@@ -4287,78 +4190,6 @@ mod wake_budget_tests {
         assert!(
             crate::session_runtime::CoopActions::handles(&actions) < running,
             "the pump, and the handles it held, went with its task"
-        );
-    }
-
-    /// What a held task holds besides its pump, in a test: it records, as it is dropped, how many
-    /// handles on the session there are then, its own among them.
-    #[cfg(feature = "reassembly")]
-    struct RecordingHold {
-        actions: SessionHandle<Stopped>,
-        at_drop: Rc<core::cell::Cell<Option<usize>>>,
-    }
-
-    #[cfg(feature = "reassembly")]
-    impl Drop for RecordingHold {
-        fn drop(&mut self) {
-            self.at_drop
-                .set(Some(crate::session_runtime::CoopActions::handles(
-                    &self.actions,
-                )));
-        }
-    }
-
-    /// A held task drops what it holds once, with the task, and after its pump: when the hold
-    /// goes, the pump's handle on the session is gone already, and the hold's own is the one past
-    /// the test's. Turned red by a task that drops its hold before its pump, or keeps it.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn a_held_task_drops_its_hold_once_and_after_its_pump() {
-        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let clock = CoopTime::new(&runtime);
-        let sink = crate::link_cells::heap_sink(Null).expect("the heap has room");
-        let actions =
-            new_session_actions(sink, params(), clock.clone()).expect("the heap has room");
-        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let before = crate::session_runtime::CoopActions::handles(&actions);
-        let at_drop = Rc::new(core::cell::Cell::new(None));
-        let task = spawn_held_session_with_router(
-            &local,
-            RecordingHold {
-                actions: actions.clone(),
-                at_drop: Rc::clone(&at_drop),
-            },
-            PumpFields {
-                link: Rc::new(Recording::default()),
-                actions: actions.clone(),
-                entropy,
-                clock,
-                config: SessionDriveConfig {
-                    timeouts: SessionTimeouts::from_build(),
-                    role: SessionRole::Acceptor,
-                    max_iters: None,
-                },
-            },
-            CountedRouter {
-                made: Rc::new(core::cell::Cell::new(0u32)),
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
-            },
-            ignore as fn(IterationEvent<'_, '_>),
-        )
-        .expect("a grown table takes every task");
-        local.run_until_idle();
-        assert_eq!(
-            at_drop.get(),
-            None,
-            "CONTROL: the hold stands while the task does"
-        );
-        task.abort();
-        local.run_until_idle();
-        assert_eq!(
-            at_drop.get(),
-            Some(before + 1),
-            "the hold went after the pump, its own handle the one past the test's"
         );
     }
 

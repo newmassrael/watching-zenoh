@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session whose link one owner holds (the drive loop's spawn over a closed set): the link's
+//! A session whose link one owner holds (the drive loop's spawn of a session that owns its link): the link's
 //! sink is its owner (`CellOwner`), the session's pump reads it through a reference that counts
 //! nothing (`OwnedLink`), and the session's actions send through a gate kept beside them in their
 //! own cell (`GatedActions`), which every handle on the actions outlives the link by. The
 //! session's pump (`OwnedPump`, stepped by its caller or by the task `spawn_owned_session`
 //! makes) holds the owner and lets the link go after the pump, the gate retired first
 //! (`RowCell`), so a send through an actions handle the program kept past the session finds no
-//! link and answers that its writer went. Nothing on the link is counted.
-//!
-//! The counted form is `session_drive::spawn_session` over an open set, whose actions and pump
-//! share the link's cell by counted handles.
+//! link and answers that its writer went. Nothing on the link is counted. A holder that reads the
+//! link otherwise, or sends through it alone, takes the actions and the hold alone
+//! (`held_actions`).
 
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
@@ -23,7 +22,7 @@ use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::SessionInitParams;
 
 use crate::ip_link::OwnedLink;
-use crate::link_cells::{CellRc, HeapCells, HeapHalves};
+use crate::link_cells::{CellOwner, CellRc, HeapCells, HeapHalves};
 use crate::session_drive::{
     DefaultRouter, DynSink, OpenedLink, OwnedHandles, RxPathCounts, SessionDatagramLink,
     SessionDriveConfig, SessionLinks, SessionPump, SharedPump,
@@ -114,27 +113,28 @@ impl<D: ?Sized + DynSink, K: LockKind, L> OwnedLinkParts<D, K, L> {
 /// task keeps of the link.
 pub type OwnedSession<C, D, K, P> = (SessionHandle<C, D, K>, OwnedLinkParts<D, K, P>);
 
-/// The actions of a session over `opened`, a link of a closed set its sink owns (sent through as
-/// `D`, read through the pump `P`), opened with `params` on `clock`, built in one cell of the
-/// heap with the gate they send through, and what the session's task keeps of the link
-/// ([`OwnedLinkParts`]). [`HeapRefused`] when the heap has no room for the cell or the actions'
+/// A session whose link one owner holds, as [`held_actions`] makes it: its actions, and the link's
+/// hold, which retires the gate they send through and lets the link go.
+pub type HeldSession<C, D, K> = (SessionHandle<C, D, K>, OwnedLinkHold<D, K>);
+
+/// The actions of a session that sends through `sink`, a link its one owner holds, opened with
+/// `params` on `clock`, built in one cell of the heap with the gate they send through, and the
+/// link's hold, which owns the link and retires the gate before it lets the link go: what
+/// [`owned_actions`] makes beside a pump, for a holder that reads the link otherwise or sends
+/// through it alone. [`HeapRefused`] when the heap has no room for the cell or the actions'
 /// halves, the link let go of.
-pub fn owned_actions<C, D, K, P>(
-    opened: OpenedLink<P, K::LinkCount>,
+pub fn held_actions<C, D, K>(
+    sink: CellOwner<D, K::LinkCount>,
     params: SessionInitParams,
     clock: CoopTime<C>,
-) -> Result<OwnedSession<C, D, K, P>, HeapRefused>
+) -> Result<HeldSession<C, D, K>, HeapRefused>
 where
     C: ClockSource + 'static,
     D: ?Sized + DynSink,
     K: LockKind,
-    P: SharedPump<K::LinkCount, Handles = OwnedHandles, Sink = D>,
-    // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
-    // a bound on the runtime would stand for its `SessionRuntime` impl too and leave the
-    // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
+    // The bound of the runtime's `ShareValues` impl, as [`owned_actions`] states it.
     K::Halves: HeapHalves,
 {
-    let OpenedLink { sink, pump } = opened;
     let claim =
         CellRc::<GatedActions<C, D, K>, K::LinkCount>::claim_of(&HeapCells).ok_or(HeapRefused)?;
     // SAFETY: on `Ok` both fields are written whole: the gate first, where it stays, then the
@@ -171,7 +171,32 @@ where
     };
     // SAFETY: `gate` is a handle on the gate `row` was placed on.
     let held = unsafe { GatedHold::new(RowCell::new(row, sink), Some(gate)) };
-    Ok((CoopActions::Cell(actions), OwnedLinkParts { pump, held }))
+    Ok((CoopActions::Cell(actions), held))
+}
+
+/// The actions of a session over `opened`, a link of a closed set its sink owns (sent through as
+/// `D`, read through the pump `P`), opened with `params` on `clock`, built in one cell of the
+/// heap with the gate they send through ([`held_actions`]), and what the session's task keeps of
+/// the link ([`OwnedLinkParts`]). [`HeapRefused`] when the heap has no room for the cell or the
+/// actions' halves, the link let go of.
+pub fn owned_actions<C, D, K, P>(
+    opened: OpenedLink<P, K::LinkCount>,
+    params: SessionInitParams,
+    clock: CoopTime<C>,
+) -> Result<OwnedSession<C, D, K, P>, HeapRefused>
+where
+    C: ClockSource + 'static,
+    D: ?Sized + DynSink,
+    K: LockKind,
+    P: SharedPump<K::LinkCount, Handles = OwnedHandles, Sink = D>,
+    // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
+    // a bound on the runtime would stand for its `SessionRuntime` impl too and leave the
+    // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
+    K::Halves: HeapHalves,
+{
+    let OpenedLink { sink, pump } = opened;
+    let (actions, held) = held_actions::<C, D, K>(sink, params, clock)?;
+    Ok((actions, OwnedLinkParts { pump, held }))
 }
 
 /// A session whose link one owner holds, as a pump its caller steps: the session's pump, which
@@ -278,7 +303,7 @@ where
 /// Spawn the session over `link`, the parts of a link [`owned_actions`] made with `actions`, onto
 /// `local`: the task holds the link's hold and lets the link go as it ends, after the session's
 /// pump. A handle on the actions the program keeps past the session sends nothing, the gate
-/// retired. The form of `session_drive::spawn_session` for a closed set whose links are owned.
+/// retired.
 pub fn spawn_owned_session<C, D, K, L, F>(
     local: &CoopLocalSet<C>,
     link: OwnedLinkParts<D, K, L>,
@@ -619,5 +644,36 @@ mod tests {
         );
         drop(owner);
         assert_eq!(drops.get(), 3, "the owner lets the value go, once");
+    }
+
+    /// Actions over a sink one owner holds reach the link while its hold stands, and the hold lets
+    /// the link go once, the actions reaching it no more after: the actions keep no link of their
+    /// own. Turned red by actions that keep the link past the hold, or a hold that lets it go twice.
+    #[test]
+    fn actions_over_a_held_sink_reach_it_until_the_hold_lets_it_go() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, hold) =
+            held_actions::<Stopped, Dropping, crate::sync::Shared>(owner, params(), clock)
+                .expect("the heap has room");
+        assert!(
+            actions.link.tx.place().resolve().is_some(),
+            "the actions reach the link while its hold stands"
+        );
+        assert_eq!(drops.get(), 0);
+        drop(hold);
+        assert_eq!(drops.get(), 1, "the hold lets the link go, once");
+        assert!(
+            actions.link.tx.place().resolve().is_none(),
+            "and the actions reach it no more"
+        );
+        drop(actions);
+        assert_eq!(drops.get(), 1, "the actions kept no link of their own");
     }
 }
