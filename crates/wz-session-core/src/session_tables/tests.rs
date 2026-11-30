@@ -2744,9 +2744,8 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         .handle;
     let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
     assert_eq!(
-        KEY_LOAN_WORDS,
-        6 + 8 / core::mem::size_of::<usize>(),
-        "the loan's four words, the engine's two and the row's word: the rest is the row's own"
+        KEY_LOAN_WORDS, 6,
+        "the loan's four words and the engine's two: the rest is the row's own"
     );
     assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
     let at = tables
@@ -2767,6 +2766,16 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         Some(at),
         "at one address while the row stands"
     );
+    assert_eq!(
+        tables.entity_of_key_loan(at),
+        Some(a),
+        "the words' address names their row"
+    );
+    assert_eq!(
+        tables.entity_of_key_loan(tables.entity_key_loan(b).expect("the second row's words")),
+        Some(b),
+        "each row by its own words"
+    );
     let other = tables.entity_key_loan(b).expect("the second row's words");
     assert_ne!(other, at, "each row its own");
     // SAFETY: as above.
@@ -2781,6 +2790,11 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
     }
     assert!(tables.undeclare_subscriber(first).is_some());
     assert_eq!(tables.entity_key_loan(a), None, "none once undeclared");
+    assert_eq!(
+        tables.entity_of_key_loan(at),
+        None,
+        "words of a row undeclared name nothing"
+    );
     let again = tables
         .declare_subscriber("k/c", Locality::Any, KeyForm::default(), 3)
         .expect("the freed slot takes it")

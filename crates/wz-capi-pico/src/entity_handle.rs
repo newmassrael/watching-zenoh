@@ -33,7 +33,7 @@ impl EntityHandle {
                 // SAFETY: the words lie in the row, which stands while the entity does, and no one
                 // reads them before the handle is handed out; the count this handle takes keeps
                 // the engine the loan names standing while the loan is lent.
-                unsafe { crate::keyexpr::write_row_loan(words, key, engine, row) };
+                unsafe { crate::keyexpr::write_row_loan(words, key, engine) };
             }
         }
         Self {

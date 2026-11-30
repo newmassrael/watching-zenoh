@@ -538,6 +538,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// no door lends.
     fn entity_key(&self, row: EntityRow) -> crate::KeyView;
 
+    /// The key of the entity whose record keeps the ABI's words at `words`
+    /// ([`Self::entity_key_loan`]), as its declaration lent it ([`Self::entity_key`]): the record
+    /// found again from the words' address, so a loan handed out apart from the entity's handle
+    /// reads its key and its declaration where the record holds them and names no record itself.
+    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of no standing record.
+    fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> crate::KeyView;
+
     /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
     /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// engine's record of the entity: zero until the ABI writes them, and at one address while the

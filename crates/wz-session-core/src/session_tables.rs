@@ -1046,17 +1046,13 @@ impl KeyexprCount {
 }
 
 /// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of the
-/// loan of the entity's key the ABI hands out a pointer to; the two of the address of the
+/// loan of the entity's key the ABI hands out a pointer to, and the two of the address of the
 /// session's engine, which no column of the row holds (the row is of the tables, not of an engine,
-/// and an engine reached as a trait object is named by two words); and those of the row's own word
-/// (one on a 64-bit host, two on a 32-bit one), which the row does not hold of itself and by which
-/// the loan, handed out apart from the entity's handle, names the row. What else the loan names is
-/// read from the row's own columns where they lie: the key's text, and the declaration it is lent
-/// with ([`EntityKey`]'s).
-pub const KEY_LOAN_WORDS: usize = 6 + ROW_WORDS;
-
-/// The words a row's own word, a `u64`, takes.
-const ROW_WORDS: usize = core::mem::size_of::<u64>().div_ceil(core::mem::size_of::<usize>());
+/// and an engine reached as a trait object is named by two words). The row the words lie in is
+/// their address's in the one table of entities ([`SessionTables::entity_of_key_loan`]), so they
+/// do not name it; what else the loan names is read from the row's own columns where they lie: the
+/// key's text, and the declaration it is lent with ([`EntityKey`]'s).
+pub const KEY_LOAN_WORDS: usize = 6;
 
 /// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
 /// as the entity is declared and read by it where it lies while the row stands: the loan of the
@@ -4024,6 +4020,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row: DeclaredRow,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
         Some(self.entity_row(row)?.loan.words())
+    }
+
+    /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
+    /// the row is the one the one table of entities keeps at the place over that address (the
+    /// table's base and stride, or its chunk's, [`SlotMap::handle_over`]), named as its declaration
+    /// named it, by its kind's table. `None` for words of no standing row, and for an address in a
+    /// row that is not its words'.
+    pub fn entity_of_key_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<DeclaredRow> {
+        let handle = self
+            .subscribers
+            .handle_over(words.as_ptr().cast_const().cast())?;
+        let found = self.subscribers.get(handle)?;
+        (found.loan.words() == words).then(|| DeclaredRow {
+            table: DeclaredTable::of_listener(found.callback.kind()),
+            row: handle.to_bits(),
+        })
     }
 
     /// The row of the one table of entities `row` names, of the kind its table's name says, read

@@ -486,6 +486,33 @@ impl SessionEngine for RouterState {
             })
     }
 
+    // The entry is the one whose box holds the words: a subscription's or a queryable's, lent
+    // whole.
+    fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .find(|found| found.loan.words() == words)
+        {
+            return wz_capi_port::KeyView::literal(&found.key);
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .find(|found| found.loan.words() == words)
+            .map_or(wz_capi_port::KeyView::ABSENT, |found| {
+                wz_capi_port::KeyView::literal(&found.key)
+            })
+    }
+
     // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
     // token's key, so a token keeps none.
     fn entity_key_loan(

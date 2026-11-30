@@ -365,6 +365,28 @@ impl SessionEngine for Script {
             })
             .unwrap_or(wz_capi_port::KeyView::ABSENT)
     }
+    fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        let found = self
+            .subscriptions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.4.words() == words)
+            .map(|s| wz_capi_port::KeyView::literal(&s.1));
+        found
+            .or_else(|| {
+                self.liveliness
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s.4.words() == words)
+                    .map(|s| wz_capi_port::KeyView::literal(&s.1))
+            })
+            .unwrap_or(wz_capi_port::KeyView::ABSENT)
+    }
     fn entity_key_loan(
         &self,
         row: EntityRow,

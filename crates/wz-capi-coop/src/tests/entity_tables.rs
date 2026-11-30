@@ -1561,6 +1561,11 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
             (*at.as_ptr())[0] = 0x5A;
         }
         assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
+        assert_eq!(
+            engine.key_of_loan(at),
+            engine.entity_key(row),
+            "the words' address names their row"
+        );
         // SAFETY: as above.
         assert_eq!(
             unsafe { (*at.as_ptr())[0] },
@@ -1570,6 +1575,7 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
         engine.undeclare_entity(row);
         assert_eq!(engine.entity_key_loan(row), None, "none once undeclared");
         assert!(engine.entity_key(row).is_absent(), "nor its key");
+        assert!(engine.key_of_loan(at).is_absent(), "nor its words' key");
         let again = declare(&engine);
         assert!(
             engine.entity_key_loan(again).is_some(),

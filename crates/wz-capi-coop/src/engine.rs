@@ -15261,6 +15261,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
     }
 
+    fn key_of_loan(
+        &self,
+        words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> KeyView {
+        // The row is the one the words lie in, found by their address in the one table of entities.
+        let Some(guard) = self.live() else {
+            return KeyView::ABSENT;
+        };
+        let tables = tables(&guard.0.session.app);
+        tables
+            .entity_of_key_loan(words)
+            .and_then(|row| tables.entity_key(row))
+            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+    }
+
     fn entity_key_loan(
         &self,
         row: EntityRow,

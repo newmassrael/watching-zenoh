@@ -1446,3 +1446,41 @@ fn a_lent_tables_entry_works_on_the_place_its_look_found() {
     );
     assert!(map.is_empty());
 }
+
+/// A row is found again from an address inside it, by the place its column keeps it at: a fixed
+/// table by its base and stride, a growable one by the chunk the address lies in, past its first
+/// chunk too. An address in a row that went, or in no row, finds nothing. Turned red by a place
+/// read with another stride or base, or a chunk's rows counted from the column's first.
+#[test]
+fn a_row_is_found_from_an_address_inside_it() {
+    let mut map = Map::<4>::new();
+    let a = map.insert(10).unwrap();
+    let b = map.insert(20).unwrap();
+    let at = |map: &Map<4>, handle| core::ptr::from_ref(map.get(handle).unwrap()).cast::<u8>();
+    let (in_a, in_b) = (at(&map, a), at(&map, b));
+    assert_eq!(map.handle_over(in_a), Some(a));
+    assert_eq!(map.handle_over(in_b), Some(b));
+    assert_eq!(map.handle_over(core::ptr::null()), None, "no row there");
+    assert!(map.remove(a).is_some());
+    assert_eq!(
+        map.handle_over(in_a),
+        None,
+        "a row that went is found no more"
+    );
+}
+
+/// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_row_of_a_growable_table_is_found_from_an_address_inside_it() {
+    let rows = CHUNK_ROWS + 3;
+    let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
+    map.limit_to(rows);
+    let handles: std::vec::Vec<Handle<Test>> = (0..rows)
+        .map(|value| map.insert(value as u32).unwrap())
+        .collect();
+    for handle in [handles[0], handles[CHUNK_ROWS - 1], handles[CHUNK_ROWS + 1]] {
+        let at = core::ptr::from_ref(map.get(handle).unwrap()).cast::<u8>();
+        assert_eq!(map.handle_over(at), Some(handle));
+    }
+}
