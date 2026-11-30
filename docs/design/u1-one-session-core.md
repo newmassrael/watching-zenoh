@@ -272,10 +272,11 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 | **K1** | the session state owns its tables: `SessionParts::Registry` is the tables and the faces' heads, no registry type around them | `RegistryOf`'s wrapper (H6/D7 of `arch-l3-rows.md`), `App`'s per-kind registries as a second holder | one-receive-walk S3, entity-machine E4 (written on top of both, 5.1) | -4,000 to -8,000 | -300 to -800 |
 | **K2** | a get's legs a relation chained by face | `FaceTables::gets`, `Gets`, `Requesters` per face, `Registry::end_legs_of`, `all_gets` | K1; H7c2b/H7c2c of `arch-l3-rows.md` (the same seam: done as one) | -3,000 to -6,000 | 0 (no query) |
 | **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
+| **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into this lane when K4 is written) | to be read | to be read |
 | **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
 | **P1** | the core's inherent declare, undeclare, put, get and key holds; the pico doors call them | the engine's per-door bodies and the `impl SessionEngine for CoopEngine` in a build without `advanced` and `engine-tokio` | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | -4,000 to -7,000 | -300 to -800 |
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
-| **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
+| **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, K4, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
 | **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions | -4,000 to -7,000 | 0 (no group) |
 | **S3** | the close and the drive's calls of the C ABI on the pump | `<CoopEngine as SessionDrive>::close`, `CoopEngine`, `Core`, `CoreLock` | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
 
@@ -336,10 +337,31 @@ Sum of the ranges: -51,000 to -81,000 on the twin; the plan's -85,000 counts wha
 `bounded` copies and the doors' marshal of the port's vocabulary lose with the holders, which no step
 here prices by line yet.
 
-Order: K1 is written on top of one-receive-walk S3 and entity-machine E4 (5.1), then K2, K3 and R1 (5.2). P1 lands on entity-machine E5's form or
+Order: K1 is written on top of one-receive-walk S3 and entity-machine E4 (5.1), then K2, K3, K4 (5.3) and R1 (5.2). P1 lands on entity-machine E5's form or
 writes it. S1 waits on S2, S3 of one-receive-walk and E4 of entity-machine: it moves their landed
 bodies into the core, so it must not be written beside them; written before them it would make those
 lanes rewrite against the core. S2 waits on B2.
+
+### 5.3 K4, the send with no driver reached (the main session's decision for U3)
+
+The core reaches a link's driver today through `fn link_driver(sink: &Self::LinkSink) -> &Self::Driver`
+(`wz-session-core/src/link.rs`), which cannot answer that a face's link is gone. K4 makes the core
+sans-I/O on its send as well as on its receive (P2): the core never reaches a driver.
+
+- **A send is a write on the face row.** What the core sends is handed to the face row's L0 column;
+  the holder of that row's send place resolves the row's link by its handle
+  (`wz_runtime_coop::row_link::LinkRef`: the row and its generation) and hands the resolved link to
+  the send path as an argument, per send. A handle whose generation moved answers `WriterGone`,
+  the refusal of a send whose face went. `link_driver` goes; it does not become fallible.
+- **The 137 sites.** Each becomes a write intent on the face row, or a call that receives the link
+  from its caller: `reconnect.rs` (78), `session_actions.rs` (34), `transport_tx.rs` (17), the
+  rest in `drive.rs` and `session_actions/bundle_tests.rs`.
+- **Placement.** A group's driver lies in the group face's row (the group is a face of the one
+  session, `FaceKind::Group`); a stack link that wraps another (`PlacesLink`) lies in the row of
+  the face it serves.
+- **Where U3 lands.** U3's TL1b lands on top of K4: K4 is the step whose send path takes the link
+  from the place holder, so TL1b's link types meet no `link_driver` call. K4 waits on K3 (the face
+  row and its L0 column) and on TL1a (`row_link`), which this lane cherry-picks when K4 is written.
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
@@ -351,7 +373,7 @@ lanes rewrite against the core. S2 waits on B2.
 | rowstore RS4, RS5 | the region form of the peers' relation, the heap form | R1 places the pools in the region by `ChainSlots::bytes`; RS4's "region form adds pool code the client links none of" stays true: the client has no listen and keeps no pool |
 | transport-l2 TR6 (one transport value per link), SCE ADR 0168 | the L2 value in the face row | the face row's `transport` column is TR6's value; S1 needs it to exist as a value, not as the pump |
 | twin-driver B13, TD4 | the read task's body, the lock at the doors | B13's one read body is S1's pump; TD4's one entry and exit per door is P1's `session.lock()` |
-| U3 (one closed set of link types) | the pump's link driver | the pump's column holds U3's enum; S1 does not wait on U3 |
+| U3 (one closed set of link types) | the pump's link driver, the send's reach of it | the pump's column holds U3's enum; K4 takes TL1a's `row_link` and removes `link_driver`, and TL1b lands on K4 (5.3); S1 does not wait on U3 |
 | advanced-as-kind (B7, U4) | `EngineHolder`, the lodge | P2 waits on it |
 
 ## 7. Tests the steps add
