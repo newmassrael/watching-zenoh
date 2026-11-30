@@ -770,8 +770,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// represent is handed by its owned projection.
     #[cfg(feature = "queryable")]
     fn hand_request(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        use super::registry::{LentRecord, RecordRoom};
         let face = self.records.face;
-        let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let mut room = RecordRoom::new();
         let Some(mut held) = self.engine.live() else {
             return RecordHanded::Deliver;
         };
@@ -782,24 +783,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             &IterationEvent::InPlace(*record),
         );
         let mut hand = held.0.hand();
-        let pinned = hand.pin_request(face, record, &mut room);
+        let pinned = hand.lend_record(face, record, &mut room);
         match pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
             // call: the frame is lent by the pump the read holds through it, `room` stays in this
             // frame, and the face's peer and its buffer are neither written nor let go of while it
             // runs (`queries`).
-            Ok(Some(query)) => {
+            LentRecord::Query(query) => {
                 let mut query = unsafe { super::queries::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, &mut query);
             }
-            Ok(None) => {
+            LentRecord::Projected(_) => {
+                self.engine
+                    .hand_projected_query(held, &self.records, record);
+            }
+            // No queryable is handed it, or its face is gone: what it owes is sent.
+            _ => {
                 let core = &mut held.0;
                 self.records
                     .owe_finals(&mut core.session.registry, &mut core.transport.links);
-            }
-            Err(wz_session_core::driver_loop::OwedToProjection) => {
-                self.engine
-                    .hand_projected_query(held, &self.records, record);
             }
         }
         RecordHanded::Deliver
@@ -810,28 +812,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// represent is handed by its owned projection.
     #[cfg(feature = "query")]
     fn hand_response(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
+        use super::registry::{LentRecord, RecordRoom};
         let face = self.records.face;
-        let mut room = wz_session_core::reply::ReplyRoom::default();
+        let mut room = RecordRoom::new();
         let Some(mut held) = self.engine.live() else {
             return RecordHanded::Deliver;
         };
         let mut hand = held.0.hand();
-        let lent = hand.lend_reply(face, record, &mut room);
+        let lent = hand.lend_record(face, record, &mut room);
         match lent {
             // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
             // the pump the read holds through it, `room` stays in this frame, and the face's peer
             // is neither written nor let go of while it runs (`replies`).
-            Ok(Some(reply)) => {
+            LentRecord::Reply(reply) => {
                 let reply = unsafe { super::reply_past_the_read(reply, record) };
                 self.engine.hand_reply(held, face, &reply);
             }
-            Ok(None) => {}
-            Err(wz_session_core::driver_loop::OwedToProjection) => {
+            LentRecord::Projected(_) => {
                 let projected = held.0.hand().project_reply(face, record);
                 if let Some(reply) = projected {
                     self.engine.hand_reply(held, face, &reply);
                 }
             }
+            _ => {}
         }
         RecordHanded::Deliver
     }
@@ -854,30 +857,32 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// its peer token handed to each liveliness subscriber it reaches after it (`tokens`).
     #[cfg(feature = "liveliness")]
     fn hand_declare(&mut self, record: &InPlaceRecord<'_, '_>) -> RecordHanded {
-        use super::registry::TokenLent;
+        use super::registry::{LentRecord, RecordRoom, TokenLent};
         let face = self.records.face;
-        #[cfg(feature = "liveliness-get")]
-        let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
-        let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+        let mut room = RecordRoom::new();
         let Some(mut held) = self.engine.live() else {
             return RecordHanded::Deliver;
         };
-        let lent = held.0.hand().lend_token(
-            face,
-            record,
-            #[cfg(feature = "liveliness-get")]
-            &mut key,
-            &mut news,
-        );
-        match lent {
+        let mut hand = held.0.hand();
+        let token = match hand.lend_record(face, record, &mut room) {
+            LentRecord::Token(token) => token,
+            _ => TokenLent::Nothing,
+        };
+        // A face the face table no longer holds lent no token, and left the room empty.
+        let RecordRoom::Token(room) = &room else {
+            self.engine
+                .tell_declaration(held, &self.records, record, None);
+            return RecordHanded::Deliver;
+        };
+        match token {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
-                let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&key);
+                let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&room.key);
                 self.engine.hand_token(held, face, interest_id, key);
             }
             TokenLent::News => {
                 self.engine
-                    .tell_declaration(held, &self.records, record, Some(&news));
+                    .tell_declaration(held, &self.records, record, Some(&room.news));
             }
             TokenLent::Nothing => {
                 self.engine

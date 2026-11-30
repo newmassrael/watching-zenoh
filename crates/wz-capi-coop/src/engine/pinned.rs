@@ -26,12 +26,12 @@ use super::*;
 
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
-use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
+use wz_session_core::driver_loop::InPlaceRecord;
 use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
-use super::registry::PeerRoom;
+use super::registry::{LentRecord, RecordRoom};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
     /// Hand the Push `record` of face `face`, lent where its frame lies, to each subscriber its
@@ -39,7 +39,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// for a Push the lent form does not represent, its owned projection. A closed session hands
     /// nothing.
     pub(super) fn hand_lent_push(&self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        let mut room = PeerRoom::default();
+        let mut room = RecordRoom::new();
         let owned: Option<Sample>;
         let Some(mut held) = self.live() else {
             return;
@@ -47,11 +47,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.session.registry.lookups();
         let mut hand = held.0.hand();
-        let push = hand.lend_push(face, record, &mut room);
+        let push = hand.lend_record(face, record, &mut room);
         #[cfg(test)]
-        let lent = matches!(push, Ok(Some(_)));
+        let lent = matches!(push, LentRecord::Sample(_));
         let sample = match push {
-            Ok(Some(sample)) => {
+            LentRecord::Sample(sample) => {
                 // SAFETY: what the sample borrows outlives the walk below, which holds it no
                 // longer than this call: the frame is lent by the pump the read holds through it,
                 // `room` stays in this frame, and the face's peer and its buffer are neither
@@ -66,11 +66,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 Some(sample)
             }
-            Ok(None) => None,
-            Err(OwedToProjection) => {
+            LentRecord::Projected(_) => {
                 owned = held.0.hand().project_push(face, record);
                 owned.as_ref().map(|projected| SampleRef::of(projected))
             }
+            _ => None,
         };
         #[cfg(all(test, feature = "std"))]
         held.0.session.registry.counted_push(lookups);

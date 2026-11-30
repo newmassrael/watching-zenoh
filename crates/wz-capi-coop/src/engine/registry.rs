@@ -61,8 +61,6 @@ use wz_session_core::key_arena::{lend_region, KeySpace};
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_lent)]
 use wz_session_core::peer_tables::lend_peer_pools;
-#[cfg(not(wz_round))]
-use wz_session_core::pubsub::LentPush;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::FinalStage;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
@@ -452,7 +450,7 @@ type FaceAsks<'a> = NoRequesters;
 #[cfg(not(wz_round))]
 pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<RowPolicy>;
 
-/// What [`Dispatch::lend_token`] read a peer's Declare as, under the session's lock, for the read
+/// What `Dispatch::lend_record` read a peer's Declare as, under the session's lock, for the read
 /// that hands it out with the lock let go of.
 #[cfg(all(not(wz_round), feature = "liveliness"))]
 pub(super) enum TokenLent {
@@ -465,6 +463,89 @@ pub(super) enum TokenLent {
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
     News,
+}
+
+/// Where what [`Dispatch::lend_record`] reads a record into lies, the caller's, held for as long as
+/// it holds what was lent: the room of the record's kind alone, so a read holds the largest of them
+/// and not their sum.
+#[cfg(not(wz_round))]
+pub(super) enum RecordRoom {
+    /// No record lent into it yet.
+    Empty,
+    /// A Push's: where its sample's key is composed.
+    Push(PeerRoom),
+    /// A Request's: where its query's key is composed.
+    #[cfg(feature = "queryable")]
+    Query(wz_session_core::wireexpr_resolve::KeyexprBuf),
+    /// A Response's: where its reply's key is composed.
+    #[cfg(feature = "query")]
+    Reply(wz_session_core::reply::ReplyRoom),
+    /// A Declare's: its peer token's key and news.
+    #[cfg(feature = "liveliness")]
+    Token(TokenRoom),
+}
+
+#[cfg(not(wz_round))]
+impl RecordRoom {
+    /// A room no record was lent into.
+    pub(super) const fn new() -> Self {
+        Self::Empty
+    }
+
+    /// The room as `held`, the room of the kind about to be lent into it.
+    fn holding(&mut self, held: Self) -> &mut Self {
+        *self = held;
+        self
+    }
+}
+
+/// What a lent Declare's peer token is read into ([`RecordRoom::Token`]): the key of an alive token
+/// answering a pending liveliness get, and what the liveliness subscribers are told of any other.
+#[cfg(all(not(wz_round), feature = "liveliness"))]
+pub(super) struct TokenRoom {
+    /// The key of the token a pending get is answered with (`TokenLent::Token`).
+    #[cfg(feature = "liveliness-get")]
+    pub(super) key: wz_session_core::wireexpr_resolve::KeyexprRow,
+    /// What the liveliness subscribers are told of the token (`TokenLent::News`).
+    pub(super) news: wz_session_core::declare::liveliness_subscriber::TokenNews,
+}
+
+#[cfg(all(not(wz_round), feature = "liveliness"))]
+impl TokenRoom {
+    /// A room no token was read into.
+    fn new() -> Self {
+        Self {
+            #[cfg(feature = "liveliness-get")]
+            key: wz_session_core::wireexpr_resolve::KeyexprRow::new_static(),
+            news: wz_session_core::declare::liveliness_subscriber::TokenNews::default(),
+        }
+    }
+}
+
+/// What [`Dispatch::lend_record`] read a record as, under the session's lock, for the read that
+/// hands it to the rows it reaches with the lock let go of: what it borrows lies in the frame
+/// (`'f`), the face's peer and the room (`'s`).
+#[cfg(not(wz_round))]
+pub(super) enum LentRecord<'s, 'f> {
+    /// Nothing to hand: a face the face table no longer holds, a record of a kind no row is handed
+    /// after the lock, or one its kind reads as nothing.
+    Nothing,
+    /// A record the lent form does not represent: its owned projection is handed in its place.
+    Projected(core::marker::PhantomData<&'f ()>),
+    /// A Push's sample.
+    Sample(wz_session_core::sink::SampleRef<'s>),
+    /// A Request's query, its Final owed once its queryables are handed it.
+    #[cfg(feature = "queryable")]
+    Query(wz_session_core::query::pinned::PinnedQuery<'s>),
+    /// A Request no queryable is handed, what it owes staged in the face's Finals.
+    #[cfg(feature = "queryable")]
+    Unasked,
+    /// A Response's reply.
+    #[cfg(feature = "query")]
+    Reply(wz_session_core::reply::LentReply<'s, 'f>),
+    /// A Declare's peer token, its key and news in the room's `TokenRoom`.
+    #[cfg(feature = "liveliness")]
+    Token(TokenLent),
 }
 
 /// How a face reads its peer's Responses, a column of its row: its key gate and shared memory where
@@ -1081,7 +1162,7 @@ pub(super) struct Registry {
     #[cfg(test)]
     peer_looks: core::cell::Cell<usize>,
     /// The lent Pushes handed to the subscribers' plane alone (`Self::dispatch_push`, or
-    /// `Self::lend_push`), the face lookups their dispatches made with the drains after them, and
+    /// `Self::lend_record`), the face lookups their dispatches made with the drains after them, and
     /// the lent Pushes that reached the fan over every plane instead ([`Self::dispatch_record`]):
     /// what a test of the cost of one received sample counts.
     #[cfg(all(test, feature = "std"))]
@@ -2106,7 +2187,7 @@ impl Dispatch<'_> {
     /// stages nothing into. What follows the dispatch of a record is put off to the end of the run
     /// of Pushes it is one of ([`Self::settle`]). A face the face table no longer holds hears
     /// nothing. A session whose read steps its one link itself hands a lent Push out one subscriber
-    /// at a time instead (`Self::lend_push`).
+    /// at a time instead (`Self::lend_record`).
     #[cfg(wz_round)]
     pub(super) fn dispatch_push(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
         #[cfg(all(test, feature = "std"))]
@@ -2129,7 +2210,7 @@ impl Dispatch<'_> {
     #[cfg(feature = "query")]
     pub(super) fn dispatch_reply(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         self.take_lent_answer(face, record);
-        // A Response is counted where it is lent (`Self::lend_reply`).
+        // A Response is counted where it is lent (`Self::lend_record`, `Self::lend_reply`).
         #[cfg(all(test, feature = "std"))]
         if record.response().is_none() {
             self.registry.replies_alone += 1;
@@ -2297,116 +2378,144 @@ impl Dispatch<'_> {
         self.registry.offer_reply(call, &reply);
     }
 
-    /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, the face's peer and `room` (`SubscriberPeer::lend_in_place`), for
-    /// a walk that hands it to one subscriber at a time with the session let go of (`pinned`).
-    /// A face the face table no longer holds lends nothing.
+    /// The record `record` of face `face` lent where its frame lies, read as its kind names under
+    /// one lookup of the face, for the read that hands it to the rows it reaches with the session
+    /// let go of (`direct`): a Push's sample over the frame, the face's peer and `room`
+    /// (`SubscriberPeer::lend_in_place`); a Request's query (`QueryPeer::pin_request_in_place`),
+    /// or, for one no queryable is handed, what it owes staged in the face's Finals; a Response's
+    /// reply (`wz_session_core::reply::lend_response`); and a Declare's peer token. The lookup
+    /// counts as a write of the face's tables for a Declare alone, whose token it may bind. Nothing
+    /// for a face the face table no longer holds and for a kind no row is handed after the lock;
+    /// `Projected` for a record the lent form does not represent.
     #[cfg(not(wz_round))]
-    pub(super) fn lend_push<'s, 'a: 's>(
+    pub(super) fn lend_record<'s, 'a: 's, 'f: 'a>(
         &'s mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'a, '_>,
-        room: &'s mut PeerRoom,
-    ) -> LentPush<'s> {
-        match self.registry.face_set(self.faces, face, false) {
-            Some(set) => set
-                .peer
-                .subscribers
-                .lend_in_place(&self.app.tables, record, room),
-            None => Ok(None),
-        }
-    }
-
-    /// The query of the Request of face `face` that `record` lends, read over the frame, the face's
-    /// peer and `room` under one lookup of the face, for a read that hands it to each queryable it
-    /// reaches with the session let go of (`queries`). `None` for a Request no queryable is handed,
-    /// what it owes staged in the face's Finals, and for a face the face table no longer holds;
-    /// `OwedToProjection` for one the lent form does not represent.
-    #[cfg(all(not(wz_round), feature = "queryable"))]
-    pub(super) fn pin_request<'s, 'r: 's, 'f: 'r>(
-        &'s mut self,
-        face: HeldFace,
-        record: &InPlaceRecord<'r, 'f>,
-        room: &'s mut wz_session_core::wireexpr_resolve::KeyexprBuf,
-    ) -> Result<
-        Option<wz_session_core::query::pinned::PinnedQuery<'s>>,
-        wz_session_core::driver_loop::OwedToProjection,
-    > {
-        let looked = self.registry.face_set(self.faces, face, false);
-        let app = &*self.app;
-        let Some(face) = looked else {
-            return Ok(None);
+        record: &InPlaceRecord<'a, 'f>,
+        room: &'s mut RecordRoom,
+    ) -> LentRecord<'s, 'f> {
+        use wz_session_core::driver_loop::{OwedToProjection, RecordKind};
+        let kind = record.kind();
+        let looked = self
+            .registry
+            .face_set(self.faces, face, kind == RecordKind::Declare);
+        let Some(set) = looked else {
+            return LentRecord::Nothing;
         };
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face.peer.subscribers.mapping_spaces_over(own);
-        face.peer
-            .queries
-            .pin_request_in_place(record, spaces, room, &mut face.peer.finals)
-    }
-
-    /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
-    /// the face's peer under one lookup of the face, which counts as a write of the face's tables,
-    /// whose token it may bind: an alive token answering a pending liveliness get is that get's,
-    /// its key written into `key` (`TokenLent::Token`), and any other token bound or unbound is
-    /// news for the liveliness subscribers, written into `news` (`TokenLent::News`). Nothing for a
-    /// declaration of another kind, a token whose interest a pending get names, and a face the
-    /// face table no longer holds.
-    #[cfg(all(not(wz_round), feature = "liveliness"))]
-    pub(super) fn lend_token(
-        &mut self,
-        face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
-        #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> TokenLent {
-        let looked = self.registry.face_set(self.faces, face, true);
-        let app = &*self.app;
-        let Some(face) = looked else {
-            return TokenLent::Nothing;
-        };
-        let Some(declare) = record.declare() else {
-            return TokenLent::Nothing;
-        };
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face
-            .peer
-            .subscribers
-            .mapping_spaces_over(own)
-            .from_sender(record.sender());
-        // An alive token answering a pending liveliness get is that get's alone; a token whose
-        // interest a pending get names is left to the get's legs.
-        #[cfg(feature = "liveliness-get")]
-        {
-            let snapshots = &self.registry.legs.snapshots;
-            // The face's snapshots are the session's legs chained from its row.
-            let asked = face.legs.snapshots;
-            let pending = |id| snapshots.get_of(&asked, snapshot_leg(id)).is_some();
-            // The engine reads no count of keys past the room; the claim needs one to write to.
-            let mut oversize = 0;
-            let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
-                declare,
-                pending,
-                spaces,
-                key,
-                &mut oversize,
-            );
-            if let Some(interest_id) = claimed {
-                return TokenLent::Token(interest_id);
+        let tables = &self.app.tables;
+        match kind {
+            RecordKind::Push => {
+                let RecordRoom::Push(room) = room.holding(RecordRoom::Push(PeerRoom::default()))
+                else {
+                    return LentRecord::Nothing;
+                };
+                match set.peer.subscribers.lend_in_place(tables, record, room) {
+                    Ok(Some(sample)) => LentRecord::Sample(sample),
+                    Ok(None) => LentRecord::Nothing,
+                    Err(OwedToProjection) => LentRecord::Projected(core::marker::PhantomData),
+                }
             }
-            if declare.interest_id.is_some_and(pending) {
-                return TokenLent::Nothing;
+            #[cfg(feature = "queryable")]
+            RecordKind::Request => {
+                let RecordRoom::Query(room) = room.holding(RecordRoom::Query(
+                    wz_session_core::wireexpr_resolve::KeyexprBuf::new(),
+                )) else {
+                    return LentRecord::Nothing;
+                };
+                let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
+                let spaces = set.peer.subscribers.mapping_spaces_over(own);
+                match set.peer.queries.pin_request_in_place(
+                    record,
+                    spaces,
+                    room,
+                    &mut set.peer.finals,
+                ) {
+                    Ok(Some(query)) => LentRecord::Query(query),
+                    Ok(None) => LentRecord::Unasked,
+                    Err(OwedToProjection) => LentRecord::Projected(core::marker::PhantomData),
+                }
             }
-        }
-        let told = face.peer.tokens.take_token_view(
-            &declare.body,
-            spaces,
-            declare.interest_id.is_some(),
-            news,
-        );
-        if told {
-            TokenLent::News
-        } else {
-            TokenLent::Nothing
+            #[cfg(feature = "query")]
+            RecordKind::Response => {
+                let Some(response) = record.response_read() else {
+                    return LentRecord::Nothing;
+                };
+                // Handed to the gets alone, as a ResponseFinal is (`Self::dispatch_reply`).
+                #[cfg(all(test, feature = "std"))]
+                {
+                    self.registry.replies_alone += 1;
+                }
+                let RecordRoom::Reply(room) = room.holding(RecordRoom::Reply(
+                    wz_session_core::reply::ReplyRoom::default(),
+                )) else {
+                    return LentRecord::Nothing;
+                };
+                let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
+                let spaces = set
+                    .peer
+                    .subscribers
+                    .mapping_spaces_over(own)
+                    .from_sender(record.sender());
+                match wz_session_core::reply::lend_response(response, spaces, room) {
+                    Ok(Some(reply)) => LentRecord::Reply(reply),
+                    Ok(None) => LentRecord::Nothing,
+                    Err(OwedToProjection) => LentRecord::Projected(core::marker::PhantomData),
+                }
+            }
+            #[cfg(feature = "liveliness")]
+            RecordKind::Declare => {
+                let Some(declare) = record.declare() else {
+                    return LentRecord::Nothing;
+                };
+                let RecordRoom::Token(room) = room.holding(RecordRoom::Token(TokenRoom::new()))
+                else {
+                    return LentRecord::Nothing;
+                };
+                let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
+                let spaces = set
+                    .peer
+                    .subscribers
+                    .mapping_spaces_over(own)
+                    .from_sender(record.sender());
+                // An alive token answering a pending liveliness get is that get's alone; a token
+                // whose interest a pending get names is left to the get's legs.
+                #[cfg(feature = "liveliness-get")]
+                {
+                    let snapshots = &self.registry.legs.snapshots;
+                    // The face's snapshots are the session's legs chained from its row.
+                    let asked = set.legs.snapshots;
+                    let pending = |id| snapshots.get_of(&asked, snapshot_leg(id)).is_some();
+                    // The engine reads no count of keys past the room; the claim needs one to
+                    // write to.
+                    let mut oversize = 0;
+                    let claimed =
+                        wz_session_core::declare::liveliness_get::claim_answering_token_view(
+                            declare,
+                            pending,
+                            spaces,
+                            &mut room.key,
+                            &mut oversize,
+                        );
+                    if let Some(interest_id) = claimed {
+                        return LentRecord::Token(TokenLent::Token(interest_id));
+                    }
+                    if declare.interest_id.is_some_and(pending) {
+                        return LentRecord::Token(TokenLent::Nothing);
+                    }
+                }
+                let told = set.peer.tokens.take_token_view(
+                    &declare.body,
+                    spaces,
+                    declare.interest_id.is_some(),
+                    &mut room.news,
+                );
+                LentRecord::Token(if told {
+                    TokenLent::News
+                } else {
+                    TokenLent::Nothing
+                })
+            }
+            _ => LentRecord::Nothing,
         }
     }
 
@@ -2448,8 +2557,8 @@ impl Dispatch<'_> {
     /// (`wz_session_core::reply::lend_response`), for a read that hands it to the get it
     /// answers with the session let go of (`replies`). A record that is no Response, and a face
     /// the face table no longer holds, lend nothing.
-    #[cfg(feature = "query")]
-    pub(super) fn lend_reply<'s, 'a: 's, 'f>(
+    #[cfg(all(feature = "query", wz_round))]
+    fn lend_reply<'s, 'a: 's, 'f>(
         &'s mut self,
         face: HeldFace,
         record: &InPlaceRecord<'a, 'f>,
@@ -2513,7 +2622,7 @@ impl Dispatch<'_> {
         set.replies.take_response(response, spaces)
     }
 
-    /// Admit `reply`, lent (`Self::lend_reply`) or projected by [`Self::project_reply`], to the
+    /// Admit `reply`, lent (`Self::lend_record`) or projected by [`Self::project_reply`], to the
     /// get its id names (the face's key gate, then the get's row the id carries, compared whole by
     /// the admission), under the get's standing, gate
     /// and consolidation (`SessionTables::admit_reply`): the call begun on the get's row for a
@@ -2666,7 +2775,7 @@ impl Dispatch<'_> {
     /// What face `face`'s peer is owed outside the dispatch of a record that drains it, under one
     /// lookup of the face: the subscribers' tables reconciled with what the application registered
     /// since, what anything staged drained through `actions` ([`Self::flush_pending_replies`]).
-    /// Settled once after a run of lent Pushes (`Self::dispatch_push`, or `Self::lend_push`), and
+    /// Settled once after a run of lent Pushes (`Self::dispatch_push`, or `Self::lend_record`), and
     /// after the application declares or undeclares a subscriber, which no record of the peer's
     /// need follow. A face the face table no longer holds owes nothing.
     #[cfg(all(feature = "queryable", any(wz_round, wz_interest_answer)))]
@@ -2741,7 +2850,7 @@ impl Dispatch<'_> {
 
     /// What face `face`'s peer is owed outside the dispatch of a record, drained under one lookup
     /// of the face, as `dispatch_to` drains after every other record: after a run of lent Pushes
-    /// (`Self::dispatch_push`, or `Self::lend_push`), and after the application declares or
+    /// (`Self::dispatch_push`, or `Self::lend_record`), and after the application declares or
     /// undeclares a subscriber.
     #[cfg(all(not(feature = "queryable"), any(wz_round, wz_interest_answer)))]
     pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
@@ -2815,7 +2924,7 @@ impl Dispatch<'_> {
     }
 
     /// The peer token `declare`, a record of a frame of face `face` the copying receive decoded,
-    /// bound or unbound as [`Self::lend_token`] binds a lent one's, its news written into `news`.
+    /// bound or unbound as `Self::lend_record` binds a lent one's, its news written into `news`.
     #[cfg(all(feature = "liveliness", not(wz_round)))]
     pub(super) fn take_owned_token(
         &mut self,
@@ -3563,7 +3672,7 @@ mod tests {
     }
 
     /// Whether a face's set is lent a row of `Final`s: a build that answers no query owes its
-    /// peers none (`Dispatch::pin_request`), so a set's description has no line of them
+    /// peers none (`Dispatch::lend_record`), so a set's description has no line of them
     /// (`described`) and their stage has no room. A test that marks a set as a face's holds it by
     /// what the face's peer declares, which every build keeps.
     const OWES_FINALS: bool = cfg!(feature = "queryable");
