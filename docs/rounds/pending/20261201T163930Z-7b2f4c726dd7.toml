@@ -1,0 +1,17 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"]
+decision = '''
+Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the inductive invariant of the program transport's protocol is proved with TLAPS for every number of links, writers and bytes; the refinement of the promise for every size and the parts not modelled remain in the debt.
+'''
+changes = '''
+- docs/formal/app-transport/AppTransportProof.tla: InitIndInv, StepIndInv (one case per action, split into the typing, global and per-link conjuncts, with lemmas for the three writer actions), IndInvSafe and SpecIndInv.
+- docs/formal/app-transport/AppTransport.tla: every UNCHANGED names its variables flat instead of the grouped tuples, which the SMT backend could not unfold; README.md says how to run the proof.
+- docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete left with the TLAPS refinement proof and the parts not modelled.
+'''
+verification = '''
+- tlapm (1.6.0-pre at 8759f9cb, built from source) --method smt --stretch 5 on AppTransportProof.tla with no cache: All 5928 obligations proved.
+- TLC 1.7.4 after the UNCHANGED change: AppTransport.cfg 256833 and AppTransport_live.cfg 30241 distinct states, as before.
+- validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after.
+'''
+carry = '''
+- The TLAPS proof of Refines (the protocol refines AppTransportService under StOf and CallOf) is the next item of the debt.
+'''

@@ -311,13 +311,20 @@ Reserve(l) ==
     /\ m[l] = "None"
     /\ m' = [m EXCEPT ![l] = "Opening"]
     /\ UNCHANGED <<released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
-    /\ UNCHANGED <<callV, hostV, sessV, progV, ghostV, inV>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal, handed, read,
+                      refusedFull, waitsDrained, given>>
 
 Write(l) ==
     /\ Held(l) /\ ~released[l] /\ wanted[l] < MaxOut
     /\ wanted' = [wanted EXCEPT ![l] = @ + 1]
     /\ UNCHANGED <<off, offEnd, tk>>
-    /\ UNCHANGED <<tableV, callV, hostV, progV, ghostV, inV>>
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin, calls,
+                      openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, taken, blocks, owesWritable, spurious, pendingOpen,
+                      blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
+                      given>>
 
 OpenCall(l) ==
     /\ m[l] = "Opening" /\ ~released[l] /\ ~openCalled[l] /\ MayCall(l)
@@ -326,7 +333,10 @@ OpenCall(l) ==
     /\ openOut' = [openOut EXCEPT ![l] = TRUE]
     /\ openCalled' = [openCalled EXCEPT ![l] = TRUE]
     /\ UNCHANGED <<closeOut, drainOut, closeCalls, openAns>>
-    /\ UNCHANGED <<tableV, hostV, sessV, progV, ghostV, inV>>
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal, handed, read,
+                      refusedFull, waitsDrained, given>>
 
 \* The table hears what the program's open answered; a report the program made first stands.
 OpenHeard(l) ==
@@ -343,7 +353,9 @@ OpenHeard(l) ==
                               tcalls[l] - 1))]
     /\ UNCHANGED <<released, closeDue, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, openCalled, closeCalls>>
-    /\ UNCHANGED <<hostV, sessV, progV, ghostV, inV>>
+    /\ UNCHANGED <<hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
+                      pendingOpen, blockedAns, writableSince, fatal, handed, read, refusedFull,
+                      waitsDrained, given>>
 
 BeginSend(w, l) ==
     /\ tk[w].ph = "idle"
@@ -362,7 +374,8 @@ BeginSend(w, l) ==
     /\ UNCHANGED <<m, released, freed, closeDue, drainDue, writables>>
     /\ UNCHANGED <<openOut, closeOut, drainOut, openCalled, closeCalls, openAns>>
     /\ UNCHANGED <<wanted, off, fatal>>
-    /\ UNCHANGED <<hostV, progV, inV>>
+    /\ UNCHANGED <<hostPh, hostL, taken, blocks, owesWritable, spurious, pendingOpen, handed,
+                      read, refusedFull, waitsDrained, given>>
 
 \* send_answered: the table hears what the program's send answered.
 SendAnswered(w) ==
@@ -390,7 +403,9 @@ SendAnswered(w) ==
                               tcalls[l] - 1))]
     /\ UNCHANGED <<released, closeDue, drainDue, writables, sinceBegin>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, openCalled, closeCalls, openAns>>
-    /\ UNCHANGED <<hostV, wanted, offEnd, progV, ghostV, inV>>
+    /\ UNCHANGED <<hostPh, hostL, wanted, offEnd, taken, blocks, owesWritable, spurious,
+                      pendingOpen, blockedAns, writableSince, fatal, handed, read, refusedFull,
+                      waitsDrained, given>>
 
 \* The session reads one byte the table took. A link read down to half of its bound after it
 \* refused the program for being full owes the program drained.
@@ -403,7 +418,9 @@ SessionRead(l) ==
        ELSE UNCHANGED <<refusedFull, drainDue>>
     /\ UNCHANGED <<m, released, freed, closeDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<handed, waitsDrained, given>>
-    /\ UNCHANGED <<callV, hostV, sessV, progV, ghostV>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal>>
 
 \* The session lets the link go: the machine's session.close; a closed link is freed when it owes
 \* nothing.
@@ -422,7 +439,9 @@ Release(l) ==
           /\ freed' = [freed EXCEPT ![l] = Done(l, mv, TRUE, cd, dd, hostPh, hostL, tcalls[l])]
     /\ UNCHANGED <<sending, writables, sinceBegin>>
     /\ UNCHANGED <<handed, read, waitsDrained, given>>
-    /\ UNCHANGED <<callV, hostV, sessV, progV, ghostV>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal>>
 
 (***************************************************************************)
 (* The host                                                                *)
@@ -439,7 +458,9 @@ HostTakeClose(l) ==
                                                  "close", l, tcalls[l] + 1)]
     /\ UNCHANGED <<m, released, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, openCalled, closeCalls, openAns>>
-    /\ UNCHANGED <<sessV, progV, ghostV, inV>>
+    /\ UNCHANGED <<wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious, pendingOpen,
+                      blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
+                      given>>
 
 \* ... then a drained, once no close is due anywhere.
 HostTakeDrained(l) ==
@@ -452,7 +473,9 @@ HostTakeDrained(l) ==
                                                  "drained", l, tcalls[l] + 1)]
     /\ UNCHANGED <<m, released, closeDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, openCalled, closeCalls, openAns>>
-    /\ UNCHANGED <<sessV, progV, ghostV, inV>>
+    /\ UNCHANGED <<wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious, pendingOpen,
+                      blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
+                      given>>
 
 \* The host calls the program for the item it took.
 HostCall ==
@@ -466,7 +489,10 @@ HostCall ==
             /\ UNCHANGED <<closeOut, closeCalls>>
     /\ hostPh' = "idle" /\ hostL' = NoLink
     /\ UNCHANGED <<openOut, tcalls, openCalled, openAns>>
-    /\ UNCHANGED <<tableV, sessV, progV, ghostV, inV>>
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
+                      wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
+                      pendingOpen, blockedAns, writableSince, fatal, handed, read, refusedFull,
+                      waitsDrained, given>>
 
 (***************************************************************************)
 (* The program                                                             *)
@@ -480,7 +506,9 @@ ProgramOpenReturns(l) ==
           /\ pendingOpen' = [pendingOpen EXCEPT ![l] = (a = "pending")]
     /\ UNCHANGED <<closeOut, drainOut, tcalls, openCalled, closeCalls>>
     /\ UNCHANGED <<taken, blocks, owesWritable, spurious>>
-    /\ UNCHANGED <<tableV, hostV, sessV, ghostV, inV>>
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
+                      hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
+                      handed, read, refusedFull, waitsDrained, given>>
 
 \* The program's send returns: it took k of the offered bytes, from the first, or answered
 \* would-block, closed or failed.
@@ -507,7 +535,9 @@ ProgramSendReturns(w) ==
                    /\ UNCHANGED <<taken, blocks, owesWritable, blockedAns>>
     /\ UNCHANGED <<openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns>>
     /\ UNCHANGED <<spurious, pendingOpen, writableSince>>
-    /\ UNCHANGED <<tableV, hostV, wanted, off, offEnd, inV>>
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
+                      hostPh, hostL, wanted, off, offEnd, handed, read, refusedFull,
+                      waitsDrained, given>>
 
 \* The program's close returns, and the host reports it (close_done).
 ProgramCloseReturns(l) ==
@@ -524,7 +554,8 @@ ProgramCloseReturns(l) ==
     /\ UNCHANGED <<released, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<openOut, drainOut, openCalled, closeCalls, openAns>>
     /\ UNCHANGED <<handed, read, refusedFull, given>>
-    /\ UNCHANGED <<hostV, sessV, progV, ghostV>>
+    /\ UNCHANGED <<hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
+                      pendingOpen, blockedAns, writableSince, fatal>>
 
 \* The program's drained returns, and the host reports it.
 ProgramDrainedReturns(l) ==
@@ -539,7 +570,8 @@ ProgramDrainedReturns(l) ==
     /\ UNCHANGED <<openOut, closeOut, openCalled, closeCalls, openAns>>
     /\ UNCHANGED <<handed, read, refusedFull, given>>
     /\ UNCHANGED <<m, released, closeDue, drainDue, sending, writables, sinceBegin>>
-    /\ UNCHANGED <<hostV, sessV, progV, ghostV>>
+    /\ UNCHANGED <<hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
+                      pendingOpen, blockedAns, writableSince, fatal>>
 
 \* The program says the link it was asked to open is up.
 Connected(l) ==
@@ -548,7 +580,9 @@ Connected(l) ==
     /\ pendingOpen' = [pendingOpen EXCEPT ![l] = FALSE]
     /\ UNCHANGED <<released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<taken, blocks, owesWritable, spurious>>
-    /\ UNCHANGED <<callV, hostV, sessV, ghostV, inV>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
+                      handed, read, refusedFull, waitsDrained, given>>
 
 \* The program says the link is gone (or its open failed).
 ProgramClosed(l) ==
@@ -559,7 +593,9 @@ ProgramClosed(l) ==
                                          hostPh, hostL, tcalls[l])]
     /\ UNCHANGED <<released, closeDue, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<taken, blocks, owesWritable, spurious>>
-    /\ UNCHANGED <<callV, hostV, sessV, ghostV, inV>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
+                      handed, read, refusedFull, waitsDrained, given>>
 
 \* The program says the link takes bytes again: the writable it owes after a would-block, or one
 \* it did not owe.
@@ -574,7 +610,9 @@ Writable(l) ==
     /\ m' = IF m[l] = "Blocked" THEN [m EXCEPT ![l] = "Open"] ELSE m
     /\ UNCHANGED <<released, freed, closeDue, drainDue, sending>>
     /\ UNCHANGED <<taken, blocks, pendingOpen, blockedAns, fatal>>
-    /\ UNCHANGED <<callV, hostV, sessV, inV>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, handed, read, refusedFull,
+                      waitsDrained, given>>
 
 \* The program hands in its next k bytes. A run refused as full the program hands in again once
 \* told drained.
@@ -593,7 +631,10 @@ Hand(l) ==
                     /\ UNCHANGED <<refusedFull, waitsDrained>>
           ELSE UNCHANGED <<handed, given, refusedFull, waitsDrained>>
     /\ UNCHANGED read
-    /\ UNCHANGED <<tableV, callV, hostV, sessV, progV, ghostV>>
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin, calls,
+                      openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal>>
 
 Next ==
     \/ \E l \in Links :

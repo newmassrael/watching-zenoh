@@ -13,8 +13,11 @@ Status, 2026-12-01: every configuration here was run with TLC 1.7.4 and answered
 `models.json` declares. The model found four defects of the table, each fixed the same day; the
 configuration that takes the fix out is the record of each (below). The inductive invariant
 `IndInv` of `AppTransport.tla` (with every part in) is checked by Apalache 0.63.0 for base, step
-and implies at two sizes ("Apalache without the judge" below); its TLAPS proof for every number of
-links, writers and bytes is the next step.
+and implies at two sizes ("Apalache without the judge" below), and `AppTransportProof.tla` proves
+with TLAPS, for every set of links and writers and every bound, that it holds initially, that
+every step keeps it, that it implies the six safety invariants, and so `Spec => []IndInv`
+(5,928 obligations, all proved, 2026-12-01). That the protocol refines the promise is checked by
+TLC at the holding sizes; its TLAPS proof for every size is still to come.
 
 ## Files
 
@@ -26,6 +29,7 @@ links, writers and bytes is the next step.
 | `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
 | `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
 | `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
+| `AppTransportProof.tla` | The TLAPS proof: `InitIndInv`, `StepIndInv` (one case per action, each split into the 35 typing conjuncts, the 8 global and the 36 per-link conjuncts), `IndInvSafe` and `SpecIndInv`. The three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. |
 | `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of two sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link), `TypeOK` with every count bounded (`IndInvA`), and `Safety`, the six invariants `IndInv` implies. |
 | `models.json` | The manifest (`"v": 1`). |
 
@@ -84,6 +88,21 @@ done
 ```
 
 Each must end `EXITCODE: OK` (status 0; 12 is a violation). All six did on 2026-12-01.
+
+### TLAPS
+
+```sh
+cd docs/formal/app-transport
+tlapm --method smt --stretch 5 --threads 24 AppTransportProof.tla
+```
+
+It must end `[INFO]: All 5928 obligations proved.`; a first run without the `.tlacache` of an
+earlier one takes about an hour on 24 threads. The proof assumes the constants' types and that
+every part is in (`Assumptions`), as the holding configurations do; a configuration that takes a
+part out is not covered by it, and is what the TLC runs above show failing.
+
+The tlapm used is built from source (tlapm 1.6.0-pre at 8759f9cb): its release binary needs a
+newer glibc than this machine's.
 
 ## Not modelled yet
 
