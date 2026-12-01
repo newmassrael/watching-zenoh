@@ -1,0 +1,6 @@
+# The toolchain this repository builds wz's library with: wz's own (its rust-toolchain.toml), which
+# a pinning repository names in its own file and moves with its pin. The library is wz's only when
+# its compiler is, and scripts/lib/capi_library_build.py refuses another; this file is what makes
+# every cargo and rustc run here, the pinned checkout's script among them, that toolchain.
+[toolchain]
+channel = "1.97.0"

@@ -57,7 +57,7 @@ FIXTURE_CRATE = "wz-example-pinned-library"
 FIXTURE_LIBRARY = "pinned_pico"
 WZ_CRATE = "wz-capi-pico-lib"
 WZ_LIBRARY = "wz_capi_pico"
-FIXTURE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "src/lib.rs", "README.md")
+FIXTURE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "src/lib.rs", "README.md")
 ROOT_ITEMS = ('#![cfg_attr(panic = "abort", no_std)]', "extern crate abi;", '#[cfg(panic = "abort")]',
               "abi::c_library_runtime!();")
 #: What a manifest of a pinning repository's library does not state: wz's definitions, by path.
@@ -102,6 +102,15 @@ def lint_findings(directory: pathlib.Path) -> list[str]:
         if any(line.strip().startswith(marker) for line in manifest.splitlines()
                if not line.strip().startswith("#")):
             findings.append(f"Cargo.toml: states {what}, which is wz's, named by path")
+    toolchain = directory / "rust-toolchain.toml"
+    if toolchain.is_file():
+        try:
+            channel = capi_library_build.pinned_channel(toolchain.read_text(encoding="utf-8"))
+        except capi_library_build.Refusal:
+            channel = None
+        wz_channel = capi_library_build.pinned_channel(capi_library_build.TOOLCHAIN_FILE.read_text(encoding="utf-8"))
+        if channel != wz_channel:
+            findings.append(f"rust-toolchain.toml: names {channel or 'no channel'}, and wz is built with {wz_channel}")
     library = lib_name(manifest)
     if library is None:
         findings.append("Cargo.toml: names no library ([lib] name)")
@@ -247,7 +256,9 @@ def git_fixture(work: pathlib.Path) -> pathlib.Path:
         raise Refusal("the fixture's manifest names wz by a path this proof does not rewrite")
     (work / "src").mkdir(parents=True)
     (work / "Cargo.toml").write_text(text, encoding="utf-8")
-    for name in ("build.rs", "src/lib.rs", "Cargo.lock"):
+    # The repository's toolchain file too: every cargo and rustc run in it, the pinned checkout's
+    # script's among them, is then wz's toolchain and not the machine's default.
+    for name in ("build.rs", "src/lib.rs", "Cargo.lock", "rust-toolchain.toml"):
         shutil.copyfile(FIXTURE / name, work / name)
     # wz's packages now come from a git source, which the lock names: cargo writes their entries
     # again and keeps the version of every other package, so the build that follows is locked.
@@ -278,7 +289,10 @@ def selftest() -> int:
             manifest.write('\n[profile.release]\nlto = "fat"\n')
         (work / "build.rs").write_text('fn main() {\n    println!("cargo:rustc-link-arg=x");\n}\n', encoding="utf-8")
         (work / "src" / "lib.rs").write_text("#![no_std]\nextern crate abi;\n", encoding="utf-8")
+        (work / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n', encoding="utf-8")
         found = lint_findings(work)
+        expect("a toolchain file that names another toolchain than wz's is a finding",
+               any(f.startswith("rust-toolchain.toml: names stable") for f in found))
         expect("a configuration, a profile, another build script and another root are each a finding",
                any(f.startswith(".cargo/config.toml") for f in found)
                and any("a profile" in f for f in found) and any(f.startswith("build.rs") for f in found)

@@ -1,7 +1,8 @@
 # A pinning repository's pico C library
 
 This directory is what a repository that pins wz writes to ship the pico C library under its own
-name (`pinned_pico` here): `Cargo.toml`, `build.rs` (one call) and `src/lib.rs` (three items).
+name (`pinned_pico` here): `Cargo.toml`, `rust-toolchain.toml` (wz's toolchain), `build.rs` (one
+call) and `src/lib.rs` (three items).
 Everything else of the build is wz's and is read from the pinned checkout by path; nothing is
 copied (docs/design/capi-library-shipping.md, section 5).
 
@@ -35,6 +36,15 @@ python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer
 `scripts/lib/pinned_library_gate.py --lint` holds this directory to the files above, the build
 script to its one call and the root to its three items: a profile, a patch table, a cargo
 configuration or a linker script here would be a second definition of wz's, which drifts.
+
+## The toolchain
+
+The library is wz's only when its compiler is, so `rust-toolchain.toml` names the channel of wz's
+own `rust-toolchain.toml` and moves with the pin, as the lock does. It is what makes every cargo and
+rustc run in the repository that toolchain, wz's `capi_library_build.py` among them, which reads
+`rustc -vV` from here and refuses another release. Without the file, the machine's default toolchain
+answers, and the build is refused. `scripts/lib/pinned_library_gate.py --lint` holds this file to
+wz's channel.
 
 ## The lock
 
