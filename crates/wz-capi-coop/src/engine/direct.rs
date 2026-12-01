@@ -5754,33 +5754,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // holds: the made link waits with its handshake owed, the life told nothing, its dial
         // made and its next look at once (`Self::look_input`).
         #[cfg(feature = "threads")]
-        {
-            let (dropped, owed) = face.owes_placing(slot);
-            debt.owe(dropped);
-            if let Some(record) = half.transport.links.face_mut(&mut session.faces, face.at()) {
-                record.handshake_owed = owed;
-            }
-            if owed {
-                #[cfg(test)]
-                self.takes.handshakes_owed.fetch_add(1, Ordering::Relaxed);
-                return LinkInput::Tick;
-            }
-        }
-        let Some((opened, named)) = half
+        let (dropped, owed) = face.owes_placing(slot);
+        #[cfg(feature = "threads")]
+        debt.owe(dropped);
+        // The face's place found once: its record says whether the handshake is owed and holds
+        // the made link, its row names the endpoint the life stands at.
+        let place = half
             .transport
             .links
-            .face_mut(&mut session.faces, face.at())
-            .and_then(|record| record.opened.take())
-        else {
+            .place_mut(&mut session.faces, face.at());
+        #[cfg(feature = "threads")]
+        if owed {
+            if let Some(place) = place {
+                place.face.handshake_owed = true;
+            }
+            #[cfg(test)]
+            self.takes.handshakes_owed.fetch_add(1, Ordering::Relaxed);
+            return LinkInput::Tick;
+        }
+        let Some(place) = place else {
+            return LinkInput::HandshakeRefused(Refused::Endpoint);
+        };
+        #[cfg(feature = "threads")]
+        {
+            place.face.handshake_owed = false;
+        }
+        let Some((opened, named)) = place.face.opened.take() else {
             return LinkInput::HandshakeRefused(Refused::Endpoint);
         };
         // The endpoint is the one the life's row names unless the dial named one apart: the life
         // stands at the dial that made the link until its handshake is told begun.
-        let row = session
-            .faces
-            .get(face.at())
-            .map_or(0, |place| place.row.life.endpoint_row());
-        let endpoint = DialEndpoint::of(row, named);
+        let endpoint = DialEndpoint::of(place.row.life.endpoint_row(), named);
         // The last link goes first, its place emptied or owed its emptying; the placing's own
         // change of the place stands for that one once it is made.
         debt.owe(face.drop_recorded_link(session, slot));
