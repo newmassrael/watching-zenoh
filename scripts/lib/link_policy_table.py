@@ -51,6 +51,8 @@ EXTRA_COLUMNS = {
     "S3": (
         ("reconnect ms", ("reconnect_ms",)),
         ("peers back ms", ("peers_back_ms",)),
+        ("rel lost", ("rel", "lost")),
+        ("rel missed reported", ("rel", "missed_reported")),
     ),
     "S4": (
         ("2nd sub drop64 delivered", ("second_subscriber_drop64", "delivered")),
@@ -169,6 +171,91 @@ def table(scenario: str, runs: list[dict]) -> list[str]:
     return lines
 
 
+#: What a put answers for a send that failed (zenoh-pico's `_Z_ERR_TRANSPORT_TX_FAILED`).
+TX_FAILED = -100
+
+#: The summary's four questions, for each mode.
+SUMMARY_QUESTIONS = (
+    "block put max wait ms (S1)",
+    "block delivered / sent (S1)",
+    "drop ok / tx_failed / delivered (S1)",
+    "rel lost / missed reported (S3)",
+)
+
+
+def code_count(stream, code: int):
+    """How many puts of a stream's run answered `code`, read from its `codes` text
+    (`-100:523,-73:2`); None when the run carries no answers (its publisher ended)."""
+    codes = stream.get("codes") if isinstance(stream, dict) else None
+    if not isinstance(codes, str):
+        return None
+    for part in codes.split(","):
+        name, _, count = part.partition(":")
+        if name == str(code) and count.isdigit():
+            return int(count)
+    return 0
+
+
+def values(runs: list[dict], path: tuple[str, ...]) -> list:
+    return [v for v in (value(run, path) for run in runs) if v is not None]
+
+
+def summary_cells(s1: list[dict], s3: list[dict]) -> list[str]:
+    """The summary's four cells of one mode, from its S1 and S3 runs."""
+    n1, n3 = len(s1), len(s3)
+    wait = [round(v / 1000) for v in values(s1, ("block", "max_us"))]
+    arrived = (f"{cell(values(s1, ('block', 'delivered')), n1)} / "
+               f"{cell(values(s1, ('block', 'sent')), n1)}")
+    failed = [n for n in (code_count(run.get("drop"), TX_FAILED) for run in s1) if n is not None]
+    diffs = []
+    for run in s1:
+        ok, delivered = value(run, ("drop", "ok")), value(run, ("drop", "delivered"))
+        if ok is not None and delivered is not None:
+            diffs.append(ok - delivered)
+    if not diffs:
+        verdict = "-"
+    elif all(diff == 0 for diff in diffs):
+        verdict = "agrees"
+    else:
+        verdict = f"ok - delivered {cell(diffs, n1)}"
+    answers = (f"{cell(values(s1, ('drop', 'ok')), n1)} / {cell(failed, n1)} / "
+               f"{cell(values(s1, ('drop', 'delivered')), n1)}; {verdict}")
+    redial = (f"{cell(values(s3, ('rel', 'lost')), n3)} / "
+              f"{cell(values(s3, ('rel', 'missed_reported')), n3)}")
+    return [cell(wait, n1), arrived, answers, redial]
+
+
+def summary(runs: list[dict]) -> list[str]:
+    """One row per (row, library), the two modes side by side: whether a blocking put waits for
+    a full link, how much of it arrives, whether a dropping put's answer says what arrived, and
+    what a cut loses of a reliable stream against what its miss listener is told."""
+    groups: dict[tuple[str, str], dict[str, dict[str, list[dict]]]] = {}
+    for run in runs:
+        scenario = run.get("scenario")
+        if scenario not in ("S1", "S3") or "error" in run or "skipped" in run:
+            continue
+        key = (row_name(run), str(run.get("library", "?")))
+        modes = groups.setdefault(key, {})
+        modes.setdefault(run.get("mode", "?"), {}).setdefault(scenario, []).append(run)
+    if not groups:
+        return []
+    titles = ["row", "library"]
+    for mode in MODES:
+        titles.extend(f"{mode}: {question}" for question in SUMMARY_QUESTIONS)
+    lines = ["### Summary", "",
+             "Each cell: the median of the repeats and their range; a drop cell says whether the "
+             "puts that answered Z_OK are the samples that arrived.", "",
+             "| " + " | ".join(titles) + " |", "|" + "---|" * len(titles)]
+    for name, library in sorted(groups, key=lambda key: (row_key(key[0]), key[1])):
+        cells = [name, library]
+        for mode in MODES:
+            scenarios = groups[(name, library)].get(mode, {})
+            cells.extend(summary_cells(scenarios.get("S1", []), scenarios.get("S3", [])))
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.append("")
+    return lines
+
+
 def render(runs: list[dict], meta: dict) -> str:
     lines = ["## Link policy effects", ""]
     lines.append(f"- commit: {meta.get('commit', '?')}")
@@ -176,6 +263,7 @@ def render(runs: list[dict], meta: dict) -> str:
     lines.append(f"- command: {' '.join(meta.get('command', []))}")
     lines.append(f"- repeats: {meta.get('repeats', '?')}")
     lines.append("")
+    lines.extend(summary(runs))
     for scenario in SCENARIOS:
         lines.extend(table(scenario, runs))
     errors = [run for run in runs if "error" in run]
@@ -263,6 +351,34 @@ def selftest() -> int:
           r1[-1].rstrip(" |") if r1 else None, "1 of 1 (signal: 13 (SIGPIPE))")
     check("the run whose publisher ended keeps what was delivered",
           r1[4] if len(r1) > 4 else None, "40")
+    def s1(repeat, block, drop):
+        return {"row": "R0", "library": "wz", "mode": "client", "scenario": "S1",
+                "repeat": repeat, "block": block, "drop": drop}
+
+    summarised = [
+        s1(1, {"max_us": 1_500_000, "delivered": 900, "sent": 1000},
+           {"ok": 100, "codes": "-100:20", "delivered": 100}),
+        s1(2, {"max_us": 2_500_000, "delivered": 1000, "sent": 1000},
+           {"ok": 90, "codes": "-100:30,-73:1", "delivered": 85}),
+        {"row": "R0", "library": "wz", "mode": "client", "scenario": "S3", "repeat": 1,
+         "rel": {"lost": 12, "missed_reported": 12}},
+        {"row": "R0", "library": "wz", "mode": "client", "scenario": "S3", "repeat": 2,
+         "error": "no match within 10 s"},
+    ]
+    rows = [line for line in summary(summarised) if line.startswith("| R0")]
+    check("one summary row a (row, library)", len(rows), 1)
+    got = rows[0].strip("| ").split(" | ") if rows else []
+    check("summary row", got, [
+        "R0", "wz",
+        "2000 (1500-2500)", "950 (900-1000) / 1000",
+        "95 (90-100) / 25 (20-30) / 92.5 (85-100); ok - delivered 2.5 (0-5)", "12 / 12",
+        "-", "- / -", "- / - / -; -", "- / -",
+    ])
+    check("answers that match what arrived agree",
+          summary_cells([s1(1, {}, {"ok": 4, "codes": "", "delivered": 4})], [])[2],
+          "4 / 0 / 4; agrees")
+    check("no tx_failed count without the run's answers", code_count({"codes": None}, TX_FAILED),
+          None)
     text = render(fixture, {"commit": "abc", "host": "h", "command": ["x", "--rows", "R0"],
                             "repeats": 3})
     check("the error is listed", "- R0 client S3 #3: no match within 10 s" in text, True)
