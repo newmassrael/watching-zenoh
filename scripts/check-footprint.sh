@@ -149,10 +149,17 @@ declare -A BASELINE_TEXT=(
     # were read of the growing form (11-23; thumbv7m read 26520 at cd4e64b41a, after the task-table
     # executor); the reserved form is expected 1.2 to 1.9 KB under that reading
     # (docs/c-abi-migration/mcu-executor-diet.md, step 3), and its own reading is what holds them.
-    ["thumbv6m-none-eabi"]=20064
-    ["thumbv7m-none-eabi"]=24876
-    ["thumbv7em-none-eabihf"]=24924
-    ["thumbv8m.main-none-eabi"]=25808
+    # 2026-12-01 -- read of the reserved form (Layer Q, branch mcu-1201 at 15e18a507a, against main
+    # at efd365871c the same hour on the same host): the reserved runtime of 1c642fd4d9 (the image's
+    # one task in one cell of its `cell_bytes_of`, one timer entry) measures 23872 / 23924 / 24864 on
+    # thumbv7m / thumbv7em-hf / thumbv8m.main, 2772 / 2772 / 2740 B under main's reading of the
+    # growing form (which stood +1768 / +1772 / +1796 over the rows here), so the rows move down to
+    # it; thumbv6m takes the sync path and read 19928 (-136, inside the band), held as read. data 4
+    # on each; the mps2 bss reads 270120 (INFO). Was: 20064 / 24876 / 24924 / 25808.
+    ["thumbv6m-none-eabi"]=19928
+    ["thumbv7m-none-eabi"]=23872
+    ["thumbv7em-none-eabihf"]=23924
+    ["thumbv8m.main-none-eabi"]=24864
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck
@@ -181,10 +188,11 @@ declare -A BASELINE_BSS=(
     # drift since R311iu. Was: 12052 / 270100 / 270100 / 270100.
     # R311y21 — thumbv6m +4 (12060 -> 12064): the reload counter widened to
     # AtomicU64 in the wz-mcu-clock SSOT (4 extra static bytes). mps2 flat.
+    # 2026-12-01 -- mps2 +8 (270112 -> 270120), read with the reserved runtime's text rows above.
     ["thumbv6m-none-eabi"]=12064
-    ["thumbv7m-none-eabi"]=270112
-    ["thumbv7em-none-eabihf"]=270112
-    ["thumbv8m.main-none-eabi"]=270112
+    ["thumbv7m-none-eabi"]=270120
+    ["thumbv7em-none-eabihf"]=270120
+    ["thumbv8m.main-none-eabi"]=270120
 )
 
 # ─── multicast-e2e baseline ─────────────────────────────────────────
