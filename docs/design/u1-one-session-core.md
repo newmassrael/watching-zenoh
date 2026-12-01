@@ -176,11 +176,45 @@ Invariants the step keeps, each a behaviour a test holds today:
   `hold_again` give now (`engine/direct.rs` module doc).
 - **A callback runs with no lock** (D8, P11): the pins `hand` takes are called by the pump with the
   session's lock let go (`pinned::hand_row_by_row`), and `Resume` continues.
-- **A face's own send place.** The core never holds a send place. A put routes in the core (the face
-  set), then the pump sends each face's leg through that face's place, taken before the session's
-  lock as now (`wz_face_places`); with `wz_one_send_place` the session's lock is the one place.
-- **The lock order** stays: a face's read slot, then its send place, then the session's lock; the
-  look's change of a face's place is a try, owed to the read when held (`DirectSlot::pay_site`).
+- **A face's own send lock, held over no I/O but its own leg.** The core never holds a face's
+  send lock. An operation (a put, a declaration's tell, a get's ask) computes its route under the
+  session's lock into a bounded plan (which faces, which leg each is owed, read once), lets the
+  session's lock go, then writes each face's leg under that face's own send lock, one face at a
+  time: no lock is held across another face's I/O, and no face waits behind another's congestion
+  (section 3.8). With `wz_one_send_place` the session's lock is the one place, as before.
+- **The lock order** stays one fixed order: a face's read lock, then the session's lock; a face's
+  send lock is taken with neither held, after the plan is made. Nothing is owed to a lock found
+  held: a look that changes a face's link makes the change under the session's lock in the face's
+  row, and the face's next writer reads the row (section 3.8).
+
+### 3.8 One reader per link, legs written from a plan (the owner's ruling of 2026-12-01)
+
+The owner ruled, delegated as the textbook long-term form, against one transport-wide send lock
+(one lock for every face's sends would put each face behind every other face's congestion:
+head-of-line blocking across faces). Each face keeps its own locks and the order stays one fixed
+order; what changes is the mechanism the per-face form had grown around them:
+
+- **(a) One reader per link.** Each link is read by exactly one reader, the reactor's: the read task
+  where the program starts one, the program's read where it steps the session itself. A face is
+  never handed from one reader to another. Goes: the hand-off of a face between readers and the
+  waits behind it (`pass_on_kept`, `hand_back_*`, `HandBack`, `KeptWaits`, `held_elsewhere`, the
+  try of a face's read slot by a second reader), and the counts and tests that pin them.
+- **(b) No owed send places.** An operation computes its route under the session's lock into a
+  bounded plan, lets the session's lock go, then writes each face's leg under that face's own send
+  lock, one at a time; no lock is held across I/O. A change of a face's link that a look makes
+  (a link placed, a link let go of) is written in the face's row under the session's lock and read
+  by the face's next writer under its send lock; nothing is owed and paid later. Goes: `SiteDebt`
+  (`owe`, `pay`, `forgo`), `KeptSend`, `FacesMark`, `FacesHeld`, the owe and pay of
+  `FaceSite`, the operation's hold of every face's place across its writes (`hold_faces`), and
+  the lock-order assertion's send-place rank where it only orders the owed pay.
+
+What this changes in the steps of section 5: S1 carries (a) in the reactor's one read body (the
+pump of section 5.7 loses its kept set and its waits behind another read); S2 steps a group's row
+as that one reader's row; K4 is the write of (b): the plan's legs written under each face's send
+lock, a stale row's leg answering `WriterGone`; L3P P2 (the legs written per face row) is
+unblocked by it. A get's legs are, by the same ruling, a column of the get's row (a bitset of the
+faces it is owed by, written by the get rows' lane): the K2 relation chained by face
+(`get_legs::Legs`) is superseded, and this lane deletes it when that lane asks.
 
 ### 3.4 Where each engine body goes
 
