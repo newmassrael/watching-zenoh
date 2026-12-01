@@ -636,6 +636,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
+        // A verdict that ends the link, or an outcome of its loop that is no side effect, named
+        // for a test that loses a link.
+        #[cfg(all(test, feature = "std"))]
+        if matches!(
+            event,
+            IterationEvent::Lease(
+                wz_session_core::lease::LeaseCheckOutcome::Expired
+                    | wz_session_core::lease::LeaseCheckOutcome::DeclarationsStalled
+            )
+        ) || matches!(event, IterationEvent::Poll(outcome)
+                if !matches!(outcome, DriverLoopOutcome::SideEffectOnly))
+        {
+            self.engine.takes.note_link_end(std::format!("{event:?}"));
+        }
         #[cfg(test)]
         if matches!(
             event,
@@ -1716,6 +1730,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
         unsafe { self.pump.assume_init_mut() }
             .service_due(now_ms, sink)
             .is_some()
+    }
+
+    fn time_now(&mut self) -> (u64, bool) {
+        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
+        let pump = unsafe { self.pump.assume_init_mut() };
+        let now_ms = pump.now_ms();
+        let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
+        (now_ms, due)
     }
 
     fn holds_input(&self) -> bool {
@@ -5504,10 +5526,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Ok(bound_us.min(core.ledger.next_due_us()))
     }
 
-    /// Step the pump with nothing of the session held: its own bookkeeping when it is due or owes
-    /// what was asked of it from outside, then the units of input its link holds, the Router lent
-    /// for them. A step that took nothing serves the pump, which tells its session of a link that
-    /// is gone. A pump that ended has its life looked at by the next look, at once. The link's send
+    /// Step the pump with nothing of the session held: the units of input its link holds, the
+    /// Router lent for them, with its own bookkeeping after the first of them when it is due or
+    /// owes what was asked of it from outside, so its lease is judged after what its peer sent
+    /// last. A step that took nothing serves the pump, which tells its session of a link that is
+    /// gone. A pump that ended has its life looked at by the next look, at once. The link's send
     /// part is not held for the step: a send a callback of a record makes inside it, or another
     /// thread makes meanwhile, holds that part itself.
     fn pump_turn(
