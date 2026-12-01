@@ -5220,10 +5220,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &mut wait) {
             let core = &held.0;
-            if super::group::awaited_alone(on, core.wake_left_to_groups(), |only| {
-                core.transport.groups().any(|group| group.awaits(only))
-            }) {
-                *awaits = Some(u64::from(*ms) * 1000);
+            if let Some(most) =
+                super::group::awaited_alone(on, *ms, core.wake_left_to_groups(), |only| {
+                    core.transport.groups().any(|group| group.awaits(only))
+                })
+            {
+                *awaits = Some(u64::from(most) * 1000);
             }
         }
         #[cfg(not(feature = "group"))]
