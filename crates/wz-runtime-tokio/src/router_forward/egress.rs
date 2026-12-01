@@ -781,6 +781,32 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         }
     }
 
+    /// The carrier of a fan-out sent to `face` as the bytes it was encoded to once for every face,
+    /// for a Put no lane holds (one its QoS lets the router drop), when the link takes it at once.
+    /// `None` where it does not (no room this instant, which a send that may drop the Put still
+    /// asks for as its message would, a chain of fragments, a payload of shared memory): the face
+    /// is then sent a message of its own.
+    pub(super) fn unheld_send_shared(
+        &self,
+        face: SendFace<'_>,
+        carrier: &SharedCarrier<'_>,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Option<bool> {
+        let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
+        match face.runtime.actions.try_send_encoded_push_qos(
+            encoded.spliced(),
+            reliable,
+            express,
+            priority,
+        ) {
+            Ok(()) => Some(true),
+            Err(UnsentShared::Failed(_)) => Some(false),
+            Err(_) => None,
+        }
+    }
+
     /// [`RouterForwarder::hold`], and a gate it asserted read against the destination again.
     ///
     /// A gate is asserted from what the queue held when it was let go, and with a task per face
