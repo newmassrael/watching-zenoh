@@ -4622,6 +4622,7 @@ dependencies = [
  "wz-codecs",
  "wz-codecs-test-support",
  "wz-command-seal",
+ "wz-link-cause",
  "wz-runtime-core",
  "wz-session-core",
  "wz-session-core-test-support",

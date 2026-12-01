@@ -2730,6 +2730,7 @@ pub(crate) mod tests {
             is_multicast: multicast,
             is_shm: true,
             links: vec![LinkSnapshot {
+                cause: wz_session_core::link::LinkCause::UNSTATED,
                 src: src.to_owned(),
                 dst: "tcp/127.0.0.1:1".to_owned(),
                 kind: Some(LinkKind::Tcp),
@@ -2812,6 +2813,7 @@ pub(crate) mod tests {
     #[test]
     fn a_group_members_link_starts_at_the_joined_endpoint() {
         let member = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "udp/127.0.0.1:40000".to_owned(),
             dst: "udp/127.0.0.1:40001".to_owned(),
             kind: Some(LinkKind::Udp),
@@ -2847,6 +2849,7 @@ pub(crate) mod tests {
     #[test]
     fn a_raweth_group_members_link_reads_as_pico_labels_it() {
         let member = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             src: "reth/30:03:8c:c8:00:a2".to_owned(),
             dst: "reth/30:03:8c:c8:00:a1".to_owned(),
             kind: None,
@@ -3424,6 +3427,7 @@ pub(crate) mod tests {
                 _val: link_of(
                     [5; 16],
                     &LinkSnapshot {
+                        cause: wz_session_core::link::LinkCause::UNSTATED,
                         src: "tcp/src".into(),
                         dst: "tcp/dst".into(),
                         kind: Some(LinkKind::Tcp),
@@ -3622,6 +3626,7 @@ pub(crate) mod tests {
                     link: link_of(
                         [9; 16],
                         &LinkSnapshot {
+                            cause: wz_session_core::link::LinkCause::UNSTATED,
                             src: "tcp/a".into(),
                             dst: "tcp/b".into(),
                             kind: Some(LinkKind::Tcp),
@@ -3723,6 +3728,7 @@ pub(crate) mod tests {
             let link = link_of(
                 [1; 16],
                 &LinkSnapshot {
+                    cause: wz_session_core::link::LinkCause::UNSTATED,
                     src: "tcp/s".into(),
                     dst: "tcp/d".into(),
                     kind: Some(LinkKind::Tcp),
@@ -3940,6 +3946,7 @@ mod told_tests {
         zid[..8].copy_from_slice(&u64::try_from(n).expect("a small n").to_le_bytes());
         let (ends, group, texts) = LinkTexts::written(src, "tcp/127.0.0.1:1", None);
         let row = FaceLinkRow {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
             zid,
             whatami: 1,
             is_qos: false,

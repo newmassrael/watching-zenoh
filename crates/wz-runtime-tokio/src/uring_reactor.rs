@@ -335,7 +335,7 @@ impl Mailbox {
             if self.closed.load(Ordering::Acquire) {
                 // An answer put before the close is visible once the close is.
                 let last = lock(&self.delivery).take();
-                return last.unwrap_or(Delivery::Lost(LostCause::OsError));
+                return last.unwrap_or(Delivery::Lost(LostCause::OsError(0)));
             }
             self.ready.notified().await;
         }
@@ -697,7 +697,7 @@ impl UringRx {
                     // The worker cannot be woken to see the ask, which is not
                     // something a link can report as a wire fact; `OsError` is
                     // what `poll_framed` answers when the read itself failed.
-                    self.lost = Some(LostCause::OsError);
+                    self.lost = Some(LostCause::OsError(0));
                     continue;
                 }
                 self.armed = true;
@@ -1076,7 +1076,7 @@ fn arm_stream(
         match ring.submit_read_fixed(fd, &mut frame, SLOT_SIZE) {
             // A frame with no room is a contradiction here — `take(SLOT_SIZE)`
             // asked for a whole slot — so it is the ring refusing, not an EOF.
-            Ok((0, _)) | Err(_) => return Err(LostCause::OsError),
+            Ok((0, _)) | Err(_) => return Err(LostCause::OsError(0)),
             Ok((_, key)) => key,
         }
     } else {
@@ -1093,7 +1093,7 @@ fn arm_stream(
         // `ticket` is above `FIRST_FREE_KEY` — so above every slot key — and
         // asserted below `CANCEL_KEY`.
         if unsafe { ring.submit_read(fd, dst, len, ticket) }.is_err() {
-            return Err(LostCause::OsError);
+            return Err(LostCause::OsError(0));
         }
         ticket
     };
@@ -1136,7 +1136,7 @@ fn arm_datagram(
             unsafe { ring.submit_discard(fd, ticket) }.map(|()| ticket)
         }
     };
-    let key = pushed.map_err(|_| LostCause::OsError)?;
+    let key = pushed.map_err(|_| LostCause::OsError(0))?;
     Ok((key, Dest::Datagram(read)))
 }
 
@@ -1182,7 +1182,7 @@ fn deliver_completion(
 /// link or a refused datagram, whose slot is home on return).
 fn completion_delivery(dest: Dest, result: i32) -> Delivery {
     if result < 0 {
-        return Delivery::Lost(LostCause::OsError);
+        return Delivery::Lost(LostCause::OsError(0));
     }
     let n = result as usize;
     match dest {
@@ -1604,7 +1604,7 @@ mod tests {
 
         assert!(matches!(
             completion_delivery(Dest::Datagram(filled(&[])), -111),
-            Delivery::Lost(LostCause::OsError)
+            Delivery::Lost(LostCause::OsError(0))
         ));
         assert_eq!(arena.free_slots(), SLOT_COUNT);
         assert_eq!(
@@ -1906,7 +1906,7 @@ mod tests {
         ));
         assert!(matches!(
             within(mailbox.next()).await,
-            Delivery::Lost(LostCause::OsError)
+            Delivery::Lost(LostCause::OsError(0))
         ));
     }
 

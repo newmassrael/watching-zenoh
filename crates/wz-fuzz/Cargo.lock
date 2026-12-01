@@ -1384,6 +1384,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wz-msvc-runtime"
 version = "0.1.0"
 
@@ -1498,6 +1506,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

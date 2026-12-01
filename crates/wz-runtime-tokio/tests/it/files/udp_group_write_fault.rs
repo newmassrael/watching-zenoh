@@ -60,7 +60,7 @@ async fn a_group_send_that_fails_is_a_lost_link() {
         matches!(
             event,
             Ok(LinkEvent::Lost {
-                cause: LostCause::OsError
+                cause: LostCause::OsError(0)
             })
         ),
         "a failed group send must end the link; got {event:?}"

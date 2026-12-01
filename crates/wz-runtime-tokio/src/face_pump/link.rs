@@ -301,7 +301,7 @@ impl StreamLink {
             {
                 Ok(())
             }
-            Err(_) => Err(LostCause::OsError),
+            Err(_) => Err(LostCause::OsError(0)),
         }
     }
 }
@@ -322,7 +322,7 @@ impl BlockingLink for StreamLink {
                 Polled::Again => {}
                 Polled::Woken => return Waited::Woken,
                 Polled::Bound => return Waited::Bound,
-                Polled::Failed => return Waited::Lost(LostCause::OsError),
+                Polled::Failed => return Waited::Lost(LostCause::OsError(0)),
             }
         }
     }
@@ -396,7 +396,7 @@ impl BlockingLink for DatagramLink {
         let bound = Bound::new(wait_ms);
         loop {
             if self.faulted.as_ref().is_some_and(|faulted| faulted()) {
-                return Waited::Lost(LostCause::OsError);
+                return Waited::Lost(LostCause::OsError(0));
             }
             match self.wake.poll_with(handle_of(&self.socket), &bound) {
                 Polled::Readable => match self.socket.recv(&mut self.buf) {
@@ -411,12 +411,12 @@ impl BlockingLink for DatagramLink {
                     {
                         return Waited::Lost(LostCause::PeerClosed);
                     }
-                    Err(_) => return Waited::Lost(LostCause::OsError),
+                    Err(_) => return Waited::Lost(LostCause::OsError(0)),
                 },
                 Polled::Again => {}
                 Polled::Woken => return Waited::Woken,
                 Polled::Bound => return Waited::Bound,
-                Polled::Failed => return Waited::Lost(LostCause::OsError),
+                Polled::Failed => return Waited::Lost(LostCause::OsError(0)),
             }
         }
     }
@@ -592,7 +592,7 @@ mod tests {
             .watching(|| true);
         assert!(matches!(
             failed.wait_unit(None),
-            Waited::Lost(LostCause::OsError)
+            Waited::Lost(LostCause::OsError(0))
         ));
         let (socket, _peer) = pair();
         let mut sound = DatagramLink::new(socket)

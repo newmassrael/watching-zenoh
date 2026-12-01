@@ -550,7 +550,7 @@ impl crate::LinkDriver for AppDatagramReadDriver {
         tokio::select! {
             biased;
             () = self.write_fault.tripped() => crate::LinkEvent::Lost {
-                cause: crate::LostCause::OsError,
+                cause: crate::LostCause::OsError(0),
             },
             datagram = poll_fn(|cx| poll_datagram(&guard, cx)) => match datagram {
                 Some(datagram) => crate::LinkEvent::Rx(crate::RxFrame::with_src(datagram.bytes, peer)),

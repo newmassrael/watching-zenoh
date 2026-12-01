@@ -3069,7 +3069,7 @@ where
                             Err(_) => {
                                 // REACHED-BY: an_io_error_reading_the_prefix_loses_the_link (OsError)
                                 return LinkEvent::Lost {
-                                    cause: LostCause::OsError,
+                                    cause: LostCause::OsError(0),
                                 };
                             }
                         }
@@ -3177,7 +3177,7 @@ where
                     *read_state = ReadState::Idle;
                     // REACHED-BY: an_io_error_inside_the_prefix_loses_the_link (OsError)
                     return LinkEvent::Lost {
-                        cause: LostCause::OsError,
+                        cause: LostCause::OsError(0),
                     };
                 }
             },
@@ -3322,7 +3322,7 @@ where
                         *read_state = ReadState::Idle;
                         // REACHED-BY: an_io_error_reading_the_payload_loses_the_link (OsError)
                         return LinkEvent::Lost {
-                            cause: LostCause::OsError,
+                            cause: LostCause::OsError(0),
                         };
                     }
                 }
@@ -4124,7 +4124,7 @@ impl LinkDriver for UdpDriver {
             // (harmless for unicast, which ignores it).
             Ok(frame) => LinkEvent::Rx(frame),
             Err(_) => LinkEvent::Lost {
-                cause: LostCause::OsError,
+                cause: LostCause::OsError(0),
             },
         }
     }
@@ -4406,7 +4406,7 @@ mod poll_framed_lowlatency_tests {
             matches!(
                 ev,
                 LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(0)
                 }
             ),
             "a failed prefix read is OsError, not PeerClosed, got {ev:?}"
@@ -4454,7 +4454,7 @@ mod poll_framed_lowlatency_tests {
             matches!(
                 ev,
                 LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(0)
                 }
             ),
             "a failed payload read is OsError, got {ev:?}"
@@ -4522,7 +4522,7 @@ mod poll_framed_lowlatency_tests {
             matches!(
                 ev,
                 LinkEvent::Lost {
-                    cause: LostCause::OsError
+                    cause: LostCause::OsError(0)
                 }
             ),
             "a failed read inside the prefix is OsError, got {ev:?}"

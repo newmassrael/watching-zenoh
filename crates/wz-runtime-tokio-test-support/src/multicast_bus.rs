@@ -176,11 +176,11 @@ impl LinkDriver for GroupBusLink {
         tokio::select! {
             datagram = self.inbound.recv() => match datagram {
                 Some((bytes, src)) => LinkEvent::Rx(RxFrame::with_src(bytes, src)),
-                None => LinkEvent::Lost { cause: LostCause::OsError },
+                None => LinkEvent::Lost { cause: LostCause::OsError(0) },
             },
             () = self.carrier.notified() => {
                 self.place.bus.detach(self.place.id);
-                LinkEvent::Lost { cause: LostCause::OsError }
+                LinkEvent::Lost { cause: LostCause::OsError(0) }
             }
         }
     }
@@ -262,7 +262,7 @@ mod tests {
         assert!(matches!(
             a.poll_event().await,
             LinkEvent::Lost {
-                cause: LostCause::OsError
+                cause: LostCause::OsError(0)
             }
         ));
         sender.send(b"late").await.unwrap();

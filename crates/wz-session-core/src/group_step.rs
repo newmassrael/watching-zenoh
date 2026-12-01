@@ -421,7 +421,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             chains,
         } = parts;
         if core::mem::take(&mut self.lost_at_open) {
-            return Some(MulticastOutcome::LinkLost(LostCause::OsError));
+            return Some(MulticastOutcome::LinkLost(LostCause::OsError(0)));
         }
         if !table.get().is_running() {
             return Some(MulticastOutcome::Stopped);
@@ -452,7 +452,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             let dispatcher = unsafe { table.exclusive() };
             let lost = dispatcher.notify_link_lost();
             perform_link_duties(dispatcher, link, lost);
-            return Some(MulticastOutcome::LinkLost(LostCause::OsError));
+            return Some(MulticastOutcome::LinkLost(LostCause::OsError(0)));
         }
         if host.spent() {
             return Some(MulticastOutcome::IterationLimit);

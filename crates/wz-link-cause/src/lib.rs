@@ -96,6 +96,23 @@ impl LinkCause {
         !matches!(self.kind, LinkCauseKind::Unstated)
     }
 
+    /// The cause in one word, `0` being none: what a holder that keeps a cause in an atomic stores
+    /// ([`Self::from_bits`] reads it back).
+    pub const fn to_bits(self) -> u64 {
+        (1u64 << 63) | ((self.kind.code() as u64) << 32) | (self.native as u32 as u64)
+    }
+
+    /// The cause [`Self::to_bits`] wrote, `None` for `0` and for a word it never writes.
+    pub const fn from_bits(bits: u64) -> Option<Self> {
+        if bits >> 63 == 0 {
+            return None;
+        }
+        let Some(kind) = LinkCauseKind::from_code((bits >> 32) as u8) else {
+            return None;
+        };
+        Some(Self::new(kind, bits as u32 as i32))
+    }
+
     /// The cause a host's error number `code` names (`errno` on a POSIX host, `WSAGetLastError`'s on
     /// Windows), the number kept: a refused connection, a reset or aborted one, a timeout, an
     /// unreachable network or host, and every other number as `Other`. A host this crate reads no
@@ -179,6 +196,23 @@ mod tests {
         assert_eq!(LinkCauseKind::from_code(6), None);
         assert!(!LinkCause::UNSTATED.is_stated());
         assert_eq!(LinkCause::default(), LinkCause::UNSTATED);
+    }
+
+    /// A cause reads back from its word whole, a negative number and `Unstated` among them, and
+    /// `0` is no cause. Turned red by a word that loses the number's sign or the kind.
+    #[test]
+    fn a_cause_reads_back_from_its_word() {
+        for cause in [
+            LinkCause::UNSTATED,
+            LinkCause::new(LinkCauseKind::Refused, 111),
+            LinkCause::new(LinkCauseKind::Other, -1),
+            LinkCause::new(LinkCauseKind::Other, i32::MIN),
+            LinkCause::new(LinkCauseKind::ClosedByPeer, i32::MAX),
+        ] {
+            assert_ne!(cause.to_bits(), 0);
+            assert_eq!(LinkCause::from_bits(cause.to_bits()), Some(cause));
+        }
+        assert_eq!(LinkCause::from_bits(0), None);
     }
 
     /// The host's numbers of each kind are read as that kind with the number kept, and another
