@@ -599,6 +599,27 @@ impl SocketEvent {
         self.selected.store(false, Ordering::Release);
         true
     }
+
+    /// Associate `socket` with its event for `mask` again, where a wait named the socket before
+    /// and [`Self::let_go`] ended the association: whether it is associated now. A socket no wait
+    /// named has no event, and none is made here.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn select_again(&self, socket: ws::SOCKET, mask: u32) -> bool {
+        let event = self.event.load(Ordering::Acquire);
+        if event == 0 {
+            return false;
+        }
+        if self.selected.load(Ordering::Acquire) {
+            return true;
+        }
+        // SAFETY: value arguments on a socket the caller holds open and this value's event, made
+        // by the naming that came before and closed only by this value's drop.
+        if unsafe { ws::WSAEventSelect(socket, event, mask as i32) } != 0 {
+            return false;
+        }
+        self.selected.store(true, Ordering::Release);
+        true
+    }
 }
 
 impl Drop for SocketEvent {
