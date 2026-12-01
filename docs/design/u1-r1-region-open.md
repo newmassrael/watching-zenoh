@@ -119,7 +119,9 @@ zeroes the row's peer, writes the set over zero and places that row's descriptio
 ## 4. Order
 
 1, then 2 (its line form), 3, 4, 5, then 6 with 2's region rows; each its own commit, each built on
-the integration branch before the next. R1b (lent form deleted: `lend_session`, `LentHold`,
+the integration branch before the next. After the measurement of 5.1 the flip keeps the faces' rows
+in arena spans (the fallback), so parts 2 and 3 are the lent form's owed rows and pools kept, not
+written again for the head. R1b (lent form deleted: `lend_session`, `LentHold`,
 `SessionLent`, `Registry::init_at`, the lent `SetSource`, `TableLender` uses of the open) waits
 for `RegionPlan::of` to take `runtime-plan`.
 
@@ -145,6 +147,50 @@ holds a set and its rows for every place of the face table.
 - **Where.** A host probe of `wz-capi-pico` beside `perf_probe.c`'s `print_usage`, or a `std`
   test that reads its own smaps; run by the main session on the integration branch (this lane
   runs nothing). The figures go in `docs/win-budget/rss.md`.
+
+### 5.1 The measurement, read, and the fallback taken
+
+Read with `crates/wz-capi-pico/tests/region_pages.rs` (`1f8b29c56f`) on a Linux host, the library
+`--no-default-features --features os-host,peer,multi-thread` (no liveliness, so the flip built
+without part 2; the default features name `config-policy` and so `runtime-plan`, the lent form in
+both arms), the flip as first written: `listen` and `group` choosing the region, the region
+keeping a place, a row and the row's tables' rows for every face the build admits
+(`FACE_SETS = MAX_FACE_SETS`). Bytes of the listening peer's reservation, its resident pages read
+from `/proc/self/pagemap`:
+
+| form | `MAX_FACES` | reserved | resident at open | one face | ten faces | all left |
+|---|---:|---:|---:|---:|---:|---:|
+| lent (`1f8b29c56f`) | 1000 | 266,240 | 65,536 | 77,824 | 90,112 | 90,112 |
+| region, rows in the head | 10 | 315,392 | 65,536 | 77,824 | 114,688 | 114,688 |
+| region, rows in the head | 20 | 356,352 | 69,632 | - | 122,880 | - |
+| region, rows in the head | 1000 | 4,362,240 | 73,728 | - | 122,880 | - |
+
+- A place of the head with its rows is 4,096 B of reservation at this feature set, so a build's
+  default bound of 1000 faces is some 4 MB a listening session; the twin's features add rows to
+  each place.
+- The gate fails: ten faces hold 114,688 B against the lent form's 90,112 (six pages over, the gate
+  one). A place's rows lie at the build's caps, so a face's writes reach more pages (about 4.9 KB a
+  face against 2.5 KB at the config's counts).
+- Part 2 is unsound in that shape: a face's peer tokens' rows lie in its place, which the next face
+  at the place takes, so a table of tokens split off as its face goes would name rows another face
+  writes. The lent form's split-off is sound only because those rows lie in the session's pools.
+
+**The fallback, taken (the main session's word).** The head holds, for every face the build admits,
+the place and the set's header (the row and its tables, holding no row); the rows of the faces'
+tables lie in arena spans after the head, lent at the open by the config's counts, and what a peer
+writes by its own choice in the session's pools, as the lent form does. So a set is made over its
+place's span (the lent `SetSource`), the owed tokens' split-off keeps its rows in the pools, and a
+config that asks more faces than the build admits is refused at the open by both numbers. The
+probe is read again on the flip in this shape: the gate is the lent form plus one page, and the
+head's bytes per place are reported.
+
+**R1b, recomputed.** What stays for the faces' rows: the lent set source (`SetSource::reserved`,
+`build`, 719 B on the twin at `3c97f5f212`), the pools' lend and the table lender's walk of a set
+(`TableLender` 481, `lend_seqs` 119, the pools' part of `PartsAt::init`). What R1b still deletes:
+the lent form of the application's half and of the legs (`PartsAt::init`'s other lines, of its
+3,221), `LentHold` (its drop 354), `SessionLent` and the lent branches of the open
+(`lend_session`, 4,547 whole), `lay_direct_faces` and the lent policy's own bodies. The estimate
+moves from -10,000 to -14,000 to -3,000 to -6,000 on the twin, to be read at R1b's SHA.
 
 ## 6. What this note does not claim
 
