@@ -7397,7 +7397,10 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Rec: 's
         // Placed just now, the cell's one handle is its owner, as a link's is.
         let placed = CellRc::<_, LinkCount>::in_cells_of(cells, gate).ok()?;
         let owner = CellOwner::of_only(placed).ok()?;
-        let gate = owner.reference();
+        // SAFETY: the reference goes to the link's pump, which the link's task runs, and to its
+        // session half; the owner goes to the link's end (`RoundOwners`), which `Wire` drops after
+        // the session half and which lets the owner go only after the task has ended.
+        let gate = unsafe { owner.reference() };
         Some((owner, gate))
     }
 
