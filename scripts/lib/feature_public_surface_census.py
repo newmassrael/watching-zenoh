@@ -1019,6 +1019,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "half of that skeleton",
         frozenset({"alloc"}),
     ),
+    "wz-link-cause": (
+        "why a link went, read by the engines: its one non-default feature gates the reading of "
+        "a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its "
+        "sockets' failures through; a program meets the kinds through the C ABI's "
+        "`zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to "
+        "this sentence",
+        frozenset({"std"}),
+    ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
     # decided in `feature_gate_diagnostic`'s own tables now -- 44 probed from
@@ -1740,6 +1748,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # probes, so the row is excused only while the axis could take it for free.
     "wz-app-schema": frozenset({"proto-text"}),
     "wz-runtime-core": frozenset({"alloc"}),
+    # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
+    # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
+    "wz-link-cause": frozenset({"std"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
