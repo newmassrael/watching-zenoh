@@ -219,6 +219,9 @@ pub(super) enum Release {
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,
+    /// Nothing of the query: a reply to a kept query was made under the keep its caller holds,
+    /// and only the hold on the link's replies its turn raised is let go of.
+    Turn,
 }
 
 /// The engine's query plane ([`wz_session_core::query_plane`]): the Finals its queryables still
@@ -510,8 +513,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Answer the kept query `id`, whose key is `key`, with what `answer` writes
-    /// ([`super::SessionEngine::reply_held`]). The reply holds a keep of its own while it answers,
-    /// so a release of the caller's keep from another thread meanwhile sends no Final before it.
+    /// ([`super::SessionEngine::reply_held`]), built from what its row's keep keeps. The reply is
+    /// made under the keep its caller holds for the call, as a kept query's owned copy holds it
+    /// until the last of its clones is let go of, so it takes no keep of its own and the Final
+    /// cannot leave before it.
     pub(super) fn reply_kept(
         &self,
         id: HeldQueryId,
@@ -523,7 +528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let kept = self
             .plane
-            .with_holds(|holds| holds.keep_again(id.generation, id.rid));
+            .with_holds(|holds| holds.kept_answer(id.generation, id.rid));
         let Some((accept, qos)) = kept else {
             return;
         };
@@ -532,7 +537,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let mut responder = QueryResponder::borrowing(id.rid, key, accept, qos, &mut onward);
             answer(&mut responder);
         }
-        self.answer(id.generation, id.rid, Release::Kept, onward.raised());
+        self.answer(id.generation, id.rid, Release::Turn, onward.raised());
     }
 }
 

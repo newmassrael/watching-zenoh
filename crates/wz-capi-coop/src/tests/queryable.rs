@@ -195,6 +195,58 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
     });
 }
 
+/// Each reply to a kept query is made under the keep its caller holds and takes none of its own:
+/// two replies leave, no Final follows them however long the session is stepped, and the release
+/// of the one keep sends the Final once. The CONTROL is the second reply, which a first reply that
+/// let go of the keep would have left with nothing to answer. Turned red by a reply that releases
+/// a keep as its turn ends, or one that takes a keep it never gives back.
+#[test]
+fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/t/**", move |holder, query, _out| {
+            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(12, "demo/t/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        for payload in [&b"one"[..], &b"two"[..]] {
+            engine.reply_held(held, "demo/t/a", &mut |out| {
+                out.reply_keyed("demo/t/a", payload)
+                    .expect("a reply on the query's own key");
+            });
+        }
+        sim.steps_until(&engine, 0, "both replies", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply"],
+            "CONTROL: both replies left, and no Final while the keep is held"
+        );
+        engine.release_held(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"],
+            "the release sent the one Final"
+        );
+    });
+}
+
 /// A query that reaches two queryables holds its row for each call and for its dispatch, so its
 /// Final leaves once, after both replies, in either form of the session: where the round hands the
 /// calls out after the dispatch let go of the query, and where the read hands them out itself.

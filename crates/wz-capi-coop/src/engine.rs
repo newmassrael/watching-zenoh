@@ -15415,6 +15415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let due = match release {
                     query::Release::Hold => holds.release(generation, rid),
                     query::Release::Kept => holds.release_kept(generation, rid),
+                    query::Release::Turn => None,
                 };
                 (at, due)
             })

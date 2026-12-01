@@ -125,7 +125,7 @@ fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
     assert_eq!(holds.keep(1, 7, first), None, "no row holds the query");
     assert!(holds.arrive(1, 7, 0));
     assert!(holds.admit(1, 7), "the callback's hold");
-    assert_eq!(holds.keep_again(1, 7), None, "not kept yet");
+    assert_eq!(holds.kept_answer(1, 7), None, "not kept yet");
     assert_eq!(
         holds.release_kept(1, 7),
         None,
@@ -137,13 +137,16 @@ fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
         Some(first),
         "a keep of a kept query"
     );
-    assert_eq!(holds.keep_again(1, 7), Some(first), "a reply's keep");
+    assert_eq!(
+        holds.kept_answer(1, 7),
+        Some(first),
+        "a reply reads the first keep's answer"
+    );
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
         holds.end_arrival(1, 7).is_none(),
         "the call and the keeps hold the Final"
     );
-    assert_eq!(holds.release_kept(1, 7), None);
     assert_eq!(holds.release_kept(1, 7), None);
     assert_eq!(
         holds.release_kept(1, 7),
@@ -151,7 +154,7 @@ fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
         "CONTROL: the call holds it still"
     );
     assert_eq!(
-        holds.keep_again(1, 7),
+        holds.kept_answer(1, 7),
         None,
         "the answer went with the last keep"
     );
@@ -189,7 +192,7 @@ fn a_keep_with_no_room_for_its_answer_takes_nothing() {
     if let Some(hold) = holds.row(1, 7) {
         hold.holds = u16::MAX;
     }
-    assert_eq!(holds.keep_again(1, 7), None, "no count past the bound");
+    assert_eq!(holds.keep(1, 7, answer), None, "no count past the bound");
     let mut none = holds_of_none();
     assert!(none.arrive(1, 7, 0) && none.admit(1, 7));
     assert_eq!(

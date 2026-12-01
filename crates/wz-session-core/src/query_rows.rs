@@ -52,13 +52,8 @@ pub trait KeptAnswers: Default {
     /// The answer kept for the query of `rid` on link `generation`, if a program keeps it.
     fn answer(&self, generation: u32, rid: RequestId) -> Option<KeptAnswer>;
     /// One keep more of the query: its kept answer, `answer` kept at its first keep. `None`,
-    /// keeping nothing, for a first keep without an answer, with no room left, or past the count.
-    fn keep(
-        &mut self,
-        generation: u32,
-        rid: RequestId,
-        answer: Option<KeptAnswer>,
-    ) -> Option<KeptAnswer>;
+    /// keeping nothing, with no room left or past the count.
+    fn keep(&mut self, generation: u32, rid: RequestId, answer: KeptAnswer) -> Option<KeptAnswer>;
     /// One keep less of the query, its answer let go of with its last keep: whether it was kept.
     fn let_go(&mut self, generation: u32, rid: RequestId) -> bool;
 }
@@ -73,7 +68,7 @@ impl KeptAnswers for NoKeeps {
         None
     }
 
-    fn keep(&mut self, _: u32, _: RequestId, _: Option<KeptAnswer>) -> Option<KeptAnswer> {
+    fn keep(&mut self, _: u32, _: RequestId, _: KeptAnswer) -> Option<KeptAnswer> {
         None
     }
 
@@ -131,18 +126,13 @@ impl<P: Storage> KeptAnswers for Kept<P> {
             .map(|row| (row.accept, row.qos))
     }
 
-    fn keep(
-        &mut self,
-        generation: u32,
-        rid: RequestId,
-        answer: Option<KeptAnswer>,
-    ) -> Option<KeptAnswer> {
+    fn keep(&mut self, generation: u32, rid: RequestId, answer: KeptAnswer) -> Option<KeptAnswer> {
         if let Some(at) = self.row(generation, rid) {
             let row = self.rows.get_mut(at)?;
             row.keeps = row.keeps.checked_add(1)?;
             return Some((row.accept, row.qos));
         }
-        let (accept, qos) = answer?;
+        let (accept, qos) = answer;
         self.rows
             .push(KeptRow {
                 generation,
@@ -415,22 +405,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         rid: RequestId,
         answer: KeptAnswer,
     ) -> Option<KeptAnswer> {
-        self.keep_with(generation, rid, Some(answer))
-    }
-
-    /// One keep more of the query of `rid` on link `generation`, which a program keeps already:
-    /// the answer kept for it, `None` for a query not kept, or whose holds are as many as a count
-    /// holds.
-    pub fn keep_again(&mut self, generation: u64, rid: RequestId) -> Option<KeptAnswer> {
-        self.keep_with(generation, rid, None)
-    }
-
-    fn keep_with(
-        &mut self,
-        generation: u64,
-        rid: RequestId,
-        answer: Option<KeptAnswer>,
-    ) -> Option<KeptAnswer> {
         let room = self
             .row(generation, rid)
             .is_some_and(|row| row.holds < u16::MAX);
@@ -439,6 +413,13 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         }
         let kept = self.kept.keep(generation_key(generation), rid, answer)?;
         self.admit(generation, rid).then_some(kept)
+    }
+
+    /// What a reply to the query of `rid` on link `generation` is built from while a program keeps
+    /// it: read where its keep keeps it, taking no hold, as the reply is made under a keep its
+    /// caller holds. `None` for a query not kept.
+    pub fn kept_answer(&self, generation: u64, rid: RequestId) -> Option<KeptAnswer> {
+        self.kept.answer(generation_key(generation), rid)
     }
 
     /// Let go of one keep of the query of `rid` on link `generation`, which a program keeps: as
