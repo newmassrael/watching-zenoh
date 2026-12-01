@@ -1149,10 +1149,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "client-core",
                 "client-node",
                 "dial",
-                # The sessions the heap shell holds over a link one owner holds and reads by key:
-                # `dial`'s heap dialler (`UdpDialer`) and `admin_node` behind
-                # `all(held-sessions, not(session-slot))`, a compound the second clause reads.
-                "held-sessions",
                 "liveliness-token",
                 # A node that ASKS: `SlotDispatch::get`, its request and its error, in
                 # `app_layer` behind `all(session-slot, query-get)`, and the sweep of
@@ -1724,7 +1720,6 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "codec-response",
             "codec-response-final",
             "dial",
-            "held-sessions",
             "lifecycle-reset",
             "lifecycle-status",
             "lifecycle-verbs",
