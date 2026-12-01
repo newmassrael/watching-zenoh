@@ -10109,19 +10109,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             reply_shape,
         )?;
         let wait_room = read_wait_room(&config);
+        // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
+        // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
+        // (a port of the session's own) wakes the waits the reader waits on.
+        let waits = links.waits();
         // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
         // the session, a get asked from another thread wakes its wait through the ledger, and a
         // clock the program moves wakes it by its word.
         #[cfg(all(feature = "threads", feature = "query"))]
-        let wake = links.waits().wake();
+        let wake = waits.wake();
         #[cfg(all(
             feature = "time-base",
             not(all(feature = "threads", feature = "query"))
         ))]
-        let wake = config
-            .clock_moves
-            .as_ref()
-            .and_then(|_| links.waits().wake());
+        let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
         #[cfg(feature = "time-base")]
         if let (Some(moves), Some(wake)) = (config.clock_moves.as_ref(), wake.as_ref()) {
             moves.watch(wake.waker.clone());
@@ -10246,7 +10247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         links.lend_cells(cells.driver);
         // SAFETY: as above, for the places of the faces' rooms.
-        let (waits, room_places) = (links.waits(), unsafe { core::ptr::read(&lent.room_places) });
+        let room_places = unsafe { core::ptr::read(&lent.room_places) };
         // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for
         // the rooms alone, aligned for them and valid for writes of them, where they stay.
         let rooms = unsafe {
