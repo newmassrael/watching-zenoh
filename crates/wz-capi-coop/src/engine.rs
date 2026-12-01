@@ -2314,8 +2314,9 @@ pub(crate) struct Takes {
     pub(crate) before_owed_pay: AfterBringUp,
     /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
     /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
-    /// ended it. What a test that loses a link names in its failure, the first few kept.
-    #[cfg(feature = "std")]
+    /// ended it. What a test that loses a link names in its failure, the first few kept. Noted by
+    /// the read that hands each record out as it is read, the one form that notes it.
+    #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) link_ends: std::sync::Mutex<std::vec::Vec<std::string::String>>,
 }
 
@@ -2340,7 +2341,7 @@ impl Drop for SlotWaiting<'_> {
 }
 
 /// How many reasons a link session ended for a test keeps (`Takes::link_ends`).
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", not(wz_round)))]
 const LINK_ENDS_KEPT: usize = 16;
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
@@ -2350,7 +2351,7 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 #[cfg(test)]
 impl Takes {
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) fn note_link_end(&self, why: std::string::String) {
         let mut ends = self
             .link_ends
