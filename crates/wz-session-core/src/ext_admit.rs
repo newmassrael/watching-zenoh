@@ -2159,6 +2159,171 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
     }
 }
 
+/// The hook a transport message's read shows its chain to where no step waits on the chain's
+/// verdict: a JOIN or a transport OAM a participant refuses whatever it says, and a group's JOIN,
+/// whose terms the group's own rule judges. It is the crate's one chain hook, so every read of an
+/// extension chain in the build is the generated walk of one hook type, of which the build links
+/// one copy. The hook refuses no entry while the read runs, so the read refuses what a read with
+/// no hook refuses; its verdict is not asked.
+#[cfg(all(
+    any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    ),
+    any(
+        feature = "codec-join",
+        all(feature = "storage-profile", feature = "alloc")
+    )
+))]
+pub(crate) fn transport_read_hook<'a>(mid: u8) -> ChainAdmission<'a> {
+    ChainAdmission::new(ExtCarrier::Transport(mid))
+}
+
+/// `transport_read_hook` of a build that compiles no chain hook: the read with none.
+#[cfg(all(
+    not(any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    )),
+    any(
+        feature = "codec-join",
+        all(feature = "storage-profile", feature = "alloc")
+    )
+))]
+pub(crate) fn transport_read_hook(_mid: u8) {}
+
 /// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
 /// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
 /// build chooses one set (`Added`): with the session core's `ext-body-rules`, the module

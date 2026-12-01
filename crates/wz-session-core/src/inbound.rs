@@ -2465,7 +2465,10 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
 /// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
 fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
-    let view = wz_codecs::transport_join::TransportJoinView::decode(cursor)?;
+    use wz_codecs::transport_join::TransportJoinView;
+    let mut view = TransportJoinView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_JOIN);
+    TransportJoinView::decode_with(cursor, &mut view, hook)?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner()) {
         return Err(InboundParseError::InvalidZid(refused));
     }
@@ -2478,7 +2481,9 @@ fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
 #[cfg(feature = "alloc")]
 fn refuse_oam(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
-    let view = TransportOamView::decode(cursor)?;
+    let mut view = TransportOamView::default();
+    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_OAM);
+    TransportOamView::decode_with(cursor, &mut view, hook)?;
     if matches!(view.body, TransportOamViewVariant::Default { .. }) {
         return Err(InboundParseError::ReservedEncoding);
     }
