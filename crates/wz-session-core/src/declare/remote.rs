@@ -86,17 +86,6 @@ impl DeclKind {
             Self::Token => None,
         }
     }
-
-    /// Whether the initial interest's final ends the peer's first declarations of this kind: a
-    /// write filter reads an absent subscriber as none only after it, and nothing waits on it for
-    /// a queryable.
-    #[cfg(all(
-        feature = "codec-declare",
-        any(feature = "alloc", feature = "storage-profile")
-    ))]
-    const fn waits_for_final(self) -> bool {
-        matches!(self, Self::Subscriber)
-    }
 }
 
 /// What a matching verdict depends on, of either kind: the watch key of a table's matching
@@ -238,12 +227,6 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// counted with the table's refusals.
     #[cfg(feature = "storage-profile")]
     keys: P::Keys,
-    /// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of the
-    /// initial interest ([`crate::extbound::INITIAL_INTEREST_ID`]). Until then `declared` is what
-    /// has ARRIVED, not what the peer holds. Set only for a kind that waits for it; cleared with
-    /// the table when the link is lost.
-    #[cfg(feature = "storage-profile")]
-    initial_final: bool,
     /// Moves after every change to `declared`: a shared counter on a policy that can share one
     /// ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
     #[cfg(feature = "storage-profile")]
@@ -280,8 +263,6 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             unknown_undeclares: 0,
             #[cfg(feature = "storage-profile")]
             keys: Default::default(),
-            #[cfg(feature = "storage-profile")]
-            initial_final: false,
             #[cfg(feature = "storage-profile")]
             epoch: <P::Epoch as Default>::default(),
             #[cfg(feature = "alloc")]
@@ -327,8 +308,6 @@ impl RemoteDeclPeer<Static> {
             #[cfg(feature = "storage-profile")]
             keys: crate::bounded::InlineKeys,
             #[cfg(feature = "storage-profile")]
-            initial_final: false,
-            #[cfg(feature = "storage-profile")]
             epoch: (),
             #[cfg(feature = "alloc")]
             aliases: crate::id_map::DeclaredAliases::new_static(),
@@ -353,7 +332,6 @@ impl RemoteDeclPeer<crate::bounded::Lent> {
             oversize: 0,
             unknown_undeclares: 0,
             keys: self.keys,
-            initial_final: false,
             epoch: Default::default(),
             #[cfg(feature = "alloc")]
             aliases: crate::id_map::DeclaredAliases::default(),
@@ -400,31 +378,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// Whether the peer has ended its initial declarations, which is what makes an absent entity
-    /// mean none: before it, a declaration may simply not have arrived.
-    #[cfg(feature = "storage-profile")]
-    pub fn initial_declarations_final(&self) -> bool {
-        self.initial_final
-    }
-
-    /// A `DeclareFinal` of interest `interest_id` arrived, in either form a frame's records take:
-    /// only the initial interest's ends the peer's first burst of declarations. The counter moves,
-    /// because an answer kept against it (a write filter's) changes with this.
-    #[cfg(all(
-        feature = "codec-declare",
-        any(feature = "alloc", feature = "storage-profile")
-    ))]
-    fn final_arrived(&mut self, interest_id: Option<u64>) {
-        if interest_id == Some(crate::extbound::INITIAL_INTEREST_ID) && !self.initial_final {
-            self.initial_final = true;
-            self.changed();
-        }
-    }
-
-    /// Move the counter: what a change to `declared` ends with.
+    /// Move the counter: what a change to `declared` ends with, and a change to a fact a kind
+    /// keeps beside the rows (the subscriber peer's initial final).
     #[cfg(feature = "storage-profile")]
     #[inline]
-    fn changed(&self) {
+    pub(super) fn changed(&self) {
         self.epoch.moved();
     }
 
@@ -565,8 +523,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
         if let Some(mut aliases) = Self::aliases_mut(&mut self.aliases, &self.keys, kind) {
             aliases.clear();
         }
-        // A reconnected peer declares again from the start and ends it again.
-        self.initial_final = false;
         self.changed();
         dropped
     }
@@ -1169,8 +1125,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
     }
 
-    /// Drain a batch of owned records through [`Self::dispatch_declare_with_local`]; the initial
-    /// interest's final ends the peer's first declarations of a kind that waits for it.
+    /// Drain a batch of owned records through [`Self::dispatch_declare_with_local`].
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1183,11 +1138,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let peer_keyexpr_table = peer_keyexpr_table.into();
         for message in messages {
             if let NetworkMessage::Declare(decl) = message {
-                if kind.waits_for_final()
-                    && matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_))
-                {
-                    peer.final_arrived(decl.interest_id);
-                }
                 self.dispatch_declare_with_local(
                     kind,
                     peer,
@@ -1200,9 +1150,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     }
 
     /// One record lent where its frame lies, through the table of `kind`: a Declare read as
-    /// [`Self::dispatch_declare_view_with_local`] reads it, the initial interest's final ending
-    /// the peer's first declarations of a kind that waits for it; a record of any other kind is
-    /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
+    /// [`Self::dispatch_declare_view_with_local`] reads it; a record of any other kind is another
+    /// plane's. What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -1218,10 +1167,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let Some(declare) = record.declare() else {
             return;
         };
-        if kind.waits_for_final() && matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_))
-        {
-            peer.final_arrived(declare.interest_id);
-        }
         self.dispatch_declare_view_with_local(
             kind,
             peer,
