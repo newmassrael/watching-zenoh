@@ -70,6 +70,7 @@
   <sce:feature name="lifecycle-contract"/>
   <sce:feature name="limits-lent-at-open"/>
   <sce:feature name="link-admission" requires="alloc"/>
+  <sce:feature name="link-sets"/>
   <sce:feature name="link-wire-reports"/>
   <sce:feature name="liveliness-get" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-subscriber" requires="codec-declare rx-control"/>
@@ -140,7 +141,7 @@
   <sce:feature name="session-unicast-accept" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-unicast-open"/>
   <sce:feature name="sha256-compact"/>
-  <sce:feature name="shared-application-half" requires="alloc"/>
+  <sce:feature name="shared-application-half" requires="alloc link-sets"/>
   <sce:feature name="shared-key-ids" requires="alloc"/>
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
   <sce:feature name="storage-profile"/>

@@ -14255,15 +14255,15 @@ mod write_filter_scope_tests {
     /// The face of listener 1 (slot 2), whose peer subscribes to [`KEY`] where a test says so.
     const FAR: u64 = LISTENER_FACE_STRIDE + 1;
 
-    /// A node under `scope`, or `None` in a build whose domain of the policy leaves it out,
-    /// where a test of the value has nothing to run.
-    fn node_under(scope: WriteFilterScope) -> Option<SharedSession> {
+    /// A node under `scope`. The test build keeps every value of a policy in its domain
+    /// (`policy-selection` reaches the session core through the runtime), so a value it leaves out
+    /// is a broken test build and fails here rather than passing unrun.
+    fn node_under(scope: WriteFilterScope) -> SharedSession {
         let mut policy = SessionPolicy::defaults();
-        policy.select_write_filter_scope(scope).ok()?;
-        Some(
-            SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
-                .expect("test host entropy"),
-        )
+        policy
+            .select_write_filter_scope(scope)
+            .expect("the test build keeps every value of write-filter-scope in its domain");
+        SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy).expect("test host entropy")
     }
 
     /// How many sends the face has made: what a count since a moment starts from.
@@ -14291,12 +14291,11 @@ mod write_filter_scope_tests {
     }
 
     /// A node under `scope` with two faces, the far one's peer subscribed to [`KEY`] and the near
-    /// one's declaring nothing, and a publisher's write filter on the key; `None` where the build
-    /// leaves the value out.
+    /// one's declaring nothing, and a publisher's write filter on the key.
     async fn far_peer_subscribes(
         scope: WriteFilterScope,
-    ) -> Option<(SharedSession, EstablishedPair, EstablishedPair, FilterId)> {
-        let shared = node_under(scope)?;
+    ) -> (SharedSession, EstablishedPair, EstablishedPair, FilterId) {
+        let shared = node_under(scope);
         let (near, _) = establish_pair_with_responder_engine(0x31, 0x32).await;
         let (far, mut far_engine) = establish_pair_with_responder_engine(0x33, 0x34).await;
         assert!(shared.face_up(NEAR, &near.resp_actions, false));
@@ -14319,7 +14318,7 @@ mod write_filter_scope_tests {
             !shared.write_filter_active(filter),
             "{scope:?}: the far peer's subscriber opens the filter"
         );
-        Some((shared, near, far, filter))
+        (shared, near, far, filter)
     }
 
     /// Under `link` a put is written to the one of two faces whose peer subscribed to its key and
@@ -14332,9 +14331,7 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Link, (0, 1)),
             (WriteFilterScope::Session, (1, 1)),
         ] {
-            let Some((shared, near, far, filter)) = far_peer_subscribes(scope).await else {
-                continue;
-            };
+            let (shared, near, far, filter) = far_peer_subscribes(scope).await;
             let before = (sends(&near), sends(&far));
             let put = shared.publish_through_filter(filter, b"x", &PublishOptions::put());
             assert!(
@@ -14369,9 +14366,7 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Link, (0, 1)),
             (WriteFilterScope::Session, (1, 1)),
         ] {
-            let Some((shared, near, far, filter)) = far_peer_subscribes(scope).await else {
-                continue;
-            };
+            let (shared, near, far, filter) = far_peer_subscribes(scope).await;
             let before = (sends(&near), sends(&far));
             let put = shared.put_plain_filtered(filter, b"x", &params);
             assert!(
@@ -14399,9 +14394,7 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Off, 1, 0),
             (WriteFilterScope::Session, 0, 1),
         ] {
-            let Some(shared) = node_under(scope) else {
-                continue;
-            };
+            let shared = node_under(scope);
             let (pair, _) = establish_pair_with_responder_engine(0x41, 0x42).await;
             assert!(shared.face_up(FAR, &pair.resp_actions, false));
             let before = sends(&pair);
@@ -14452,10 +14445,9 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Session, (1, 1)),
         ] {
             let mut policy = SessionPolicy::defaults();
-            if policy.select_write_filter_scope(scope).is_err() {
-                // The build leaves the value out: there is nothing of it to run.
-                continue;
-            }
+            policy
+                .select_write_filter_scope(scope)
+                .expect("the test build keeps every value of write-filter-scope in its domain");
             let mut up = face_and_group_under(
                 &prompt_group(2_048),
                 policy,
@@ -14501,9 +14493,7 @@ mod write_filter_scope_tests {
     #[tokio::test]
     async fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
         use wz_runtime_tokio_test_support::hand_responder;
-        let Some(shared) = node_under(WriteFilterScope::Link) else {
-            return;
-        };
+        let shared = node_under(WriteFilterScope::Link);
         let (near, _) = establish_pair_with_responder_engine(0x51, 0x52).await;
         let (far, mut far_engine) = establish_pair_with_responder_engine(0x53, 0x54).await;
         assert!(shared.face_up(NEAR, &near.resp_actions, false));

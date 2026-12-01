@@ -4839,6 +4839,9 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// The second face is dialled beside the dial role's (`attach_face`).
+#[cfg(feature = "listen")]
+mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
 // Each member is stepped by its read task.

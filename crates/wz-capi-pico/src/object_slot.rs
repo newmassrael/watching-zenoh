@@ -611,20 +611,13 @@ impl<T, K> Answering<T, K> {
     #[cfg(all(
         test,
         any(
-            not(feature = "engine-tokio"),
             feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        )
-    ))]
-    #[cfg(any(
-        feature = "advanced",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event",
-        all(
-            test,
-            not(feature = "engine-tokio"),
-            feature = "peer",
-            feature = "query"
+            feature = "declarations-synced-event",
+            all(
+                not(feature = "engine-tokio"),
+                feature = "peer",
+                any(feature = "query", feature = "advanced")
+            )
         )
     ))]
     pub(crate) fn keeping(value: T, kept: K) -> Self {

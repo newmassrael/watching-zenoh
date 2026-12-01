@@ -1106,6 +1106,14 @@ type OwnTransmit<C> = GroupTransmit<C>;
 
 /// The transmit state a pump sends through: its own, or the one its holder's producers share.
 /// Either is the group's `GroupTx`; the pump frames nothing itself.
+// Where the pump keeps its own state by value (`OwnTransmit`: no heap, or the fixed-memory
+// profile), the state is the large variant and `Unmade` carries nothing; clippy weighs that as a
+// large difference. The pump holds `Own` for its whole life (`Unmade` is a session lost at its
+// open), and boxing the state would put it on a heap those builds do not have.
+#[cfg_attr(
+    not(all(feature = "alloc", not(feature = "session-slot"))),
+    allow(clippy::large_enum_variant)
+)]
 enum PumpTx<C: ClockSource> {
     /// The pump's own (`OwnTransmit`), the pump's transport lent to its driver for each call
     /// that sends.

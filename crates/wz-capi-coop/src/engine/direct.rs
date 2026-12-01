@@ -6124,13 +6124,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Number the take of a publish that holds `core`, and mark each face whose link is up and
-    /// whose link `links` admits with that number (`DirectFace::up_at_take`): the faces the
-    /// publish's legs go to, read once under the take that decides it (`Self::put_on_faces`), as a
-    /// column of the face table.
+    /// that `reach` takes the publish to with that number (`DirectFace::up_at_take`): the faces
+    /// the publish's legs go to, read once under the take that decides it (`Self::put_on_faces`),
+    /// as a column of the face table.
     #[cfg(wz_face_places)]
-    pub(super) fn mark_faces_up(&self, core: &Core<L, C>, links: RowLinks) -> u64 {
+    pub(super) fn mark_faces_up(&self, core: &Core<L, C>, reach: Reach<'_>) -> u64 {
         let take = self.next_put();
-        for (at, _) in core.up_wires_on(links) {
+        for (at, _) in core.up_wires_on(reach) {
             if let Some(face) = self.direct.get(at) {
                 face.up_at_take.store(take, Ordering::Relaxed);
             }
@@ -6257,17 +6257,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// (`Self::put_on_faces`): each group's row's send place held, as a face's leg holds its
     /// face's, and `put` sent through the send part the place holds, the session's lock not taken. A droppable put's place is tried, and one another
     /// holder has is answered on that row alone (`Self::behind_held_place`). A row whose place
-    /// holds no send part yet is passed over. What the last group that failed came to, else
-    /// `Ok(0)`.
+    /// holds no send part yet is passed over, and so is one outside `reached`, the groups the
+    /// put's reach takes it to as the take that decided it read them (`Core::groups_reached`,
+    /// `None` for every group). What the last group that failed came to, else `Ok(0)`.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
         &self,
         put: GroupPut<'_>,
         droppable: bool,
+        reached: Option<super::filter_scope::GroupPlaces>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, row) in self.direct.group_rows() {
+            if reached.is_some_and(|reached| !reached.contains(at)) {
+                continue;
+            }
             // A place another thread holds is held only where there are other threads.
             let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
                 self.try_group_leg(row, at, put)
@@ -6356,20 +6361,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// which the caller holds (`core`): each row's send place lent by a try, as each face's link
     /// is (`super::send_through`), and the publish marked at the row's place. On the one thread
     /// of the form no other holder has a row's place while this one holds the session. Nothing is
-    /// sent to a group whose session ended. What the last group that failed came to, else
-    /// `Ok(0)`.
+    /// sent to a group whose session ended, nor to one `reach` does not take the put to
+    /// (`Core::groups_reached`). What the last group that failed came to, else `Ok(0)`.
     #[cfg(all(wz_one_send_place, feature = "group"))]
     pub(super) fn put_on_group_rows_held(
         &self,
         core: &Core<L, C>,
         put: GroupPut<'_>,
+        reach: Reach<'_>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
+        let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
             if core
                 .transport
                 .group_at(at)
                 .is_none_or(|joined| joined.has_ended())
+                || reached.is_some_and(|reached| !reached.contains(at))
             {
                 continue;
             }
@@ -6820,7 +6828,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let take = self
                 .live()
-                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, RowLinks::ANY));
+                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, Reach::every()));
             let _ = self.on_face_legs(false, take, &mut { leg });
         }
         #[cfg(not(wz_face_places))]
