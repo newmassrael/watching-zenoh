@@ -1,0 +1,13 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session", "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"]
+decision = '''
+File the open regression the unicast lane's measurement found, so it is paid before the first release and does not ride on as a number nobody owns. z_open of the release-shaped pico ABI cost 0.76 of zenoh-pico's at fa699854a4 and costs 1.10 since the landing that kept only zenoh-pico's own bounds in the pico preset; the bisect over the landings in between puts the whole difference in one memset of 17,009 Ir per open, storage sized by the wz-own limits that now take wz's defaults in the preset. The owner's decision on the preset's bounds stands; the debt is that open writes storage it has not used, and a lane is on it.
+'''
+changes = '''
+Inventory: debt-pico-open-zeroes-unused-storage.
+'''
+verification = '''
+opprofile open with PICO_CMP_TRANSPORT=tcp on one host: fa699854a4 W 37,903.1 against P 50,044.7 (0.76), no memset in the top functions; 6b79f443e3 W 55,219.7 against P 50,021.1 (1.10), memset 17,009 Ir self; main ef43048a42 W 55,170.9 net (1.11).
+'''
+carry = '''
+Lane open-zero-1201: open writes only the storage it uses, with a test that fails if the zeroing returns.
+'''
