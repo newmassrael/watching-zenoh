@@ -3595,7 +3595,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
         let _ = with_send(&send, |message| self.admit(&message));
     }
 
-    #[inline(always)]
+    // Out of line: one body encodes every kind of reply, smaller than the encode of each kind
+    // inlined at each of the sink's callers.
+    #[inline(never)]
     fn enqueue_reply(&self, reply: MulticastReply<'_>) {
         let _ = reply.encoded(|message| self.admit(message));
     }
