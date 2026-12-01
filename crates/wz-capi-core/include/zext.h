@@ -1942,8 +1942,10 @@ size_t zext_callbacks_refused(void);
  * Either engine of the library runs a session over it. z_open refuses a config
  * whose transport cannot carry what it names: another scheme (tls/, serial/,
  * ...), or a kind this build has no link of (a udp/ dial or a datagram
- * listener on the tokio engine without the udp link, a group without the
- * multicast transport, which the cooperative engine has not), with
+ * listener on the tokio engine without the udp link, a group in a build
+ * without the multicast-transport capability, which a build that names
+ * nothing has, the cooperative engine joining the group over the program's
+ * transport as over the system's sockets), with
  * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
  * (-92), as the same locator over the system's sockets is; a config with
  * neither connect nor listen (it would scout on the system's sockets) with
