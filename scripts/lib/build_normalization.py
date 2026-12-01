@@ -73,6 +73,26 @@ A file holds a prefix when the prefix's bytes occur anywhere in it. That is the 
 `check-footprint.sh` made with `strings` and a fixed-string grep: a path is printable, so the
 two agree, and a byte search needs no tool that can be absent.
 
+## The ship rule
+
+A library a deployer receives carries no path of the build at all, not even one mapped to `/wz`:
+every source file the library is compiled from becomes a neutral name of its own (`SHIP_TO` and a
+digest of its package and its path there, `ship_name`), so a location that survives in the file
+names neither the host, nor the package, nor the file (owner, 2026-12-01;
+docs/design/capi-library-shipping.md section 3.2). The names differ file by file because the
+compiler's source map knows a file by the name it maps to: one name for every file had it read a
+crate's modules as one file. The list is made from `cargo
+metadata` of the build: every `.rs` file of every package the library reaches, under each
+spelling the compiler reads it by (its absolute path; for a member under the workspace root, its
+path relative to that root, which cargo hands the compiler; for the SCE-generated sources a
+package includes, the path its includes spell through `..`), after the broad prefixes that catch
+what no file names. A remap compares leading path components, so a file entry, written last, wins
+over the prefix that holds it. The list is thousands of flags, more than one environment variable
+carries, so it is an argument file the compiler reads (`@FILE`), named by the digest of its text
+so that cargo, which compares the flag and not the file, rebuilds when the list changes. The size
+rule above is untouched: the ship rule is for the C libraries' shipped builds, which the size gate
+builds as they ship.
+
 ## Usage
 
     build_normalization.py --rustflags              the rustc flags, on one line
@@ -83,6 +103,10 @@ two agree, and a byte search needs no tool that can be absent.
                                                     input (the Zephyr images' boot clock)
     build_normalization.py --check-binary FILE...   exit 1 when a file holds a prefix
     build_normalization.py --check-workflows        exit 1 when a workflow names the epoch
+    build_normalization.py --ship-remap MANIFEST PACKAGE TARGET DIR
+                                                    write the ship rule's argument file and the
+                                                    cargo configuration naming it into DIR, and
+                                                    print the configuration's path
     build_normalization.py --selftest
 
 `--repo-root`, `--artifacts` and `--cargo-home` say where the prefixes are, for a shell lane
@@ -94,6 +118,8 @@ with the reason on stderr.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import pathlib
 import re
@@ -323,6 +349,219 @@ def _remapped(path: str, maps: list[tuple[str, str]]) -> str:
     return path
 
 
+# ---------------------------------------------------------------------------
+# The ship rule (module doc): no path of the build in a shipped library
+# ---------------------------------------------------------------------------
+
+#: What every source file of a shipped library becomes.
+SHIP_TO = "_"
+#: Where a package's SCE-generated sources are, spelled from the package's directory as its
+#: includes spell them (`concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/<package>", ...)`).
+GENERATED_FROM_PACKAGE = ("..", "..", "out")
+#: The stem of the argument file, which the digest of its text completes.
+SHIP_ARGS_STEM = "wz-ship-remap-"
+
+
+def graph_packages(metadata: Mapping, root: str) -> list[dict]:
+    """The packages of `metadata` (`cargo metadata --format-version 1`) the workspace member
+    named `root` reaches through edges other than development ones, `root` first, each once."""
+    packages = {p["id"]: p for p in metadata.get("packages", [])}
+    start = [pid for pid in metadata.get("workspace_members", [])
+             if packages.get(pid, {}).get("name") == root]
+    if len(start) != 1:
+        raise NormalizationError(f"{len(start)} workspace member(s) are named {root!r}, not one")
+    resolve = metadata.get("resolve")
+    if not resolve:
+        raise NormalizationError("the metadata has no resolve, so the library's graph is unknown; "
+                                 "read it without --no-deps")
+    nodes = {node["id"]: node for node in resolve.get("nodes", [])}
+    order: list[dict] = []
+    seen: set[str] = set()
+    todo = [start[0]]
+    while todo:
+        pid = todo.pop(0)
+        if pid in seen or pid not in packages:
+            continue
+        seen.add(pid)
+        order.append(packages[pid])
+        for dep in nodes.get(pid, {}).get("deps", []):
+            kinds = {kind.get("kind") for kind in dep.get("dep_kinds", [])}
+            if not kinds or kinds - {"dev"}:
+                todo.append(dep["pkg"])
+    return order
+
+
+def source_files(directory: pathlib.Path) -> list[pathlib.Path]:
+    """Every `.rs` file under `directory`, in path order, not descending into a hidden directory,
+    one named `target`, or the root of another package, which is listed as a package of its own."""
+    found: list[pathlib.Path] = []
+    for current, dirs, files in os.walk(directory):
+        here = pathlib.Path(current)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "target"
+                         and not (here / d / "Cargo.toml").is_file())
+        found += [here / name for name in sorted(files) if name.endswith(".rs")]
+    return found
+
+
+def _within(path: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def ship_sources(metadata: Mapping, root: str) -> list[tuple[str, str]]:
+    """Every spelling under which the compiler reads a source file of the library `root`'s graph
+    (module doc, the ship rule), each once, in the order found, with the file's identity: its
+    package's name and version and its path in the package (`ship_identity`), the same for every
+    spelling of the file and on every host, and naming no host's directory."""
+    workspace = pathlib.Path(metadata["workspace_root"])
+    out: dict[str, str] = {}
+    for pkg in graph_packages(metadata, root):
+        directory = pathlib.Path(pkg["manifest_path"]).parent
+        for f in source_files(directory):
+            identity = ship_identity(f"{pkg['name']} {pkg.get('version', '')}", f.relative_to(directory))
+            out.setdefault(str(f), identity)
+            if pkg.get("source") is None and _within(directory, workspace):
+                out.setdefault(str(f.relative_to(workspace)), identity)
+        generated = directory.joinpath(*GENERATED_FROM_PACKAGE, directory.name)
+        if generated.is_dir():
+            for f in source_files(generated):
+                rel = f.relative_to(generated)
+                identity = ship_identity(f"generated {directory.name}", rel)
+                out.setdefault("/".join((str(directory), *GENERATED_FROM_PACKAGE, directory.name, *rel.parts)),
+                               identity)
+                out.setdefault(os.path.normpath(str(f)), identity)
+    return list(out.items())
+
+
+def ship_identity(owner: str, rel: pathlib.PurePath) -> str:
+    """The identity of a source file: what owns it and its path there, as a POSIX path."""
+    return f"{owner}:{rel.as_posix()}"
+
+
+def ship_name(identity: str) -> str:
+    """The neutral name a source file becomes: `SHIP_TO` and twelve hex digits of the digest of its
+    identity. Every file its own name, since the compiler's source map knows a file by the name it
+    maps to and two files of one name would be read as one; no name says the file, its package or
+    the host."""
+    return SHIP_TO + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+
+
+def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None,
+                  rustc_commit: str | None) -> list[str]:
+    """The broad prefixes of the ship rule, for what no file entry names: this checkout, the
+    artifact root, the build's workspace and target directory, the cargo home, the toolchain's
+    sysroot and its virtual root `/rustc/<commit>`, each once."""
+    cargo_home = env.get("CARGO_HOME") or os.path.join(
+        env.get("HOME") or env.get("USERPROFILE") or os.path.expanduser("~"), ".cargo")
+    found = [str(CHECKOUT), str(artifact_root(dict(env), CHECKOUT)), str(metadata["workspace_root"]),
+             str(metadata["target_directory"]), cargo_home, sysroot or "",
+             f"/rustc/{rustc_commit}" if rustc_commit else ""]
+    return list(dict.fromkeys(p.rstrip("/\\") for p in found if p and p.rstrip("/\\")))
+
+
+def ship_mappings(sources: list[tuple[str, str]], prefixes: list[str]) -> list[tuple[str, str]]:
+    """(FROM, TO) in command-line order: the broad prefixes first, one that another starts with
+    before it, each to `SHIP_TO`, then every file (`ship_sources`: each spelling with the file's
+    identity), which no other entry starts with, so the file's own entry is the last that matches,
+    to the name of its identity (`ship_name`). A path the argument file cannot hold on one line,
+    and two identities of one name, are refused."""
+    for path in [*(spelling for spelling, _ in sources), *prefixes]:
+        if "\n" in path or "\r" in path:
+            raise NormalizationError(f"the path {path!r} holds a line break, which an argument file "
+                                     f"cannot carry as one argument")
+    unique = list(dict.fromkeys(prefixes))
+    # sorted, not list.sort: a key that reads the list it sorts sees it empty while the sort runs.
+    broad = sorted(unique, key=lambda src: sum(1 for other in unique
+                                               if other != src and src.startswith(other)))
+    named: dict[str, str] = {}
+    for _, identity in sources:
+        name = ship_name(identity)
+        if named.setdefault(name, identity) != identity:
+            raise NormalizationError(f"{named[name]} and {identity} both map to {name}; a source map "
+                                     f"would read them as one file")
+    files = [(src, ship_name(identity)) for src, identity in dict(sources).items() if src not in unique]
+    return [(src, SHIP_TO) for src in broad] + files
+
+
+def ship_args_text(maps: list[tuple[str, str]]) -> str:
+    return "".join(f"--remap-path-prefix={src}={dst}\n" for src, dst in maps)
+
+
+def write_ship_args(maps: list[tuple[str, str]], directory: pathlib.Path) -> pathlib.Path:
+    """The argument file of `maps` in `directory`, named by the digest of its text."""
+    text = ship_args_text(maps)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{SHIP_ARGS_STEM}{digest}.args"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+def ship_config_text(args_file: pathlib.Path, target: str) -> str:
+    """A cargo configuration that gives every crate built for `target` the compiler flag reading
+    `args_file`. The table is the target's own, which cargo joins with the other tables of the
+    target the build's configurations give; with `--target` named, no build script takes it."""
+    flag = f"@{args_file}"
+    if "'" in flag:
+        raise NormalizationError(f"the argument file {args_file} has a quote in its path, which a "
+                                 f"TOML literal string cannot hold")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
+        raise NormalizationError(f"{target!r} is not a target triple")
+    return ("# The ship rule of scripts/lib/build_normalization.py, named with --config.\n"
+            f"[target.{target}]\nrustflags = ['{flag}']\n")
+
+
+def write_ship_config(maps: list[tuple[str, str]], directory: pathlib.Path, target: str) -> pathlib.Path:
+    """The argument file of `maps` and the configuration naming it for `target`, in `directory`;
+    the configuration's path, which a build names with `--config`."""
+    args_file = write_ship_args(maps, directory)
+    path = args_file.parent / f"{args_file.stem}.{target}.toml"
+    path.write_text(ship_config_text(args_file, target), encoding="utf-8", newline="\n")
+    return path
+
+
+def ship_leaks(data: bytes, maps: list[tuple[str, str]]) -> list[str]:
+    """The FROM of `maps` whose bytes occur in `data`, as ASCII or as UTF-16LE."""
+    return [src for src, _ in maps
+            if src.encode("utf-8") in data or src.encode("utf-16-le") in data]
+
+
+def rustc_facts(cwd: pathlib.Path) -> tuple[str | None, str | None]:
+    """The toolchain's sysroot and the commit its `-vV` states, as the compiler run in `cwd`
+    (where the toolchain file pins it) answers; None for what it does not state."""
+    sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=cwd, capture_output=True,
+                             text=True, encoding="utf-8").stdout.strip() or None
+    version = subprocess.run(["rustc", "-vV"], cwd=cwd, capture_output=True, text=True,
+                             encoding="utf-8").stdout
+    commit = next((line.split(":", 1)[1].strip() for line in version.splitlines()
+                   if line.startswith("commit-hash:")), None)
+    return sysroot, commit if commit and commit != "unknown" else None
+
+
+def ship_remap(manifest: pathlib.Path, package: str, target: str,
+               directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None
+               ) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
+    """The ship rule for the library `package` of the workspace of `manifest` built for
+    `target`: the configuration file a build names with `--config` (written into `directory`,
+    the workspace's target directory's `wz-ship` when not given), the mappings it gives, and the
+    metadata they were read from."""
+    env = os.environ if env is None else env
+    proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
+                           "--filter-platform", target, "--manifest-path", str(manifest)],
+                          cwd=manifest.parent, capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise NormalizationError(f"cargo metadata of {manifest} failed ({proc.returncode}): "
+                                 f"{proc.stderr.strip()[-400:]}")
+    metadata = json.loads(proc.stdout)
+    sysroot, commit = rustc_facts(manifest.parent)
+    maps = ship_mappings(ship_sources(metadata, package), ship_prefixes(metadata, env, sysroot, commit))
+    where = pathlib.Path(metadata["target_directory"]) / "wz-ship" if directory is None else directory
+    return write_ship_config(maps, where, target), maps, metadata
+
+
 def selftest() -> int:
     ok = 0
     bad = 0
@@ -512,6 +751,152 @@ def selftest() -> int:
         except NormalizationError:
             expect("a tree with no commit to read is refused", True)
 
+    # The ship rule.
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp)
+
+        def put(rel: str) -> pathlib.Path:
+            path = top / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+            return path
+
+        for rel in ("ws/crates/a/Cargo.toml", "ws/crates/a/src/lib.rs", "ws/crates/a/src/m/n.rs",
+                    "ws/crates/a/build.rs", "ws/crates/a/README.md", "ws/crates/a/target/t.rs",
+                    "ws/crates/a/.hidden/h.rs", "ws/crates/a/inner/Cargo.toml",
+                    "ws/crates/a/inner/src/lib.rs", "ws/out/a/gen.rs", "ws/out/a/deep/more.rs",
+                    "ws/vendor/v/Cargo.toml", "ws/vendor/v/src/lib.rs",
+                    "home/.cargo/registry/src/idx/r-1.0.0/Cargo.toml",
+                    "home/.cargo/registry/src/idx/r-1.0.0/src/lib.rs"):
+            put(rel)
+        crates = top / "ws" / "crates"
+
+        def pkg(pid: str, manifest: pathlib.Path, source: str | None = None) -> dict:
+            return {"id": pid, "name": pid, "manifest_path": str(manifest), "source": source}
+
+        def edge(pid: str, *kinds: str | None) -> dict:
+            return {"pkg": pid, "dep_kinds": [{"kind": k, "target": None} for k in kinds]}
+
+        registry = top / "home" / ".cargo" / "registry" / "src" / "idx" / "r-1.0.0"
+        metadata = {
+            "workspace_root": str(crates), "target_directory": str(crates / "target"),
+            "workspace_members": ["a", "inner"],
+            "packages": [pkg("a", crates / "a" / "Cargo.toml"),
+                         pkg("inner", crates / "a" / "inner" / "Cargo.toml"),
+                         pkg("v", top / "ws" / "vendor" / "v" / "Cargo.toml"),
+                         pkg("r", registry / "Cargo.toml", "registry+https://example.invalid/index"),
+                         pkg("d", top / "ws" / "vendor" / "v" / "Cargo.toml"),
+                         pkg("u", top / "ws" / "vendor" / "v" / "Cargo.toml")],
+            "resolve": {"nodes": [
+                {"id": "a", "deps": [edge("v", None), edge("r", "build"), edge("d", "dev"),
+                                     edge("inner", None, "dev")]},
+                {"id": "inner", "deps": []}, {"id": "v", "deps": []}, {"id": "r", "deps": []},
+                {"id": "d", "deps": []}, {"id": "u", "deps": []}]},
+        }
+        expect("the graph is the root's, through normal and build edges, development ones apart",
+               [p["id"] for p in graph_packages(metadata, "a")] == ["a", "v", "r", "inner"])
+        try:
+            graph_packages(metadata, "absent")
+            expect("a library no member names is refused", False)
+        except NormalizationError as e:
+            expect("a library no member names is refused, by name", "'absent'" in str(e))
+        try:
+            graph_packages({**metadata, "resolve": None}, "a")
+            expect("metadata without a resolve is refused", False)
+        except NormalizationError as e:
+            expect("metadata without a resolve is refused, saying why", "resolve" in str(e))
+        a = crates / "a"
+        listed = source_files(a)
+        expect("a package's sources are its .rs files, not a target, hidden or nested package's",
+               listed == [a / "build.rs", a / "src" / "lib.rs", a / "src" / "m" / "n.rs"])
+        sources = ship_sources(metadata, "a")
+        spellings = [spelling for spelling, _ in sources]
+        identity = dict(sources)
+        expect("a member's files are named absolute and relative to the workspace root",
+               str(a / "src" / "lib.rs") in spellings and str(pathlib.Path("a", "src", "lib.rs")) in spellings
+               and str(pathlib.Path("a", "inner", "src", "lib.rs")) in spellings)
+        expect("the generated sources are named as the includes spell them and as they are",
+               f"{a}/../../out/a/gen.rs" in spellings and f"{a}/../../out/a/deep/more.rs" in spellings
+               and os.path.normpath(str(top / "ws" / "out" / "a" / "gen.rs")) in spellings)
+        expect("a path package outside the workspace root and a registry package are named absolute",
+               str(top / "ws" / "vendor" / "v" / "src" / "lib.rs") in spellings
+               and str(registry / "src" / "lib.rs") in spellings
+               and not any(s.startswith(("v/", "r-1.0.0")) for s in spellings))
+        expect("nothing is named twice", len(spellings) == len(set(spellings)))
+        expect("a file's spellings share one identity, its package's and its path there's",
+               identity[str(a / "src" / "lib.rs")] == identity[str(pathlib.Path("a", "src", "lib.rs"))]
+               == "a :src/lib.rs"
+               and identity[f"{a}/../../out/a/gen.rs"]
+               == identity[os.path.normpath(str(top / "ws" / "out" / "a" / "gen.rs"))] == "generated a:gen.rs")
+        maps = ship_mappings(sources, ["/x/ws", "/x", "/x/ws/crates/target"])
+        expect("the broad prefixes come first, the one another starts with before it, then the files",
+               [src for src, _ in maps[:3]] == ["/x", "/x/ws", "/x/ws/crates/target"]
+               and all(dst == SHIP_TO for _, dst in maps[:3]) and [src for src, _ in maps[3:]] == spellings)
+        names = {dst for _, dst in maps[3:]}
+        mapped = dict(maps)
+        expect("every file has a name of its own, its spellings one, and no name says the file",
+               len(names) == len(set(identity.values()))
+               and mapped[str(a / "src" / "lib.rs")] == mapped[str(pathlib.Path("a", "src", "lib.rs"))]
+               and mapped[str(a / "src" / "lib.rs")] != mapped[str(a / "src" / "m" / "n.rs")]
+               and all(re.fullmatch(re.escape(SHIP_TO) + r"[0-9a-f]{12}", name) for name in names))
+        expect("a file mapped by its own entry keeps no part of its path",
+               _remapped(str(a / "src" / "lib.rs"), [(str(top), SHIP_TO), *maps]) == ship_name("a :src/lib.rs"))
+        expect("a file's name is its identity's, so the same on every host",
+               ship_name(ship_identity("r 1.0.0", pathlib.PureWindowsPath("src\\lib.rs")))
+               == ship_name(ship_identity("r 1.0.0", pathlib.PurePosixPath("src/lib.rs"))))
+        try:
+            ship_mappings([("/x/a\nb.rs", "k")], [])
+            expect("a path with a line break is refused", False)
+        except NormalizationError as e:
+            expect("a path with a line break is refused, saying why", "line break" in str(e))
+        named = globals()["ship_name"]
+        globals()["ship_name"] = lambda _identity: SHIP_TO + "0" * 12
+        try:
+            ship_mappings([("/x/a.rs", "p:a.rs"), ("/x/b.rs", "p:b.rs")], [])
+            expect("two files of one name are refused", False)
+        except NormalizationError as e:
+            expect("two files of one name are refused, naming both", "p:a.rs" in str(e) and "p:b.rs" in str(e))
+        finally:
+            globals()["ship_name"] = named
+        out = top / "args"
+        config = write_ship_config(maps, out, "x86_64-unknown-linux-gnu")
+        args_files = sorted(out.glob(f"{SHIP_ARGS_STEM}*.args"))
+        expect("the argument file holds one flag a line and the configuration names it for the target",
+               len(args_files) == 1 and args_files[0].read_text(encoding="utf-8") == ship_args_text(maps)
+               and ship_args_text(maps).splitlines()[0] == f"--remap-path-prefix=/x={SHIP_TO}"
+               and config.read_text(encoding="utf-8").endswith(
+                   f"[target.x86_64-unknown-linux-gnu]\nrustflags = ['@{args_files[0]}']\n"))
+        again = write_ship_config(maps, out, "x86_64-unknown-linux-gnu")
+        other = write_ship_config(maps[:-1], out, "x86_64-unknown-linux-gnu")
+        expect("the same list is the same file name, another list another one",
+               again == config and other != config)
+        for not_a_triple, word in (("x86_64 linux", "triple"),):
+            try:
+                ship_config_text(args_files[0], not_a_triple)
+                expect("a target that is no triple is refused", False)
+            except NormalizationError as e:
+                expect("a target that is no triple is refused", word in str(e))
+        try:
+            ship_config_text(pathlib.Path("/x/it's.args"), "x86_64-unknown-linux-gnu")
+            expect("an argument file with a quote in its path is refused", False)
+        except NormalizationError as e:
+            expect("an argument file with a quote in its path is refused", "quote" in str(e))
+        leaked_path = str(a / "src" / "lib.rs")
+        expect("a mapped path left in a file is found, as ASCII and as UTF-16",
+               ship_leaks(b"x" + leaked_path.encode() + b"y", maps) != []
+               and leaked_path in ship_leaks(leaked_path.encode("utf-16-le"), maps)
+               and ship_leaks(b"_\x00panicked", maps) == [])
+        prefixes = ship_prefixes(metadata, {"CARGO_HOME": "/opt/cargo/"}, "/opt/rust", "abc123")
+        expect("the broad prefixes are the checkout, the build's directories, the cargo home and the "
+               "toolchain's roots, each once and without a trailing separator",
+               prefixes[:1] == [str(CHECKOUT)] and str(crates) in prefixes
+               and str(crates / "target") in prefixes and "/opt/cargo" in prefixes
+               and "/opt/rust" in prefixes and "/rustc/abc123" in prefixes
+               and len(prefixes) == len(set(prefixes)))
+        expect("a toolchain that states no commit adds no virtual root",
+               not any(p.startswith("/rustc/") for p in ship_prefixes(metadata, {"CARGO_HOME": "/c"},
+                                                                     None, None)))
+
     print(f"  build-normalization selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -525,6 +910,7 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check-binary", nargs="+", metavar="FILE")
     mode.add_argument("--check-workflows", action="store_true")
     mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--ship-remap", nargs=4, metavar=("MANIFEST", "PACKAGE", "TARGET", "DIR"))
     ap.add_argument("--paths-only", action="store_true")
     ap.add_argument("--repo-root")
     ap.add_argument("--artifacts")
@@ -534,6 +920,16 @@ def main(argv: list[str]) -> int:
         ap.error("--paths-only goes with --env")
     if args.selftest:
         return selftest()
+    if args.ship_remap:
+        manifest, package, target, directory = args.ship_remap
+        try:
+            config, _, _ = ship_remap(pathlib.Path(manifest).resolve(), package, target,
+                                      pathlib.Path(directory).resolve())
+        except (ValueError, OSError) as e:
+            print(f"build-normalization: {e}", file=sys.stderr)
+            return 2
+        print(config)
+        return 0
     if args.check_workflows:
         findings = check_workflows(CHECKOUT)
         for finding in findings:

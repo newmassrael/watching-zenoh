@@ -93,7 +93,7 @@ fn fresh_engine() -> Engine<SessionFsmUnicastPolicy<SessionActionsBinding>> {
     let binding = SessionActionsBinding::<TokioRuntime, TokioTime>::new(actions, OsEntropy);
     let mut engine = Engine::new(
         SessionFsmUnicastPolicy::new_simulated_with_checked_session_id(
-            sce_rust_runtime::session_id!("wz-session-unicast"),
+            sce_rust_runtime::session_id!("session-unicast"),
             binding,
         ),
     );

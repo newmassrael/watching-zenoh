@@ -3604,7 +3604,7 @@ trait BuildSessionPolicy<A: SessionFsmUnicastActions + 'static> {
 /// host gives, and the constructor takes an id proven to be an XML Nmtoken when it is compiled,
 /// SCE ADR 0073). One constant, so a bad text is a compile error and the check is not in the image.
 const UNICAST_SESSION_ID: sce_rust_runtime::helpers::session_id::SessionId =
-    sce_rust_runtime::session_id!("wz-session-unicast");
+    sce_rust_runtime::session_id!("session-unicast");
 
 impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyConstructor<true> {
     fn build(self, actions: A) -> SessionFsmUnicastPolicy<A> {

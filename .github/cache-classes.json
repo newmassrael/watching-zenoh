@@ -146,6 +146,7 @@
         "ci.yml:feature-gates-peel",
         "ci.yml:feature-gates-peel-2",
         "ci.yml:pico-client-only",
+        "ci.yml:pinned-library",
         "ci.yml:pico-i686",
         "ci.yml:routing-adminspace",
         "ci.yml:adminspace-lanes",

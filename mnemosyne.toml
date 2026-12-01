@@ -72,8 +72,11 @@ entry_id_prefix = "Round "
 # author-written and cannot carry a wz citation. Declaring it is the declared-scope path this
 # table exists for and not a silencing: the ledger round that lands the copies says so, the rows
 # of `THIRD_PARTY.md` name each, and the files stay tracked and under the license gate.
+# `examples` joins `paths` by the rule that put `conformance` there: it holds wz-authored crates
+# (the pinning repository's library, examples/pinned-library), which arrived as `2 unscanned` and
+# a rc=1 validate.
 [plugins.set_equality_validator]
-paths = ["conformance", "crates", "deploy", "oracles", "xtask"]
+paths = ["conformance", "crates", "deploy", "examples", "oracles", "xtask"]
 scan_exclusions = ["vendor", "out", "third-party"]
 
 # R311y462 — WHICH Mnemosyne build is allowed to interpret this workspace.

@@ -52,12 +52,19 @@
 //! [`emit_link_without_sdk`] writes the import libraries of the system DLLs a crate of the
 //! library's graph names by `#[link(name = ...)]`, where the link is the toolchain's own linker and
 //! no Windows SDK is there to give them (`import_library`).
+//!
+//! # The build script of a pico C library
+//!
+//! [`emit_pico_library`] is the whole build script of a pico C library, wz's own and a pinning
+//! repository's alike.
 
 mod import_library;
+mod pico;
 
 pub use import_library::{
     emit_link_without_sdk, import_library, links_without_sdk, Import, Machine, SystemLibrary,
 };
+pub use pico::{emit_pico_library, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES};
 
 /// The target operating systems whose linker takes `-Wl,-soname` — i.e. the
 /// ones whose shared objects are ELF.

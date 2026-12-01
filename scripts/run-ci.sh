@@ -3730,6 +3730,16 @@ layer_c0_test_discipline() {
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
     _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
+    # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
+    # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
+    # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
+    # examples/pinned-library held by scripts/lib/pinned_library_gate.py; docs/design/capi-library-shipping.md).
+    # Their readers and refusals on synthetic input, and the fixture read as text: no build. Layer C1pl
+    # builds the fixture and wz's own library and compares them.
+    _runci_leg shipped_names.selftest -- python3 scripts/lib/shipped_names.py --selftest
+    _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
+    _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
+    _runci_leg pinned_library_gate.lint --after pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --lint
     # The runner of zenoh-pico's own programs on a built library (the Platform workflow's
     # `pico-upstream-windows`, scripts/pico-upstream-programs.sh on Linux): its program table held to
     # the vendored tree, its scenarios to each other, and its readers and verdict on synthetic input.
@@ -13376,6 +13386,38 @@ layer_c1cs_capability_cost() {
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg capacity_text_gate --after kconfig -- python3 scripts/lib/capacity_text_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_legs_close
+}
+
+# ─── Layer C1pl — a pinning repository's C library, built by reference ──────
+#
+# A repository that pins wz ships the pico C library under its own name by naming wz's build, not by
+# copying it (docs/design/capi-library-shipping.md section 5): wz's profile and flags
+# (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
+# and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
+# examples/pinned-library is such a repository, its own workspace and lock. This lane builds it and
+# wz's own library from the release profile (configs/profiles/host-peer-ext.conf) for the host, each
+# by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
+# imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
+# the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
+# fixture once more with wz taken from a git source, this checkout's HEAD by a file:// URL, so the
+# ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
+# git source is a depth-1 snapshot of HEAD made by the git program, with only the submodule the
+# library reads (vendor/sce, without its own), and cargo fetches it by the git program
+# (CARGO_NET_GIT_FETCH_WITH_CLI, as the fixture's .cargo/config.toml says): with cargo's built-in git
+# and the whole repository, the first run held 20 GB for 25 minutes in the fetch, before any build
+# (docs/design/capi-library-shipping.md section 5.6). The
+# fixture's text is Layer 0's (`--lint`).
+layer_c1pl_pinned_library() {
+    local host
+    host="$(rust_host_triple)" || return 1
+    _runci_legs_open C1pl || return 1
+    # The presets are resolved by the pinned Kconfig interpreter.
+    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext.conf
+    # After the path pin's run: both build wz's own library in one target directory, which the second
+    # finds built.
+    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext.conf
     _runci_legs_close
 }
 
@@ -30541,6 +30583,7 @@ run_layer C1cg layer_c1cg_cargo_test_runtime_partition || overall=1
 run_layer C1ch layer_c1ch_capi_c_config_surface || overall=1
 run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
+run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
 run_layer C1p32 layer_c1p32_pico_i686 || overall=1
