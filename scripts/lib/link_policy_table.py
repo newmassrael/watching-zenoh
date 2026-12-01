@@ -14,7 +14,7 @@ zenoh-pico as row P, and in each cell the median of the repeats and their range.
     link_policy_table.py --selftest
 
 A value a run does not carry (a run that recorded an error, a stream with no number, a cut after
-which no sample arrived) is left out of its cell, and the cell says how many runs it is over when
+which no sample arrived, the puts of a publisher whose process ended) is left out of its cell, and the cell says how many runs it is over when
 that is fewer than the runs of the row. A run that could not be set up is counted in the row's
 `runs` column as an error; a scenario a mode has no run of is named under its table with the
 reason.
@@ -46,6 +46,8 @@ STREAM_COLUMNS = (
 )
 #: The columns a scenario adds.
 EXTRA_COLUMNS = {
+    "S1": (("fill ms", ("fill_ms",)),),
+    "S2": (("fill ms", ("fill_ms",)),),
     "S3": (
         ("reconnect ms", ("reconnect_ms",)),
         ("peers back ms", ("peers_back_ms",)),
@@ -136,7 +138,10 @@ def table(scenario: str, runs: list[dict]) -> list[str]:
     if not groups and not skipped:
         return []
     columns = columns_of(scenario)
+    ended = any(run.get("publisher_exit") for group in groups.values() for run in group)
     titles = ["row", "mode", "runs", *[title for title, _ in columns], "session kept"]
+    if ended:
+        titles.append("publisher ended")
     lines = [f"### {scenario}", "", "| " + " | ".join(titles) + " |",
              "|" + "---|" * len(titles)]
     for (name, mode), group in sorted(
@@ -152,6 +157,10 @@ def table(scenario: str, runs: list[dict]) -> list[str]:
             cells.append(cell(found, len(measured)))
         kept = sum(1 for run in measured if run.get("session_kept") is True)
         cells.append(f"{kept} of {len(measured)}")
+        if ended:
+            gone = [run["publisher_exit"] for run in measured if run.get("publisher_exit")]
+            how = sorted({str(exit_.get("text", "?")) for exit_ in gone if isinstance(exit_, dict)})
+            cells.append(f"{len(gone)} of {len(measured)}" + (f" ({', '.join(how)})" if how else ""))
         lines.append("| " + " | ".join(cells) + " |")
     for mode, why in sorted(skipped.items()):
         lines.append("")
@@ -244,6 +253,16 @@ def selftest() -> int:
     check("a skipped scenario names its reason", s4[-2] if len(s4) > 1 else None,
           "peer mode: no run (only a peer)")
     check("a scenario with no run prints nothing", table("S0", fixture), [])
+    check("no publisher-ended column when every publisher ran to the end",
+          "publisher ended" in "\n".join(lines), False)
+    ended = table("S3", fixture + [run("R1", "wz", 1, block={"delivered": 40}, session_kept=False,
+                                        publisher_exit={"code": None, "signal": 13,
+                                                        "text": "signal: 13 (SIGPIPE)"})])
+    r1 = next((line for line in ended if line.startswith("| R1")), "").split(" | ")
+    check("a publisher that ended is counted with how",
+          r1[-1].rstrip(" |") if r1 else None, "1 of 1 (signal: 13 (SIGPIPE))")
+    check("the run whose publisher ended keeps what was delivered",
+          r1[4] if len(r1) > 4 else None, "40")
     text = render(fixture, {"commit": "abc", "host": "h", "command": ["x", "--rows", "R0"],
                             "repeats": 3})
     check("the error is listed", "- R0 client S3 #3: no match within 10 s" in text, True)

@@ -26,7 +26,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -58,7 +58,9 @@ use wz_integration_tests::common::{
 /// `fill <ms>` (a thread puts `block` samples until one stays in the call for 300 ms),
 /// `drop <ms> <interval_us>` (`drop` samples for that long), `unfill <ms>` (stop the filler),
 /// `run <stream> <ms> <interval_us>` (a thread of the stream's own puts one sample every interval
-/// for that long, answered `running <stream> from=<first number>`; two streams run at once) and
+/// for that long, answered `running <stream> from=<first number>`; two streams run at once),
+/// `inflight <stream>` (`inflight <stream> us=<how long its current put has been in the call>`, 0
+/// between puts), `stop <stream>` (the run ends after the put it is in, answered `stopping`) and
 /// `join <stream> <timeout_ms>` (waits for that thread and answers `run <stream> sent= ok= err=
 /// codes=<code>:<count>,... p50_us= p90_us= p99_us= max_us= next= done=`, the waits of its puts).
 /// Subscriber commands: `peer <ms>`, `report` (per stream its `stream` line, then a `dup` line
@@ -641,6 +643,10 @@ typedef struct {
     atomic_ullong sent;
     atomic_ullong ok;
     atomic_ullong max;
+    /* When the put the thread is in now began, 0 between puts: how long the link has held it. */
+    atomic_ullong put_since;
+    /* Asked to end before its length is over. */
+    atomic_int stop;
     /* Written by the run's thread before `sent` counts the put, so a reader of `sent` reads them. */
     uint32_t took[RUN_CAP];
     int code[RUN_CODES];
@@ -678,10 +684,12 @@ static void *run_main(void *arg) {
     unsigned long long start = now_us();
     unsigned long long end = start + r->duration_ms * 1000ULL;
     unsigned long long due = start;
-    while (now_us() < end) {
+    while (now_us() < end && !atomic_load(&r->stop)) {
         unsigned long long before = now_us();
+        atomic_store(&r->put_since, before);
         z_result_t rc = put_one(stream, next_seq[stream]++);
         unsigned long long took = now_us() - before;
+        atomic_store(&r->put_since, 0ULL);
         unsigned long long i = atomic_load(&r->sent);
         if (i < RUN_CAP) {
             r->took[i] = took > UINT32_MAX ? UINT32_MAX : (uint32_t)took;
@@ -719,6 +727,8 @@ static void run_start(int stream, unsigned long long duration_ms, unsigned long 
     atomic_store(&r->sent, 0ULL);
     atomic_store(&r->ok, 0ULL);
     atomic_store(&r->max, 0ULL);
+    atomic_store(&r->put_since, 0ULL);
+    atomic_store(&r->stop, 0);
     pthread_mutex_lock(&runs_lock);
     r->codes = 0;
     r->code_other = 0;
@@ -732,6 +742,23 @@ static void run_start(int stream, unsigned long long duration_ms, unsigned long 
     }
     atomic_store(&r->running, 1);
     printf("running %s from=%llu\n", STREAM_NAME[stream], r->from);
+}
+
+/* How long the put the run of `stream` is in now has been in the call, 0 between puts. */
+static void run_inflight(int stream) {
+    unsigned long long since = atomic_load(&runs[stream].put_since);
+    unsigned long long now = now_us();
+    printf("inflight %s us=%llu\n", STREAM_NAME[stream], since != 0 && now > since ? now - since : 0ULL);
+}
+
+/* Ask the run of `stream` to end after the put it is in; `join` waits for it. */
+static void run_stop(int stream) {
+    if (!atomic_load(&runs[stream].running)) {
+        printf("error stop %s idle\n", STREAM_NAME[stream]);
+        return;
+    }
+    atomic_store(&runs[stream].stop, 1);
+    printf("stopping %s\n", STREAM_NAME[stream]);
 }
 
 static int cmp_u32(const void *a, const void *b) {
@@ -844,6 +871,10 @@ static void serve(int is_pub) {
             run_start(stream_of(word), a, b);
         } else if (is_pub && strcmp(cmd, "join") == 0 && n >= 3 && stream_of(word) >= 0) {
             run_join(stream_of(word), a);
+        } else if (is_pub && strcmp(cmd, "inflight") == 0 && n >= 2 && stream_of(word) >= 0) {
+            run_inflight(stream_of(word));
+        } else if (is_pub && strcmp(cmd, "stop") == 0 && n >= 2 && stream_of(word) >= 0) {
+            run_stop(stream_of(word));
         } else if (is_pub && strcmp(cmd, "match") == 0 && n >= 3) {
             printf("match %s %d\n", word, wait_match(stream_of(word), a));
         } else if (is_pub && strcmp(cmd, "put") == 0 && n >= 4 && stream_of(word) >= 0) {
@@ -1164,6 +1195,20 @@ impl Probe {
             }
         }
         Ok(lines)
+    }
+
+    /// How the probe's process ended, if it ends within `within`; `None` while it still runs.
+    pub(super) fn exited(&mut self, within: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Ok(Some(status)) = self.guard.child_mut().try_wait() {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Ask the probe to end, and end it if it does not within five seconds.

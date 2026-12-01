@@ -19,20 +19,27 @@
 //! A subscriber that listens and a publisher that dials it through the stream relay, as
 //! `pico_link_qos_on_wz_capi` runs them: the subscriber is a peer, and in client mode the publisher
 //! is a client of it, so no router stands between them. The publisher runs `block64` and `drop64`
-//! (64 B, reliable, the two congestion controls) on threads of their own, one put a millisecond for
-//! the scenario's length, while the relay puts the scenario's fault on the link:
+//! (64 B, reliable, the two congestion controls) on threads of their own, ten puts a millisecond,
+//! while the relay puts the scenario's fault on the link:
 //!
 //! | scenario | fault | length |
 //! |---|---|---|
 //! | S0 | none | 4 s |
-//! | S1 | the relay reads nothing from 1 s for 2 s | 6 s |
-//! | S2 | the relay reads nothing from 1 s for 8 s | 12 s |
+//! | S1 | the relay reads nothing from 1 s until the link is full, then 2.5 s more | 3 s past the stall |
+//! | S2 | the relay reads nothing from 1 s until the link is full, then 7 s more | 3 s past the stall |
 //! | S3 | the relay cuts both sockets at 2 s and carries the next dial | 8 s |
 //! | S4 | peer mode: the publisher dials a second subscriber directly, and the relay to the first reads nothing from 1 s for 2 s | 5 s |
 //! | S5 | peer mode: the group relay loses, delays and reorders the publisher's frames while `rel` and `be` run | 4 s |
 //!
+//! The link is full once a `block64` put has been in the call for 300 ms: the relay's buffer and
+//! the dialler's take a stall's first writes, and only a stall timed from that moment is the one a
+//! policy's window is measured against. A stall that has not filled the link within 10 s is resumed
+//! and recorded as never filled.
+//!
 //! A client holds one transport and a group is joined in peer mode, so S4 and S5 have no client
-//! run; each is recorded as skipped with that reason. After the runs end the subscribers are given
+//! run; each is recorded as skipped with that reason. A publisher whose process ends during a run
+//! is recorded with how it ended (`publisher_exit`), and the run keeps what its subscribers
+//! received: the end is a measured effect of the fault, not a run that could not be set up. After the runs end the subscribers are given
 //! two seconds to settle, then each is read, and the publisher is asked its peers and makes three
 //! blocking puts: the session was kept when it still has a peer (or a router) and all three
 //! answered `Z_OK`.
@@ -48,11 +55,12 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use super::pico_link_harness::{
-    env_number, field, need, ControlProbe, GroupRelay, Probe, Probes, StreamProxy, DELAY_JITTER_US,
-    DELAY_MIN_US, GROUP_OF_PUBLISHER, GROUP_OF_SUBSCRIBER,
+    env_number, field, need, warm_up, ControlProbe, GroupRelay, Probe, Probes, StreamProxy,
+    DELAY_JITTER_US, DELAY_MIN_US, GROUP_OF_PUBLISHER, GROUP_OF_SUBSCRIBER,
 };
 
 /// The pace of every run: ten puts a millisecond on each stream, about 0.8 MB/s of 64-byte samples
@@ -66,6 +74,24 @@ const RELAY_RECEIVE_BUFFER: usize = 16 * 1024;
 
 /// How long a stream may take to match its subscriber before the run is recorded as not set up.
 const MATCH_WITHIN_MS: u64 = 10_000;
+
+/// S5: how long each member may take to learn the other through the group relay, as
+/// `pico_link_qos_on_wz_capi` gives it.
+const GROUP_JOIN_WITHIN_MS: u64 = 20_000;
+
+/// S1, S2: a `block64` put this long in the call says the link is full.
+const FULL_US: u64 = 300_000;
+
+/// S1, S2: how long a stall may take to fill the link, and how often the publisher is asked.
+const FILL_WITHIN: Duration = Duration::from_secs(10);
+const FILL_POLL: Duration = Duration::from_millis(10);
+
+/// S1, S2: how long the streams run on once the relay reads again.
+const AFTER_STALL: Duration = Duration::from_secs(3);
+
+/// S1, S2: the most the streams run; they are stopped once the stall is over and the time after it
+/// has passed, which a stall that fills late pushes out.
+const STALL_RUN_CAP: Duration = Duration::from_secs(60);
 
 /// How long a run's thread may still be in a put once its length is over.
 const JOIN_WITHIN_MS: u64 = 20_000;
@@ -120,15 +146,24 @@ impl Scenario {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// How long the streams run.
+    /// How long the streams run; for S1 and S2 the most they run, as they are stopped once the
+    /// stall is over ([`Scenario::stall_held`]).
     fn length(self) -> Duration {
-        Duration::from_millis(match self {
-            Self::S0 | Self::S5 => 4_000,
-            Self::S1 => 6_000,
-            Self::S2 => 12_000,
-            Self::S3 => 8_000,
-            Self::S4 => 5_000,
-        })
+        match self {
+            Self::S0 | Self::S5 => Duration::from_secs(4),
+            Self::S1 | Self::S2 => STALL_RUN_CAP,
+            Self::S3 => Duration::from_secs(8),
+            Self::S4 => Duration::from_secs(5),
+        }
+    }
+
+    /// How long the relay keeps reading nothing once the link is full.
+    fn stall_held(self) -> Option<Duration> {
+        match self {
+            Self::S1 => Some(Duration::from_millis(2_500)),
+            Self::S2 => Some(Duration::from_secs(7)),
+            _ => None,
+        }
     }
 
     /// Why the scenario has no run in `mode`; `None` when it has one.
@@ -199,6 +234,12 @@ impl From<String> for Json {
 
 impl From<Option<u64>> for Json {
     fn from(n: Option<u64>) -> Self {
+        n.map_or(Self::Null, Self::from)
+    }
+}
+
+impl From<Option<i64>> for Json {
+    fn from(n: Option<i64>) -> Self {
         n.map_or(Self::Null, Self::from)
     }
 }
@@ -278,6 +319,8 @@ impl RunLine {
 #[derive(Debug, Default)]
 struct Tally {
     received: u64,
+    /// The first number received, -1 for none.
+    first: i64,
     /// The highest number received, -1 for none.
     last: i64,
     disorder: u64,
@@ -291,6 +334,7 @@ struct Tally {
 impl Tally {
     fn of(lines: &[String], stream: &str) -> Result<Self, String> {
         let mut tally = Self {
+            first: -1,
             last: -1,
             ..Self::default()
         };
@@ -298,6 +342,7 @@ impl Tally {
         for line in lines {
             if line.starts_with(&format!("stream {stream} ")) {
                 tally.received = need(line, "received")?;
+                tally.first = need(line, "first")?;
                 tally.last = need(line, "last")?;
                 tally.disorder = need(line, "disorder")?;
                 seen += 1;
@@ -331,6 +376,17 @@ impl Tally {
         let after_last = u64::try_from(self.last + 1).unwrap_or(0);
         next.saturating_sub(after_last)
     }
+
+    /// The numbers missing from the first received to the highest, each counted once: what
+    /// `pico_link_qos_on_wz_capi` accounts a lossy group's stream from, so the puts that crossed no
+    /// link before the first one did are not counted.
+    fn lost_after_first(&self) -> u64 {
+        if self.received == 0 {
+            return 0;
+        }
+        let span = u64::try_from(self.last - self.first + 1).unwrap_or(0);
+        span.saturating_sub(self.received.saturating_sub(self.duplicates))
+    }
 }
 
 /// One line of the report that carries `key=` after `prefix`.
@@ -342,23 +398,25 @@ fn report_value(lines: &[String], prefix: &str, key: &str) -> Result<u64, String
         .and_then(|line| need(line, key))
 }
 
-/// The JSON a stream of a stream scenario records: its puts and what reached the subscriber.
-fn stream_json(run: &RunLine, tally: &Tally) -> Json {
+/// The JSON a stream of a stream scenario records: its puts, which are unknown when the publisher
+/// ended before it answered for them, and what reached the subscriber.
+fn stream_json(run: Option<&RunLine>, tally: &Tally) -> Json {
+    let of = |read: fn(&RunLine) -> u64| run.map(read);
     Json::obj([
-        ("sent", run.sent.into()),
-        ("ok", run.ok.into()),
-        ("err", run.err.into()),
-        ("codes", run.codes.as_str().into()),
-        ("p50_us", run.p50_us.into()),
-        ("p90_us", run.p90_us.into()),
-        ("p99_us", run.p99_us.into()),
-        ("max_us", run.max_us.into()),
-        ("next", run.next.into()),
-        ("done", run.done.into()),
+        ("sent", of(|r| r.sent).into()),
+        ("ok", of(|r| r.ok).into()),
+        ("err", of(|r| r.err).into()),
+        ("codes", run.map_or(Json::Null, |r| r.codes.as_str().into())),
+        ("p50_us", of(|r| r.p50_us).into()),
+        ("p90_us", of(|r| r.p90_us).into()),
+        ("p99_us", of(|r| r.p99_us).into()),
+        ("max_us", of(|r| r.max_us).into()),
+        ("next", of(|r| r.next).into()),
+        ("done", run.map_or(Json::Null, |r| r.done.into())),
         ("delivered", tally.received.into()),
         ("lost", tally.lost.into()),
         ("lost_ranges", tally.ranges.as_str().into()),
-        ("tail_lost", tally.tail_lost(run.next).into()),
+        ("tail_lost", run.map(|r| tally.tail_lost(r.next)).into()),
         ("disorder", tally.disorder.into()),
         ("duplicates", tally.duplicates.into()),
         ("overflow", tally.overflow.into()),
@@ -377,6 +435,57 @@ fn sleep_until(deadline: Instant) {
 
 fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// How a probe's process ended: its exit code or the signal that ended it, and the text the
+/// standard library gives the status.
+fn exit_json(status: ExitStatus) -> Json {
+    Json::obj([
+        ("code", status.code().map(i64::from).into()),
+        ("signal", signal_of(status).into()),
+        ("text", status.to_string().into()),
+    ])
+}
+
+#[cfg(unix)]
+fn signal_of(status: ExitStatus) -> Option<i64> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().map(i64::from)
+}
+
+#[cfg(not(unix))]
+fn signal_of(_status: ExitStatus) -> Option<i64> {
+    None
+}
+
+/// The publisher of a run once its streams run, and how its process ended if it did: from then on
+/// it is asked nothing, and the run keeps what its subscribers received.
+struct Publisher {
+    probe: Probe,
+    exit: Option<Json>,
+}
+
+impl Publisher {
+    /// What `ask` gets of the publisher; `None` once its process has ended, which is recorded.
+    /// An answer that does not come from a publisher that still runs is the run's error.
+    fn answer<T>(
+        &mut self,
+        ask: impl FnOnce(&mut Probe) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        if self.exit.is_some() {
+            return Ok(None);
+        }
+        match ask(&mut self.probe) {
+            Ok(answer) => Ok(Some(answer)),
+            Err(e) => match self.probe.exited(Duration::from_secs(1)) {
+                Some(status) => {
+                    self.exit = Some(exit_json(status));
+                    Ok(None)
+                }
+                None => Err(e),
+            },
+        }
+    }
 }
 
 /// The publisher's `stream` matches a subscriber within [`MATCH_WITHIN_MS`].
@@ -437,25 +546,82 @@ fn join_run(publisher: &mut Probe, stream: &str) -> Result<RunLine, String> {
 
 /// The sessions the publisher holds after the run, and whether the session survived it: a peer
 /// or a router left, and the closing blocking puts all answered `Z_OK`. A publisher whose run is
-/// still in a put is asked nothing: it may hold the lock the question takes, and it was not kept.
+/// still in a put is asked nothing: it may hold the lock the question takes, and it was not kept;
+/// nor is one whose process ended.
 fn session_kept(
-    publisher: &mut Probe,
+    publisher: &mut Publisher,
     mode: &str,
     runs_done: bool,
 ) -> Result<(Option<u64>, bool), String> {
     if !runs_done {
         return Ok((None, false));
     }
-    let sessions = session_count(publisher, mode)?;
+    let Some(sessions) = publisher.answer(|p| session_count(p, mode))? else {
+        return Ok((None, false));
+    };
     let answered = publisher
-        .ask(
-            &format!("put block64 {FINAL_PUTS} {RUN_INTERVAL_US}"),
-            "put block64 ",
-            Duration::from_secs(20),
-        )
+        .answer(|p| {
+            p.ask(
+                &format!("put block64 {FINAL_PUTS} {RUN_INTERVAL_US}"),
+                "put block64 ",
+                Duration::from_secs(20),
+            )
+        })
         .ok()
+        .flatten()
         .and_then(|line| field::<u64>(&line, "ok"));
     Ok((Some(sessions), sessions > 0 && answered == Some(FINAL_PUTS)))
+}
+
+/// S1, S2: what the stall did before the relay read again.
+struct Stall {
+    /// From the relay's last read until a `block64` put had been in the call for [`FULL_US`];
+    /// `None` when none was within [`FILL_WITHIN`].
+    fill_ms: Option<u64>,
+    /// How long the relay read nothing.
+    stall_ms: u64,
+}
+
+/// Stop the relay reading, wait for the link to fill, keep it full for `held`, and read again.
+/// A link that does not fill within [`FILL_WITHIN`] is read again then.
+fn stall_until_filled(
+    proxy: &StreamProxy,
+    publisher: &mut Publisher,
+    held: Duration,
+) -> Result<Stall, String> {
+    proxy.stall(true);
+    let stalled = Instant::now();
+    let mut fill_ms = None;
+    while stalled.elapsed() < FILL_WITHIN {
+        let answer = publisher.answer(|p| {
+            p.ask(
+                "inflight block64",
+                "inflight block64 ",
+                Duration::from_secs(5),
+            )
+        });
+        let line = match answer {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => {
+                proxy.stall(false);
+                return Err(e);
+            }
+        };
+        if need::<u64>(&line, "us")? >= FULL_US {
+            fill_ms = Some(millis(stalled.elapsed()));
+            break;
+        }
+        std::thread::sleep(FILL_POLL);
+    }
+    if fill_ms.is_some() {
+        std::thread::sleep(held);
+    }
+    proxy.stall(false);
+    Ok(Stall {
+        fill_ms,
+        stall_ms: millis(stalled.elapsed()),
+    })
 }
 
 /// S3: what the cut did, read while the streams run on.
@@ -471,7 +637,7 @@ struct Cut {
 fn cut_and_watch(
     proxy: &StreamProxy,
     sub: &mut Probe,
-    publisher: &mut Probe,
+    publisher: &mut Publisher,
     mode: &str,
 ) -> Result<Cut, String> {
     proxy.cut();
@@ -482,7 +648,9 @@ fn cut_and_watch(
     let mut peers_dropped = false;
     let mut peers_back_ms = None;
     while cut.elapsed() < PEERS_BACK_WITHIN {
-        let sessions = session_count(publisher, mode)?;
+        let Some(sessions) = publisher.answer(|p| session_count(p, mode))? else {
+            break;
+        };
         if sessions == 0 {
             peers_dropped = true;
         } else if peers_dropped {
@@ -526,10 +694,10 @@ fn stream_run(
     }
     let mut args = vec!["pub", mode, "connect"];
     args.extend(endpoints.iter().map(String::as_str));
-    let mut publisher = Probe::spawn(exe, &args, format!("{run} publisher"))?;
+    let mut probe = Probe::spawn(exe, &args, format!("{run} publisher"))?;
     if second.is_some() {
         let deadline = Instant::now() + Duration::from_millis(MATCH_WITHIN_MS);
-        while session_count(&mut publisher, mode)? < 2 {
+        while session_count(&mut probe, mode)? < 2 {
             if Instant::now() >= deadline {
                 return Err(format!(
                     "{run}: the publisher did not hold both subscribers within {MATCH_WITHIN_MS} ms"
@@ -539,51 +707,81 @@ fn stream_run(
         }
     }
     for stream in STREAMS {
-        matched(&mut publisher, stream)?;
+        matched(&mut probe, stream)?;
     }
 
     let length = scenario.length();
-    start_runs(&mut publisher, &STREAMS, length)?;
+    start_runs(&mut probe, &STREAMS, length)?;
     let start = Instant::now();
+    let mut publisher = Publisher { probe, exit: None };
     let mut cut = None;
+    let mut stall = None;
     match scenario {
-        Scenario::S1 | Scenario::S4 => {
+        Scenario::S1 | Scenario::S2 => {
+            let held = scenario.stall_held().unwrap_or_default();
+            sleep_until(start + Duration::from_secs(1));
+            stall = Some(stall_until_filled(&proxy, &mut publisher, held)?);
+            std::thread::sleep(AFTER_STALL);
+            for stream in STREAMS {
+                publisher.answer(|p| {
+                    p.ask(
+                        &format!("stop {stream}"),
+                        &format!("stopping {stream}"),
+                        Duration::from_secs(5),
+                    )
+                })?;
+            }
+        }
+        Scenario::S4 => {
             sleep_until(start + Duration::from_secs(1));
             proxy.stall_for(Duration::from_secs(2));
-        }
-        Scenario::S2 => {
-            sleep_until(start + Duration::from_secs(1));
-            proxy.stall_for(Duration::from_secs(8));
+            sleep_until(start + length);
         }
         Scenario::S3 => {
             sleep_until(start + Duration::from_secs(2));
             cut = Some(cut_and_watch(&proxy, &mut sub, &mut publisher, mode)?);
+            sleep_until(start + length);
         }
-        Scenario::S0 | Scenario::S5 => {}
+        Scenario::S0 | Scenario::S5 => sleep_until(start + length),
     }
-    sleep_until(start + length);
-    let block = join_run(&mut publisher, "block64")?;
-    let drop = join_run(&mut publisher, "drop64")?;
+    let block = publisher.answer(|p| join_run(p, "block64"))?;
+    let drop = publisher.answer(|p| join_run(p, "drop64"))?;
     std::thread::sleep(SETTLE);
     let lines = sub.report_lines()?;
     let second_lines = second.as_mut().map(Probe::report_lines).transpose()?;
-    let (sessions, kept) = session_kept(&mut publisher, mode, block.done && drop.done)?;
+    let runs_done = block.as_ref().is_some_and(|r| r.done) && drop.as_ref().is_some_and(|r| r.done);
+    let (sessions, kept) = session_kept(&mut publisher, mode, runs_done)?;
 
     let mut fields = vec![
         (
             "block".to_owned(),
-            stream_json(&block, &Tally::of(&lines, "block64")?),
+            stream_json(block.as_ref(), &Tally::of(&lines, "block64")?),
         ),
         (
             "drop".to_owned(),
-            stream_json(&drop, &Tally::of(&lines, "drop64")?),
+            stream_json(drop.as_ref(), &Tally::of(&lines, "drop64")?),
         ),
         ("sessions_after".to_owned(), sessions.into()),
         ("session_kept".to_owned(), kept.into()),
+        (
+            "publisher_exit".to_owned(),
+            publisher.exit.clone().unwrap_or(Json::Null),
+        ),
     ];
+    if let Some(stall) = stall {
+        fields.push(("fill_ms".to_owned(), stall.fill_ms.into()));
+        fields.push(("stall_ms".to_owned(), stall.stall_ms.into()));
+        if stall.fill_ms.is_none() {
+            fields.push(("fill".to_owned(), "never filled".into()));
+        }
+    }
     if let Some(cut) = cut {
         let first = report_value(&lines, "first_after_mark ", "us")?;
-        let reconnect_ms = (first > 0).then(|| first.saturating_sub(cut.at_us) / 1_000);
+        let reconnect_ms = if first > 0 {
+            Some(first.saturating_sub(cut.at_us) / 1_000)
+        } else {
+            None
+        };
         fields.push(("reconnect_ms".to_owned(), reconnect_ms.into()));
         fields.push(("peers_back_ms".to_owned(), cut.peers_back_ms.into()));
         fields.push(("peers_dropped".to_owned(), cut.peers_dropped.into()));
@@ -594,15 +792,18 @@ fn stream_run(
     }
     if let Some(second_lines) = second_lines {
         let tally = Tally::of(&second_lines, "drop64")?;
+        let tail = drop.as_ref().map_or(0, |r| tally.tail_lost(r.next));
         fields.push((
             "second_subscriber_drop64".to_owned(),
             Json::obj([
                 ("delivered", tally.received.into()),
-                ("lost", (tally.lost + tally.tail_lost(drop.next)).into()),
+                ("lost", (tally.lost + tail).into()),
             ]),
         ));
     }
-    publisher.quit();
+    if publisher.exit.is_none() {
+        publisher.probe.quit();
+    }
     sub.quit();
     if let Some(probe) = second {
         probe.quit();
@@ -613,6 +814,13 @@ fn stream_run(
 /// S5: a subscriber and a publisher each on a group of its own, joined by the group relay, which
 /// impairs the publisher's frames while `rel` and `be` run; then a fence of each through the
 /// clear relay, and the accounting `pico_link_qos_on_wz_capi` reads of a lossy group.
+///
+/// Set up as that file's lossy run is: each member waits to learn the other through the relay,
+/// and each stream is put until one sample has crossed the clear relay. A publisher's matching
+/// status is not waited for: a member of a group sends no interest unless its build declares on
+/// the group (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`, under
+/// `Z_FEATURE_MULTICAST_DECLARATIONS`, which the reference arm leaves off), so it never turns.
 fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, String> {
     let port = wz_runtime_tokio_test_support::free_port;
     let publisher_group = SocketAddrV4::new(GROUP_OF_PUBLISHER, port());
@@ -640,9 +848,9 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
     )?;
     for probe in [&mut sub, &mut publisher] {
         let line = probe.ask(
-            &format!("peer {MATCH_WITHIN_MS}"),
+            &format!("peer {GROUP_JOIN_WITHIN_MS}"),
             "peer",
-            Duration::from_millis(MATCH_WITHIN_MS + 5_000),
+            Duration::from_millis(GROUP_JOIN_WITHIN_MS + 5_000),
         )?;
         if line != "peer 1" {
             return Err(format!(
@@ -651,9 +859,8 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
             ));
         }
     }
-    for stream in ["rel", "be"] {
-        matched(&mut publisher, stream)?;
-    }
+    warm_up(&mut publisher, &mut sub, "rel", |r| r.rel.received >= 1)?;
+    warm_up(&mut publisher, &mut sub, "be", |r| r.be.received >= 1)?;
 
     relay.impair(true);
     let length = Scenario::S5.length();
@@ -675,21 +882,28 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
     }
     std::thread::sleep(SETTLE);
     let lines = sub.report_lines()?;
+    let mut publisher = Publisher {
+        probe: publisher,
+        exit: None,
+    };
     let (sessions, kept) = session_kept(&mut publisher, "peer", rel_run.done && be_run.done)?;
     let missed = report_value(&lines, "missed ", "total")?;
     let miss_events = report_value(&lines, "missed ", "events")?;
     let accounting = |stream: &str, run: &RunLine| -> Result<Json, String> {
         let tally = Tally::of(&lines, stream)?;
         let sent = next.get(stream).copied().unwrap_or(run.next);
+        let tail = tally.tail_lost(sent);
         Ok(Json::obj([
             ("sent", sent.into()),
             ("ok", run.ok.into()),
             ("err", run.err.into()),
             ("received", tally.received.into()),
+            ("first", tally.first.into()),
             ("last", tally.last.into()),
             ("disorder", tally.disorder.into()),
             ("duplicates", tally.duplicates.into()),
-            ("lost", (tally.lost + tally.tail_lost(sent)).into()),
+            ("lost", (tally.lost_after_first() + tail).into()),
+            ("lost_from_zero", (tally.lost + tail).into()),
             ("lost_ranges", tally.ranges.as_str().into()),
         ]))
     };
@@ -699,6 +913,10 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
         ("drop".to_owned(), Json::Null),
         ("sessions_after".to_owned(), sessions.into()),
         ("session_kept".to_owned(), kept.into()),
+        (
+            "publisher_exit".to_owned(),
+            publisher.exit.clone().unwrap_or(Json::Null),
+        ),
         ("seed".to_owned(), seed.into()),
         (
             "s5".to_owned(),
@@ -719,7 +937,9 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
             ]),
         ),
     ];
-    publisher.quit();
+    if publisher.exit.is_none() {
+        publisher.probe.quit();
+    }
     sub.quit();
     Ok(fields)
 }
