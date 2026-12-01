@@ -26,6 +26,7 @@ WZ_APP_PLANE_ORACLE_PROFILE=<the lane file> \
 | `WZ_APP_PLANE_ORACLE_PROFILE` | the lane file: the checks and wz's documents for them (below) |
 | `WZ_APP_PLANE_ORACLE_CMAKE_ARGS` | optional words added to the party project's configure, such as where the deployment's checkouts are; a word that sets `WZ_ORACLE_KEY_WIRE` or `WZ_ORACLE_KEY_IDS` to another value than the lane's binding, or `--no-warn-unused-cli`, is refused (below) |
 | `WZ_APP_PLANE_ORACLE_SCRATCH` | optional; where builds and transcripts go, by default `target/app-plane-oracle` under the artifact root |
+| `WZ_APP_PLANE_ORACLE_RELAY` | optional; `1` records the wire of every run: the dialling party connects to a `socat -x -v` relay in front of the listener, which forwards each connection and writes both directions, hex dumped and marked `>` (dialler to listener) and `<` (listener to dialler), to `runs/<check>/<direction>/wire.txt`; it is started once the listener is ready and stopped when both parties have ended. `0` or unset dials the listener directly; any other value, and `1` with no `socat` on `PATH`, refuse the run (exit 2) |
 
 `bash scripts/app-plane-oracle.sh --selftest` runs the judge on synthetic transcripts and
 nothing else; the lane runs the same selftest before anything it measures.
