@@ -383,4 +383,54 @@ mod tests {
     fn a_build_that_reads_no_destination_tells_no_groups_apart() {
         assert!(!groups().tells_groups_apart());
     }
+
+    /// Each group takes its own loopback over the session's, at the socket: two groups of one
+    /// joiner whose session loops back, the first stating loopback off and the second on, each with
+    /// a second member on this host that states none. What the first group's member sends does not
+    /// come back to this host; what the second's sends does. Red when `join` binds every group
+    /// with the session's loopback, or the option reaches no socket.
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn each_group_loops_back_as_its_own_option_says() {
+        let free = || {
+            std::net::UdpSocket::bind("0.0.0.0:0")
+                .and_then(|probe| probe.local_addr())
+                .expect("a free port")
+                .port()
+        };
+        let iface = std::env::var("WZ_TEST_GROUP_IFACE")
+            .map(|iface| format!("#iface={iface}"))
+            .unwrap_or_default();
+        let joiner = HostGroups {
+            loopback: Loopback::On,
+            ..groups()
+        };
+        for (address, stated, comes_back) in [
+            ("239.255.77.41", MulticastLoopback::Off, false),
+            ("239.255.77.42", MulticastLoopback::On, true),
+        ] {
+            let group = read(&format!("udp/{address}:{}{iface}", free()));
+            let own = GroupOptions {
+                loopback: Some(stated),
+            };
+            let mut sender = joiner
+                .join(&group, own, GroupBuffer::Unsized)
+                .expect("the stating member joins");
+            let mut other = joiner
+                .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
+                .expect("the other member joins");
+            assert!(sender.open() && other.open());
+            sender.send_to_group(b"looped?");
+            let mut seen = false;
+            for _ in 0..100 {
+                if other.recv_with(&mut |bytes, _| seen |= bytes == b"looped?") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(seen, comes_back, "{address}, loopback {stated:?}");
+            sender.close();
+            other.close();
+        }
+    }
 }
