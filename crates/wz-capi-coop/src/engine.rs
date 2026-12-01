@@ -363,10 +363,14 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 mod state_places;
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) use registry::leg_bytes;
+#[cfg(all(feature = "group", wz_on_use))]
+use registry::FacePeerRows;
 #[cfg(wz_round)]
 use registry::Registered;
 #[cfg(wz_lent)]
 use registry::RegistryRows;
+#[cfg(all(feature = "group", wz_lent))]
+pub(crate) use registry::FACE_PEER_ROW_BYTES;
 #[cfg(feature = "local-queryable")]
 use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
@@ -1590,12 +1594,22 @@ fn lend_session<Rec: 'static>(
     // tables, the parts' maker lends it below; an allocation of each place's own made at its first
     // face where the tables take their memory on use; or the region's places.
     #[cfg(wz_on_use)]
-    let faces = FaceTable::made_by(
-        wz_session_core::face_table::Allocated::counted(plan.peers().sets()).ok_or_else(|| {
+    let face_places = wz_session_core::face_table::Allocated::counted(plan.peers().sets())
+        .ok_or_else(|| {
             heap_refused(plan.peers().sets().saturating_mul(core::mem::size_of::<
                 Option<NonNull<registry::FacePlace<Rec>>>,
             >()))
-        })?,
+        })?;
+    // The groups' members take their rows at the first member, as many as the plan counts.
+    #[cfg(all(wz_on_use, feature = "group"))]
+    let faces = FaceTable::made_with(
+        face_places,
+        registry::Sets::counted(keys, &plan.peers(), resolve_limits(config)),
+        FacePeerRows::counted(plan.face_peer_rows()),
+    );
+    #[cfg(all(wz_on_use, not(feature = "group")))]
+    let faces = FaceTable::made_by(
+        face_places,
         registry::Sets::counted(keys, &plan.peers(), resolve_limits(config)),
     );
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
@@ -1628,6 +1642,8 @@ fn lend_session<Rec: 'static>(
                 app: plan.tables(),
                 gets: plan.gets(),
                 peers: plan.peers(),
+                #[cfg(feature = "group")]
+                members: plan.face_peer_rows(),
             },
         )
     };

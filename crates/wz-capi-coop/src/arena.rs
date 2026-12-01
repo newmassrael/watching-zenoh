@@ -184,6 +184,8 @@ use wz_session_core::slot_observer::RequesterRows;
 #[cfg(all(feature = "query", wz_lent))]
 use crate::engine::leg_bytes;
 use crate::engine::ChainSource;
+#[cfg(all(feature = "group", wz_lent))]
+use crate::engine::FACE_PEER_ROW_BYTES;
 #[cfg(all(wz_lent, wz_round))]
 use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
@@ -295,6 +297,7 @@ pub enum ArenaPart {
     PendingGets,
     PeerTables,
     FaceRows,
+    FacePeers,
     PeerAliasPool,
     PeerDeclarationPools,
     PeerInterestPool,
@@ -393,6 +396,7 @@ impl ArenaPart {
             Self::PendingGets => ("pending gets", GETS),
             Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
             Self::FaceRows => ("face rows", "MAX_FACES + 1"),
+            Self::FacePeers => ("face peers", "MAX_TASKS * MAX_GROUP_MEMBERS"),
             Self::PeerAliasPool => ("peer alias pool", ALIAS_LIMITS.session.name()),
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
@@ -544,6 +548,10 @@ const PEER_ROWS: usize =
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
 const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
+/// The rows of the face table's peers, the members of the groups the session may join
+/// (`group`), lent apart from the table where the arena lends the tables (`wz_lent`); a session
+/// whose tables take their memory on use takes them at its first member.
+const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_lent)) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -630,6 +638,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
+    + FACE_PEER_ROWS
     + OWED_ROWS
     + ENTITY_ROWS
     + CELL_ROWS
@@ -2442,6 +2451,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let buffers = least(shape.groups, caps::MAX_TASKS);
             let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
             self.transport.group_rx = (buffers, bytes);
+            // A row of the face table's peers for each member each group may hold, lent apart
+            // from the table (`Self::face_peer_rows`).
+            #[cfg(wz_lent)]
+            self.put(
+                ArenaPart::FacePeers,
+                self.face_peer_rows(),
+                FACE_PEER_ROW_BYTES,
+            );
             // The replies a group's session queues while another holder has its row's send
             // place, each of the groups' batch (`ArenaPlan::lay_group_replies`).
             #[cfg(not(wz_round))]
@@ -2903,6 +2920,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// each.
     pub fn peers(&self) -> FacePeers {
         self.session.peers
+    }
+
+    /// The rows of the face table's peers: a row for each member (`MAX_GROUP_MEMBERS`) of each
+    /// group the plan counts, none for a plan that counts no group.
+    #[cfg(feature = "group")]
+    pub const fn face_peer_rows(&self) -> usize {
+        self.transport
+            .group_rx
+            .0
+            .saturating_mul(caps::MAX_GROUP_MEMBERS)
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
