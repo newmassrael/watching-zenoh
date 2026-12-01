@@ -5,8 +5,9 @@
 //! by the generated read with the crate's one chain hook (`ChainAdmission`), which judges each of
 //! its chains against its own space as the read shows it, the Push's own and then its body's, and
 //! keeps the entries the delivery reads from the one decode of each. Every walk that reads a Push
-//! reads it here: the walks that lend a record where its frame lies (`lend_push`), and the owned
-//! parse (`decode_one_record`), which projects the view into its owned message.
+//! reads it here: the walks that lend a record where its frame lies (the parent's `read_push`),
+//! and the owned parse (`decode_one_record`), which a build with an allocator has and which
+//! projects the view into its owned message.
 
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 // The entries a lent Push's read keeps, as `read_push`'s readers are.

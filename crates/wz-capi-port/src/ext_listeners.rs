@@ -32,7 +32,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_session_core::caps::{MAX_ADVANCED_SUBSCRIBERS, MAX_SAMPLE_MISS_LISTENERS};
+use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 
 #[cfg(feature = "ext-listeners-reentrant")]
 use crate::os::{condvar_in, Condvar};
@@ -42,7 +42,7 @@ use crate::CDrop;
 /// The rows a table holds in its own place: as many as the session's advanced subscribers may each
 /// hold sample-miss listeners.
 pub const EXT_LISTENER_ROWS: usize =
-    MAX_ADVANCED_SUBSCRIBERS.saturating_mul(MAX_SAMPLE_MISS_LISTENERS);
+    wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS.saturating_mul(MAX_SAMPLE_MISS_LISTENERS);
 
 /// The rows of each block a growing table adds: one subscriber's listeners.
 const BLOCK: usize = if MAX_SAMPLE_MISS_LISTENERS == 0 {

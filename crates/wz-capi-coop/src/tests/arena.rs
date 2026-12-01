@@ -3637,34 +3637,34 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
 #[cfg(feature = "udp-listen")]
 #[test]
 fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
-    use super::{host_links, PosixLinks, LOOPBACK};
+    use super::sim::SimLinks;
     use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
     use crate::engine::heap_refused;
     use crate::{LinkCount, OpenKeyIds};
     use wz_runtime_coop::link_cells::CountKind;
     use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
 
     /// The bytes the heap refuses the ports' book.
     const BOOK_BYTES: usize = 64;
 
-    /// The host's links, whose book of udp ports the heap refuses.
-    struct BookRefused(PosixLinks);
+    /// The world's links, whose book of udp ports the heap refuses.
+    struct BookRefused(SimLinks);
 
     impl SessionLinks<LinkCount> for BookRefused {
-        type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+        type Pump = <SimLinks as SessionLinks<LinkCount>>::Pump;
 
-        type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+        type Dial = <SimLinks as SessionLinks<LinkCount>>::Dial;
 
-        type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+        type Group = <SimLinks as SessionLinks<LinkCount>>::Group;
 
-        type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+        type Listener = <SimLinks as SessionLinks<LinkCount>>::Listener;
 
-        type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+        wz_runtime_coop::with_heap_link_seams! {
+            type Waits = <SimLinks as SessionLinks<LinkCount>>::Waits;
 
-        fn waits(&self) -> Self::Waits {
-            self.0.waits()
+            fn waits(&self) -> Self::Waits {
+                self.0.waits()
+            }
         }
 
         fn open_acceptor(
@@ -3681,8 +3681,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             self.0.open_initiator(to)
         }
 
-        // The plan lays the links' cells out by the host's links, as an open over them does.
-        const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+        // The plan lays the links' cells out by the world's links, as an open over them does.
+        const LINK_CELL_BYTES: usize = <SimLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
         fn link_cell_bytes(&self) -> usize {
             self.0.link_cell_bytes()
@@ -3693,22 +3693,25 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
         }
     }
 
-    let recorded = Recorded::leaked();
-    let refused = CoopEngine::open_made_in(
-        BookRefused(host_links(LOOPBACK, PosixTcpDial).waited_by_owner()),
-        PosixClock,
-        PosixEntropy,
-        client_config,
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        OpenStorage {
-            memory: recorded,
-            plan: PlanFrom::config(&HeldPlaces::NONE),
-        },
-    )
-    .err();
-    assert_eq!(refused, Some(OpenError::Arena(heap_refused(BOOK_BYTES))));
-    recorded.given_back_once();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let recorded = Recorded::leaked();
+        let refused = CoopEngine::open_made_in(
+            BookRefused(sim.links()),
+            sim.clock(),
+            sim.entropy(),
+            client_config,
+            SessionPolicy::defaults(),
+            OpenKeyIds::none(),
+            OpenStorage {
+                memory: recorded,
+                plan: PlanFrom::config(&HeldPlaces::NONE),
+            },
+        )
+        .err();
+        assert_eq!(refused, Some(OpenError::Arena(heap_refused(BOOK_BYTES))));
+        recorded.given_back_once();
+    });
 }
 
 /// A plan laid out when the build is compiled is the plan an open lays out at run time, row by

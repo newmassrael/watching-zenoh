@@ -4479,7 +4479,7 @@ mod wake_budget_tests {
         };
         use wz_session_core::session_timeouts::SessionTimeouts;
 
-        use super::{params, Counting};
+        use super::Counting;
         use crate::session_drive::{
             SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
         };

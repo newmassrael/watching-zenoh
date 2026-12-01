@@ -5,6 +5,9 @@
 //! and what the round had no room for is handed in the next round, before the link is read again.
 //! The column's place goes once, after the last of the engine's reaches of it: its row, and each
 //! get and job it owns.
+//!
+//! Each test runs in the simulated world (`tests::sim`): the router stand-in answers on the
+//! test's own thread, and the world's clock moves only as the test moves it.
 
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -14,11 +17,16 @@ use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-#[cfg(any(wz_round, feature = "query", feature = "ticker"))]
-use super::until;
+use super::sim::{Sim, SimEngine};
+use super::CatchAll;
 #[cfg(any(wz_round, feature = "query"))]
 use super::Command;
-use super::{open, CatchAll, Engine, Router};
+
+/// The seed of the world every test here runs in.
+const SEED: u64 = 0x5eed_c01a;
+
+/// The engine of these tests: a session of the simulated world.
+type Engine = SimEngine;
 
 /// A machine that hands on each sample as it comes and, for a get's end, the record its tag names;
 /// it keeps what the round refuses and stages it again when walked for it. On the first sample it
@@ -168,8 +176,9 @@ unsafe fn hand(at: *mut core::ffi::c_void, handed: Handed<'_>) {
 #[cfg(wz_round)]
 #[test]
 fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
     let plain = std::sync::Arc::new(AtomicUsize::new(0));
     let called = plain.clone();
     let row = engine
@@ -207,16 +216,19 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
     // SAFETY: the machine and the let-go are leaked.
     unsafe { engine.attach_column(row, column, let_go) }
         .expect("a subscriber of the session holds a column");
-    until(&engine, "the router to see the subscriber", || {
+    sim.steps_until(&engine, 0, "the router to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
     });
+    // The world's clock starts at zero: moved past it, a walk made at no time of the engine's is
+    // told apart from one made at the step's.
+    sim.advance_ms(1_000);
 
     router.send(Command::Push("demo/c/a", b"1"));
-    until(&engine, "the first sample and the get's end", || {
+    sim.steps_until(&engine, 0, "the first sample and the get's end", || {
         machine.handed.lock().unwrap().len() >= 2
     });
     router.send(Command::Push("demo/c/b", b"2"));
-    until(&engine, "the second sample", || {
+    sim.steps_until(&engine, 0, "the second sample", || {
         machine.handed.lock().unwrap().len() >= 3
     });
     assert_eq!(*machine.handed.lock().unwrap(), ["1", "held 7", "2"]);
@@ -230,7 +242,7 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
         "the row's own callback is not handed what its machine walks"
     );
     assert!(machine.walks.load(Ordering::SeqCst) >= 3);
-    // The session's clock is the host's monotonic one, never 0 on a running host.
+    // The world's clock was moved past zero before the first sample was pushed.
     let (sample_ms, end_ms) = (
         machine.sample_ms.load(Ordering::SeqCst),
         machine.end_ms.load(Ordering::SeqCst),
@@ -256,8 +268,9 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
 /// attachment that keeps its caller's let-go.
 #[test]
 fn a_columns_place_is_let_go_of_once_with_its_row() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
     let (undeclared, background) = (declared(&engine, "demo/u"), declared(&engine, "demo/b"));
     let (first, first_runs) = counted_life();
     let (second, second_runs) = counted_life();
@@ -342,8 +355,9 @@ unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64) {
 #[cfg(feature = "query")]
 #[test]
 fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
     router.send(Command::Silence);
     let row = declared(&engine, "demo/t/sub");
     let column = leaked_column(&engine, row);
@@ -423,8 +437,9 @@ unsafe fn job_tears_down(owner: *mut core::ffi::c_void) -> bool {
 #[cfg(feature = "ticker")]
 #[test]
 fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
     let row = declared(&engine, "demo/j/sub");
     let column = leaked_column(&engine, row);
     let (life, runs) = counted_life();
@@ -436,10 +451,10 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
     let tick = unsafe { wz_capi_port::Tick::of_owner(job_tears_down, column.at().cast_mut()) };
     let id = wz_capi_port::Tickers::start_ticker(&*engine, 1, tick).expect("a job starts");
     JOB_ID.store(id, Ordering::SeqCst);
-    until(&engine, "the job to run", || {
+    sim.steps_with_time(&engine, 1, "the job to run", || {
         !JOB_SAW.lock().unwrap().is_empty()
     });
-    until(&engine, "the job's row to go", || {
+    sim.steps_with_time(&engine, 1, "the job's row to go", || {
         runs.load(Ordering::SeqCst) == 1
     });
     assert_eq!(

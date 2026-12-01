@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The reader of a Response read where its frame lies: the record as the codec's view
-//! (`wz_codecs::response::ResponseView`), read by the generated read with the crate's one chain
-//! hook (`ChainAdmission`), which judges each chain against its own space as the read shows it:
-//! the Response's own, then a Reply's own before its Put's or Del's, or an Err's.
+//! The reader of a Response read where its frame lies (the parent's `read_response`): the
+//! record as the codec's view (`wz_codecs::response::ResponseView`), read by the generated read
+//! with the crate's one chain hook (`ChainAdmission`), which judges each chain against its own
+//! space as the read shows it: the Response's own, then a Reply's own before its Put's or Del's,
+//! or an Err's.
 //!
 //! What it reads, and how it refuses what it does not, is the generated read's; its verdict is
 //! the one the rule gives the view it reads. The tests hold it to both over every shape a Response

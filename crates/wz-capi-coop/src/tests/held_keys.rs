@@ -1031,6 +1031,53 @@ fn a_refused_request_holds_nothing_and_names_the_step_that_refused_it() {
     });
 }
 
+/// A key past the session's own `MAX_KEYEXPR_BYTES`, lowered under the build's, is refused at the
+/// key step though its non-wild prefix is short enough to declare: nothing is declared or sent, and
+/// its callback is let go of; a key of the session's bound is declared. The CONTROL is that key.
+///
+/// # Control
+///
+/// A key step that holds the key to the build's bound declares the prefix and refuses at the
+/// entity, which reds the step the refusal names and the declarations the peer saw.
+#[test]
+fn a_key_past_the_sessions_bound_is_refused_before_its_prefix_is_declared() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_keyexpr_bytes(Quota::at_most(8)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+
+        assert_eq!(
+            engine
+                .declare_entity(subscriber_request(
+                    "demo/*/123456789",
+                    OwnPrefix::NonWild,
+                    None,
+                    &dropped
+                ))
+                .err(),
+            Some(DeclareRefusal::Key(Refusal::KeyTooLong))
+        );
+        sim.rest(&engine);
+        assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+        assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "its sink let go of");
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+
+        let at = engine
+            .declare_entity(subscriber_request(
+                "demo/*/1",
+                OwnPrefix::NonWild,
+                None,
+                &dropped,
+            ))
+            .expect("CONTROL: a key of the session's bound is declared");
+        engine.undeclare_entity(at.id);
+    });
+}
+
 /// A token's request declares its whole key and announces it there, answering no key; a
 /// liveliness subscriber's declares its whole key too. Each row takes over the hold and lets the
 /// declaration go with the entity.

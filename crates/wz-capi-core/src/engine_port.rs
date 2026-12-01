@@ -542,6 +542,10 @@ impl SessionEngine for SharedSession {
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        self.session_limits().max_keyexpr_bytes()
+    }
+
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
     }
