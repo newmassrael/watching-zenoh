@@ -20373,13 +20373,16 @@ layer_e_ap_demo_round_trip() {
         # stalled, lossy or cut link does to the real zenoh-pico and to the drop-in, read the timing
         # of a stall and join multicast groups, so they run one at a time in Layer S and not in this
         # parallel sweep.
+        # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
+        # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
+        # it once per policy row, with the library of that row.
         (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos) || return 1
+            --skip link_qos --skip link_policy) || return 1
     }
     # The same upstream C programs against the cooperative engine's library
     # (`docs/capi-pico-on-coop-engine.md`, the open item of step L4): one file, linked to a
