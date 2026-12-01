@@ -1468,8 +1468,20 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
 }
 
 /// Hand `messages`, the records of a reliable frame at SN 0 a test wrote owned, to `on_event` as
-/// the receive hands a frame (`deliver_frame_at_for_test`).
-#[cfg(test)]
+/// the receive hands a frame (`deliver_frame_at_for_test`). Built where a test that hands
+/// frames is: one of a Push, or a reply over shared memory.
+#[cfg(all(
+    test,
+    any(
+        feature = "codec-push",
+        all(
+            feature = "session-extshm",
+            feature = "query-get",
+            feature = "query-queryable",
+            feature = "codec-response-final"
+        )
+    )
+))]
 pub(crate) fn deliver_frame_for_test(
     messages: &[NetworkMessage],
     on_event: impl FnMut(IterationEvent<'_, '_>),
@@ -1480,7 +1492,18 @@ pub(crate) fn deliver_frame_for_test(
 /// Hand `messages`, the records of a frame a test wrote owned, `reliable` and at `sn`, to
 /// `on_event` as the receive hands a frame: encoded, and each record lent where the frame lies
 /// (`driver_loop::lend_batch`).
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "codec-push",
+        all(
+            feature = "session-extshm",
+            feature = "query-get",
+            feature = "query-queryable",
+            feature = "codec-response-final"
+        )
+    )
+))]
 pub(crate) fn deliver_frame_at_for_test(
     messages: &[NetworkMessage],
     reliable: bool,
@@ -2181,13 +2204,18 @@ impl Turn {
 
 #[cfg(test)]
 mod turn_tests {
-    use super::{DriveSink, Turn, TURN_UNIT_BUDGET};
+    use super::{Turn, TURN_UNIT_BUDGET};
     use core::future::Future;
     use std::sync::Arc;
-    use wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
-    use wz_session_core::link::LostCause;
-    use wz_session_core::network_message::NetworkMessage;
-    use wz_session_core::qos::Priority;
+    // What the charging tests read, each a Push's frame.
+    #[cfg(feature = "codec-push")]
+    use {
+        super::DriveSink,
+        wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent},
+        wz_session_core::link::LostCause,
+        wz_session_core::network_message::NetworkMessage,
+        wz_session_core::qos::Priority,
+    };
 
     /// How many times charging `units` to `turn` suspends the task before it returns, which
     /// is how many rounds the other tasks of the thread get.
