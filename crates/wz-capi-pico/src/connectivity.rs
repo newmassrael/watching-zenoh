@@ -152,15 +152,16 @@ pub struct z_moved_transport_t {
 }
 
 /// pico's `_z_string_t` (32 B measured): a length, a start, and the deleter and
-/// context pico frees it with. Here the start is a leaked `Box<[u8]>` and the
-/// last two words are unused, so the size is the reference's and the ownership
-/// is Rust's; a null start is the null string.
+/// context pico frees it with. Here the start is a leaked `Box<[u8]>`, so the size is the
+/// reference's and the ownership is Rust's; a null start is the null string. No text is freed
+/// through the last two words: a link's source text carries in them why the link went
+/// (`zext_link_event_cause`), its kind and its number, and every other text holds 0 there.
 #[repr(C)]
 pub struct ConnText {
     len: usize,
     start: *const u8,
-    _deleter: usize,
-    _context: usize,
+    cause_kind: usize,
+    cause_native: usize,
 }
 
 // SAFETY: the start is either null or the sole owner of a leaked `Box<[u8]>`,
@@ -171,8 +172,8 @@ impl ConnText {
     const NULL: Self = Self {
         len: 0,
         start: core::ptr::null(),
-        _deleter: 0,
-        _context: 0,
+        cause_kind: 0,
+        cause_native: 0,
     };
 
     fn new(bytes: &[u8]) -> Self {
@@ -205,8 +206,8 @@ impl ConnText {
         Self {
             len,
             start: Box::into_raw(boxed) as *const u8,
-            _deleter: 0,
-            _context: 0,
+            cause_kind: 0,
+            cause_native: 0,
         }
     }
 
@@ -223,11 +224,38 @@ impl ConnText {
         }
     }
 
+    /// A text of its own with the same bytes and the same cause: a clone of a link's event tells
+    /// why its link went as the event does.
     fn duplicate(&self) -> Self {
-        if self.is_null() {
+        let mut copy = if self.is_null() {
             Self::NULL
         } else {
             Self::new(self.as_bytes())
+        };
+        copy.cause_kind = self.cause_kind;
+        copy.cause_native = self.cause_native;
+        copy
+    }
+
+    /// The text carries `cause`, why the link it is the source of went. The number is kept as its
+    /// 32 bits, which a word of every target holds.
+    fn carry_cause(&mut self, cause: wz_session_core::link::LinkCause) {
+        self.cause_kind = usize::from(cause.kind.code());
+        self.cause_native = u32::from_ne_bytes(cause.native.to_ne_bytes()) as usize;
+    }
+
+    /// Why the link the text is the source of went; unstated for a text that carries none, or a
+    /// kind no cause has.
+    fn cause(&self) -> wz_session_core::link::LinkCause {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        let kind = u8::try_from(self.cause_kind)
+            .ok()
+            .and_then(LinkCauseKind::from_code);
+        let native =
+            u32::try_from(self.cause_native).map(|bits| i32::from_ne_bytes(bits.to_ne_bytes()));
+        match (kind, native) {
+            (Some(kind), Ok(native)) => LinkCause::new(kind, native),
+            _ => LinkCause::UNSTATED,
         }
     }
 
@@ -398,6 +426,20 @@ impl ConnValue for z_loaned_link_event_t {
     }
 }
 
+impl z_loaned_link_event_t {
+    /// The event tells `cause` as why its link went: carried in the private words of the link's
+    /// source text, so a bitwise copy and a clone of the event tell it too.
+    pub(crate) fn carry_cause(&mut self, cause: wz_session_core::link::LinkCause) {
+        self.link.src.carry_cause(cause);
+    }
+
+    /// Why the event's link went (`zext_link_event_cause`); unstated for an event that carries no
+    /// cause.
+    pub(crate) fn cause(&self) -> wz_session_core::link::LinkCause {
+        self.link.src.cause()
+    }
+}
+
 /// A link value living on this module's own stack: released when it goes.
 struct HeldLink(z_loaned_link_t);
 
@@ -560,9 +602,8 @@ enum ListenerPlane {
 enum ConnEvent {
     /// A transport came (`PUT`) or left.
     Transport(z_loaned_transport_event_t),
-    /// A link came (`PUT`) or left, and why it left (`zext_link_event_cause`), unstated for one
-    /// that came.
-    Link(z_loaned_link_event_t, wz_session_core::link::LinkCause),
+    /// A link came (`PUT`) or left.
+    Link(z_loaned_link_event_t),
 }
 
 impl ConnEvent {
@@ -570,7 +611,7 @@ impl ConnEvent {
     fn plane(&self) -> ListenerPlane {
         match self {
             Self::Transport(_) => ListenerPlane::Transports,
-            Self::Link(..) => ListenerPlane::Links,
+            Self::Link(_) => ListenerPlane::Links,
         }
     }
 
@@ -578,15 +619,7 @@ impl ConnEvent {
     fn as_loaned(&mut self) -> *mut c_void {
         match self {
             Self::Transport(event) => core::ptr::from_mut(event).cast(),
-            Self::Link(event, _) => core::ptr::from_mut(event).cast(),
-        }
-    }
-
-    /// Why a link that left went, kept for the event at `loaned` while its callback runs.
-    fn keep_cause(&self, loaned: *const c_void) -> Option<crate::link_cause::InFlight> {
-        match self {
-            Self::Transport(_) => None,
-            Self::Link(_, cause) => Some(crate::link_cause::InFlight::keep(loaned, *cause)),
+            Self::Link(event) => core::ptr::from_mut(event).cast(),
         }
     }
 
@@ -599,7 +632,7 @@ impl ConnEvent {
         unsafe {
             match self {
                 Self::Transport(event) => event.clear(),
-                Self::Link(event, _) => event.clear(),
+                Self::Link(event) => event.clear(),
             }
         }
     }
@@ -695,7 +728,6 @@ impl Delivery {
                 if let Some(call) = closure.call.filter(|_| event.plane() == self.plane) {
                     let context = closure.context.0;
                     let loaned = event.as_loaned();
-                    let cause = event.keep_cause(loaned);
                     self.calling
                         .store(wz_capi_port::os::current_word(), Ordering::Relaxed);
                     // A panic unwinding out of the C callback across this
@@ -704,7 +736,6 @@ impl Delivery {
                     // SAFETY: the function reads this delivery's plane's events (`write_in`),
                     // and `loaned` is one of them, standing for the call.
                     let _ = catch(|| unsafe { call(loaned, context) });
-                    drop(cause);
                     self.calling.store(0, Ordering::Relaxed);
                 }
             }
@@ -1016,17 +1047,17 @@ fn event_of_row(
             kind,
             transport: transport_of_row(row),
         }),
-        ListenerPlane::Links => ConnEvent::Link(
-            z_loaned_link_event_t {
+        ListenerPlane::Links => {
+            let mut event = z_loaned_link_event_t {
                 kind,
                 link: link_of_row(row, texts),
-            },
+            };
+            // A link that left tells why, in the event itself; one that came tells nothing.
             if kind == Z_SAMPLE_KIND_DELETE {
-                row.cause
-            } else {
-                wz_session_core::link::LinkCause::UNSTATED
-            },
-        ),
+                event.carry_cause(row.cause);
+            }
+            ConnEvent::Link(event)
+        }
     }
 }
 
@@ -3024,13 +3055,10 @@ pub(crate) mod tests {
         let log = log();
         let delivery = delivery_in_heap(log);
         let peer = face(7, false, "tcp/127.0.0.1:7447");
-        delivery.call(ConnEvent::Link(
-            z_loaned_link_event_t {
-                kind: Z_SAMPLE_KIND_PUT,
-                link: link_of(peer.zid, &peer.links[0]),
-            },
-            wz_session_core::link::LinkCause::UNSTATED,
-        ));
+        delivery.call(ConnEvent::Link(z_loaned_link_event_t {
+            kind: Z_SAMPLE_KIND_PUT,
+            link: link_of(peer.zid, &peer.links[0]),
+        }));
         assert!(
             seen(log).is_empty(),
             "a link event reaches no transport callback"

@@ -1538,19 +1538,31 @@ mod link_cause {
             .map(|&(_, cause, native)| (cause, native))
     }
 
-    /// The end the program failed is told the cause it said, number and all; the far end, which the
-    /// program closed with no cause, is told the peer closed it; a link that came is told no
-    /// cause. Turned red by a cause the session does not keep to its link's end, or a door that
-    /// reads it outside the callback's event.
+    /// A stream pair: the end the program failed is told the cause it said, number and all; the
+    /// far end, which the program closed with no cause, is told the peer closed it; a link that
+    /// came is told no cause. Turned red by a cause the session does not keep to its link's end,
+    /// or a door that reads anything but the event.
     #[test]
-    fn each_end_of_a_failed_link_is_told_why_it_went() {
+    fn each_end_of_a_failed_stream_is_told_why_it_went() {
+        each_end_is_told_why_it_went(LISTEN);
+    }
+
+    /// The same for a datagram pair, which ends by the same rule as a stream. Turned red by a
+    /// datagram link that waits for its lease when the program ended it.
+    #[cfg(any(not(feature = "engine-tokio"), feature = "link-udp"))]
+    #[test]
+    fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
+        each_end_is_told_why_it_went(DATAGRAM_LISTEN);
+    }
+
+    fn each_end_is_told_why_it_went(locator: &str) {
         let _program = crate::programs::admit();
         let pipe = Arc::new(Pipe::default());
         let listening = make_transport(&pipe, Side::Listening);
         let dialling = make_transport(&pipe, Side::Dialling);
         unsafe {
-            let listener = open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening);
-            let dialler = open_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling);
+            let listener = open_over(Z_CONFIG_LISTEN_KEY, locator, listening);
+            let dialler = open_over(Z_CONFIG_CONNECT_KEY, locator, dialling);
             wait_for_peer(&dialler);
             let (dialler_told, mut dialler_links) = listen_links(&dialler);
             let (listener_told, mut listener_links) = listen_links(&listener);

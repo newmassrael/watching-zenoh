@@ -2224,16 +2224,15 @@ bool zext_internal_transport_check(const zext_owned_transport_t *this_);
 
 /* ================================================ why a link went
  *
- * A link events listener's callback of a DELETE event asks why the link
- * left: the cause the session was told (zext_link_cause_t), as the program's
- * transport stated it (zext_transport_failed) or as the engine read it from
- * its socket's failure. The cause is kept beside the event the callback is
- * handed, for the length of the call: a copy of the event, a PUT, or a call
- * past the callback reads ZEXT_LINK_CAUSE_UNSTATED, as does a link whose
- * session was told no cause. At most ZEXT_LINK_CAUSES_IN_FLIGHT callbacks
- * across the process read a cause at once; one past them reads none. */
+ * A link event of a DELETE tells why the link left: the cause the session was
+ * told (zext_link_cause_t), as the program's transport stated it
+ * (zext_transport_failed) or as the engine read it from its socket's failure.
+ * The cause travels in the event, in words of its private part, so a copy of
+ * the event, a clone (z_link_event_clone) and a taken event
+ * (z_link_event_take_from_loaned) tell it as well, inside the callback or
+ * after it. A PUT, and a link whose session was told no cause, read
+ * ZEXT_LINK_CAUSE_UNSTATED. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
-#define ZEXT_LINK_CAUSES_IN_FLIGHT 8
 
 /* Why the link of event left, written to out no further than its
  * struct_size. Z_OK; Z_ERR_NULL for a NULL event or out; Z_EINVAL for a

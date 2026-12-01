@@ -6,13 +6,13 @@
 //! left (`zext_link_event_cause`). The kinds' numbers are `wz_link_cause`'s, the one table every
 //! engine reads a socket's failure through.
 //!
-//! zenoh-pico's link event has a layout of its own, with no room for a cause, so the cause of a
-//! link that left is kept beside the event while its callback runs: in a table of the process of
-//! [`CAUSES_IN_FLIGHT`] rows, each the address of an event a callback is handed and its cause,
-//! written before the call and cleared after it. A callback asks by the address it was handed; a
-//! copy of the event, or a call past the callback, reads no cause. Nothing is allocated.
+//! zenoh-pico's link event has a layout of its own, which a program allocates by pico's header,
+//! so the cause travels in the event where that layout leaves room: the two words of the link's
+//! source text that pico frees a text through and wz's texts do not use
+//! (`crate::connectivity::z_loaned_link_event_t::carry_cause`). The door reads the event it is
+//! handed, so a copy, a clone or a taken event tells the cause as the original does.
 
-use wz_session_core::link::{LinkCause, LinkCauseKind};
+use wz_session_core::link::LinkCause;
 
 /// Why a link went, as C reads and writes it, sized by the program (`crate::sized`,
 /// `crate::sized_in`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
@@ -59,7 +59,8 @@ impl zext_link_cause_t {
     /// The cause the struct names; `None` for a kind no cause has.
     #[cfg(feature = "app-transport")]
     pub(crate) fn cause(&self) -> Option<LinkCause> {
-        LinkCauseKind::from_code(self.kind).map(|kind| LinkCause::new(kind, self.native))
+        wz_session_core::link::LinkCauseKind::from_code(self.kind)
+            .map(|kind| LinkCause::new(kind, self.native))
     }
 }
 
@@ -75,89 +76,9 @@ unsafe impl crate::sized::SizedOut for zext_link_cause_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// How many link events' callbacks can read their cause at once across the process: one row each,
-/// taken for the call. A callback that finds every row taken reads no cause. The header states it
-/// as `ZEXT_LINK_CAUSES_IN_FLIGHT`.
-#[cfg(feature = "connectivity")]
-pub const CAUSES_IN_FLIGHT: usize = 8;
-
-#[cfg(feature = "connectivity")]
-pub(crate) use in_flight::{cause_of, InFlight};
-
-#[cfg(feature = "connectivity")]
-mod in_flight {
-    use core::sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering};
-
-    use super::{LinkCause, LinkCauseKind, CAUSES_IN_FLIGHT};
-
-    /// One row: the address of the event a callback is handed (0 for a free row, 1 while it is
-    /// written), and its cause.
-    struct Row {
-        at: AtomicUsize,
-        kind: AtomicU8,
-        native: AtomicI32,
-    }
-
-    /// The row being written: its address is no event's.
-    const WRITING: usize = 1;
-
-    static ROWS: [Row; CAUSES_IN_FLIGHT] = [const {
-        Row {
-            at: AtomicUsize::new(0),
-            kind: AtomicU8::new(0),
-            native: AtomicI32::new(0),
-        }
-    }; CAUSES_IN_FLIGHT];
-
-    /// The cause of the event at `at` kept for the length of its call, the row given back when
-    /// this goes.
-    pub(crate) struct InFlight(Option<&'static Row>);
-
-    impl InFlight {
-        /// Keep `cause` for the event at `at` while its callback runs; nothing kept for an
-        /// unstated cause, or when every row is taken.
-        pub(crate) fn keep(at: *const core::ffi::c_void, cause: LinkCause) -> Self {
-            let at = at as usize;
-            if !cause.is_stated() || at <= WRITING {
-                return Self(None);
-            }
-            let row = ROWS.iter().find(|row| {
-                row.at
-                    .compare_exchange(0, WRITING, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok()
-            });
-            if let Some(row) = row {
-                row.kind.store(cause.kind.code(), Ordering::Relaxed);
-                row.native.store(cause.native, Ordering::Relaxed);
-                row.at.store(at, Ordering::Release);
-            }
-            Self(row)
-        }
-    }
-
-    impl Drop for InFlight {
-        fn drop(&mut self) {
-            if let Some(row) = self.0 {
-                row.at.store(0, Ordering::Release);
-            }
-        }
-    }
-
-    /// The cause kept for the event at `at`, while its callback runs.
-    pub(crate) fn cause_of(at: *const core::ffi::c_void) -> Option<LinkCause> {
-        let at = at as usize;
-        let row = ROWS
-            .iter()
-            .find(|row| at > WRITING && row.at.load(Ordering::Acquire) == at)?;
-        let kind = LinkCauseKind::from_code(row.kind.load(Ordering::Relaxed))?;
-        Some(LinkCause::new(kind, row.native.load(Ordering::Relaxed)))
-    }
-}
-
-/// Why the link of `event` left, written to `out` (no further than its `struct_size`): asked
-/// from inside a link events listener's callback of a `DELETE` event, the cause the session was
-/// told; unstated for a `PUT`, for a link whose session was told no cause, for a copy of the
-/// event, and past the callback.
+/// Why the link of `event` left, written to `out` (no further than its `struct_size`): for a
+/// `DELETE` event, the cause the session was told, carried in the event, in its copies and in its
+/// clones; unstated for a `PUT` and for a link whose session was told no cause.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `event` or `out`; Z_EINVAL for a `struct_size` short of the
 /// struct, nothing written.
@@ -180,7 +101,8 @@ pub unsafe extern "C" fn zext_link_event_cause(
             out.put(&zext_link_cause_t::of(LinkCause::UNSTATED));
             return crate::result::Z_ERR_NULL;
         }
-        let cause = cause_of(event.cast()).unwrap_or(LinkCause::UNSTATED);
+        // SAFETY: the caller's: a non-null `event` is a link event.
+        let cause = unsafe { &*event }.cause();
         out.put(&zext_link_cause_t::of(cause));
         crate::result::Z_OK
     })
@@ -189,80 +111,69 @@ pub unsafe extern "C" fn zext_link_event_cause(
 #[cfg(all(test, feature = "connectivity"))]
 mod tests {
     use super::*;
+    use wz_session_core::link::LinkCauseKind;
 
-    /// A cause kept for an event is read by its address while it is kept, by no other address,
-    /// and not after; an unstated cause keeps no row. Turned red by a row a kept cause does not
-    /// give back, or a read by another address.
+    /// The door writes the cause the event it is handed carries, and a clone of the event carries
+    /// it too; an event with none reads unstated; a null event or struct is refused, and a short
+    /// struct is left untouched. Turned red by a cause the clone drops, or a door that reads
+    /// anything but the event.
     #[test]
-    fn a_cause_is_read_by_its_events_address_while_it_is_kept() {
-        let (one, two) = (7u64, 9u64);
-        let at = core::ptr::from_ref(&one).cast::<core::ffi::c_void>();
-        let other = core::ptr::from_ref(&two).cast::<core::ffi::c_void>();
-        let cause = LinkCause::new(LinkCauseKind::Reset, 104);
-        {
-            let _kept = InFlight::keep(at, cause);
-            assert_eq!(cause_of(at), Some(cause));
-            assert_eq!(cause_of(other), None);
-        }
-        assert_eq!(cause_of(at), None, "given back with the call");
-        let _none = InFlight::keep(at, LinkCause::UNSTATED);
-        assert_eq!(cause_of(at), None, "an unstated cause keeps no row");
-    }
-
-    /// Every row taken, a further event keeps no cause and reads none; once one row is given back
-    /// the next is kept. Turned red by a row taken twice.
-    #[test]
-    fn a_full_table_keeps_no_further_cause() {
-        let events = [0u64; CAUSES_IN_FLIGHT + 1];
-        let cause = LinkCause::new(LinkCauseKind::Timeout, 0);
-        let at = |i: usize| core::ptr::from_ref(&events[i]).cast::<core::ffi::c_void>();
-        let mut kept: Vec<InFlight> = (0..CAUSES_IN_FLIGHT)
-            .map(|i| InFlight::keep(at(i), cause))
-            .collect();
-        // Other tests may hold rows of the process's table; this one needs them all.
-        if (0..CAUSES_IN_FLIGHT).any(|i| cause_of(at(i)).is_none()) {
-            return;
-        }
-        let last = InFlight::keep(at(CAUSES_IN_FLIGHT), cause);
-        assert_eq!(cause_of(at(CAUSES_IN_FLIGHT)), None);
-        drop(last);
-        drop(kept.pop());
-        let again = InFlight::keep(at(CAUSES_IN_FLIGHT), cause);
-        assert_eq!(cause_of(at(CAUSES_IN_FLIGHT)), Some(cause));
-        drop(again);
-    }
-
-    /// The door writes the cause kept for the event it is handed, unstated for one with none, and
-    /// refuses a null event or struct. Turned red by a door that reads another event's cause.
-    #[test]
-    fn the_door_writes_the_cause_of_the_event_it_is_handed() {
+    fn the_door_writes_the_cause_the_event_carries() {
+        use crate::connectivity::{
+            z_link_event_clone, z_link_event_drop, z_link_event_loan, z_link_event_move,
+            z_loaned_link_event_t, z_loaned_link_t, z_owned_link_event_t, ConnValue,
+        };
         use crate::result::{Z_ERR_NULL, Z_OK};
-        let event = core::mem::MaybeUninit::<crate::connectivity::z_loaned_link_event_t>::uninit();
-        let at = event.as_ptr();
-        let cause = LinkCause::new(LinkCauseKind::Refused, 111);
+        let cause = LinkCause::new(LinkCauseKind::Refused, -111);
+        let mut event = z_loaned_link_event_t {
+            kind: crate::Z_SAMPLE_KIND_DELETE,
+            link: z_loaned_link_t::null(),
+        };
         let mut out = zext_link_cause_t::of(LinkCause::UNSTATED);
-        {
-            let _kept = InFlight::keep(at.cast(), cause);
-            // SAFETY: `out` is a live struct of its size; the event's address is all the door reads.
-            assert_eq!(unsafe { zext_link_event_cause(at, &mut out) }, Z_OK);
-        }
-        assert_eq!(out, zext_link_cause_t::of(cause));
+        // SAFETY: `event` and `out` are live and of their sizes.
+        assert_eq!(unsafe { zext_link_event_cause(&event, &mut out) }, Z_OK);
+        assert_eq!(
+            out.kind, ZEXT_LINK_CAUSE_UNSTATED,
+            "CONTROL: nothing carried"
+        );
+        event.carry_cause(cause);
         // SAFETY: as above.
-        assert_eq!(unsafe { zext_link_event_cause(at, &mut out) }, Z_OK);
-        assert_eq!(out.kind, ZEXT_LINK_CAUSE_UNSTATED);
-        // SAFETY: null arguments are the case under test.
+        assert_eq!(unsafe { zext_link_event_cause(&event, &mut out) }, Z_OK);
+        assert_eq!(out, zext_link_cause_t::of(cause));
+        let mut copy = core::mem::MaybeUninit::<z_owned_link_event_t>::uninit();
+        let mut original = core::mem::MaybeUninit::<z_owned_link_event_t>::uninit();
+        // SAFETY: an owned event's place holds its loaned value; `event` is moved into it and no
+        // longer used, and both are dropped once.
         unsafe {
+            original
+                .as_mut_ptr()
+                .cast::<z_loaned_link_event_t>()
+                .write(event);
             assert_eq!(
-                zext_link_event_cause(core::ptr::null(), &mut out),
+                z_link_event_clone(copy.as_mut_ptr(), z_link_event_loan(original.as_ptr())),
+                Z_OK
+            );
+            z_link_event_drop(z_link_event_move(original.as_mut_ptr()));
+            let mut read = zext_link_cause_t::of(LinkCause::UNSTATED);
+            assert_eq!(
+                zext_link_event_cause(z_link_event_loan(copy.as_ptr()), &mut read),
+                Z_OK
+            );
+            assert_eq!(read, zext_link_cause_t::of(cause), "the clone carries it");
+            assert_eq!(
+                zext_link_event_cause(core::ptr::null(), &mut read),
                 Z_ERR_NULL
             );
-            assert_eq!(zext_link_event_cause(at, core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(
+                zext_link_event_cause(z_link_event_loan(copy.as_ptr()), core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            crate::sized::a_short_struct_is_refused_untouched::<zext_link_cause_t, _>(
+                |short| zext_link_event_cause(z_link_event_loan(copy.as_ptr()), short),
+                crate::result::Z_EINVAL,
+            );
+            z_link_event_drop(z_link_event_move(copy.as_mut_ptr()));
         }
-        crate::sized::a_short_struct_is_refused_untouched::<zext_link_cause_t, _>(
-            // SAFETY: the check's struct is live and of its size.
-            |short| unsafe { zext_link_event_cause(at, short) },
-            crate::result::Z_EINVAL,
-        );
     }
 
     /// The struct is laid out as the header states it: the size, the kind, three reserved bytes,
