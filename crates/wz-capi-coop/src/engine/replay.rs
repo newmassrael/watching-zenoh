@@ -1199,15 +1199,21 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
     tx: super::LinkTxOf<'a, C, L>,
     #[cfg(wz_plans)]
     draft: Option<super::plan::Draft<'a>>,
+    /// The operation's own message (`Self::own`), as its caller made it.
+    own: Option<&'a dyn SendTo<C, SinkOf<L>>>,
 }
 
 impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
-    /// Sends made now, through `tx`.
-    pub(super) fn now(tx: super::LinkTxOf<'a, C, L>) -> Self {
+    /// Sends made now, through `tx`, the operation's own message being `own`.
+    pub(super) fn now(
+        tx: super::LinkTxOf<'a, C, L>,
+        own: Option<&'a dyn SendTo<C, SinkOf<L>>>,
+    ) -> Self {
         Self {
             tx,
             #[cfg(wz_plans)]
             draft: None,
+            own,
         }
     }
 
@@ -1218,7 +1224,28 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
         Self {
             tx,
             draft: Some(draft),
+            own: None,
         }
+    }
+
+    /// Tell the face at place `at`, whose link is `wire`, the operation's own message, the one
+    /// its caller handed (`CoopEngine::planned_with`): whether it took it, `Some(true)` for a leg
+    /// of the plan; `None` while the face holds no wire, the plan has no room for it, or the
+    /// operation has no message of its own. `entry` keeps its entry for the next face.
+    pub(super) fn own(
+        &mut self,
+        at: usize,
+        wire: &super::FaceLink<C, L>,
+        entry: &mut EntryAt,
+    ) -> Option<bool> {
+        #[cfg(wz_plans)]
+        if let Some(draft) = self.draft.as_mut() {
+            let index = (*entry.get_or_insert_with(|| draft.entry(None, |_| Some(Told::Own))))?;
+            draft.leg(at, index);
+            return Some(true);
+        }
+        let _ = (at, entry);
+        super::send_through(wire, self.tx, self.own?)
     }
 
     /// What the caller holds: the groups' rows, and the faces whose sends are made now.
@@ -1380,6 +1407,10 @@ pub(super) enum Told {
     /// The `DeclareFinal` of the initial interest, after the last declaration of a replay.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     InitialFinal,
+    /// The operation's own message, which its caller hands the plan's write and which borrows
+    /// nothing of the session's state (a reply's parts, a keep-alive): written as the caller made
+    /// it, its link's forms resolved at the write.
+    Own,
 }
 
 /// A retraction of a plan ([`Told::Gone`]), as [`Retract`] reads it.
@@ -1533,7 +1564,7 @@ impl Told {
                 },
                 history,
             },
-            Self::Gone(_) => return None,
+            Self::Gone(_) | Self::Own => return None,
             #[cfg(any(wz_interest_answer, feature = "listen"))]
             Self::InitialFinal => return None,
         })
@@ -1542,7 +1573,7 @@ impl Told {
     /// Whether it is a declaration, which a refusal at its write leaves to the face's replay:
     /// a retraction is told as it is made or not at all, and the Final is owed again by its replay.
     pub(super) fn is_declaration(&self) -> bool {
-        !matches!(self, Self::Gone(_)) && !self.is_final()
+        !matches!(self, Self::Gone(_) | Self::Own) && !self.is_final()
     }
 
     /// Whether it is the Final of a replay.
@@ -1557,15 +1588,17 @@ impl Told {
         }
     }
 
-    /// Write it to the link whose actions are `actions`, its texts read off `plan`: whether the
-    /// link took it. A retraction and the Final count as taken, as a send of them does where it is
-    /// made now.
+    /// Write it to the link whose actions are `actions`, its texts read off `plan`, the
+    /// operation's own message by `own`: whether the link took it. A retraction and the Final
+    /// count as taken, as a send of them does where it is made now.
     pub(super) fn tell_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         plan: &Plan,
         actions: &LinkActions<C, D>,
+        own: Option<&dyn SendTo<C, D>>,
     ) -> bool {
         match *self {
+            Self::Own => own.is_none_or(|own| own.send_to(actions)),
             Self::Gone(gone) => {
                 let retract = match gone {
                     Gone::Keyexpr(id) => Retract::Keyexpr(id),

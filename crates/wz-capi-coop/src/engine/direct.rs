@@ -1490,6 +1490,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
     plan: &Plan,
     entries: u16,
     actions: &LinkActions<C, D>,
+    own: Option<&dyn SendTo<C, D>>,
 ) -> Option<LegRefused> {
     let mut refused: Option<LegRefused> = None;
     let mut told = false;
@@ -1503,7 +1504,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 continue;
             }
         }
-        if entry.told.tell_link(plan, actions) {
+        if entry.told.tell_link(plan, actions, own) {
             told = true;
         } else if refused.is_none() {
             refused = Some(LegRefused {
@@ -6241,7 +6242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// session is closed.
     #[cfg(not(wz_plans))]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
-        self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx)))
+        self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx, None)))
     }
 
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a
@@ -6282,7 +6283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             wire,
         };
         let mut live = self.live()?;
-        Some(self.turn_replay(&mut live.0, at, now_us, &mut Legs::now(tx)))
+        Some(self.turn_replay(&mut live.0, at, now_us, &mut Legs::now(tx, None)))
     }
 
     /// Tell every face whose link is up everything the session holds again, as a link that has
@@ -6329,12 +6330,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
     ) -> Option<U> {
+        self.planned_with(None, decide)
+    }
+
+    /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
+    /// the faces it chooses (`Legs::own`) and the plan's write writes to each of them.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    pub(super) fn planned_with<U>(
+        &self,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
+    ) -> Option<U> {
         let mut planning = self.begin_plan()?;
         let decided = {
             let (core, mut legs) = planning.parts();
             decide(core, &mut legs)
         };
-        self.finish_plan(planning);
+        self.finish_plan(planning, own);
         Some(decided)
     }
 
@@ -6357,10 +6370,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// its legs written (`Self::write_plan`), then its slot given back.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn finish_plan(&self, planning: Planning<'_, L, C>) {
+    fn finish_plan(&self, planning: Planning<'_, L, C>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
         let Planning { slot, held, .. } = planning;
         drop(held);
-        self.write_plan(&slot);
+        self.write_plan(&slot, own);
     }
 
     /// What a decision into a plan holds where each face keeps its own send place: the place of
@@ -6397,13 +6410,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// written.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_plan(&self, slot: &PlanSlot<'_>) {
+    fn write_plan(&self, slot: &PlanSlot<'_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
         loop {
-            match self.write_pass(slot) {
+            match self.write_pass(slot, own) {
                 LegsLeft::None => return,
                 LegsLeft::Held(at) => {
                     if let Some(face) = self.direct.get(at) {
-                        self.write_leg_waiting(face, at, slot);
+                        self.write_leg_waiting(face, at, slot, own);
                     }
                 }
                 LegsLeft::NotAtTurn => {
@@ -6418,7 +6431,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Write each leg of the plan in `slot` whose face is at its turn and whose send place is free
     /// now: what is left.
     #[cfg(wz_plans)]
-    fn write_pass(&self, slot: &PlanSlot<'_>) -> LegsLeft {
+    fn write_pass(&self, slot: &PlanSlot<'_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) -> LegsLeft {
         let mut left = LegsLeft::None;
         for (at, face) in self.direct.slots().enumerate() {
             let Some(face) = face else {
@@ -6431,7 +6444,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if left == LegsLeft::None {
                     left = LegsLeft::NotAtTurn;
                 }
-            } else if !self.write_leg_now(face, at, slot) && !matches!(left, LegsLeft::Held(_)) {
+            } else if !self.write_leg_now(face, at, slot, own) && !matches!(left, LegsLeft::Held(_))
+            {
                 left = LegsLeft::Held(at);
             }
         }
@@ -6451,7 +6465,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Write the leg of the plan in `slot` to `face`, the face at place `at`, by a try of its send
     /// place: whether it was written, `false` while another sender holds the place.
     #[cfg(wz_plans)]
-    fn write_leg_now(&self, face: &DirectFace<L, C>, at: usize, slot: &PlanSlot<'_>) -> bool {
+    fn write_leg_now(
+        &self,
+        face: &DirectFace<L, C>,
+        at: usize,
+        slot: &PlanSlot<'_>,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+    ) -> bool {
         let lent = face.site.try_lend(|parts| {
             let mark = face.site.facts().write_mark();
             {
@@ -6459,14 +6479,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // link's actions, a borrow of the lend that ends before it, and what it sends is
                 // the plan's.
                 let wire = unsafe { parts.parts_mut() }.tx().wire();
-                self.write_leg_on(face, at, slot, wire);
+                self.write_leg_on(face, at, slot, wire, own);
             }
             face.site.tell_written(mark, parts);
         });
         let written = match lent {
             Lend::Lent(()) => true,
             Lend::Empty => {
-                self.write_leg_on(face, at, slot, None);
+                self.write_leg_on(face, at, slot, None, own);
                 true
             }
             Lend::Held => false,
@@ -6481,14 +6501,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// waiting only for that face's sender.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_leg_waiting(&self, face: &DirectFace<L, C>, at: usize, slot: &PlanSlot<'_>) {
+    fn write_leg_waiting(
+        &self,
+        face: &DirectFace<L, C>,
+        at: usize,
+        slot: &PlanSlot<'_>,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+    ) {
         // SAFETY: as in `Self::write_leg_now`, of the hold.
         let mut send = unsafe { face.site.hold_send() };
         let wire = send
             .as_mut()
             .and_then(|send| send.tx())
             .and_then(|tx| tx.wire());
-        self.write_leg_on(face, at, slot, wire);
+        self.write_leg_on(face, at, slot, wire, own);
         drop(send);
         self.plans.ring();
     }
@@ -6505,6 +6531,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         at: usize,
         slot: &PlanSlot<'_>,
         wire: Option<&WireOf<C, L>>,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
     ) {
         // Read with the place held: a refusal on the face leaves entries of the leg untold, under
         // the place (`Self::leg_refused`).
@@ -6513,11 +6540,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .leg(slot.at())
             .filter(|leg| face.legs.on_its_link(*leg));
         if let (Some(leg), Some(wire)) = (leg, wire) {
-            #[cfg(all(test, feature = "std"))]
-            if let Ok(mut written) = self.takes.legs_written.lock() {
-                written.push((at, leg.ticket));
+            #[cfg(test)]
+            {
+                let index = self.takes.legs_counted.fetch_add(1, Ordering::Relaxed);
+                if let Some(word) = self.takes.legs_written.get(index) {
+                    word.store(
+                        ((at as u64) << 32) | u64::from(leg.ticket),
+                        Ordering::Relaxed,
+                    );
+                }
             }
-            if let Some(refused) = write_entries(slot.plan(), leg.entries, &wire.actions) {
+            if let Some(refused) = write_entries(slot.plan(), leg.entries, &wire.actions, own) {
                 self.leg_refused(face, at, slot.at(), refused);
             }
         } else {
@@ -6539,6 +6572,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cold]
     #[inline(never)]
     fn leg_refused(&self, face: &DirectFace<L, C>, at: usize, slot: usize, refused: LegRefused) {
+        // A build that reaches no pace forgets a refused live declaration, as it always has: it
+        // keeps no replay to put back, and its laps are told under the face's place, not planned.
+        if !ReplayPacing::REACHABLE {
+            return;
+        }
         let Some(mut live) = self.live() else {
             return;
         };
@@ -7456,11 +7494,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         not(feature = "host-sys")
     ))]
     pub(crate) fn legs_written(&self) -> alloc::vec::Vec<(usize, u32)> {
+        let counted = self.takes.legs_counted.load(Ordering::Relaxed);
         self.takes
             .legs_written
-            .lock()
-            .map(|written| written.clone())
-            .unwrap_or_default()
+            .iter()
+            .take(counted)
+            .map(|word| {
+                let word = word.load(Ordering::Relaxed);
+                ((word >> 32) as usize, word as u32)
+            })
+            .collect()
     }
 
     /// How many faces that are up an operation reaches through the wire its hold of their place

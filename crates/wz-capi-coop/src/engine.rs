@@ -2161,10 +2161,14 @@ pub(crate) struct Takes {
     /// The turns of a face whose look made a turn of its replay (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
-    /// Each leg of a plan written to a face, in the order written: the face's place and the
-    /// ticket the decision took of it (`direct`'s `CoopEngine::write_leg`).
-    #[cfg(all(wz_plans, feature = "std"))]
-    pub(crate) legs_written: std::sync::Mutex<alloc::vec::Vec<(usize, u32)>>,
+    /// The first legs of plans written to a face, in the order written, each the face's place and
+    /// the ticket the decision took of it (`direct`'s `CoopEngine::write_leg_on`), in words of
+    /// their own, so the record takes no memory of the heap that a test of an answer counts.
+    #[cfg(wz_plans)]
+    pub(crate) legs_written: [core::sync::atomic::AtomicU64; 32],
+    /// How many legs were written (`Self::legs_written`).
+    #[cfg(wz_plans)]
+    pub(crate) legs_counted: core::sync::atomic::AtomicUsize,
     /// The legs of a plan found at their write on a link the face holds no more, or on no link,
     /// and so written to no link: the face's next link is told by its replay.
     #[cfg(wz_plans)]
@@ -8022,7 +8026,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // next link, and any other face goes.
         // A build that reaches no pace told the peer everything when the link came up.
         if up
-            && self.replay_turn(at, now_ms, &mut Legs::now(core::marker::PhantomData))
+            && self.replay_turn(at, now_ms, &mut Legs::now(core::marker::PhantomData, None))
                 == TurnEnd::EndsLink
         {
             self.engine
@@ -8387,8 +8391,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(any(wz_interest_answer, feature = "listen"))]
         self.owe_link_initial_final(at, peer_hat);
         #[cfg(wz_round)]
-        if self.begin_replay(at, now_us / 1000, &mut Legs::now(core::marker::PhantomData))
-            == TurnEnd::EndsLink
+        if self.begin_replay(
+            at,
+            now_us / 1000,
+            &mut Legs::now(core::marker::PhantomData, None),
+        ) == TurnEnd::EndsLink
         {
             self.engine
                 .transport
@@ -8807,10 +8814,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// where the query's answer goes. Found by the face's record of the link, as a lend of the
     /// link may find it held by the face's own read.
     #[cfg(feature = "queryable")]
-    fn answer_wire(&self, generation: u64) -> Option<&FaceLink<C, L>> {
-        self.session.faces.placed().find_map(|(_, place)| {
+    fn answer_wire(&self, generation: u64) -> Option<(usize, &FaceLink<C, L>)> {
+        self.session.faces.placed().find_map(|(at, place)| {
             match (place.face.up(place.row), &place.face.facts) {
-                (Some(wire), Some(facts)) if facts.generation == generation => Some(wire),
+                (Some(wire), Some(facts)) if facts.generation == generation => Some((at, wire)),
                 _ => None,
             }
         })
@@ -11998,7 +12005,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
     ) -> Option<U> {
-        self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx)))
+        self.planned_with(None, decide)
+    }
+
+    /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
+    /// the faces it chooses (`Legs::own`).
+    #[cfg(not(wz_plans))]
+    #[inline(always)]
+    fn planned_with<U>(
+        &self,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
+    ) -> Option<U> {
+        self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own)))
     }
 
     /// A publish's leg to the faces (`LinkTx`), for one that takes the session's lock its own
@@ -15654,10 +15673,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             return Ok(());
         }
-        // The query's link's place is taken before the session, as every send on it takes them.
         // Held from the first reply, so the rest and the Final join its frame and the answer
-        // leaves in one send. A hold another turn raised is that turn's to let go of.
-        self.live_on_link(|core, tx| -> Result<(), ReplyError> {
+        // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
+        // is the operation's own message: its parts are the caller's, written to the query's
+        // face as they lie.
+        let hold = !*raised;
+        let held = core::cell::Cell::new(false);
+        let reply = |actions: &LinkActions<C, SinkOf<L>>| {
+            held.set(hold && actions.hold_replies());
+            wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
+            true
+        };
+        let sent = self.planned_with(Some(&reply), |core, legs| -> Result<(), ReplyError> {
             fits(core)?;
             // A query that came in on a group is answered through the group's row's send place,
             // which the operation holds (`through_group`).
@@ -15669,7 +15696,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .find(|group| group.answers_as(generation))
             {
                 let mut answer = Some(parts);
-                through_group::<L, C>(group, tx, |push| {
+                through_group::<L, C>(group, legs.tx(), |push| {
                     push.answer(&mut |sink| {
                         if !*raised {
                             *raised = sink.hold_replies();
@@ -15681,20 +15708,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 });
                 return Ok(());
             }
-            if let Some(link) = core.answer_wire(generation) {
-                let hold = !*raised;
-                let held = send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    let held = hold && actions.hold_replies();
-                    wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
-                    held
-                });
-                if held == Some(true) {
-                    *raised = true;
-                }
+            if let Some((at, link)) = core.answer_wire(generation) {
+                let _ = legs.own(at, link, &mut None);
             }
             Ok(())
-        })
-        .unwrap_or(Ok(()))
+        });
+        if held.get() {
+            *raised = true;
+        }
+        sent.unwrap_or(Ok(()))
     }
 
     /// One turn of the answer to the query `rid` on the link of `generation` has ended, its
@@ -15735,9 +15757,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.deliver();
             return;
         }
-        // The query's link's place is taken before the session, as every send on it takes them.
-        let _ = self.live_on_link(|core, tx| {
+        // The Final joins the frame the turn's replies were held in, and the hold the turn raised is
+        // let go of after it, so the replies and the Final leave in one send: the operation's own
+        // message, written to the query's face. Whether the Final is owed is read at the decision.
+        let due_now = core::cell::Cell::new(None);
+        let end = |actions: &LinkActions<C, SinkOf<L>>| {
+            if let Some(qos) = due_now.get() {
+                actions.send_response_final(rid, qos);
+            }
+            actions.release_replies(replies);
+            true
+        };
+        let _ = self.planned_with(Some(&end), |core, legs| {
             let due = due();
+            due_now.set(due);
             // A query that came in on a group is ended through the group's row's send place,
             // which the operation holds (`through_group`).
             #[cfg(feature = "group")]
@@ -15747,7 +15780,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .joins()
                 .find(|group| group.answers_as(generation))
             {
-                through_group::<L, C>(group, tx, |push| {
+                through_group::<L, C>(group, legs.tx(), |push| {
                     push.answer(&mut |sink| {
                         if let Some(qos) = due {
                             sink.send_response_final(rid, qos);
@@ -15757,16 +15790,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 });
                 return;
             }
-            // The Final joins the frame the turn's replies were held in, and the hold the turn
-            // raised is let go of after it, so the replies and the Final leave in one send.
-            if let Some(link) = core.answer_wire(generation) {
-                send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    if let Some(qos) = due {
-                        actions.send_response_final(rid, qos);
-                    }
-                    actions.release_replies(replies);
-                    true
-                });
+            if let Some((at, link)) = core.answer_wire(generation) {
+                let _ = legs.own(at, link, &mut None);
             }
         });
         #[cfg(test)]
@@ -16882,7 +16907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         #[cfg(wz_plans)]
         let told = self.redeclare_faces();
         #[cfg(not(wz_plans))]
-        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx)));
+        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
 
@@ -17864,14 +17889,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
     }
 
     fn send_keep_alive(&self) -> Result<(), SessionClosed> {
-        // The one link's place is taken before the session, as every send on it takes them.
-        self.live_on_link(|core, tx| {
+        let keep_alive = |actions: &LinkActions<C, SinkOf<L>>| {
+            actions.send_keep_alive();
+            true
+        };
+        self.planned_with(Some(&keep_alive), |core, legs| {
             // A link that is down has no lease to keep; the session is not closed.
-            for (_, wire) in core.up_wires_at() {
-                send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    actions.send_keep_alive();
-                    true
-                });
+            let mut entry = None;
+            for (at, wire) in core.up_wires_at() {
+                let _ = legs.own(at, wire, &mut entry);
             }
         })
         .ok_or(SessionClosed)
