@@ -709,6 +709,17 @@ mod tests {
         let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
         // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
         let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let hold = |driver| {
+            // SAFETY: the pair goes whole to the transmit state, which lets the place go before the
+            // hold (`GroupTxCore::placed`).
+            unsafe {
+                wz_runtime_coop::owned_session::place_held::<
+                    _,
+                    dyn BoxedLinkDriver,
+                    wz_runtime_coop::sync::Shared,
+                >(<dyn BoxedLinkDriver as HoldsLink<_, _>>::hold(driver)?)
+            }
+        };
         // SAFETY: `hold` answers `place_held`'s pair, whose typed hold keeps the place's gate.
         let core = unsafe {
             GroupTxCore::<Rt, _>::joined(
@@ -719,19 +730,7 @@ mod tests {
                     wire: Rc::clone(wire),
                     link,
                 },
-                |driver| {
-                    // SAFETY: the pair goes whole to the transmit state, which lets the place go
-                    // before the hold (`GroupTxCore::placed`).
-                    unsafe {
-                        wz_runtime_coop::owned_session::place_held::<
-                            _,
-                            dyn BoxedLinkDriver,
-                            wz_runtime_coop::sync::Shared,
-                        >(<dyn BoxedLinkDriver as HoldsLink<_, _>>::hold(
-                            driver,
-                        )?)
-                    }
-                },
+                hold,
             )
         }
         .expect("the heap takes the driver");
