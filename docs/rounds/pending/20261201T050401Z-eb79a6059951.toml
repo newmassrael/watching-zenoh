@@ -1,0 +1,15 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"]
+decision = '''
+Owner ruling 2026-12-01 registers three release-blocking debts so a product repository can pin wz and ship the C library under its own name without copying wz's build: reusable build entry points for a pinning repository, a package build that takes the library and header names as inputs, and a shipped library free of source paths and internal names.
+'''
+changes = '''
+docs/.atomic/workspace.atomic.json: active rows debt-capi-library-build-not-reusable-by-pinning-repo, debt-capi-package-library-name-fixed, debt-capi-shipped-library-carries-source-paths, source open-debt register, OPEN, RELEASE-BLOCKING.
+'''
+verification = '''
+validate-workspace before and after: T1 orphan total 14 (ledger 14, new +0) both; T3 warn 4, T4 info 15 unchanged; inventory 383 to 386.
+Read on origin/main: crates/wz-capi-pico-lib sets [lib] name wz_capi_pico; scripts/lib/pico_windows_package.py names wz_capi_pico 15 times; crates/.cargo/capi-nostd.toml and the C library build configure no --remap-path-prefix.
+Not measured: whether the current release DLL carries source path strings; the third row says so.
+'''
+carry = '''
+The three rows go to one session as a lane; the product repository and its name are outside wz.
+'''
