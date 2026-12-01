@@ -25,12 +25,15 @@ const KEY: &str = "demo/scope/put";
 /// The second router is another node: a session holds one face for each zid.
 const SECOND_ROUTER_ZID: u8 = 0xc4;
 
-/// The policies of the build's defaults with `write-filter-scope` at `scope`; `None` where the
-/// build's domain leaves the value out, where a test of it has nothing to run.
-fn under(scope: WriteFilterScope) -> Option<SessionPolicy> {
+/// The policies of the build's defaults with `write-filter-scope` at `scope`. The test build keeps
+/// every value of a policy in its domain (`policy-selection` among the crate's dev-dependencies),
+/// so a value it leaves out is a broken test build and fails here rather than passing unrun.
+fn under(scope: WriteFilterScope) -> SessionPolicy {
     let mut policy = SessionPolicy::defaults();
-    policy.select_write_filter_scope(scope).ok()?;
-    Some(policy)
+    policy
+        .select_write_filter_scope(scope)
+        .expect("the test build keeps every value of write-filter-scope in its domain");
+    policy
 }
 
 /// A session under `policy` opened to `first`, which then dials `second` as a face of its own
@@ -99,8 +102,8 @@ fn filtered_write_reaches(
     scope: WriteFilterScope,
     to_first: usize,
     write: impl FnOnce(&Engine, wz_capi_port::FilterId) -> FilteredPut,
-) -> Option<(usize, usize)> {
-    let policy = under(scope)?;
+) -> (usize, usize) {
+    let policy = under(scope);
     let first = Router::start(CatchAll::None);
     let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
     let engine = on_two_faces(&first, &second, policy);
@@ -122,7 +125,7 @@ fn filtered_write_reaches(
     step_for(&engine, 200);
     let reached = (first.seen(|s| s.pushes) - 1, second.seen(|s| s.pushes) - 1);
     SessionDrive::close(&*engine);
-    Some(reached)
+    reached
 }
 
 /// Under `link` a put through its filter is sent to the one of two faces whose peer subscribed
@@ -138,9 +141,7 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
         let reached = filtered_write_reaches(scope, expected.0, |engine, filter| {
             engine.publish_filtered(filter, b"x", Some(&PublishOptions::put()))
         });
-        if let Some(reached) = reached {
-            assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
-        }
+        assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
     }
 }
 
@@ -163,13 +164,11 @@ fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
             assert!(matches!(first, FilteredPut::Sent(Ok(_))), "{scope:?}");
             engine.put_plain_filtered(filter, b"x", &params)
         });
-        if let Some(reached) = reached {
-            assert_eq!(
-                reached,
-                (expected.0 * 2, expected.1 * 2),
-                "{scope:?}: (first, second) puts"
-            );
-        }
+        assert_eq!(
+            reached,
+            (expected.0 * 2, expected.1 * 2),
+            "{scope:?}: (first, second) puts"
+        );
     }
 }
 
@@ -184,9 +183,7 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         (WriteFilterScope::Off, 1, 0),
         (WriteFilterScope::Session, 0, 1),
     ] {
-        let Some(policy) = under(scope) else {
-            continue;
-        };
+        let policy = under(scope);
         let router = Router::start(CatchAll::None);
         let engine = Engine::open_with_policy(
             host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial).waited_by_owner(),
@@ -232,9 +229,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
     use wz_session_core::reply_sink::ReplyView;
 
     for (scope, legs) in [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)] {
-        let Some(policy) = under(scope) else {
-            continue;
-        };
+        let policy = under(scope);
         let first = Router::start(CatchAll::None);
         let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
         let engine = on_two_faces(&first, &second, policy);
@@ -301,19 +296,18 @@ mod groups {
         }
     }
 
-    /// A member of the group under `scope`, told as `declarations` says, its read task started;
-    /// `None` where the build leaves the scope out.
+    /// A member of the group under `scope`, told as `declarations` says, its read task started.
     fn member(
         network: &Arc<Network>,
         id: u8,
         scope: WriteFilterScope,
         declarations: GroupDeclarations,
-    ) -> Option<EngineHold<Engine>> {
+    ) -> EngineHold<Engine> {
         let mut config = member_config(id, GROUP);
         config.groups[0].declarations = declarations;
-        let engine = open_member_under(network, id, config, under(scope)?).expect("it joins");
+        let engine = open_member_under(network, id, config, under(scope)).expect("it joins");
         SessionDrive::start_read_task(&*engine).expect("its read task starts");
-        Some(engine)
+        engine
     }
 
     /// Whether a datagram `member` sent carries `bytes`.
@@ -351,9 +345,7 @@ mod groups {
     fn under_link_a_group_the_filters_do_not_ask_gets_every_put() {
         for scope in [WriteFilterScope::Link, WriteFilterScope::Session] {
             let network = Arc::new(Network::default());
-            let Some(publisher) = member(&network, 1, scope, GroupDeclarations::Entities) else {
-                continue;
-            };
+            let publisher = member(&network, 1, scope, GroupDeclarations::Entities);
             let filter = filter_of(&publisher);
             assert!(
                 publisher.write_filter_active(filter),
@@ -379,22 +371,18 @@ mod groups {
     #[test]
     fn under_link_a_group_whose_member_declared_gets_the_put() {
         let network = Arc::new(Network::default());
-        let Some(publisher) = member(
+        let publisher = member(
             &network,
             1,
             WriteFilterScope::Link,
             GroupDeclarations::Mapped,
-        ) else {
-            return;
-        };
-        let Some(subscriber) = member(
+        );
+        let subscriber = member(
             &network,
             2,
             WriteFilterScope::Link,
             GroupDeclarations::Mapped,
-        ) else {
-            return;
-        };
+        );
         let filter = filter_of(&publisher);
         let opts = PublishOptions::put().with_locality(Locality::Remote);
         assert_eq!(
