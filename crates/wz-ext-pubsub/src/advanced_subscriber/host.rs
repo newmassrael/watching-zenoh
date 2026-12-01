@@ -341,7 +341,8 @@ impl Finish {
 /// sample.
 ///
 /// # Safety
-/// `owner` is a count of the subscriber the get's callback holds ([`issue_get`]).
+/// `owner` is the subscriber's part, which the engine holds for the get its column owns
+/// ([`issue_get`]).
 unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &dyn ReplyView) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
@@ -349,44 +350,43 @@ unsafe fn on_reply<E: EngineHolder>(owner: *mut c_void, reply: &dyn ReplyView) {
 }
 
 /// The get's end, its callback let go of with the tag its row kept: the finish the tag names is
-/// walked through the machine, and then the subscriber is let go of.
+/// walked through the machine. The engine lets its hold of the part go after this.
 ///
 /// # Safety
 /// As [`on_reply`]'s, called once, after the get's last call.
 unsafe fn end_get<E: EngineHolder>(owner: *mut c_void, tag: u64) {
-    // SAFETY: the caller's. The count is let go of last, so the subscriber stands while the get
-    // ends.
-    unsafe {
-        held::<E>(owner).walk(Entry::GetEnd { tag });
-        let_go::<E>(owner);
-    }
+    // SAFETY: the caller's.
+    unsafe { held::<E>(owner) }.walk(Entry::GetEnd { tag });
 }
 
-/// A subscription callback of the subscriber's own, in the engine's raw form over a count of the
-/// subscriber, which the engine lets go of with the callback: no memory is taken for it.
+/// A subscription callback of the subscriber's own, in the engine's raw form over the subscriber's
+/// part, which the engine's column holds while the row's callback stands: the subscription's own
+/// row is the column's, and a side row is tied to it ([`SessionEngine::tie_to_column`]). No
+/// memory is taken for it, and it holds nothing.
 fn own_sink<E: EngineHolder>(
     shared: &Strong<Shared<E>, ByFns>,
     call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
 ) -> SubscriberSink {
-    let context = Strong::into_raw(shared.clone());
-    // SAFETY: the context is a count of the subscriber, let go of once by `let_go` after the last
-    // call; a call reads the subscriber through a shared borrow, which it admits from any thread.
-    unsafe { SubscriberSink::raw(call, context, Some(let_go::<E>)) }
+    // SAFETY: the context is the part, which stands while the row's callback does (above); a
+    // call reads it through a shared borrow, which it admits from any thread.
+    unsafe { SubscriberSink::raw(call, Strong::as_raw(shared).cast_mut(), None) }
 }
 
-/// The subscriber a callback's context holds a count of, as the count it is, left held.
+/// The subscriber a callback's context names, its part, as a count left held: one the caller
+/// neither takes nor lets go of.
 ///
 /// # Safety
-/// `context` is a count of a subscriber ([`own_sink`], [`issue_get`]) not yet let go of.
+/// `context` is the part of a subscriber that stands for the call ([`own_sink`], [`issue_get`],
+/// [`start_job`]), or a count of one not yet let go of ([`attach_machine`]).
 unsafe fn held<E: EngineHolder>(context: *mut c_void) -> ManuallyDrop<Strong<Shared<E>, ByFns>> {
     // SAFETY: the caller's; the count is not let go of here, as the value is never dropped.
     ManuallyDrop::new(unsafe { Strong::from_raw(context) })
 }
 
-/// Let go of the count of the subscriber a callback held.
+/// Let go of a count of the subscriber: the one its column holds, by the column's let-go.
 ///
 /// # Safety
-/// As [`held`]'s, called once, after the callback's last call.
+/// `context` is a count of the subscriber given up by [`Strong::into_raw`], let go of once, here.
 unsafe fn let_go<E: EngineHolder>(context: *mut c_void) {
     // SAFETY: the caller's.
     drop(ManuallyDrop::into_inner(unsafe { held::<E>(context) }));
@@ -414,8 +414,8 @@ unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'
     shared.walk(Entry::Side(Side::Heartbeat, view));
 }
 
-/// The late-publisher liveliness subscription's callback, in the engine's raw form over a count of
-/// the subscriber ([`own_sink`]'s, let go of by [`let_go`]): walked through the machine.
+/// The late-publisher liveliness subscription's callback, in the engine's raw form over the
+/// subscriber's part, as [`own_sink`]'s: walked through the machine.
 ///
 /// # Safety
 /// As [`held`]'s.
@@ -931,17 +931,17 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
         if history.is_some_and(|h| h.detect_late_publishers) {
             let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
-            // SAFETY: the context is a count of the subscriber, let go of once by `let_go` after
-            // the last call; a call reads the subscriber through a shared borrow, which it admits
-            // from any thread.
+            // SAFETY: the context is the part, which stands while the row's callback does: the row
+            // is tied to the subscription's column below; a call reads it through a shared borrow,
+            // which it admits from any thread.
             let sink = unsafe {
                 LivelinessSink::raw(
                     on_late_publisher::<E>,
-                    Strong::into_raw(shared.clone()),
-                    Some(let_go::<E>),
+                    Strong::as_raw(shared).cast_mut(),
+                    None,
                 )
             };
-            rows.late_publishers = Some(declarer.entity(
+            let row = declarer.entity(
                 engine,
                 keyexpr,
                 EntityRole::LatePublishers,
@@ -949,7 +949,13 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     history: true,
                     sink,
                 },
-            )?);
+            )?;
+            rows.late_publishers = Some(row);
+            engine
+                .tie_to_column(row, subscriber)
+                .map_err(HostError::of(
+                    "the engine ties no side subscription to a column",
+                ))?;
         }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
@@ -957,7 +963,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         if recovery.is_some_and(|c| c.heartbeat()) {
             let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
             if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
-                rows.heartbeat = Some(declarer.entity(
+                let row = declarer.entity(
                     engine,
                     keyexpr,
                     EntityRole::Heartbeat,
@@ -965,7 +971,13 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                         allowed_origin: options.allowed_origin,
                         sink: own_sink(shared, on_heartbeat::<E>),
                     },
-                )?);
+                )?;
+                rows.heartbeat = Some(row);
+                engine
+                    .tie_to_column(row, subscriber)
+                    .map_err(HostError::of(
+                        "the engine ties no side subscription to a column",
+                    ))?;
             } else {
                 wz_session_core::diag_warn!(
                     "advanced subscriber on '{base}': heartbeat recovery was REQUESTED \
@@ -1161,8 +1173,8 @@ fn get_options<'a, E: EngineHolder>(
 /// Issue one get on `keyexpr` with `opts`, feeding each reply to the machine and running `finish`
 /// when the get is over. MUST be called with the state lock released.
 ///
-/// The get's callback names the subscriber, a count of which it holds, and carries `finish` as its
-/// tag ([`Finish::tag`]): the engine keeps both in its row of the get and hands the tag back at the
+/// The get's callback names the subscriber's part, its owner, which the engine holds for the get
+/// its column owns, and carries `finish` as its tag ([`Finish::tag`]): the engine keeps both in its row of the get and hands the tag back at the
 /// get's end, within the call for a get it refused or that reached nobody, so the subscriber keeps
 /// no record of the get and the teardown finds it by the subscriber
 /// ([`SessionEngine::cancel_gets_of`]). A get asked once the subscriber is closing is not asked.
@@ -1178,10 +1190,10 @@ fn issue_get<E: EngineHolder>(
     if shared.is_closing() {
         return;
     }
-    let owner = Strong::into_raw(shared.clone());
-    // SAFETY: the owner is a count of the subscriber, let go of once by `end_get` after the get's
-    // last call; a call reads the subscriber through a shared borrow, which it admits from any
-    // thread, and takes no lock the engine holds as it calls.
+    let owner = Strong::as_raw(shared).cast_mut();
+    // SAFETY: the owner is the part, which the engine holds for the get, its column owning it,
+    // until the get's end has run; a call reads the part through a shared borrow, which it admits
+    // from any thread, and takes no lock the engine holds as it calls.
     let callback =
         unsafe { ReplyCallback::of_owner(on_reply::<E>, owner, finish.tag(), end_get::<E>) };
     let _ = engine.get(
@@ -1563,62 +1575,43 @@ fn attach_machine<E: EngineHolder>(
 }
 
 /// Start a job of the subscriber on its engine: every `period`, `run`, one static body of the
-/// job's kind, over a weak count of the subscriber, which the engine lets go of with the job. The
-/// job takes no memory, and its run moves nothing: the count is the job's context.
+/// job's kind, over the subscriber's part, its owner, which the engine holds for the job its
+/// column owns until it lets the job go. The job takes no memory and holds nothing.
 fn start_job<E: EngineHolder>(
     engine: &E,
     shared: &Strong<Shared<E>, ByFns>,
     period: core::time::Duration,
-    run: unsafe fn(context: *mut c_void) -> bool,
+    run: unsafe fn(owner: *mut c_void) -> bool,
 ) -> Result<TickerId, HostError> {
     let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-    let context = WeakRef::into_raw(Strong::downgrade(shared));
-    // SAFETY: the context is a weak count of the subscriber, let go of once by `let_go_weak`
-    // after the job's last run; a run upgrades it, which it admits from any thread.
-    let tick = unsafe { Tick::raw(run, context, Some(let_go_weak::<E>)) };
+    // SAFETY: the owner is the part, which the engine holds for the job (above); a run reads it
+    // through a shared borrow, which it admits from any thread.
+    let tick = unsafe { Tick::of_owner(run, Strong::as_raw(shared).cast_mut()) };
     engine
         .start_ticker(period_ms, tick)
         .map_err(HostError::of("the engine runs no periodic jobs"))
 }
 
-/// The subscriber a job's weak count names, while it stands and is not closing: a job that finds
-/// none ends.
-///
-/// # Safety
-/// `context` is a weak count of a subscriber ([`start_job`]) not yet let go of.
-unsafe fn job_subscriber<E: EngineHolder>(
-    context: *mut c_void,
-) -> Option<Strong<Shared<E>, ByFns>> {
-    // SAFETY: the caller's; the count is not let go of here.
-    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>, ByFns>::from_raw(context) });
-    weak.upgrade().filter(|shared| !shared.is_closing())
-}
-
 /// The retention sweep's run, walked through the machine: the sources nobody heard from for the
-/// retention period are let go of.
+/// retention period are let go of. The job goes on until it is stopped.
 ///
 /// # Safety
-/// As [`job_subscriber`]'s.
+/// `owner` is the subscriber's part, which the engine holds for the job ([`start_job`]).
 #[cfg(feature = "advanced-retention")]
-unsafe fn sweep_job<E: EngineHolder>(context: *mut c_void) -> bool {
+unsafe fn sweep_job<E: EngineHolder>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
-    let Some(shared) = (unsafe { job_subscriber::<E>(context) }) else {
-        return false;
-    };
-    shared.walk(Entry::Tick(Job::Retention));
+    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Retention));
     true
 }
 
-/// The periodic re-ask's run, walked through the machine: each source's `_sn=last+1..` get.
+/// The periodic re-ask's run, walked through the machine: each source's `_sn=last+1..` get. The
+/// job goes on until it is stopped.
 ///
 /// # Safety
-/// As [`job_subscriber`]'s.
-unsafe fn periodic_job<E: EngineHolder>(context: *mut c_void) -> bool {
+/// As [`sweep_job`]'s.
+unsafe fn periodic_job<E: EngineHolder>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
-    let Some(shared) = (unsafe { job_subscriber::<E>(context) }) else {
-        return false;
-    };
-    shared.walk(Entry::Tick(Job::Periodic));
+    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Periodic));
     true
 }
 

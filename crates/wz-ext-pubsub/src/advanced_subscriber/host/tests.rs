@@ -122,6 +122,10 @@ struct Script {
     /// The columns' places whose walks and hand-outs a thread makes now, by that thread, read
     /// apart from `columns`, whose entry the row's retraction takes out while a walk holds it.
     walking: Mutex<Vec<(usize, std::thread::ThreadId)>>,
+    /// The jobs stopped, which run no more.
+    stopped: Mutex<Vec<TickerId>>,
+    /// The side rows tied to a column, by their rows' words and the column's.
+    ties: Mutex<Vec<(u64, u64)>>,
 }
 
 /// A column the script holds: the machine, the lock its walks and hand-outs are made under, and
@@ -196,6 +200,11 @@ impl Script {
     /// Run the `n`th job started once, as an engine runs it: moved out of the table for the run,
     /// with the table unlocked, and back after it. Whether it goes on.
     fn tick(&self, n: usize) -> bool {
+        // A stopped job runs no more, as an engine's.
+        let stopped = self.tickers.lock().unwrap()[n].0;
+        if self.stopped.lock().unwrap().contains(&stopped) {
+            return false;
+        }
         let (id, period, tick) = self.tickers.lock().unwrap().remove(n);
         let goes_on = tick.call();
         self.tickers.lock().unwrap().insert(n, (id, period, tick));
@@ -269,8 +278,9 @@ impl wz_capi_port::Tickers for Script {
         self.tickers.lock().unwrap().push((id, period_ms, tick));
         Ok(id)
     }
-    fn stop_ticker(&self, _id: TickerId) {
+    fn stop_ticker(&self, id: TickerId) {
         self.event("stop ticker");
+        self.stopped.lock().unwrap().push(id);
     }
 }
 
@@ -579,6 +589,14 @@ impl SessionEngine for Script {
                 },
             }),
         ));
+        Ok(())
+    }
+    // The script records each tie; its tests keep the part themselves.
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        self.ties
+            .lock()
+            .unwrap()
+            .push((row.bits(), column_row.bits()));
         Ok(())
     }
     fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {
@@ -1306,7 +1324,7 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
         events.iter().filter(|e| *e == "stop ticker").count(),
         if sweeps() { 2 } else { 1 }
     );
-    // The jobs end by themselves once what they work on is gone.
+    // The jobs end with the subscriber: its teardown stopped them.
     assert!(!script.tick(periodic));
     if let Some(retention) = retention {
         assert!(!script.tick(retention));
@@ -1314,10 +1332,11 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
 }
 
 /// The subscriber's jobs are handed to the engine as plain functions, one static body of each kind,
-/// over a weak count of the subscriber: no closure is made for them, and a run moves nothing out of
-/// them. Turned red by a job made as a shared closure.
+/// over the subscriber's part, their owner: no closure is made for them, a run moves nothing out of
+/// them, and each is the column's, so the engine holds the part for it. Turned red by a job made as
+/// a shared closure, or one no column owns (`Tick::raw`).
 #[test]
-fn the_subscribers_jobs_are_plain_functions_over_a_count_of_it() {
+fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(
         RecoveryConfig::new()
@@ -1334,6 +1353,13 @@ fn the_subscribers_jobs_are_plain_functions_over_a_count_of_it() {
                 .all(|(_, _, tick)| matches!(tick, Tick::Raw(_))),
             "each job is a plain function over its context"
         );
+        let place = Strong::as_raw(&subscriber.shared);
+        assert!(
+            tickers
+                .iter()
+                .all(|(_, _, tick)| tick.owner() == Some(place)),
+            "each job is owned by the subscriber's part, its column's place"
+        );
     }
     let last = script.tickers.lock().unwrap().len() - 1;
     assert!(
@@ -1341,7 +1367,7 @@ fn the_subscribers_jobs_are_plain_functions_over_a_count_of_it() {
         "the re-ask runs while the subscriber stands"
     );
     drop(subscriber);
-    assert!(!script.tick(last), "and ends once it is gone");
+    assert!(!script.tick(last), "and runs no more once it is stopped");
 }
 
 /// An engine named by its own type hosts the same subscriber as the port's object does: the same
@@ -2036,10 +2062,10 @@ fn a_gets_end_runs_the_finish_its_tag_names() {
     );
 }
 
-/// A get's one callback, a reply keyed outside the subscription and the get's end take no memory:
-/// the callback names the subscriber and carries the finish as its tag, and its end runs the
-/// finish and lets go of the count of the subscriber the callback held. Turned red by an end that
-/// keeps the count (`end_get`'s let-go).
+/// A get's one callback, a reply keyed outside the subscription and the get's end take no memory
+/// and no count: the callback names the subscriber's part, which the engine holds for the get its
+/// column owns, and carries the finish as its tag, and its end runs the finish. Turned red by a get
+/// that takes a count of the part (`issue_get`'s owner a count) or an end that lets one go.
 #[test]
 fn a_gets_callback_and_its_end_take_no_memory() {
     let script = Script::new(1);
@@ -2053,9 +2079,9 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     // The script's column holds a count of its own, which this test leaves standing.
     let standing = Strong::strong_count(&shared);
     let before = allocations();
-    let owner = Strong::into_raw(shared.clone());
-    // SAFETY: the owner is a count of the subscriber, let go of once by the end, as `issue_get`
-    // makes the callback.
+    let owner = Strong::as_raw(&shared).cast_mut();
+    // SAFETY: the owner is the part, which `shared` holds past the get, as the engine's hold does
+    // for one `issue_get` makes.
     let callback = unsafe {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<dyn SessionEngine>>,
@@ -2070,11 +2096,14 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     let during = allocations() - before;
 
     assert_eq!(during, 0, "asking and ending a get allocates nothing");
-    assert_eq!(held, standing + 1, "the callback holds the subscriber");
+    assert_eq!(
+        held, standing,
+        "the callback holds no count of the subscriber"
+    );
     assert_eq!(
         Strong::strong_count(&shared),
         standing,
-        "the callback's end let go of the subscriber"
+        "and its end lets none go"
     );
     assert!(
         delivered.lock().unwrap().is_empty(),
@@ -2082,10 +2111,11 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     );
 }
 
-/// The subscriber's own subscription callback is made over a count of it and takes no memory;
-/// the engine letting the callback go lets the count go.
+/// The subscriber's own subscription callback is made over its part and takes no memory and no
+/// count: the column the engine holds for the row keeps the part. Turned red by a callback that
+/// takes a count of the part (`own_sink`).
 #[test]
-fn the_subscribers_own_callback_takes_no_memory_and_holds_it() {
+fn the_subscribers_own_callback_takes_no_memory_and_no_count() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
@@ -2099,14 +2129,14 @@ fn the_subscribers_own_callback_takes_no_memory_and_holds_it() {
     assert_eq!(during, 0, "the callback allocates nothing");
     assert_eq!(
         Strong::strong_count(&shared),
-        standing + 1,
-        "the callback holds the subscriber"
+        standing,
+        "the callback holds no count of the subscriber"
     );
     drop(sink);
     assert_eq!(
         Strong::strong_count(&shared),
         standing,
-        "its drop let the subscriber go"
+        "and its drop lets none go"
     );
 }
 
@@ -2758,11 +2788,12 @@ fn a_form_named_in_place_reads_as_its_builders_and_gives_up_its_keep() {
     assert_eq!(Arc::strong_count(&anchor), 1);
 }
 
-/// The late-publisher subscription's callback is the engine's plain form over a count of the
-/// subscriber, so declaring it takes no closure of its own, and the engine letting it go lets go
-/// of the count.
+/// The late-publisher subscription's callback is the engine's plain form over the subscriber's
+/// part, so declaring it takes no closure of its own and no count: the row is tied to the
+/// subscription's column, which holds the part. Turned red by a callback that takes a count of the
+/// part, or a row the host does not tie (`tie_to_column`).
 #[test]
-fn the_late_publisher_callback_is_a_count_of_the_subscriber() {
+fn the_late_publisher_callback_is_plain_and_tied_to_the_column() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
@@ -2777,8 +2808,13 @@ fn the_late_publisher_callback_is_a_count_of_the_subscriber() {
     drop(sink);
     assert_eq!(
         Strong::strong_count(&subscriber.shared),
-        held - 1,
-        "letting the callback go let go of its count"
+        held,
+        "the callback held no count"
+    );
+    assert_eq!(
+        script.ties.lock().unwrap().len(),
+        1,
+        "its row is tied to the subscription's column"
     );
 }
 
