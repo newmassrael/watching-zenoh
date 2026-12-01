@@ -136,6 +136,28 @@ the receive's of one Push (client). "In" means the body is inlined into the name
 | S6 projection deleted | the owned projection of a lent record (`OwedToProjection`, `project_push`, `project_reply`, `project_request`), once the lent form carries what it exists for: a payload in shared-memory slices, a key past the bounded buffer, the timestamp stack; with it the tokio runtime's `RX_LENT_ONLY` assert | not measured | not measured | 0 |
 | **this lane** | | **-950 to -2,250** | **-2,200 to -4,900** | **not up** |
 
+What lending costs the router, measured after S5 (`wz-runtime-tokio/tests/router_hot_path_cost.rs`,
+heap allocations and the bytes they ask for per forward of one Put, against the figures recorded
+when the receive handed the router owned records):
+
+| build | case | owned record | lent record |
+|---|---|---:|---:|
+| `routing-router-hat` | Drop, 1 subscriber | 4, 378 B | 2, 98 B |
+| | Block, 1 subscriber | 2, 75 B | 2, 102 B |
+| | Drop, 16 subscribers | 64, 6,048 B | 17, 728 B |
+| | Block, 16 subscribers | 17, 735 B | 17, 762 B |
+| `+ time-hlc` | Drop, 1 / 16 | 8, 424 B / 83, 6,364 B | 2, 112 B / 17, 952 B |
+| | Block, 1 / 16 | 2, 116 B / 17, 986 B | unchanged |
+| `+ pubsub-ts-stack` | Drop, 1 / 16 | 8, 424 B / 83, 6,364 B | 9, 482 B / 84, 6,422 B |
+| | Block, 1 / 16 | 10, 554 B / 100, 7,484 B | 12, 846 B / 102, 7,776 B |
+
+A Put the router may drop is sent the one encoding of its fan-out, as one it may not, so the lent
+receive is cheaper there than the owned one was. What lending adds is 27 bytes a forward of a Put
+that may not be dropped in the plain build, and in a build with `pubsub-ts-stack` the copy of the
+lent Put each fan-out makes (one more allocation and 58 bytes a droppable Put, two and 292 a Put
+that may not be dropped): that build records its routing on each destination's message, so no
+fan-out is shared and the bytes must outlive the receive buffer.
+
 ## 5. Target bytes per case, and what cannot reach zenoh-pico in this lane
 
 | case | today | after this lane | zenoh-pico | the rest, and whose |
