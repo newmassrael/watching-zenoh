@@ -520,12 +520,16 @@ def engine_env(printed: str) -> dict[str, str]:
 
 
 def reaches_rocksdb(crates: Path, pkg: str, extra: list[str]) -> bool:
-    """Whether a build of `pkg` with the feature arguments `extra` holds `librocksdb-sys`."""
+    """Whether a build of `pkg` with the feature arguments `extra` holds `librocksdb-sys`. A
+    graph cargo could not resolve counts as holding it: the engine is then provisioned for nothing
+    at worst, where the other reading would let a leg compile the crate's own engine unseen."""
     done = subprocess.run(["cargo", "tree", "-p", pkg, *extra, "-e", "normal,build,dev",
                            "-i", "librocksdb-sys", "--depth", "0", "--quiet"],
                           cwd=crates, capture_output=True, text=True, errors="replace",
                           check=False)
-    return done.returncode == 0 and "librocksdb-sys" in done.stdout
+    if done.returncode == 0:
+        return "librocksdb-sys" in done.stdout
+    return "did not match any packages" not in done.stderr
 
 
 def rocksdb_keys(crates: Path, order: list[Key]) -> list[Key]:
@@ -798,6 +802,7 @@ class Slot:
                 event.set()
         thread.join()
         self.give_back(wait=True)
+        shutil.rmtree(self.tmp, ignore_errors=True)
         for key in self.order:
             for leg in key.legs:
                 if leg.idx not in self.ran:
