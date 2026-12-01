@@ -975,10 +975,20 @@ impl<'a> QueryOptionsOf<'a> {
     /// it is read here and in [`Self::sent_parameters`] as part of them.
     #[cfg(feature = "query-get")]
     pub fn effective_accept_replies(&self) -> ReplyKeyExpr {
+        self.effective_accept_replies_in(crate::reply_acceptance::ReplyKeyDialect::Zenoh)
+    }
+
+    /// [`Self::effective_accept_replies`] read in `dialect`, the one the session that asks the
+    /// get states ([`crate::reply_acceptance::ReplyKeyDialect`]).
+    #[cfg(feature = "query-get")]
+    pub fn effective_accept_replies_in(
+        &self,
+        dialect: crate::reply_acceptance::ReplyKeyDialect,
+    ) -> ReplyKeyExpr {
         if self.anyke {
             return ReplyKeyExpr::Any;
         }
-        ReplyKeyExpr::from_parameter_bytes(self.parameters.as_deref())
+        ReplyKeyExpr::from_parameter_bytes_in(dialect, self.parameters.as_deref())
     }
 
     /// See [`Self::effective_target`]. THE CALLER'S READING: exactly what this
