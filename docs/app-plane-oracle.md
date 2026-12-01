@@ -26,6 +26,7 @@ WZ_APP_PLANE_ORACLE_PROFILE=<the lane file> \
 | `WZ_APP_PLANE_ORACLE_PROFILE` | the lane file: the checks and wz's documents for them (below) |
 | `WZ_APP_PLANE_ORACLE_CMAKE_ARGS` | optional words added to the party project's configure, such as where the deployment's checkouts are; a word that sets `WZ_ORACLE_KEY_WIRE` or `WZ_ORACLE_KEY_IDS` to another value than the lane's binding, or `--no-warn-unused-cli`, is refused (below) |
 | `WZ_APP_PLANE_ORACLE_SCRATCH` | optional; where builds and transcripts go, by default `target/app-plane-oracle` under the artifact root |
+| `WZ_APP_PLANE_ORACLE_RELAY` | optional; `1` records the wire of every run: the dialling party connects to a `socat -x -v` relay in front of the listener, which forwards each connection and writes both directions, hex dumped and marked `>` (dialler to listener) and `<` (listener to dialler), to `runs/<check>/<direction>/wire.txt`; it is started once the listener is ready and stopped when both parties have ended. `0` or unset dials the listener directly; any other value, and `1` with no `socat` on `PATH`, refuse the run (exit 2) |
 
 `bash scripts/app-plane-oracle.sh --selftest` runs the judge on synthetic transcripts and
 nothing else; the lane runs the same selftest before anything it measures.
@@ -56,7 +57,9 @@ runs. It runs on Linux.
 4. The deployment's party project is configured out of tree into the scratch directory, its
    key wire and dictionary bound to the lane file's and read back, and built (below).
 5. Each check runs twice: wz sends and the deployment receives (`wz-sends`), then the other way
-   round (`peer-sends`). Each run gets its own copy of the check directory.
+   round (`peer-sends`). Each run gets its own copy of the check directory. wz's party runs with
+   `WZ_CAPI_LOG=1`, so a session its library refuses to open names the reason in the run's
+   `send.err` or `receive.err`, where the party's own line gives only the code.
 6. `oracle.py judge` reads the four transcripts of each check and prints one line per aspect.
 
 ## The lane file
@@ -96,7 +99,7 @@ A JSON object. The values below are SYNTHETIC; a deployment states its own.
 | `wz.features` | wz-capi-pico features wz's party needs beyond the four above, a comma list |
 | `wz.build_env` | `WZ_POLICY_*` and `WZ_LIMIT_*` values wz's build states, as a deployment's node would be built; `WZ_POLICY_REPLAY_REPLY_SHAPE` is refused, the lane states it per check |
 | `session.connect_mode` | the mode of the side that dials: `client` (default) or `peer` |
-| `session.owned_address` | optional: the node's own IPv4 address, dotted, which wz's party states in every role as the document member `zext/owned-address` through `zext_config_document`, so a party that only dials derives its zid from it under `zid-derivation = address-ports` (`wz.build_env` `WZ_POLICY_ZID_DERIVATION`). It needs `config-document` in `wz.features`, and is refused without it, as is text that is no IPv4 address of a node |
+| `session.owned_address` | optional: the node's own IPv4 address, dotted, which wz's party states in every role as the document member `zext/owned-address` through `zext_config_document`, so a party that only dials derives its zid from it under `zid-derivation = address-ports` (`wz.build_env` `WZ_POLICY_ZID_DERIVATION`). It needs `config-document` in `wz.features`, and is refused without it, as is text that is no IPv4 address of a node. A lane file whose `wz.build_env` states `WZ_POLICY_ZID_DERIVATION` `address-ports` must state it: wz's party dials in one direction of every check and has no listener to take an address from, so the lane is refused without it rather than run a side that cannot open |
 | `key_ids.dictionary` | optional: the key ids every node of the deployment shares, `[{id, key}]`; each id 1 to 65535 and named once, each key a canonical key expression named once. wz's party hands it to `zext_config_key_ids` before it opens, in every role, so its session reads a key named by one of these ids though nobody declared it. It needs `shared-key-ids` in `wz.features`, and is refused without it |
 | `key_ids.forms` | optional: the key-wire form (`declared`, `shared` or `literal`) of the `listen` side's endpoint and of the `connect` side's, which wz's party states with `zext_config_key_wire_form_for`; a side not named takes the session's form, the `key-wire-form` policy, which `wz.build_env` may state, or else the build declaration's default. The deployment's party is built with one form and plays both sides, so a lane file whose two sides come out in two forms is refused, and so is one whose form is `shared` with no dictionary |
 | `name` | lower-case letters, digits and dashes; the check directory's name |

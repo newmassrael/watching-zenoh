@@ -1410,6 +1410,42 @@ mod receiving_from_tests {
     }
 }
 
+/// The port's refusal of a queryable whose row the node's half refused: its table's cause, or a
+/// build without the queryable plane, which is the registration's only other refusal.
+#[cfg(feature = "queryable")]
+fn queryable_row_refusal(
+    refused: wz_runtime_tokio::session::QueryableAliasError,
+) -> wz_capi_port::Refusal {
+    match refused {
+        wz_runtime_tokio::session::QueryableAliasError::Refused(cause) => cause.into(),
+        _ => wz_capi_port::Refusal::NotBuilt,
+    }
+}
+
+/// The port's refusal of a liveliness token whose row the node's half refused, as
+/// [`queryable_row_refusal`] answers a queryable's.
+#[cfg(feature = "liveliness")]
+fn token_row_refusal(
+    refused: wz_runtime_tokio::session::LivelinessAliasError,
+) -> wz_capi_port::Refusal {
+    match refused {
+        wz_runtime_tokio::session::LivelinessAliasError::Refused(cause) => cause.into(),
+        _ => wz_capi_port::Refusal::NotBuilt,
+    }
+}
+
+/// The port's refusal of a liveliness subscriber whose row the node's half refused, as
+/// [`queryable_row_refusal`] answers a queryable's.
+#[cfg(feature = "liveliness")]
+fn liveliness_subscriber_row_refusal(
+    refused: wz_runtime_tokio::session::LivelinessSubscriberAliasError,
+) -> wz_capi_port::Refusal {
+    match refused {
+        wz_runtime_tokio::session::LivelinessSubscriberAliasError::Refused(cause) => cause.into(),
+        _ => wz_capi_port::Refusal::NotBuilt,
+    }
+}
+
 /// What `session`'s link is told of `row`, a subscription the registry's entry holds in the
 /// node's half, in `wire`'s form.
 fn announce_subscriber_on(
@@ -6043,16 +6079,23 @@ impl SharedSession {
         // plane, because the plane had no `tokens` slot to reach.
         // The entry's row, registered once under the id the session issued, as a subscription's
         // is: the half answers a token interest from any face with that id.
-        let row = guard.local_face.as_ref().and_then(|plane| {
-            plane
-                .session
-                .register_token_row(
-                    id,
-                    keyexpr.as_str(),
-                    options.with_links(RowLinks::of(links)),
-                )
-                .ok()
-        });
+        let row = match guard.local_face.as_ref().map(|plane| {
+            plane.session.register_token_row(
+                id,
+                keyexpr.as_str(),
+                options.with_links(RowLinks::of(links)),
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(token_row_refusal(refused));
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(tok) = announce_token_on(&face.session, row, &keyexpr, &wire) {
@@ -6178,17 +6221,24 @@ impl SharedSession {
         // session declared, however many peers it has or has not.
         // The entry's row, registered once under the id the session issued, as a subscription's
         // is; each link the restriction names is asked for the tokens it holds.
-        let row = guard.local_face.as_ref().and_then(|plane| {
-            plane
-                .session
-                .register_liveliness_subscriber_row(
-                    id,
-                    keyexpr.as_str(),
-                    options.clone().with_links(RowLinks::of(links)),
-                    sink(),
-                )
-                .ok()
-        });
+        let row = match guard.local_face.as_ref().map(|plane| {
+            plane.session.register_liveliness_subscriber_row(
+                id,
+                keyexpr.as_str(),
+                options.clone().with_links(RowLinks::of(links)),
+                sink(),
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(liveliness_subscriber_row_refusal(refused));
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(sub) =
@@ -7190,8 +7240,8 @@ impl SharedSession {
     /// reference library does (`None` retracts by id alone): the registry's half of the port's
     /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
     ///
-    /// The SSOT entry is the LOCAL registration and is recorded
-    /// unconditionally, mirroring pico: `_z_register_subscriber` records the
+    /// The SSOT entry is the LOCAL registration and is recorded whenever the
+    /// node's half takes its row, mirroring pico: `_z_register_subscriber` records the
     /// subscription in the session tables first and its wire announce to peers
     /// is best-effort after (`~/zenoh-pico/src/net/primitives.c:209-248`). So a
     /// per-face wire declare that fails (a face mid-teardown) is ignored exactly
@@ -7206,8 +7256,9 @@ impl SharedSession {
     /// is declared to only if its slot is named. The local plane is not a link and always
     /// holds it. A multicast group is a link no slot names, so a limited subscriber does not
     /// join one. Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no
-    /// entity id left, or a declaration its key names with no room for one more holder; every
-    /// `_on_links` declaration of this registry answers so.
+    /// entity id left, or a declaration its key names with no room for one more holder; or by the
+    /// node's half, whose subscriber table has no room for its row (the session's
+    /// `MAX_SUBSCRIPTIONS`). Every `_on_links` declaration of this registry answers so.
     pub(crate) fn declare_subscriber_on_links(
         &self,
         keyexpr: String,
@@ -7252,17 +7303,24 @@ impl SharedSession {
         // opened over that half, so the row hears each link its restriction admits. Each link the
         // restriction names is then told of it, the plane's as a face's; a link that refuses the
         // announcement goes untold and the row stays, for the links that took it.
-        let row = guard.local_face.as_ref().and_then(|plane| {
-            plane
-                .session
-                .register_subscriber_row_watched(
-                    &keyexpr,
-                    options,
-                    sink(),
-                    reception_watch(self.zid),
-                )
-                .ok()
-        });
+        let row = match guard.local_face.as_ref().map(|plane| {
+            plane.session.register_subscriber_row_watched(
+                &keyexpr,
+                options,
+                sink(),
+                reception_watch(self.zid),
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(refused.into());
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {
@@ -8403,17 +8461,24 @@ impl SharedSession {
         // The entry's row, registered once as a subscription's is. Its handler is minted over the
         // plane's session, and a query a face delivers is answered on that face's link and held
         // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
-        let row = guard.local_face.as_ref().and_then(|plane| {
+        let row = match guard.local_face.as_ref().map(|plane| {
             let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
-            plane
-                .session
-                .register_queryable_row(
-                    keyexpr.as_str(),
-                    options().with_links(RowLinks::of(links)),
-                    callback,
-                )
-                .ok()
-        });
+            plane.session.register_queryable_row(
+                keyexpr.as_str(),
+                options().with_links(RowLinks::of(links)),
+                callback,
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(queryable_row_refusal(refused));
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(qbl) = announce_queryable_on(&face.session, row, &keyexpr, &wire) {
@@ -15005,5 +15070,515 @@ mod dispatch_wake_tests {
         })
         .await;
         assert_ended_at_the_deadline_wake(&ended);
+    }
+}
+
+/// What a face hears of its peer's puts: the C subscriptions are rows of the node's one half,
+/// which every face is opened over, and a face's drive dispatches the peer's frames into its own
+/// session. The face is driven as `drive::open_blocking` drives an accepted one, over a link
+/// the test feeds the peer's frames.
+#[cfg(test)]
+mod face_reception_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_runtime_tokio::session_glue::{
+        drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages, RecordIntake,
+    };
+    use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+
+    /// The key every put of these tests is on.
+    const KEY: &str = "wz/rx/face";
+
+    /// Whose space the id a peer names a key by is of: its own (`M=1`), or the receiver's (`M=0`),
+    /// the form a node of fixed key ids may name a dictionary's id in.
+    #[derive(Clone, Copy)]
+    enum Mapping {
+        #[cfg(feature = "shared-key-ids")]
+        Sender,
+        #[cfg(feature = "shared-key-ids")]
+        Receiver,
+    }
+
+    /// A put the peer of `pair` sends naming its key by `id` in the receiver's space (`M=0`).
+    #[cfg(feature = "shared-key-ids")]
+    fn send_receiver_mapped(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        id: wz_session_core::wire_id::ExprId,
+        put: &[u8],
+    ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
+        let mut push = wz_session_core::push_build::build_push_aliased(id, None, put)
+            .expect("a put that encodes");
+        // The mapping bit of the Push header: clear names the receiver's space.
+        push.header &= !0x40;
+        push.keyexpr = wz_session_core::wireexpr_build::aliased_wireexpr(id, None, false)
+            .expect("an id with no suffix");
+        pair.init_actions.send_network_message(
+            wz_session_core::network_message::NetworkMessage::Push(Box::new(push)),
+            true,
+            false,
+        )
+    }
+
+    /// A link whose receive is the frames the test hands it, and whose send goes nowhere.
+    struct FedLink(tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>);
+
+    impl wz_runtime_tokio::LinkDriver for FedLink {
+        async fn open(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn send(
+            &mut self,
+            _frame: &wz_runtime_tokio::TxFrame<'_>,
+            _reliability: wz_runtime_tokio::Reliability,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn poll_event(&mut self) -> wz_runtime_tokio::LinkEvent {
+            match self.0.recv().await {
+                Some(bytes) => {
+                    wz_runtime_tokio::LinkEvent::Rx(wz_runtime_tokio::RxFrame::new(bytes))
+                }
+                None => wz_runtime_tokio::LinkEvent::Lost {
+                    cause: wz_runtime_tokio::LostCause::PeerClosed,
+                },
+            }
+        }
+    }
+
+    /// The node's ingress for the face, which every face of a session is driven with.
+    struct NodeIngress<'a>(&'a SharedSession, u64);
+
+    impl RecordIntake for NodeIngress<'_> {
+        fn judges(&self) -> bool {
+            self.0.has_policy()
+        }
+        fn admit(
+            &mut self,
+            facts: &wz_session_core::judged::JudgedFacts<'_>,
+        ) -> wz_session_core::driver_loop::Admission {
+            self.0.admit_record(self.1, facts)
+        }
+    }
+
+    /// How many of its peer's puts on [`KEY`] a C subscription of the node hears through face
+    /// `face`, made `dialled` or accepted, the subscription declared before the face came up
+    /// (`before`, the face's replay) or after it (the walk over the faces). The peer puts
+    /// twice; the count is read once the face's drive has handled both frames.
+    async fn heard_through(face: u64, dialled: bool, before: bool) -> usize {
+        heard_under(
+            SessionResources::under(SessionPolicy::defaults()),
+            face,
+            dialled,
+            before,
+            None,
+        )
+        .await
+    }
+
+    /// [`heard_through`] of a node opened with `resources`, whose peer names [`KEY`] by
+    /// `by_id`, an id of the sender's mapping, or literally where it is `None`.
+    async fn heard_under(
+        resources: SessionResources,
+        face: u64,
+        dialled: bool,
+        before: bool,
+        by_id: Option<(wz_session_core::wire_id::ExprId, Mapping)>,
+    ) -> usize {
+        let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&heard);
+        let sink: SubscriberSink = Arc::new(move || {
+            let counted = Arc::clone(&counted);
+            Box::new(move |sample: &dyn SampleView| {
+                if sample.keyexpr() == KEY {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let declare = |sink: SubscriberSink| {
+            shared
+                .port_subscriber(KEY.to_owned(), Locality::Any, sink)
+                .expect("the id space has room")
+        };
+        let _early = before.then(|| declare(Arc::clone(&sink)));
+        assert!(shared.face_up(face, &pair.resp_actions, dialled));
+        let _late = (!before).then(|| declare(sink));
+        let clock = **shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session")
+            .clock();
+        let timeouts = wz_session_core::session_timeouts::SessionTimeouts::from_build();
+        let (frames, fed) = tokio::sync::mpsc::unbounded_channel();
+        let mut link = FedLink(fed);
+        let (seen, mut handled) = tokio::sync::mpsc::unbounded_channel();
+        let drive = drive_session_until_terminal_with_extra_deadline(
+            &mut link,
+            &pair.resp_actions,
+            &mut engine,
+            None,
+            &clock,
+            &timeouts,
+            |event: IterationEvent<'_, '_>| {
+                let frame = !matches!(
+                    event,
+                    IterationEvent::Lease(_) | IterationEvent::KeepAlive(_)
+                );
+                shared.dispatch(face, event);
+                if frame {
+                    let _ = seen.send(());
+                }
+            },
+            ExtraDeadline {
+                next_ms: || shared.next_reply_deadline_ms(face),
+                revised: None,
+            },
+            LoopStages {
+                intake: NodeIngress(&shared, face),
+                after_dispatch: || core::future::ready(()),
+            },
+        );
+        let script = async {
+            for put in [b"one".as_slice(), b"two".as_slice()] {
+                match by_id {
+                    #[cfg(feature = "shared-key-ids")]
+                    Some((id, Mapping::Sender)) => {
+                        pair.init_actions.send_push_aliased(id, None, put, true)
+                    }
+                    #[cfg(feature = "shared-key-ids")]
+                    Some((id, Mapping::Receiver)) => send_receiver_mapped(&pair, id, put),
+                    // A build without the dictionary names every put literally.
+                    #[cfg(not(feature = "shared-key-ids"))]
+                    Some((_, never)) => match never {},
+                    None => pair.init_actions.send_push_literal(KEY, put, true),
+                }
+                .expect("the peer sends a put");
+                let bytes = pair
+                    .init_driver
+                    .snapshot()
+                    .sends
+                    .last()
+                    .map(|(bytes, _)| bytes.clone())
+                    .expect("the peer's put was written");
+                frames.send(bytes).expect("the drive reads its link");
+                handled.recv().await.expect("the drive handles the frame");
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = drive => panic!("the face's drive ended while the peer put"),
+            () = script => {}
+        }
+        heard.load(Ordering::SeqCst)
+    }
+
+    /// A subscription declared before a peer dialled the node's listener hears that peer's puts
+    /// on the face the listener accepted: the face's replay announces the entry's row, and the
+    /// face's dispatch reaches it in the node's half. The case of a node that declares, listens
+    /// and is dialled, which heard nothing once faces were opened over the half.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_hears_its_peers_puts_on_an_accepted_face() {
+        assert_eq!(
+            heard_through(LISTENER_FACE_STRIDE + 1, false, true).await,
+            2
+        );
+    }
+
+    /// The same subscription declared after the accepted face came up, told to it by the walk
+    /// over the faces, hears the puts as well.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_declared_later_hears_its_peers_puts_on_an_accepted_face() {
+        assert_eq!(
+            heard_through(LISTENER_FACE_STRIDE + 1, false, false).await,
+            2
+        );
+    }
+
+    /// The dial role's face, the CONTROL of the two above: the same subscription hears the
+    /// same puts there.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_hears_its_peers_puts_on_the_dialled_face() {
+        assert_eq!(heard_through(DIAL_FACE_ID, true, true).await, 2);
+    }
+
+    /// The listener every node of these tests is opened on, which its accepted faces are named by.
+    #[cfg(feature = "shared-key-ids")]
+    const LISTEN_AT: &str = "tcp/127.0.0.1:7447";
+
+    /// The resources of a node that holds a dictionary naming [`KEY`] by id 1 and names keys in
+    /// the `shared` form on its listener, as a deployment of fixed key ids opens one.
+    #[cfg(feature = "shared-key-ids")]
+    fn with_dictionary() -> SessionResources {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        let at_open = KeyIdsAtOpen {
+            ids: Some(Arc::new(
+                KeyIds::new([(1, KEY)]).expect("a valid dictionary"),
+            )),
+            links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
+        };
+        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        resources.key_ids = KeyIdPlan::new(
+            &at_open,
+            KeyWireForm::Declared,
+            &resources.session_limits,
+            &[],
+            &[LISTEN_AT.to_owned()],
+        )
+        .expect("the plan is admitted");
+        resources
+    }
+
+    /// A node that holds a dictionary hears on an accepted face a put its peer names literally.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_with_a_dictionary_hears_a_literal_put_on_an_accepted_face() {
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(
+            heard_under(with_dictionary(), face, false, true, None).await,
+            2
+        );
+    }
+
+    /// A node that holds a dictionary hears on an accepted face a put its peer names by the
+    /// dictionary's id, which nobody declared.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_with_a_dictionary_hears_a_put_by_id_on_an_accepted_face() {
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(
+            heard_under(
+                with_dictionary(),
+                face,
+                false,
+                true,
+                Some((1, Mapping::Sender))
+            )
+            .await,
+            2
+        );
+    }
+
+    /// A node that holds a dictionary hears on an accepted face a put its peer names by the
+    /// dictionary's id in the receiver's space, as a node of fixed key ids may.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_with_a_dictionary_hears_a_receiver_mapped_id_on_an_accepted_face() {
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(
+            heard_under(
+                with_dictionary(),
+                face,
+                false,
+                true,
+                Some((1, Mapping::Receiver))
+            )
+            .await,
+            2
+        );
+    }
+
+    /// The key of a second subscription of the session, below [`KEY`].
+    #[cfg(feature = "shared-key-ids")]
+    const PROBE: &str = "wz/rx/face/probe";
+
+    /// The resources of a node of fixed key ids under `policy`: a dictionary naming [`KEY`] by id 1
+    /// and [`PROBE`] by id 2, and the `shared` form on its listener.
+    #[cfg(feature = "shared-key-ids")]
+    fn with_two_keys(policy: SessionPolicy) -> SessionResources {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        let at_open = KeyIdsAtOpen {
+            ids: Some(Arc::new(
+                KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary"),
+            )),
+            links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
+        };
+        let mut resources = SessionResources::under(policy);
+        resources.key_ids = KeyIdPlan::new(
+            &at_open,
+            policy.key_wire_form(),
+            &resources.session_limits,
+            &[],
+            &[LISTEN_AT.to_owned()],
+        )
+        .expect("the plan is admitted");
+        resources
+    }
+
+    /// The subscriber declarations the face of `pair` sent its peer after its `before`-th send:
+    /// each subscriber's id and the id its key is named by.
+    #[cfg(feature = "shared-key-ids")]
+    fn subscribers_told(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        before: usize,
+    ) -> Vec<(u64, wz_session_core::wire_id::ExprId)> {
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        use wz_session_core::inbound::InboundFrame;
+        use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+        use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
+        let mut told = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                let NetworkMessage::Declare(declare) = message else {
+                    continue;
+                };
+                if let DeclareOwnedVariant::CodecZenohDeclSubscriber(subscriber) = &declare.body {
+                    let key = match &subscriber.keyexpr.body {
+                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
+                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
+                    };
+                    told.push((subscriber.id, key));
+                }
+            }
+        }
+        told
+    }
+
+    /// A listening node of fixed key ids under `policy` that declared subscriptions on [`KEY`] and
+    /// on [`PROBE`] before a peer dialled it tells the face it accepted of both, each by its
+    /// dictionary id: what the face's peer sends on a key the node was not seen to subscribe to
+    /// is the peer's to drop, and a deployment's peer then sends the probe no one answers.
+    #[cfg(feature = "shared-key-ids")]
+    async fn both_subscriptions_are_told_under(policy: SessionPolicy) {
+        let pair = wz_runtime_tokio_test_support::establish_capability_pair_between(
+            0x05,
+            0x06,
+            false,
+            false,
+            |_| {},
+        )
+        .await;
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            with_two_keys(policy),
+        )
+        .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        for key in [KEY, PROBE] {
+            shared
+                .port_subscriber(key.to_owned(), Locality::Any, Arc::clone(&sink))
+                .expect("the id space has room");
+        }
+        let before = pair.resp_driver.snapshot().sends.len();
+        // A face the first listener accepted: its faces are numbered from the first listener's
+        // range, whose endpoint is the one the shared form is stated for.
+        assert!(shared.face_up(1, &pair.resp_actions, false));
+        let mut keys: Vec<_> = subscribers_told(&pair, before)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [1, 2],
+            "each subscription told once, by its dictionary id"
+        );
+    }
+
+    /// A node opened under `MAX_SUBSCRIPTIONS` of one, as the pico ABI opens a session whose config
+    /// states no limit, refuses its second subscription by the table's cause, and tells a face it
+    /// accepts the first alone, which it hears. The shape of a node that declares a key and a probe
+    /// under it and is then dialled: since the faces share the node's half, the half's row is the
+    /// subscription's one row, and a refused row once left the second subscription declared
+    /// with nothing to announce it or deliver to it, a peer's puts on it dropped unheard. Turned
+    /// red by a declaration that keeps an entry whose row the half refused
+    /// (`SharedSession::declare_subscriber_on_links`).
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_the_half_has_no_room_for_is_refused() {
+        use wz_session_core::limit_binding::Quota;
+        let pair = wz_runtime_tokio_test_support::establish_capability_pair_between(
+            0x05,
+            0x06,
+            false,
+            false,
+            |_| {},
+        )
+        .await;
+        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        if resources
+            .session_limits
+            .select_max_subscriptions(Quota::at_most(1))
+            .is_err()
+        {
+            // A build whose domain of the limit leaves one out opens under no such bound.
+            return;
+        }
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let declare = |key: &str| {
+            shared.port_subscriber_on_links(
+                key.to_owned(),
+                WireKey::literal(),
+                Locality::Any,
+                LinkRestriction::Any,
+                None,
+                Arc::clone(&sink),
+            )
+        };
+        assert!(declare(KEY).is_ok(), "the first subscription has its row");
+        assert_eq!(
+            declare("wz/rx/face/probe").map(|declared| declared.id),
+            Err(wz_capi_port::Refusal::TableFull),
+            "the second has no row in the half and is refused"
+        );
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let face = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        assert!(face.shares_application_half());
+    }
+
+    /// Under the build's policies.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn both_subscriptions_are_told_to_an_accepted_face() {
+        both_subscriptions_are_told_under(SessionPolicy::defaults()).await;
+    }
+
+    /// Under the policies of a deployment of fixed key ids, whose declarations are replayed paced.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn both_subscriptions_are_told_to_an_accepted_face_under_fixed_keys() {
+        use wz_session_core::policy::POLICIES;
+        use wz_session_core::policy_document::Profile;
+        let mut policy = SessionPolicy::defaults();
+        let Some(profile) = Profile::find("fixed-keys") else {
+            return;
+        };
+        for statement in profile.statements {
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.id() == statement.policy)
+                .expect("declared");
+            if entry.select(&mut policy, statement.value).is_err() {
+                return;
+            }
+        }
+        both_subscriptions_are_told_under(policy).await;
+    }
+
+    /// A node that ends its push to a peer with the initial interest's Final, as the pico ABI's
+    /// does, hears on an accepted face as well.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_ends_its_push_hears_on_an_accepted_face() {
+        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        resources.initial_interest = true;
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert_eq!(heard_under(resources, face, false, true, None).await, 2);
     }
 }
