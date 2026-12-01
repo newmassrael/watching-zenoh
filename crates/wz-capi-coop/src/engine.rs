@@ -12080,12 +12080,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .0
                 .retired_groups
                 .total(groups.map(|group| group.message_reading()));
-            total.merge(&held.0.transport.links.message_reading());
+            total.merge(
+                &held
+                    .0
+                    .transport
+                    .links
+                    .message_reading(&held.0.session.faces),
+            );
             total
         }
         #[cfg(not(feature = "group"))]
         {
-            held.0.transport.links.message_reading()
+            held.0
+                .transport
+                .links
+                .message_reading(&held.0.session.faces)
         }
     }
 
