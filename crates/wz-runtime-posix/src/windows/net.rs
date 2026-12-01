@@ -425,41 +425,13 @@ impl WindowsUdpSocket {
 
 #[cfg(feature = "host-multicast")]
 impl WindowsUdpSocket {
-    /// Ask Winsock for each datagram's destination and arrival interface (`IP_PKTINFO`,
-    /// `IPV6_PKTINFO`), and take the extension function that reads them (`WSARecvMsg`, which
-    /// `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` hands, so the library imports nothing more
-    /// from `ws2_32`). Asked before the socket joins any group.
+    /// Ask Winsock for each datagram's destination and arrival interface, and keep the function
+    /// that reads them (`wz_dgram_dest::ask_destination`). Asked before the socket joins any group.
     pub(crate) fn receive_destination(&self) -> Result<(), WindowsNetError> {
-        let (level, name) = match self.local {
-            SocketAddr::V4(_) => (ws::IPPROTO_IP, ws::IP_PKTINFO),
-            SocketAddr::V6(_) => (ws::IPPROTO_IPV6, ws::IPV6_PKTINFO),
-        };
-        set_flag(self.socket, level, name).map_err(WindowsNetError::MulticastOption)?;
-        let mut function: ws::LPFN_WSARECVMSG = None;
-        let id = ws::WSAID_WSARECVMSG;
-        let mut returned: u32 = 0;
-        // SAFETY: the input is a live GUID and the output a live function pointer, each of the
-        // length passed; no overlapped call.
-        let rc = unsafe {
-            ws::WSAIoctl(
-                self.socket,
-                ws::SIO_GET_EXTENSION_FUNCTION_POINTER,
-                (&id as *const windows_sys::core::GUID).cast(),
-                core::mem::size_of_val(&id) as u32,
-                (&mut function as *mut ws::LPFN_WSARECVMSG).cast(),
-                core::mem::size_of::<ws::LPFN_WSARECVMSG>() as u32,
-                &mut returned,
-                core::ptr::null_mut(),
-                None,
-            )
-        };
-        match function {
-            Some(function) if rc == 0 => {
-                self.recv_msg.store(function as usize, Ordering::Release);
-                Ok(())
-            }
-            _ => Err(WindowsNetError::MulticastOption(last_error())),
-        }
+        let receiver = wz_dgram_dest::ask_destination(self.socket, self.local.is_ipv6())
+            .map_err(WindowsNetError::MulticastOption)?;
+        self.recv_msg.store(receiver.word(), Ordering::Release);
+        Ok(())
     }
 
     /// Take one datagram into `buf` with its source and what Winsock's control messages say of
@@ -480,145 +452,19 @@ impl WindowsUdpSocket {
         if !ready {
             return Ok(None);
         }
-        self.receive_to_within(buf, &mut [0u64; CONTROL_WORDS])
-    }
-
-    /// One `WSARecvMsg` into `buf` and the control buffer `control`: a buffer too small for the
-    /// destination's message has Winsock cut the messages short (`MSG_CTRUNC`), read as no
-    /// destination, since the one kept may not be the one sent.
-    pub(crate) fn receive_to_within(
-        &self,
-        buf: &mut [u8],
-        control: &mut [u64],
-    ) -> Result<Option<Arrival>, WindowsNetError> {
-        let recv_msg = self.recv_msg.load(Ordering::Acquire);
-        if recv_msg == 0 {
+        // SAFETY: the word is 0 or the one `receive_destination` stored from a receiver.
+        let receiver =
+            unsafe { wz_dgram_dest::Receiver::from_word(self.recv_msg.load(Ordering::Acquire)) };
+        let Some(receiver) = receiver else {
             return Ok(self
                 .receive(buf)?
                 .map(|(len, from)| Arrival::untold(len, from)));
-        }
-        // SAFETY: a non-zero word is the `WSARecvMsg` this socket's provider handed, stored as
-        // such by `receive_destination`.
-        let recv_msg: unsafe extern "system" fn(
-            ws::SOCKET,
-            *mut ws::WSAMSG,
-            *mut u32,
-            *mut windows_sys::Win32::System::IO::OVERLAPPED,
-            ws::LPWSAOVERLAPPED_COMPLETION_ROUTINE,
-        ) -> i32 = unsafe { core::mem::transmute(recv_msg) };
+        };
         self.event.before_read();
-        let mut src = RawAddr::empty();
-        let mut data = ws::WSABUF {
-            len: u32::try_from(buf.len()).unwrap_or(u32::MAX),
-            buf: buf.as_mut_ptr(),
-        };
-        let control_len = core::mem::size_of_val(control);
-        let mut msg = ws::WSAMSG {
-            name: src.as_mut_ptr(),
-            namelen: *src.size_mut(),
-            lpBuffers: &mut data,
-            dwBufferCount: 1,
-            Control: ws::WSABUF {
-                len: u32::try_from(control_len).unwrap_or(u32::MAX),
-                buf: control.as_mut_ptr().cast(),
-            },
-            dwFlags: 0,
-        };
-        let mut got: u32 = 0;
-        // SAFETY: every buffer `msg` names is live and writable for the length it gives; no
-        // overlapped call.
-        let rc = unsafe { recv_msg(self.socket, &mut msg, &mut got, core::ptr::null_mut(), None) };
-        let got = if rc == ws::SOCKET_ERROR {
-            match last_error() {
-                ws::WSAEWOULDBLOCK | ws::WSAEINTR | ws::WSAETIMEDOUT => return Ok(None),
-                ws::WSAEMSGSIZE => data.len,
-                other => return Err(WindowsNetError::Recv(other)),
-            }
-        } else {
-            got
-        };
-        *src.size_mut() = msg.namelen;
-        let from = src
-            .to_socket_addr()
-            .ok_or(WindowsNetError::Recv(ws::WSAEAFNOSUPPORT))?;
-        let written = usize::try_from(msg.Control.len)
-            .unwrap_or(0)
-            .min(control_len);
-        let (to, interface) = if msg.dwFlags & ws::MSG_CTRUNC != 0 {
-            (None, None)
-        } else {
-            // SAFETY: `control` is a live buffer of `control_len` bytes, of which Winsock wrote
-            // the first `written`.
-            destination_in(unsafe {
-                core::slice::from_raw_parts(control.as_ptr().cast::<u8>(), written)
-            })
-        };
-        Ok(Some(Arrival {
-            len: got as usize,
-            from,
-            to,
-            interface,
-        }))
+        receiver
+            .recv(self.socket, buf, wait)
+            .map_err(WindowsNetError::Recv)
     }
-}
-
-/// The words of a receive's control buffer: room for one destination message of either family,
-/// `IN6_PKTINFO` being the larger, with its header and alignment, and to spare.
-#[cfg(feature = "host-multicast")]
-const CONTROL_WORDS: usize = 16;
-
-/// The destination address and arrival interface the control messages in `control` give, walked
-/// as `WSA_CMSG_FIRSTHDR` and `WSA_CMSG_NXTHDR` walk them, every read bounded by the bytes
-/// Winsock wrote.
-#[cfg(feature = "host-multicast")]
-fn destination_in(control: &[u8]) -> (Option<IpAddr>, Option<u32>) {
-    let header = core::mem::size_of::<ws::CMSGHDR>();
-    let header_align = core::mem::align_of::<ws::CMSGHDR>();
-    // `WSA_CMSGDATA_ALIGN`: the natural alignment of the host's widest word.
-    let data_align = core::mem::align_of::<usize>();
-    let round = |n: usize, to: usize| n.div_ceil(to).saturating_mul(to);
-    let mut at = 0usize;
-    while let Some(raw) = control.get(at..at.saturating_add(header)) {
-        // SAFETY: `raw` is `size_of::<CMSGHDR>()` bytes, read unaligned.
-        let cmsg: ws::CMSGHDR = unsafe { core::ptr::read_unaligned(raw.as_ptr().cast()) };
-        if cmsg.cmsg_len < header {
-            break;
-        }
-        let data_at = at.saturating_add(round(header, data_align));
-        let data_len = cmsg.cmsg_len.saturating_sub(round(header, data_align));
-        let data = control.get(data_at..data_at.saturating_add(data_len));
-        match (cmsg.cmsg_level, cmsg.cmsg_type, data) {
-            (ws::IPPROTO_IP, ws::IP_PKTINFO, Some(data))
-                if data.len() >= core::mem::size_of::<ws::IN_PKTINFO>() =>
-            {
-                // SAFETY: `data` holds a whole `IN_PKTINFO`, read unaligned.
-                let info: ws::IN_PKTINFO =
-                    unsafe { core::ptr::read_unaligned(data.as_ptr().cast()) };
-                // SAFETY: every view of the address union is the same four bytes.
-                let addr = unsafe { info.ipi_addr.S_un.S_addr };
-                return (
-                    Some(IpAddr::V4(Ipv4Addr::from(addr.to_ne_bytes()))),
-                    Some(info.ipi_ifindex).filter(|index| *index != 0),
-                );
-            }
-            (ws::IPPROTO_IPV6, ws::IPV6_PKTINFO, Some(data))
-                if data.len() >= core::mem::size_of::<ws::IN6_PKTINFO>() =>
-            {
-                // SAFETY: `data` holds a whole `IN6_PKTINFO`, read unaligned.
-                let info: ws::IN6_PKTINFO =
-                    unsafe { core::ptr::read_unaligned(data.as_ptr().cast()) };
-                // SAFETY: every view of the address union is the same sixteen bytes.
-                let bytes = unsafe { info.ipi6_addr.u.Byte };
-                return (
-                    Some(IpAddr::V6(core::net::Ipv6Addr::from(bytes))),
-                    Some(info.ipi6_ifindex).filter(|index| *index != 0),
-                );
-            }
-            _ => {}
-        }
-        at = at.saturating_add(round(cmsg.cmsg_len, header_align));
-    }
-    (None, None)
 }
 
 impl DatagramSocket for WindowsUdpSocket {

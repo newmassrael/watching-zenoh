@@ -33,31 +33,10 @@ use wz_session_core::group_locator::sent_by_own;
 #[cfg(unix)]
 use crate::net::{PosixNetError, PosixUdpSocket};
 
-/// One datagram a group's socket read, with what the host told of its arrival beside the bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Arrival {
-    /// How many bytes of the buffer the datagram holds.
-    pub len: usize,
-    /// Where it came from.
-    pub from: SocketAddr,
-    /// The address it was sent to: `None` where the host gave none, or cut its control messages
-    /// short, which a group link reads as a datagram of no group of its own.
-    pub to: Option<IpAddr>,
-    /// The index of the interface it arrived on, `None` where the host gave none.
-    pub interface: Option<u32>,
-}
-
-impl Arrival {
-    /// A datagram of `len` bytes from `from`, of which the host told nothing more.
-    pub const fn untold(len: usize, from: SocketAddr) -> Self {
-        Self {
-            len,
-            from,
-            to: None,
-            interface: None,
-        }
-    }
-}
+/// One datagram a group's socket read, with what the host told of its arrival
+/// (`wz_dgram_dest`, the one reading both engines' group links take).
+#[cfg(feature = "host-multicast")]
+pub use wz_dgram_dest::Arrival;
 
 /// A host's datagram socket that can be a member of a multicast group: what [`GroupSockets`]
 /// asks of it beyond the link's own seam. Each host answers with its own calls; the rules of the
@@ -369,7 +348,7 @@ impl MulticastSocket for PosixUdpSocket {
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
     fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
-        self.receive_to(buf, libc::MSG_DONTWAIT)
+        self.receive_to(buf, false)
     }
 
     // A receive that passes no flag waits for the socket's receive timeout, as `recv_waiting`'s.
@@ -378,7 +357,7 @@ impl MulticastSocket for PosixUdpSocket {
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
     fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
-        self.receive_to(buf, 0)
+        self.receive_to(buf, true)
     }
 
     // A receive that asks not to wait passes `MSG_DONTWAIT`, which holds whatever the socket's

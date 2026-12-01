@@ -12,11 +12,6 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use wz_runtime_coop::group_transport::GroupInterface;
 
 use super::{call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
-#[cfg(all(
-    feature = "host-multicast",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
-use super::{errno, RawAddr};
 #[cfg(feature = "host-multicast")]
 use super::{poll_writable, set_nonblocking};
 #[cfg(all(
@@ -344,170 +339,30 @@ impl PosixUdpSocket {
     }
 }
 
-/// The words of a receive's control buffer: room for one destination message of either family,
-/// `in6_pktinfo` being the larger, with its header and alignment, and to spare.
-#[cfg(all(
-    feature = "host-multicast",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
-const CONTROL_WORDS: usize = 16;
-
 #[cfg(all(
     feature = "host-multicast",
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 impl PosixUdpSocket {
-    /// Ask the kernel for each datagram's destination and arrival interface (`IP_PKTINFO`, which
-    /// on macOS is the value of `IP_RECVPKTINFO`; `IPV6_RECVPKTINFO`), and on Linux and Android
-    /// to hand the socket only the datagrams of the groups it joined itself (`IP_MULTICAST_ALL`,
-    /// `IPV6_MULTICAST_ALL` off), which the kernel otherwise copies to every socket on the port.
+    /// Ask the kernel for each datagram's destination and arrival interface, and on Linux and
+    /// Android to hand the socket only the datagrams of the groups it joined itself
+    /// (`wz_dgram_dest::ask_destination`).
     pub(crate) fn receive_destination(&self) -> Result<(), PosixNetError> {
-        let on: c_int = 1;
-        let (level, name) = match self.local {
-            SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_PKTINFO),
-            SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO),
-        };
-        set_option(self.fd, level, name, &on).map_err(PosixNetError::MulticastOption)?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            let off: c_int = 0;
-            let (level, name) = match self.local {
-                SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL),
-                SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_ALL),
-            };
-            set_option(self.fd, level, name, &off).map_err(PosixNetError::MulticastOption)?;
-        }
-        Ok(())
+        wz_dgram_dest::ask_destination(self.fd, self.local.is_ipv6())
+            .map(|_| ())
+            .map_err(PosixNetError::MulticastOption)
     }
 
-    /// Take one datagram into `buf`, passing `flags` (`MSG_DONTWAIT` for a read that must not
-    /// wait), with its source and what the kernel's control messages say of where it was sent.
+    /// Take one datagram into `buf` with its source and what the kernel's control messages say of
+    /// where it was sent; `wait` as [`DatagramSocket::recv_waiting`] waits, else as
+    /// [`DatagramSocket::try_recv`] does not.
     pub(crate) fn receive_to(
         &self,
         buf: &mut [u8],
-        flags: c_int,
+        wait: bool,
     ) -> Result<Option<Arrival>, PosixNetError> {
-        self.receive_to_within(buf, flags, &mut [0u64; CONTROL_WORDS])
+        wz_dgram_dest::Receiver::default()
+            .recv(self.fd, buf, wait)
+            .map_err(PosixNetError::Recv)
     }
-
-    /// [`Self::receive_to`] into the control buffer `control`: a buffer too small for the
-    /// destination's message has the kernel cut the messages short (`MSG_CTRUNC`), which is read
-    /// as no destination, since the one kept may not be the one sent.
-    pub(crate) fn receive_to_within(
-        &self,
-        buf: &mut [u8],
-        flags: c_int,
-        control: &mut [u64],
-    ) -> Result<Option<Arrival>, PosixNetError> {
-        let mut src = RawAddr::empty();
-        let mut iov = libc::iovec {
-            iov_base: buf.as_mut_ptr().cast(),
-            iov_len: buf.len(),
-        };
-        // SAFETY: an all-zero `msghdr` is a valid value of it; its pointers are set below.
-        let mut msg: libc::msghdr = unsafe { core::mem::zeroed() };
-        msg.msg_name = src.as_mut_ptr().cast();
-        msg.msg_namelen = src.size();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = core::mem::size_of_val(control) as _;
-        // SAFETY: every buffer `msg` names is live and writable for the length it gives.
-        let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
-        if got < 0 {
-            return match errno() {
-                libc::EAGAIN | libc::EINTR => Ok(None),
-                other => Err(PosixNetError::Recv(other)),
-            };
-        }
-        *src.size_mut() = msg.msg_namelen;
-        let from = src
-            .to_socket_addr()
-            .ok_or(PosixNetError::Recv(libc::EAFNOSUPPORT))?;
-        let (to, interface) = if msg.msg_flags & libc::MSG_CTRUNC != 0 {
-            (None, None)
-        } else {
-            // SAFETY: `msg` is the header the kernel filled, its control buffer still live.
-            unsafe { destination_of(&msg) }
-        };
-        Ok(Some(Arrival {
-            len: got as usize,
-            from,
-            to,
-            interface,
-        }))
-    }
-}
-
-/// The destination address and arrival interface the control messages of `msg` give, `None` for
-/// either a message does not give.
-///
-/// # Safety
-/// `msg` is a header `recvmsg` filled, whose control buffer is live.
-#[cfg(all(
-    feature = "host-multicast",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
-unsafe fn destination_of(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
-    // SAFETY: the caller's contract; each header the walk gives lies in the control buffer.
-    let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(msg) };
-    while !cmsg.is_null() {
-        // SAFETY: `cmsg` is a header of the buffer, which the kernel wrote.
-        let (level, kind, len) =
-            unsafe { ((*cmsg).cmsg_level, (*cmsg).cmsg_type, (*cmsg).cmsg_len) };
-        // SAFETY: the data of a header lies right after it, in the buffer.
-        let data = unsafe { libc::CMSG_DATA(cmsg) };
-        let holds = |size: usize| {
-            // SAFETY: `CMSG_LEN` only computes.
-            let need = unsafe { libc::CMSG_LEN(size as c_uint) };
-            wide(len) >= wide(need)
-        };
-        if level == libc::IPPROTO_IP
-            && kind == libc::IP_PKTINFO
-            && holds(size_of::<libc::in_pktinfo>())
-        {
-            // SAFETY: the message holds a whole `in_pktinfo`, read where it lies, unaligned.
-            let info: libc::in_pktinfo = unsafe { core::ptr::read_unaligned(data.cast()) };
-            return (
-                Some(IpAddr::V4(Ipv4Addr::from(
-                    info.ipi_addr.s_addr.to_ne_bytes(),
-                ))),
-                index_of(info.ipi_ifindex),
-            );
-        }
-        if level == libc::IPPROTO_IPV6
-            && kind == libc::IPV6_PKTINFO
-            && holds(size_of::<libc::in6_pktinfo>())
-        {
-            // SAFETY: the message holds a whole `in6_pktinfo`, read where it lies, unaligned.
-            let info: libc::in6_pktinfo = unsafe { core::ptr::read_unaligned(data.cast()) };
-            return (
-                Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr))),
-                index_of(info.ipi6_ifindex),
-            );
-        }
-        // SAFETY: `cmsg` is a header of `msg`'s buffer.
-        cmsg = unsafe { libc::CMSG_NXTHDR(msg, cmsg) };
-    }
-    (None, None)
-}
-
-/// A length as the kernel's field gives it, of whichever integer type the host's header declares
-/// (`cmsg_len` is a `size_t` on some, a `socklen_t` on others); one past `usize` reads as 0.
-#[cfg(all(
-    feature = "host-multicast",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
-fn wide(length: impl TryInto<usize>) -> usize {
-    length.try_into().unwrap_or(0)
-}
-
-/// An interface index as the kernel's field gives it, of whichever integer type the host's header
-/// declares; zero names none.
-#[cfg(all(
-    feature = "host-multicast",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
-fn index_of(index: impl TryInto<u32>) -> Option<u32> {
-    index.try_into().ok().filter(|index| *index != 0)
 }

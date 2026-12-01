@@ -726,108 +726,56 @@ impl Told {
     }
 }
 
-/// The datagrams a group link's reader keeps, by where each was sent: those sent to its group or
-/// one of its `#join=` groups, and, for a link pinned to an interface, that arrived on it where
-/// the host says which. A host's wildcard-bound receiver is handed what any socket of the host
-/// joined on its port (Linux's `IP_MULTICAST_ALL`, on by default), so without this a link on a
-/// port another group shares reads that group's members as its own. Every datagram dropped is
-/// counted ([`Self::foreign`]).
 #[cfg(feature = "host-multicast")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Destinations {
-    /// The addresses kept: the group's and its `#join=` groups'.
-    kept: Vec<IpAddr>,
-    /// The interface a datagram must have arrived on, where the link is pinned to one.
-    interface: Option<u32>,
-    /// Whether datagrams are judged at all: a reader over sockets that tell no destination keeps
-    /// every one, as a reader did before destinations were read.
-    judged: bool,
-    /// How many datagrams were dropped as not this link's.
-    foreign: core::cell::Cell<u32>,
+pub use wz_dgram_dest::Destinations;
+
+/// Whether `destinations` keeps the datagram `arrival` tells of, counting it in `foreign` when they
+/// do not: the rule says which, the link counts what it drops.
+#[cfg(feature = "host-multicast")]
+fn kept_by(destinations: &Destinations, foreign: &mut u32, arrival: &Arrival) -> bool {
+    let kept = destinations.keeps(arrival);
+    if !kept {
+        *foreign = foreign.saturating_add(1);
+    }
+    kept
 }
 
+/// The destinations a link of `plan` keeps: its group, its `#join=` groups and, for a link whose
+/// locator `pinned` an interface, that interface.
 #[cfg(feature = "host-multicast")]
-impl Destinations {
-    /// Every datagram kept: the reader of sockets whose destinations are not read.
-    pub fn unjudged() -> Self {
-        Self {
-            kept: Vec::new(),
-            interface: None,
-            judged: false,
-            foreign: core::cell::Cell::new(0),
+fn destinations_of(plan: &Plan<'_>, pinned: bool) -> Destinations {
+    match plan {
+        Plan::V4 {
+            group,
+            iface,
+            joins,
+        } => {
+            let interface = iface.filter(|_| pinned).and_then(|address| {
+                let mut index = [0u32];
+                match interfaces::interface_indices_of_address(IpAddr::V4(address), &mut index) {
+                    Ok(Kept {
+                        len: 1,
+                        more: false,
+                    }) => index.first().copied().filter(|index| *index != 0),
+                    _ => None,
+                }
+            });
+            Destinations::of_groups(
+                core::iter::once(IpAddr::V4(*group)).chain(joins.iter().copied()),
+                interface,
+            )
         }
-    }
-
-    /// The datagrams sent to one of `kept` kept, and, with `interface`, only those that
-    /// arrived on it where the host says which.
-    pub fn of_groups(kept: impl IntoIterator<Item = IpAddr>, interface: Option<u32>) -> Self {
-        Self {
-            kept: kept.into_iter().collect(),
-            interface,
-            judged: true,
-            foreign: core::cell::Cell::new(0),
-        }
-    }
-
-    /// The destinations of a link of `plan`: its group, its `#join=` groups and, for a link
-    /// whose locator `pinned` an interface, that interface.
-    fn of_plan(plan: &Plan<'_>, pinned: bool) -> Self {
-        match plan {
-            Plan::V4 {
-                group,
-                iface,
-                joins,
-            } => {
-                let interface = iface.filter(|_| pinned).and_then(|address| {
-                    let mut index = [0u32];
-                    match interfaces::interface_indices_of_address(IpAddr::V4(address), &mut index)
-                    {
-                        Ok(Kept {
-                            len: 1,
-                            more: false,
-                        }) => index.first().copied().filter(|index| *index != 0),
-                        _ => None,
-                    }
-                });
-                Self::of_groups(
-                    core::iter::once(IpAddr::V4(*group)).chain(joins.iter().copied()),
-                    interface,
-                )
-            }
-            Plan::V6 {
-                group,
-                iface,
-                joins,
-            } => Self::of_groups(
-                core::iter::once(IpAddr::V6(*group)).chain(joins.iter().copied()),
-                iface
-                    .filter(|_| pinned)
-                    .map(|pinned| pinned.index)
-                    .filter(|index| *index != 0),
-            ),
-        }
-    }
-
-    /// Whether the datagram `arrival` tells of is this link's, counting it when it is not. A
-    /// datagram whose destination the host did not tell is not: it may be any group's.
-    fn keeps(&self, arrival: &Arrival) -> bool {
-        if !self.judged {
-            return true;
-        }
-        let ours = arrival.to.is_some_and(|to| self.kept.contains(&to))
-            && match (self.interface, arrival.interface) {
-                (Some(want), Some(came)) => want == came,
-                _ => true,
-            };
-        if !ours {
-            self.foreign.set(self.foreign.get().saturating_add(1));
-        }
-        ours
-    }
-
-    /// How many datagrams were dropped as not this link's.
-    pub fn foreign(&self) -> u32 {
-        self.foreign.get()
+        Plan::V6 {
+            group,
+            iface,
+            joins,
+        } => Destinations::of_groups(
+            core::iter::once(IpAddr::V6(*group)).chain(joins.iter().copied()),
+            iface
+                .filter(|_| pinned)
+                .map(|pinned| pinned.index)
+                .filter(|index| *index != 0),
+        ),
     }
 }
 
@@ -878,7 +826,7 @@ fn lay_link_told<S: MulticastSocket>(
     #[cfg(feature = "host-multicast")]
     let destinations = match told {
         Told::Destination if S::GIVES_DESTINATION => {
-            Destinations::of_plan(&link.plan, cfg.iface.is_some())
+            destinations_of(&link.plan, cfg.iface.is_some())
         }
         _ => Destinations::unjudged(),
     };
@@ -1058,6 +1006,8 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     group: SocketAddr,
     /// The datagrams kept, by where they were sent: another group's on the same port is dropped.
     destinations: Destinations,
+    /// How many datagrams were dropped as sent to no group of this link's.
+    foreign: u32,
     /// What each datagram is read into: a buffer the session lent, or the half's own.
     rx: ManuallyDrop<GroupRx<Vec<u8>>>,
     /// The length and source of the datagram the last receive lent, which lies in `rx` until the
@@ -1134,9 +1084,7 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
 
     /// How many datagrams the reader dropped as sent to no group of this link's.
     pub fn foreign(&self) -> u32 {
-        self.receive
-            .as_ref()
-            .map_or(0, |receive| receive.destinations.foreign())
+        self.receive.as_ref().map_or(0, |receive| receive.foreign)
     }
 
     /// The group and port this transport sends to.
@@ -1176,6 +1124,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             own,
             group,
             destinations,
+            foreign: 0,
             rx: ManuallyDrop::new(rx),
             lent: None,
             kept: None,
@@ -1222,15 +1171,15 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 self.armed_ms = Some(ms);
             }
             match socket.recv_waiting_to(self.rx.as_mut_slice()) {
-                Ok(Some(arrival))
-                    if self.own.is_some_and(|own| sent_by_own(own, arrival.from))
-                        || !self.destinations.keeps(&arrival) =>
-                {
-                    left_us = deadline_us.saturating_sub(now_us());
-                }
                 Ok(Some(arrival)) => {
-                    self.kept = Some((arrival.len, arrival.from));
-                    return true;
+                    if self.own.is_some_and(|own| sent_by_own(own, arrival.from))
+                        || !kept_by(&self.destinations, &mut self.foreign, &arrival)
+                    {
+                        left_us = deadline_us.saturating_sub(now_us());
+                    } else {
+                        self.kept = Some((arrival.len, arrival.from));
+                        return true;
+                    }
                 }
                 // The time ran out, or a signal cut the wait short: the read goes on.
                 Ok(None) => return false,
@@ -1265,7 +1214,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 // The buffer no longer holds what the last receive lent.
                 self.lent = None;
                 if self.own.is_some_and(|own| sent_by_own(own, arrival.from))
-                    || !self.destinations.keeps(&arrival)
+                    || !kept_by(&self.destinations, &mut self.foreign, &arrival)
                 {
                     ReadyRead::Nothing
                 } else {
@@ -1303,10 +1252,13 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         let own = self.own;
         loop {
             match socket.try_recv_to(self.rx.as_mut_slice()) {
-                Ok(Some(arrival))
+                Ok(Some(arrival)) => {
                     if own.is_some_and(|own| sent_by_own(own, arrival.from))
-                        || !self.destinations.keeps(&arrival) => {}
-                Ok(Some(Arrival { len, from, .. })) => {
+                        || !kept_by(&self.destinations, &mut self.foreign, &arrival)
+                    {
+                        continue;
+                    }
+                    let Arrival { len, from, .. } = arrival;
                     f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
                     self.lent = Some((len, from));
                     return true;
@@ -3052,42 +3004,6 @@ mod tests {
         );
     }
 
-    /// A datagram is read with the address it was sent to and the interface it arrived on; a
-    /// control buffer too small for that message has the kernel cut the messages short, and the
-    /// destination is then none, never a part of one. Over the loopback address, which needs no
-    /// multicast route. Turned red by a receive that reads a destination out of messages the
-    /// kernel cut short, or that reads none from whole ones.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    #[test]
-    fn a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none() {
-        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
-        read.receive_destination()
-            .expect("the destination is asked for");
-        let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
-        let mut buf = [0u8; 16];
-        let mut take = |control: &mut [u64]| {
-            write.send_to(read.local(), b"where").expect("sent");
-            for _ in 0..200 {
-                if let Some(arrival) = read
-                    .receive_to_within(&mut buf, libc::MSG_DONTWAIT, control)
-                    .expect("a receive")
-                {
-                    return arrival;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            panic!("the datagram never arrived");
-        };
-        let whole = take(&mut [0u64; 16]);
-        assert_eq!(whole.len, 5);
-        assert_eq!(whole.to, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        assert!(whole.interface.is_some(), "the interface it arrived on");
-        let cut = take(&mut [0u64; 1]);
-        assert_eq!(cut.len, 5, "the bytes are whole");
-        assert_eq!((cut.to, cut.interface), (None, None), "no destination");
-    }
-
     /// A group link's reader keeps a datagram sent to its own group's address and drops, counting
     /// it, one sent to another address; one whose destination the host did not tell is dropped
     /// too. Over unicast datagrams on the loopback address, whose destination the reader judges as
@@ -3134,7 +3050,6 @@ mod tests {
             !untold.keeps(&Arrival::untold(1, from)),
             "no destination, not kept"
         );
-        assert_eq!(untold.foreign(), 1);
         assert!(
             Destinations::unjudged().keeps(&Arrival::untold(1, from)),
             "CONTROL"

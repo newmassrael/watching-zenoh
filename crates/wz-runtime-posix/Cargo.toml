@@ -41,6 +41,9 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
 # cannot resolve, a scouting membership the kernel refused): records where a build turns on
 # `wz-session-core/log`, nothing otherwise, so a library that installs no logger links no facade.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std"] }
+# Where each datagram of a group link was sent, read from the host's control messages, and which
+# of them the link keeps by that: the one reading the tokio engine's group links take too.
+wz-dgram-dest = { path = "../wz-dgram-dest", optional = true }
 
 # The POSIX hosts' system calls (`clock_gettime`, `getrandom`, `socket`, `poll`, `recvfrom`,
 # `write`). No `std` feature: this crate is `#![no_std]`, and `libc` is the C library's own names.
@@ -122,7 +125,7 @@ session-slot = ["wz-runtime-coop/session-slot"]
 # (`scouting`). The heap profile's: the table and the members are lists the host sizes. A POSIX
 # build without it still lays a group link's two sockets from the same plan (`multicast::lay_link`),
 # which holds no heap.
-host-multicast = ["alloc"]
+host-multicast = ["alloc", "dep:wz-dgram-dest"]
 # A scouting window's socket joined to the scouting group beside its ask sockets (`scouting`), a
 # behaviour zenoh-pico's scout does not have: it hears a Hello sent to the group rather than to the
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask
