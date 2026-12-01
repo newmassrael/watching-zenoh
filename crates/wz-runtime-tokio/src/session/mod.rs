@@ -2425,7 +2425,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         match msg {
             #[cfg(all(feature = "transport-unicast", feature = "query-get"))]
             wz_session_core::network_message::NetworkMessage::Request(request) => {
-                self.finalize_local_query(request.rid)
+                self.end_refused_leg(request.rid)
             }
             #[cfg(feature = "liveliness-get")]
             wz_session_core::network_message::NetworkMessage::Interest(interest) => {
@@ -3199,11 +3199,36 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Its one caller is the shared query body, which exists with `transport-unicast`.
     #[cfg(all(feature = "transport-unicast", feature = "query-get"))]
     fn finalize_local_query(&self, rid: wz_session_core::wire_id::RequestId) {
+        self.deliver_own_final(rid, true);
+    }
+
+    /// The Final of the leg of the session's own get `rid` that its egress refused, as upstream's
+    /// multiplexer sends a refused Request's face its `ResponseFinal`
+    /// (`zenoh/src/net/primitives/mux.rs` @ `fn send_request(&self, msg: &mut Request) -> bool {`):
+    /// that leg alone ends, and the leg of the session's own queryables, which no egress refuses,
+    /// keeps the get's row and ends it with its own Final.
+    #[cfg(all(
+        feature = "access-acl",
+        feature = "transport-unicast",
+        feature = "query-get"
+    ))]
+    fn end_refused_leg(&self, rid: wz_session_core::wire_id::RequestId) {
+        self.deliver_own_final(rid, false);
+    }
+
+    /// One Final of the session's own get `rid`, handed to its pending entry under the session's
+    /// [`LocalDeliveryDrain`]: the leg of its own queryables', which first lets go of the get's
+    /// row and sends nothing while a handler or a kept query still holds it (`ends_row`), or a
+    /// leg that holds no row.
+    #[cfg(all(feature = "transport-unicast", feature = "query-get"))]
+    fn deliver_own_final(&self, rid: wz_session_core::wire_id::RequestId, ends_row: bool) {
+        #[cfg(not(feature = "query-queryable"))]
+        let _ = ends_row;
         match self.local_delivery {
             LocalDeliveryDrain::Caller => {
                 self.drain_deferred_fires_settled();
                 #[cfg(feature = "query-queryable")]
-                if !end_own_query(&self.final_holds, rid) {
+                if ends_row && !end_own_query(&self.final_holds, rid) {
                     return;
                 }
                 R::with_mutex_mut(&self.observer, |observer| {
@@ -3217,7 +3242,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 let holds = self.final_holds.clone();
                 self.fires.stage(Box::new(move || {
                     #[cfg(feature = "query-queryable")]
-                    if !end_own_query(&holds, rid) {
+                    if ends_row && !end_own_query(&holds, rid) {
                         return;
                     }
                     R::with_mutex_mut(&observer, |observer| {
