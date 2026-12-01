@@ -431,7 +431,9 @@ impl<W: WordCell> RowGate<W> {
 /// a row built once for the session that goes with it (the direct form's face row, `FaceGate`)
 /// has no place that outlives it, so a table's generation buys it nothing.
 pub struct GateTable<W: WordCell> {
-    gates: NonNull<RowGate<W>>,
+    /// Where the gates lie; `None` for a table of no gate, which is then all zero bytes and is
+    /// written with the zeroed words beside it in the state of a form that takes no gate of it.
+    gates: Option<NonNull<RowGate<W>>>,
     len: usize,
 }
 
@@ -439,7 +441,7 @@ impl<W: WordCell> GateTable<W> {
     /// A table of no gate: one that gates no link, as a build none of whose links takes a gate of
     /// it lays out.
     pub const EMPTY: Self = Self {
-        gates: NonNull::dangling(),
+        gates: None,
         len: 0,
     };
 
@@ -451,7 +453,10 @@ impl<W: WordCell> GateTable<W> {
     /// but the table and the places it hands out for as long as the table or any place it handed
     /// out is held: they are never dropped, moved or written whole again in that time.
     pub const unsafe fn over(gates: NonNull<RowGate<W>>, len: usize) -> Self {
-        Self { gates, len }
+        Self {
+            gates: Some(gates),
+            len,
+        }
     }
 
     /// The table over `rows`, a table the session's arena lent, each of whose rows is made a gate
@@ -467,7 +472,7 @@ impl<W: WordCell> GateTable<W> {
     ) -> Self {
         while rows.push(RowGate::empty()).is_ok() {}
         let len = rows.len();
-        let gates = NonNull::new(rows.as_mut_ptr()).unwrap_or(NonNull::dangling());
+        let gates = NonNull::new(rows.as_mut_ptr());
         // The lent table's handle owns no memory and its rows owe no drop: letting it go without
         // its drop leaves the gates where the arena lent them, the table's from here on.
         core::mem::forget(rows);
@@ -486,9 +491,12 @@ impl<W: WordCell> GateTable<W> {
 
     /// The gates, where they lie.
     fn gates(&self) -> &[RowGate<W>] {
+        let Some(gates) = self.gates else {
+            return &[];
+        };
         // SAFETY: the table's contract (`Self::over`): `len` gates written whole lie at `gates`,
         // reached through shared references alone.
-        unsafe { core::slice::from_raw_parts(self.gates.as_ptr().cast_const(), self.len) }
+        unsafe { core::slice::from_raw_parts(gates.as_ptr().cast_const(), self.len) }
     }
 
     /// How many gates hold a live link now.
@@ -1007,6 +1015,26 @@ mod tests {
     /// does not resolve an old place, whose generation it left. Turned red by a table that takes a
     /// live gate, a retire that leaves the generation where it was, or a placement that writes a
     /// gate back to its first generation.
+    /// The table of no gate gates no link and is all zero bytes, so a form that takes no gate of
+    /// it writes it with the zeroed words beside it. Turned red by an empty table that names a
+    /// place, or by a placement on it that answers a gate.
+    #[test]
+    fn the_empty_gate_table_is_zero_bytes_and_gates_no_link() {
+        let table = GateTable::<Cell<u64>>::EMPTY;
+        // SAFETY: `GateTable` is plain data; its bytes are read, not its gates.
+        let bytes: [u8; core::mem::size_of::<GateTable<Cell<u64>>>()] =
+            unsafe { core::mem::transmute(GateTable::<Cell<u64>>::EMPTY) };
+        assert!(bytes.iter().all(|byte| *byte == 0), "all zero bytes");
+        assert_eq!((table.len(), table.live()), (0, 0));
+        let drops = Cell::new(0);
+        let link = counted(1, &drops);
+        // SAFETY: the link lies here for the whole test.
+        assert!(
+            unsafe { table.place(NonNull::from(&link)) }.is_none(),
+            "no gate to take"
+        );
+    }
+
     #[test]
     fn a_gate_table_takes_a_gate_once_and_answers_a_stale_place_gone() {
         let drops = Cell::new(0);
