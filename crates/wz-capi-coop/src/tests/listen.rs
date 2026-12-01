@@ -1524,7 +1524,7 @@ fn each_faces_record_lies_in_its_row() {
 /// the link go, every row's word holds no due, though the link's halves may still be held, so a
 /// write of the link let go of would show here. CONTROL: an established face's row holds its
 /// link's due before the close. Turned red by a slot that lets its link go and keeps the lend
-/// (`DirectSlot::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
+/// (`DirectFace::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
 /// under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
