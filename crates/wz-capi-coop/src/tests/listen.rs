@@ -1565,7 +1565,7 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
 /// read's quiet pass waited and its wait came back at the declaration, with no time spent. Turned
 /// red by a wait that keeps the bound with a count moved (`Core::idle_wait`), which spends the
 /// session's bound of 10 s before the look, or by a pass that steps the face with no look while
-/// the count is owed (`CoopEngine::quiet_pass`). Run under each seed of `SEEDS`.
+/// the count is owed (`CoopEngine::quiet_reading`). Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
 fn a_declaration_a_step_with_no_look_reads_is_looked_at_by_the_next_read_with_no_wait() {

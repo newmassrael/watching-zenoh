@@ -4154,6 +4154,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// `single_read`). An engine that reads continuously on its own runtime answers `Z_OK` for a
 /// live session; one the program steps reads here. A null or closed session answers
 /// `_Z_ERR_SESSION_CLOSED`, the code pico's session check uses.
+///
+/// A session has one reader at a time. A `zp_read` made while another reads it (a second
+/// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
+/// answers `Z_OK`: it waits for the reader to finish for at most the session's wait for input
+/// (pico's socket timeout), so a program reading in a loop does not spin. zenoh-pico's read
+/// waits on its receive mutex with no bound; to a program that reads its session from one
+/// thread, as pico documents, the two are the same.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read(

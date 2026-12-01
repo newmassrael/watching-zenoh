@@ -33,7 +33,9 @@ pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
 /// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as
 /// well). `Z_OK` once the step ran, `ZEXT_ERR_READ_TASK_RUNS` while the session's read task
 /// runs, `Z_ERR_SESSION_CLOSED` for a closed session, `ZEXT_ERR_UNSUPPORTED` for a session
-/// whose engine runs it on a thread of its own, and `Z_ERR_NULL` for a null session.
+/// whose engine runs it on a thread of its own, and `Z_ERR_NULL` for a null session. A session has
+/// one reader at a time: a step made while another thread's step reads it reads nothing and answers
+/// `Z_OK`, having waited for that step for at most `timeout_ms` and the session's wait for input.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null.

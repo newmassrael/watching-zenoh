@@ -44,7 +44,7 @@ use crate::executor::SpawnRefusal;
 use crate::faces::Accepted;
 use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, Wire,
+    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, WaitRoom, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -1317,9 +1317,11 @@ impl<T: TransportFaces> TransportState<T> {
     /// What a read waits on for at most `most` milliseconds: the input of every link and port, and
     /// each group's after them, since a wait over several is made by the first and a link's names a
     /// group's socket to the platform beside its own; `beside` ends it as well. `now_us` reads the
-    /// session's clock, once, and only for a face with a time to be looked at again.
+    /// session's clock, once, and only for a face with a time to be looked at again. Gathered in
+    /// `room`, the reader's buffer ([`LinkSupervisor::idle_wait`]).
     pub fn idle_wait(
         &mut self,
+        room: &mut WaitRoom,
         rows: &FaceRowsOf<T>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
@@ -1332,7 +1334,8 @@ impl<T: TransportFaces> TransportState<T> {
             .filter_map(|(_, group)| GroupRecord::input(group));
         #[cfg(not(feature = "group"))]
         let others = core::iter::empty();
-        self.links.idle_wait(rows, most, now_us, others, beside)
+        self.links
+            .idle_wait(room, rows, most, now_us, others, beside)
     }
 
     /// Ask each group's session to stop, so that its next step tells the group it leaves and lets
