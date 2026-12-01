@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Step B of the owner's limits decision of 2026-12-01: no preset table lives in code (SessionLimits::PICO_PRESET is no longer generated), the pico preset's Kconfig states only bounds zenoh-pico itself has (MAX_FACES, UDP_PORT_SLOTS, MAX_TASKS, MAX_ACCEPT_PENDING, RX_POOL_BUFFERS, TX_POOL_SLOTS, APP_LINK_QUEUE_BYTES), each reason citing zenoh-pico, which wz_config.py now refuses a preset without; the two MCU images state the other values in their own Kconfig, unchanged value for value. With the tables walked as one body over a slice (Round of item 372), the larger capacities this moves the size cases to cost no code: the Windows twin's session text falls 1,768 bytes. The capacity text gate prints a row a landing tightened and refuses nothing for it.
+'''
+changes = '''
+- deploy/wz-config.toml: [limit.pico_preset] kept on 7 limits with zenoh-pico citations; scripts/lib/wz_config.py: the rule, the citation check and its selftest, PICO_PRESET no longer emitted; regenerated limits_generated.rs, Kconfig.limits, Kconfig.capabilities, zenoh-pico_defconfig.
+- deploy/zephyr-capi-pico/prj.conf and zephyr-mcu-speed/arm_w.conf state their own 25 and 24 values.
+- Code and tests that read PICO_PRESET read BUILD or a stated snapshot (session-core limits, limit_corpus, limit_binding; capi-coop arena tests; capi-pico session_memory_door); docs/c-abi-engine-and-memory.md notes Q3 superseded.
+- scripts/lib/capacity_text_gate.py: a tighter row is printed, not refused; deploy/capacity_text.json: the carry now read.
+- Register: debt-pico-preset-table-in-code paid by this item.
+'''
+verification = '''
+- Every limit of the two MCU images and of the zenoh-pico defconfig compared before and after with kconfiglib: the MCU images unchanged (122 values each); the defconfig moves only the 37 values zenoh-pico bounds by no count, to the build's.
+- wz_config.py --check, --selftest (580 arms) and --check-presets pass; Layer C1pc passes; wz-session-core limit tests, wz-capi-coop arena tests, clippy of both pass.
+- Layer C1cs against main at the same base: sessions text of every pico coop case falls (Windows twin 244,739 to 242,971; peer 80,192 to 80,017; client 60,989 to 60,786; on-use 68,543 to 68,372), connectivity 7,082 to 7,039; its other failing legs are main's and each failed at the base too.
+- capacity_text_gate.py --selftest passes; --measure reads 55, 22 and 17 functions.
+'''
+carry = '''
+- 94 functions still move with a capacity; CoopEngine::look grew on main (34 to 58 B) before this item: its frame holds a value sized by a table.
+- Main's C1cs ratchets (sessions, connectivity, inline copies) are red at the base; this item lowers each it touches.
+'''
