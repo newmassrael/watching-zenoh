@@ -65,6 +65,11 @@
       "branches": null,
       "functions": null
     },
+    "crates/wz-capi-pico/src/drive_mode.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
     "crates/wz-capi-pico/src/time_base.rs": {
       "lines": null,
       "branches": null,

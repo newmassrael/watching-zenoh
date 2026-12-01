@@ -621,6 +621,10 @@ mod session_place;
 // (`zext.h`) of the unstable surface, over the session core's rows.
 #[cfg(feature = "session-memory")]
 pub mod session_memory;
+// How the session a config opens is driven, and the drive thread of one the application drives:
+// a wz door (`zext.h`) of the multi-threaded arm, beside the step.
+#[cfg(feature = "multi-thread")]
+pub mod drive_mode;
 // One step of a session the program runs on its own cycle, opened without its read task: a wz
 // door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session.
 #[cfg(feature = "multi-thread")]

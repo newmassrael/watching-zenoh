@@ -3701,9 +3701,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Open the session's one link: the first endpoint dialled, and the link stepped on this thread
     /// until it is up, or the life ends the session with why the last endpoint came to no link. A
     /// session with no endpoint to dial is open at once. Never inlined, as the open of a build
-    /// whose links are tasks is not.
+    /// whose links are tasks is not. With [`OpenUntil::DialBegun`] the open returns once the
+    /// first endpoint is dialled, and the steps that follow complete the handshake as a read
+    /// completes a dial begun again after a loss.
     #[inline(never)]
-    pub(super) fn open_links(&self) -> Result<(), OpenError> {
+    pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
@@ -3752,6 +3754,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.drive_link(face, core, slot, LinkInput::Open, now_us)?;
         }
         slot.pay_site(&face.site);
+        if until == OpenUntil::DialBegun {
+            return Ok(());
+        }
         // The handshake's turns, each the turn a read makes of a face (`Self::face_turn`): its look
         // where due, the step of the pump, and the look the step owes where it moved the link; and
         // a wait for the link's next input or deadline after each that left the link down, handed
@@ -5122,6 +5127,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .map(|face| face.wait_due_us(self.direct.epoch_us))
             .min()
             .unwrap_or(u64::MAX)
+    }
+
+    /// [`StepReport::next_due_ms`] as a read's wait reads it (`Self::link_wait`): 0 with input held,
+    /// else the earliest of the faces' dues and the session's own, the faces' read as the next
+    /// read would gather them.
+    pub(super) fn next_due_ms(&self) -> u32 {
+        if self.holds_input() {
+            return 0;
+        }
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due_us = self.faces_due_us();
+        // A slot another thread's read holds is that read's to serve: nothing more is due here.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let due_us = {
+            let face = self.direct.dial();
+            self.try_read_slot(face)
+                .map_or(u64::MAX, |_held| self.wait_due(face))
+        };
+        let Some(mut held) = self.live() else {
+            return u32::MAX;
+        };
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due_us = if <LinkWord as RowWordRead>::UNLOCKED {
+            due_us
+        } else {
+            self.direct
+                .walked()
+                .map(|face| face.word_due_us(self.direct.epoch_us))
+                .fold(due_us, u64::min)
+        };
+        held.0.left_ms(due_us)
     }
 
     /// What a read waits for: nothing while a link holds input it already took from its stack,
