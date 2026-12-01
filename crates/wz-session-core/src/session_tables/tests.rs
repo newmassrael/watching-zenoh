@@ -7599,6 +7599,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         plane: Plane::Subscribers,
         count_local: false,
         ask,
+        schema: None,
     };
     let form = KeyForm {
         prefix: Some(declared.handle),
@@ -7645,6 +7646,61 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
     assert_eq!(token.id, 1, "given back");
 }
 
+/// A write filter's row keeps its entity's schema as given, bytes no one reads as text, an empty
+/// one as no bytes and none as none; its key loan and its facts lie in the row, the facts zero at
+/// the put, and the loan's address finds the filter's row again where an address in the row that
+/// is not the loan's finds none.
+///
+/// # Control
+///
+/// A schema kept as other bytes, or not kept, reds `schema`; facts not zeroed at the put red
+/// `facts`; a loan read back as another row's, or found from another of the row's addresses,
+/// reds `loan`.
+#[test]
+fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
+    let mut tables = Tables::new();
+    let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+    let filter = |schema| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask: None,
+        schema,
+    };
+    let with = tables
+        .declare_entity("demo/s", KeyForm::default(), filter(Some(&schema[..])))
+        .unwrap();
+    let empty = tables
+        .declare_entity("demo/e", KeyForm::default(), filter(Some(&[][..])))
+        .unwrap();
+    let none = tables
+        .declare_entity("demo/n", KeyForm::default(), filter(None))
+        .unwrap();
+    let (with, empty, none): (WriteFilterHandle, WriteFilterHandle, WriteFilterHandle) = (
+        with.row.handle().unwrap(),
+        empty.row.handle().unwrap(),
+        none.row.handle().unwrap(),
+    );
+    let rows = tables.write_filters();
+    let with_row = rows.get(with).unwrap();
+    assert_eq!(with_row.schema(), Some(&schema[..]), "schema");
+    assert_eq!(rows.get(empty).unwrap().schema(), Some(&[][..]));
+    assert_eq!(rows.get(none).unwrap().schema(), None);
+    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
+    let facts = unsafe { with_row.facts().as_ptr().read() };
+    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "facts");
+    assert_eq!(
+        tables.filter_of_key_loan(with_row.key_loan()),
+        Some(with),
+        "loan"
+    );
+    assert_eq!(
+        tables.filter_of_key_loan(rows.get(none).unwrap().key_loan()),
+        Some(none)
+    );
+    let facts_at = with_row.facts().cast::<[usize; KEY_LOAN_WORDS]>();
+    assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
+}
+
 /// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where
 /// one that asks, and an entity's filter that spends one all the same, are refused for want of one.
 ///
@@ -7677,6 +7733,7 @@ fn a_quiet_filter_is_admitted_with_no_id_left() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 ask: None,
+                schema: None,
             },
         )
         .unwrap_err();
@@ -7730,6 +7787,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 ask: None,
+                schema: None,
             },
         )
         .unwrap_err();
@@ -7799,6 +7857,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         plane: Plane::Subscribers,
         count_local: false,
         ask,
+        schema: None,
     };
     let asking = tables
         .declare_entity(

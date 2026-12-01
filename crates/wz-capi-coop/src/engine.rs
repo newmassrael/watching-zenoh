@@ -13439,6 +13439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             suffix: form.suffix,
                             aggregate: form.aggregate,
                         }),
+                        schema: None,
                     }
                 }
             };
