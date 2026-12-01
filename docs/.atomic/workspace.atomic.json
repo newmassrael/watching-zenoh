@@ -10243,6 +10243,32 @@
         "U2/U6 U6-4 ruled: a departing face keeps its peer set until its departure is told; OwedTokens and its copies go.",
         "U3's S5b-3 (ColumnLife, owner pair removed, listener rows) is in; pico clippy on the advanced list to be re-read on the next batch."
       ]
+    },
+    "Round 4779": {
+      "decision_summary": "Owner ruling 2026-12-01 registers thirteen gaps of the pico C ABI release as active store debts that the first release must pay: the application-driven session mode is not on main, a session cannot be configured from one file, no named profile states the declaration-less shared-key-id policy set, several multicast groups per session are not exposed, entity link sets and a per-link write filter are missing on the cooperative engine, the zext callback tables carry no size, a program transport cannot say why a link failed, the library hands no log to the program, two Layer Vtsan reds (a RowPlace use-after-free and a dead take_on in that build) hide behind a soft step, and the header states old engine facts.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: thirteen active inventory rows added, source open-debt register, each reason opening with OPEN, RELEASE-BLOCKING and stating what pays it.",
+        "Rows: debt-app-driven-session-mode-unlanded, debt-pico-config-from-file, debt-pico-declarationless-profile-unnamed, debt-pico-session-groups-unexposed.",
+        "Rows: debt-coop-entity-link-restriction-tokio-only, debt-write-filter-per-link-scope, debt-zext-callback-tables-not-extensible, debt-app-transport-error-cause-not-carried.",
+        "Rows: debt-zext-no-log-delivery, debt-rowplace-outlives-gate-use-after-free, debt-coop-arena-take-on-dead-in-tsan-build, debt-vtsan-soft-step-hides-reds, debt-zext-header-states-old-engine-facts."
+      ],
+      "verification_bullets": [
+        "query --list-inventory compared before writing: no active debt row covers any of the thirteen topics.",
+        "validate-workspace before and after: T1 orphan total 14 (ledger 14, new +0) both times; T3 warn 4 and T4 info 15 unchanged; inventory 367 to 380.",
+        "Vtsan facts read from hosted run 46476344114 job 142051427683 log: Layer Vtsan FAIL rc=1, heap-use-after-free in RowPlace::resolve after the gate cell was freed, and take_on never used under -D warnings.",
+        "Stale header facts read on origin/main: zext.h line 1794 and docs/periodic-run-api.md line 92."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "Lanes paying them: app-step-1130 and the Vtsan rows (session 9f); cfg-file-1201, mgroup-1201, zext-abi-1201 (session 0e); entity link sets and write-filter-scope (session b2).",
+        "Each lane closes its row with set-inventory-status deprecated in the round that pays it; the declaration-less profile row has no lane yet."
+      ]
     }
   },
   "inventory_entries": {
