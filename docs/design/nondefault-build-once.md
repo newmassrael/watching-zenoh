@@ -207,15 +207,18 @@ out_dir>` and `ROCKSDB_STATIC=1` (its build script then links that `librocksdb.a
 only the bundled snappy). It keeps the batch's present engine and needs nothing new, but leaves
 two recipes, the hosted one and this one.
 
-## 7. The timing file
+## 7. The timing files
 
-`scripts/lib/c1bnl_leg_weights.tsv` becomes `scripts/lib/c1bnl_weights.tsv` with two kinds of row:
-`build <key id> <s>` and `run <leg key> <s>`. The gate prints `build <key id> <s>` after a build
-and keeps printing `[<leg key>, <s>]` after a leg (now the run alone), and `--weights-from-log
-<log>...` rewrites the file from run logs, which is how the present file is refreshed by hand. A
-key's planning weight is its build plus its legs' runs; a key or leg with no row is planned at the
-median and named, as now. Until the first refresh, a key's weight is the sum of its legs' present
-weights (builds counted once per leg, so heavy keys are over-weighted; balance only).
+Two tables in the format `census_shard_plan.read_weights` reads, so its own selftest keeps reading
+the first: `scripts/lib/c1bnl_leg_weights.tsv`, the run of each leg by its leg key, as before, and
+`scripts/lib/c1bnl_build_weights.tsv`, the build of each key by its key id. The gate prints
+`nondefault-tests: build <key id> -> <s>s` after a build and keeps printing `[<leg key>, <s>s]` after
+a leg (now the run alone), and `nondefault_legs.py weights-from-log <log>...` writes both tables from
+run logs, keeping their header comments and the rows the logs do not mention. A key's planning
+weight is its build plus its legs' runs; a leg with no row is planned at the median run and named,
+a key with no build row at the median build. Until the first refresh no build has a row, and the
+leg rows, measured with their builds, carry them (builds counted once per leg, so heavy keys are
+over-weighted; balance only).
 
 ## 8. What stays identical, and what is checked
 

@@ -3572,8 +3572,8 @@ for leg in "${LEGS[@]}"; do
     fi
 done
 
-# Each leg's KEY, the name a hosted C1bnl shard plans it by (`census_shard_plan.py` over
-# `c1bnl_leg_weights.tsv`): its package, its filter (`*` for the whole crate) and the CRC of its
+# Each leg's KEY, the name its weight is kept by in `c1bnl_leg_weights.tsv`, which the weight of
+# its build key a hosted C1bnl shard is planned by sums (`nondefault_legs.py`): its package, its filter (`*` for the whole crate) and the CRC of its
 # feature field, `~<n>` after a key an earlier row already took. A position in the table is no
 # name for a leg: a row inserted above would hand every row after it another row's weight. A key
 # moves only when its own row's package, filter or features change, and a row whose key the table
@@ -3630,7 +3630,8 @@ if [[ "${1:-}" == "--plan" ]]; then
     trap 'rm -f -- "$plan_records"' EXIT
     emit_leg_records "$plan_records" 1 || exit 1
     python3 "$here/nondefault_legs.py" plan --records "$plan_records" \
-        --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv"
+        --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv" \
+        --build-weights "$here/c1bnl_build_weights.tsv"
     exit $?
 fi
 
@@ -3987,7 +3988,7 @@ records="$(mktemp)" || exit 1
 trap 'rm -f -- "$records"' EXIT
 emit_leg_records "$records" "$want_all" || rc=1
 legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
-    --weights "$here/c1bnl_leg_weights.tsv")
+    --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv")
 shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
     echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
          "$legs_shard of $legs_shards" >&2

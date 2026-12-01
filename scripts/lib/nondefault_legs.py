@@ -20,9 +20,11 @@ legs name. Its id is the package and the CRC of that spelling, so it does not mo
 ## Shards take keys
 
 `WZ_LEGS_SHARDS` jobs split the KEYS, dealt by `census_shard_plan.plan` (heaviest first to the
-least loaded shard), so no key is compiled by two shards. A key's weight is the sum of its legs'
-weights in `c1bnl_leg_weights.tsv`; a leg with no row weighs the median of those that have one,
-and is named. Every shard computes the same plan from the same records.
+least loaded shard), so no key is compiled by two shards. A key weighs its build
+(`c1bnl_build_weights.tsv`, by key id) and its legs' runs (`c1bnl_leg_weights.tsv`, by leg key);
+a leg with no row weighs the median of those that have one, and is named. Every shard computes the
+same plan from the same records. `weights-from-log <log>...` writes both tables from what a run
+prints after each build and each leg.
 
 ## The run (`run`)
 
@@ -283,13 +285,22 @@ def judge(leg: Leg, status: int, output: str, seconds: int) -> tuple[bool, str, 
     return True, f"  nondefault-tests: {leg.label} -> {ran} test(s) [{leg.key}, {seconds}s]\n", ""
 
 
-def key_weights(keys: list[Key], leg_weights: dict[str, int],
+def key_weights(keys: list[Key], leg_weights: dict[str, int], build_weights: dict[str, int],
                 notes: list[str]) -> dict[str, int]:
+    """A key weighs its build and its legs' runs. A leg with no run row weighs the median run and
+    is named; a key with no build row weighs the median build (none while no build is measured,
+    the legs' rows then carrying their builds as they were measured before the build keys)."""
     known = [leg_weights[leg.key] for k in keys for leg in k.legs if leg.key in leg_weights]
     fallback = int(statistics.median(known)) if known else 1
+    builds = [build_weights[k.id] for k in keys if k.id in build_weights]
+    build_fallback = int(statistics.median(builds)) if builds else 0
+    unbuilt = sum(k.id not in build_weights for k in keys)
+    if builds and unbuilt:
+        notes.append(f"{unbuilt} key(s) have no build weight; planned at the median, "
+                     f"{build_fallback} s")
     weights = {}
     for key in keys:
-        total = 0
+        total = build_weights.get(key.id, build_fallback)
         for leg in key.legs:
             if leg.key in leg_weights:
                 total += leg_weights[leg.key]
@@ -300,7 +311,46 @@ def key_weights(keys: list[Key], leg_weights: dict[str, int],
     return weights
 
 
-def deal(keys: list[Key], weights: dict[str, int], shards: int) -> dict[str, int]:
+#: What the gate prints after a leg and after a build, read back from a run log (a hosted log
+#: prefixes each line with its time).
+LEG_TIME = re.compile(r"nondefault-tests: (.*) -> \d+ test\(s\) \[(\S+), (\d+)s\]\s*$")
+BUILD_TIME = re.compile(r"nondefault-tests: build (\S+) -> (\d+)s\s*$")
+
+
+def log_times(lines) -> tuple[dict[str, tuple[int, str]], dict[str, int]]:
+    """The run seconds and label of each leg, and the build seconds of each key, a run log
+    prints; a later line of one name wins."""
+    legs: dict[str, tuple[int, str]] = {}
+    builds: dict[str, int] = {}
+    for line in lines:
+        if m := BUILD_TIME.search(line):
+            builds[m[1]] = int(m[2])
+        elif m := LEG_TIME.search(line):
+            legs[m[2]] = (int(m[3]), m[1])
+    return legs, builds
+
+
+def merged_table(text: str, updates: dict[str, tuple[int, str | None]]) -> str:
+    """A weights table with `updates` written over its rows: its leading comment kept, a row
+    kept unless updated, a comment kept unless the update brings one, rows by name."""
+    head: list[str] = []
+    rows: dict[str, tuple[int, str | None]] = {}
+    for raw in text.splitlines():
+        line, sep, comment = raw.partition("#")
+        if not line.strip():
+            if not rows:
+                head.append(raw)
+            continue
+        name, seconds = line.split()
+        rows[name] = (int(seconds), comment.strip() if sep else None)
+    for name, (seconds, comment) in updates.items():
+        rows[name] = (seconds, comment if comment is not None else rows.get(name, (0, None))[1])
+    body = [f"{name} {seconds}" + (f"  # {comment}" if comment else "")
+            for name, (seconds, comment) in sorted(rows.items())]
+    return "\n".join(head + body) + "\n"
+
+
+def deal(def deal(keys: list[Key], weights: dict[str, int], shards: int) -> dict[str, int]:
     """The shard of each key."""
     parts = census_shard_plan.plan([(k.id, "all-targets") for k in keys], weights, shards, [])
     return {kid: shard for shard, part in enumerate(parts) for kid in part}
@@ -332,15 +382,16 @@ def plan_lines(legs: list[Leg], keys: list[Key], owner: dict[str, int],
     return lines
 
 
-def planned(records: Path, weights_file: Path, shards: int,
+def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
             notes: list[str]) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
     legs = parse_records(records.read_text(encoding="utf-8"))
     keys = group(legs)
     problems = check_plan(legs, keys)
     if problems:
         raise ValueError("the plan is refused: " + "; ".join(problems))
-    weights = key_weights(keys, census_shard_plan.read_weights(
-        weights_file.read_text(encoding="utf-8")), notes)
+    weights = key_weights(
+        keys, census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
+        census_shard_plan.read_weights(build_file.read_text(encoding="utf-8")), notes)
     return legs, keys, weights, deal(keys, weights, shards)
 
 
@@ -843,10 +894,25 @@ def selftest() -> int:
     assert shown(legs[4].env, leg_argv(legs[4])) == "env WZ_A=off cargo test -p a --features x --quiet"
     # A key weighs its legs; an unweighed leg weighs the median and is named.
     notes: list[str] = []
-    weights = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6}, notes)
+    weights = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6}, {},
+                          notes)
     assert weights[by_first[0].id] == 40 and weights[by_first[4].id] == 8, weights
     assert sorted(notes) == ["a:*:4 has no weight; planned at the median, 8 s",
                              "a:--test=g:3 has no weight; planned at the median, 8 s"], notes
+    # A key's build is added once; an unmeasured build weighs the median of the measured ones.
+    with_builds = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6},
+                              {by_first[0].id: 100, by_first[5].id: 20, "gone:0": 9}, [])
+    assert with_builds[by_first[0].id] == 140 and with_builds[by_first[5].id] == 26, with_builds
+    assert with_builds[by_first[2].id] == 60 + 12, with_builds
+    # A run log refreshes the tables: a timestamped line reads, the later line of a name wins.
+    log = ["2026-12-01T00:00:00Z   nondefault-tests: build a:0000000a -> 40s",
+           "  nondefault-tests: a --features <2> m:: -> 3 test(s) [a:m:::2, 5s]",
+           "  nondefault-tests: a --features <2> m:: -> 3 test(s) [a:m:::2, 6s]",
+           "nondefault-tests: FAIL -- a --features <1> <whole crate> (exit 101)"]
+    assert log_times(log) == ({"a:m:::2": (6, "a --features <2> m::")}, {"a:0000000a": 40})
+    table = "# head\n#\nb:x 3  # old b\na:y 1\n"
+    assert merged_table(table, {"a:y": (2, "new a"), "b:x": (4, None), "c:z": (5, None)}) == (
+        "# head\n#\na:y 2  # new a\nb:x 4  # old b\nc:z 5\n")
     # Shards take whole keys, every key once, the same whatever the order of the keys.
     for shards in (1, 2, 3, 9):
         owner = deal(keys, weights, shards)
@@ -928,21 +994,46 @@ def main(argv: list[str]) -> int:
         p.add_argument("--shards", type=int, default=1)
         p.add_argument("--shard", type=int, default=0)
         p.add_argument("--weights", type=Path, required=True)
+        p.add_argument("--build-weights", type=Path, required=True)
         if mode == "run":
             p.add_argument("--repo", type=Path, required=True)
             p.add_argument("--target", type=Path, required=True)
             p.add_argument("--slots", type=Path, required=True)
+    refresh = sub.add_parser("weights-from-log")
+    refresh.add_argument("logs", type=Path, nargs="+")
+    refresh.add_argument("--weights", type=Path, required=True)
+    refresh.add_argument("--build-weights", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if args.mode is None:
         parser.error("give --selftest or a mode")
+    if args.mode == "weights-from-log":
+        legs_t: dict[str, tuple[int, str]] = {}
+        builds_t: dict[str, int] = {}
+        for log in args.logs:
+            got_legs, got_builds = log_times(
+                log.read_text(encoding="utf-8", errors="replace").splitlines())
+            legs_t.update(got_legs)
+            builds_t.update(got_builds)
+        if not legs_t and not builds_t:
+            print("nondefault-legs: FAIL -- the logs print no leg and no build time", file=sys.stderr)
+            return 1
+        args.weights.write_text(merged_table(args.weights.read_text(encoding="utf-8"),
+                                             {k: (s, label) for k, (s, label) in legs_t.items()}),
+                                encoding="utf-8")
+        args.build_weights.write_text(merged_table(
+            args.build_weights.read_text(encoding="utf-8"),
+            {k: (s, None) for k, s in builds_t.items()}), encoding="utf-8")
+        print(f"nondefault-legs: {len(legs_t)} leg and {len(builds_t)} build time(s) written")
+        return 0
     if args.shards < 1 or not 0 <= args.shard < args.shards:
         print("nondefault-tests: FAIL -- the shard is not one of a positive count", file=sys.stderr)
         return 2
     notes: list[str] = []
     try:
-        legs, keys, weights, owner = planned(args.records, args.weights, args.shards, notes)
+        legs, keys, weights, owner = planned(args.records, args.weights, args.build_weights,
+                                             args.shards, notes)
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
