@@ -4201,7 +4201,11 @@ jobs:
         # upstream's crate and wz's with equal outputs, a graph in which an UPSTREAM crate
         # and this one meet one type once patched, and that graph without the patch,
         # where they do not. HERE with E16 and E17, the other layers that link upstream's
-        # crates; the layer needs the registry and nothing built.
+        # crates; the layer needs the registry and nothing built. The runner delivers a
+        # multicast group to its own members, so a probe that finds it does not is a red
+        # here, where elsewhere it leaves the group cells NOT-MEASURED.
+        env:
+          WZ_E18_MULTICAST_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer E18
 
       - name: Layer C1bp — §5.22 dynamic plugin loading, end to end

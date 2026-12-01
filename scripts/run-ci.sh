@@ -29249,11 +29249,39 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_session_shm || return 1
     # Sessions of both crates in one process, linked over TCP and in a multicast group, hand each
-    # other shared memory. 6 = the file's tests (a member of another batch size heard by no member,
-    # as by no upstream member, is the sixth); the hosted run of 3148fdfc84 printed 6.
-    _runci_guarded_test "Layer E18 (differential, zenoh transport shared-memory)" 6 \
+    # other shared memory. 6 = the file's tests but its probe (a member of another batch size heard
+    # by no member, as by no upstream member, is the sixth); the hosted run of 3148fdfc84 printed 6.
+    #
+    # Four of them are group cells, each holding a pair of crates to what two upstream members do,
+    # and two upstream members hand each other nothing on a host that does not deliver a group to
+    # its own members (no multicast route to loop back on; a laptop placed by bx was one). There
+    # the cells measure the host, so the file's probe, the upstream control alone, runs first, and
+    # where it is not handed the put the group cells are NOT-MEASURED and the two link cells run.
+    # WZ_E18_MULTICAST_REQUIRE=1 (hosted CI) makes that a failure.
+    local shm_transport_count=6 probe_out
+    local -a shm_group_skip=()
+    if ! (cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
+        --test zenoh_transport_shm --no-run); then
+        echo "  Layer E18 FAIL: the shared-memory transport tests did not build"
+        return 1
+    fi
+    probe_out="$( (cd crates && cargo test --locked \
+        --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm \
+        -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members) 2>&1 )" || true
+    printf '%s\n' "$probe_out" >&2
+    if ! grep -qE '^test result: ok\. 1 passed' <<< "$probe_out"; then
+        if [[ "${WZ_E18_MULTICAST_REQUIRE:-0}" == "1" ]]; then
+            echo "  Layer E18 FAIL: this host hands no group put between two upstream members, and WZ_E18_MULTICAST_REQUIRE is set"
+            return 1
+        fi
+        echo "  Layer E18: this host hands no group put between two upstream members, so the four group cells of the shared-memory transport are NOT-MEASURED (WZ_E18_MULTICAST_REQUIRE=1 makes that a failure)"
+        shm_transport_count=2
+        shm_group_skip=(--skip crosses_a_multicast_group --skip a_member_without_shared_memory
+            --skip a_member_of_another_batch_size)
+    fi
+    _runci_guarded_test "Layer E18 (differential, zenoh transport shared-memory)" "$shm_transport_count" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
-        --test zenoh_transport_shm || return 1
+        --test zenoh_transport_shm -- "${shm_group_skip[@]}" || return 1
     _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" 5 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers || return 1
