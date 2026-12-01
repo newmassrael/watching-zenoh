@@ -124,7 +124,8 @@ const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 const LEG_FACES: usize = LEG_PLACES + cfg!(feature = "local-queryable") as usize;
 
 /// The most legs of the session's queries held at once: a query has at most one leg on each
-/// holder, so no more than the session holds pending on every holder.
+/// holder, so no more than the session holds pending on every holder. The rows a region keeps for
+/// them and the most a plan lends them (`described::LegRows`, `described::legs_places`).
 #[cfg(feature = "query")]
 const QUERY_LEGS: usize = wz_session_core::caps::MAX_PENDING_QUERIES.saturating_mul(LEG_FACES);
 
@@ -133,6 +134,25 @@ const QUERY_LEGS: usize = wz_session_core::caps::MAX_PENDING_QUERIES.saturating_
 #[cfg(feature = "liveliness-get")]
 const SNAPSHOT_LEGS: usize =
     wz_session_core::caps::MAX_PENDING_LIVELINESS_GETS.saturating_mul(LEG_FACES);
+
+/// The bound both relations of legs are typed with: a leg for each get the session's table holds,
+/// of either kind, on each holder. Each relation is held to its own kind's legs by the rows it is
+/// lent or laid out (`QUERY_LEGS`, `SNAPSHOT_LEGS`); typed alike, the two are one type, so a
+/// walk of the legs is one body for both kinds, and the same whatever their bounds are.
+#[cfg(feature = "query")]
+const LEG_BOUND: usize =
+    wz_session_core::session_tables::PENDING_GET_ROWS.saturating_mul(LEG_FACES);
+
+#[cfg(feature = "query")]
+const _: () = assert!(
+    LEG_BOUND >= QUERY_LEGS,
+    "the relations' bound holds every query's legs"
+);
+#[cfg(feature = "liveliness-get")]
+const _: () = assert!(
+    LEG_BOUND >= SNAPSHOT_LEGS,
+    "the relations' bound holds every snapshot's legs"
+);
 
 /// The legs of the session's gets, one relation for the session, each leg keyed by the face it was
 /// asked of and chained by it from the face's row (`FaceLegs`): the session core's legs part
@@ -144,12 +164,12 @@ const SNAPSHOT_LEGS: usize =
 /// (`SessionParts::Gets`).
 #[cfg(feature = "query")]
 pub(super) type Legs =
-    CoreLegs<FaceId, PendingGetHandle, RowPolicy, QUERY_LEGS, SnapshotLegs, OwnLegsOf>;
+    CoreLegs<FaceId, PendingGetHandle, RowPolicy, LEG_BOUND, SnapshotLegs, OwnLegsOf>;
 
 /// The legs of the session's liveliness snapshots, under their Interest ids: none where the
 /// session asks no snapshot.
 #[cfg(feature = "liveliness-get")]
-pub(super) type SnapshotLegs = GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>;
+pub(super) type SnapshotLegs = GetLegs<FaceId, PendingGetHandle, RowPolicy, LEG_BOUND>;
 #[cfg(all(feature = "query", not(feature = "liveliness-get")))]
 pub(super) type SnapshotLegs = wz_session_core::get_legs::NoLegs;
 
@@ -215,16 +235,17 @@ impl LegFaces<FaceId> for dyn FaceSets + '_ {
 
 /// The legs of a session whose tables take their memory on use: no leg held, the queries' legs
 /// at most `rows.queries` and, with `liveliness-get`, the snapshots' at most
-/// `rows.liveliness_gets`, each taking its memory at its first leg. A leg keeps no key and states
-/// no quota (its get's row does).
+/// `rows.liveliness_gets`, each taking its memory at its first leg and held to its own kind's
+/// legs (`QUERY_LEGS`, `SNAPSHOT_LEGS`), which the relations' shared bound does not state. A leg
+/// keeps no key and states no quota (its get's row does).
 #[cfg(all(feature = "query", wz_on_use))]
 pub(super) fn counted_legs(rows: wz_session_core::slot_observer::RequesterRows) -> Legs {
     #[cfg(feature = "liveliness-get")]
-    let snapshots = GetLegs::counted(rows.liveliness_gets);
+    let snapshots = GetLegs::counted(rows.liveliness_gets.min(SNAPSHOT_LEGS));
     #[cfg(not(feature = "liveliness-get"))]
     let snapshots = wz_session_core::get_legs::NoLegs;
     Legs::of(
-        GetLegs::counted(rows.queries),
+        GetLegs::counted(rows.queries.min(QUERY_LEGS)),
         snapshots,
         OwnLegsOf::default(),
     )
@@ -491,7 +512,7 @@ pub(super) const fn snapshot_leg(interest_id: u64) -> wz_session_core::wire_id::
 /// a snapshot pending on that face from the liveliness subscribers.
 #[cfg(feature = "liveliness-get")]
 pub(super) struct SnapshotAsks<'a> {
-    snapshots: &'a GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>,
+    snapshots: &'a SnapshotLegs,
     chain: LegChain,
 }
 
