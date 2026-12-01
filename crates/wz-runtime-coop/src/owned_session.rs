@@ -111,18 +111,47 @@ pub type PlacedLink<D, K> = (RowPlace<D, <K as LockKind>::Word>, OwnedLinkHold<D
 /// the heap the hold keeps. What a holder that makes a transmit half of its own over a link (a
 /// group's) places the link with, as [`held_actions`] places a session's. `None`, the link let
 /// go of, when the heap has no room for the gate's cell.
-pub fn row_placed<D, K>(owner: CellOwner<D, K::LinkCount>) -> Option<PlacedLink<D, K>>
+///
+/// # Safety
+///
+/// The place counts nothing and its gate lies in a cell only the hold keeps, which the hold gives
+/// back as it is dropped: every copy of the place is let go of, or never resolved nor retired
+/// again, before the hold is dropped (a transmit half kept in a field declared before the hold's,
+/// as `GroupTxCore` keeps it). A place read after the hold went reads a cell given back.
+pub unsafe fn row_placed<D, K>(owner: CellOwner<D, K::LinkCount>) -> Option<PlacedLink<D, K>>
 where
     D: ?Sized + DynSink,
     K: LockKind,
 {
     let gate = CellRc::<RowGate<K::Word>, K::LinkCount>::try_on_heap(RowGate::empty())?;
-    // SAFETY: the gate lies in its cell, which the hold keeps until after it retired the gate, so
-    // longer than the link the gate holds.
+    // SAFETY: the caller lets every copy of the place go before the hold, the one keeper of the
+    // gate's cell besides it (this function's own contract).
+    Some(unsafe { row_placed_on::<D, K>(owner, gate) })
+}
+
+/// [`row_placed`] on `gate`, a handle on a gate's cell made empty, which the hold keeps beside
+/// any other handle the caller keeps on it.
+///
+/// # Safety
+///
+/// `gate` holds no link, and every copy of the answered place is let go of, or never resolved nor
+/// retired again, once the last handle on `gate`'s cell is given back: the hold's, as it is
+/// dropped, where the caller keeps none.
+unsafe fn row_placed_on<D, K>(
+    owner: CellOwner<D, K::LinkCount>,
+    gate: CellRc<RowGate<K::Word>, K::LinkCount>,
+) -> PlacedLink<D, K>
+where
+    D: ?Sized + DynSink,
+    K: LockKind,
+{
+    // SAFETY: the gate lies in its cell, which stays while any copy of the place is read (the
+    // caller's contract), and the link stays valid until the hold retires the gate, before the
+    // owner lets the link go (`RowCell`'s drop).
     let row = unsafe { gate.place(NonNull::from(&*owner)) };
     // SAFETY: `gate` is a handle on the gate `row` was placed on.
     let hold = unsafe { GatedHold::new(RowCell::new(row, owner), Some(gate)) };
-    Some((row, hold))
+    (row, hold)
 }
 
 /// A link of the type `X` held by one owner of the sink type `D`, the type a session's walk sends
@@ -151,14 +180,22 @@ pub type PlacedTyped<X, D, K> = (RowPlace<D, <K as LockKind>::Word>, TypedHold<X
 /// reference on it as its own type, placed in a row of its own ([`row_placed`]), the place a
 /// transmit half keeps on the link and the typed hold that owns it. `None`, the link let go of,
 /// when the heap has no room for the row's gate.
-pub fn place_held<X, D, K>(held: HeldLink<D, X, K::LinkCount>) -> Option<PlacedTyped<X, D, K>>
+///
+/// # Safety
+///
+/// As for [`row_placed`]: every copy of the place is let go of, or never resolved nor retired
+/// again, before the typed hold is dropped.
+pub unsafe fn place_held<X, D, K>(
+    held: HeldLink<D, X, K::LinkCount>,
+) -> Option<PlacedTyped<X, D, K>>
 where
     X: ?Sized,
     D: ?Sized + DynSink,
     K: LockKind,
 {
     let (owner, typed) = held;
-    let (place, hold) = row_placed::<D, K>(owner)?;
+    // SAFETY: the caller's contract is `row_placed`'s, the typed hold being the hold.
+    let (place, hold) = unsafe { row_placed::<D, K>(owner) }?;
     Some((place, TypedHold { typed, _hold: hold }))
 }
 
@@ -674,9 +711,20 @@ mod tests {
         assert_eq!(drops.get(), 1, "the actions kept no link of their own");
     }
 
+    /// A gate's cell made empty, for a test that keeps a handle on it beside the hold's
+    /// (`row_placed_on`), so the place it reads after the hold went reads a cell still kept.
+    fn test_gate() -> CellRc<RowGate<<crate::sync::Shared as LockKind>::Word>, OneTask> {
+        CellRc::try_on_heap(RowGate::empty()).expect("the heap has room")
+    }
+
     /// A link placed in a row of its own resolves through its place while its hold stands, and
-    /// once the hold goes the place resolves to nothing and the link is let go of once. Turned red
-    /// by a place that resolves past its hold, or a hold that lets the link go twice or not at all.
+    /// once the hold goes the place resolves to nothing, the link is let go of once and the hold
+    /// gives back its handle on the gate's cell: the place counts nothing, so a place read past its
+    /// hold with no other handle on the cell reads a cell given back (`row_placed`'s contract).
+    /// The test keeps a handle of its own, so the read after the drop is of a cell it keeps.
+    /// CONTROL: the cell has the test's and the hold's handles while the hold stands. Turned red by
+    /// a place that resolves past its hold, a hold that keeps the gate's cell past its drop, or one
+    /// that lets the link go twice or not at all.
     #[test]
     fn a_row_placed_link_resolves_until_its_hold_lets_it_go() {
         let drops = Rc::new(Cell::new(0));
@@ -685,42 +733,121 @@ mod tests {
         let Ok(owner) = CellOwner::of_only(whole) else {
             panic!("a cell made just now has one handle");
         };
+        let gate = test_gate();
+        // SAFETY: the test keeps `gate`, a handle on the gate's cell, past its every read of the
+        // place.
         let (place, hold) =
-            row_placed::<Dropping, crate::sync::Shared>(owner).expect("the heap has room");
+            unsafe { row_placed_on::<Dropping, crate::sync::Shared>(owner, gate.clone()) };
+        assert!(
+            place.resolve().is_some(),
+            "the place reaches the link its hold owns"
+        );
+        assert_eq!(
+            CellRc::handles(&gate),
+            2,
+            "CONTROL: the hold keeps a handle on the gate's cell"
+        );
+        assert_eq!(drops.get(), 0);
+        drop(hold);
+        assert!(place.resolve().is_none(), "the hold retired the place");
+        assert_eq!(drops.get(), 1, "and let the link go, once");
+        assert_eq!(
+            CellRc::handles(&gate),
+            1,
+            "and gave back its handle on the gate's cell"
+        );
+    }
+
+    /// A link placed in a row of its own through `row_placed` resolves through its place while
+    /// its hold stands, and the hold lets the link go once; no copy of the place is read after the
+    /// hold went (`row_placed`'s contract). Turned red by a place that reaches no link while its
+    /// hold stands, or a hold that lets the link go twice or not at all.
+    #[test]
+    fn a_row_placed_link_is_let_go_once_by_its_hold() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let Ok(owner) = CellOwner::of_only(whole) else {
+            panic!("a cell made just now has one handle");
+        };
+        // SAFETY: the place is read only before the hold is dropped.
+        let (place, hold) = unsafe { row_placed::<Dropping, crate::sync::Shared>(owner) }
+            .expect("the heap has room");
         assert!(
             place.resolve().is_some(),
             "the place reaches the link its hold owns"
         );
         assert_eq!(drops.get(), 0);
         drop(hold);
-        assert!(place.resolve().is_none(), "the hold retired the place");
-        assert_eq!(drops.get(), 1, "and let the link go, once");
+        assert_eq!(drops.get(), 1, "the hold let the link go, once");
     }
 
     /// A link held beside a stack's and placed in a row of its own reads as its own type through
     /// the typed hold while the hold stands, the place reaching it too; the hold's drop retires the
-    /// place and lets the link go once. Turned red by a typed hold that keeps the link past its
-    /// drop, or a place that reaches it after.
+    /// place, lets the link go once and gives back its handle on the gate's cell, which the test
+    /// keeps a handle of its own on, so the read after the drop is of a cell it keeps (a place
+    /// read past its hold with no other handle reads a cell given back: `place_held`'s contract).
+    /// CONTROL: the cell has the test's and the hold's handles while the hold stands. Turned red by
+    /// a typed hold that keeps the link or the gate's cell past its drop, or a place that reaches
+    /// the link after.
     #[test]
     fn a_held_link_placed_in_a_row_reads_as_its_own_type_until_its_hold_goes() {
         use crate::session_drive::HoldsLink;
 
         let drops = Rc::new(Cell::new(0));
-        let held =
+        let (owner, typed) =
             <dyn BoxedLinkDriver as HoldsLink<Dropping, OneTask>>::hold(Dropping(drops.clone()))
                 .expect("the heap has room");
-        let (place, typed) = place_held::<Dropping, dyn BoxedLinkDriver, crate::sync::Shared>(held)
-            .expect("the heap has room");
+        let gate = test_gate();
+        // SAFETY: the test keeps `gate`, a handle on the gate's cell, past its every read of the
+        // place.
+        let (place, hold) = unsafe {
+            row_placed_on::<dyn BoxedLinkDriver, crate::sync::Shared>(owner, gate.clone())
+        };
+        let typed: TypedHold<Dropping, dyn BoxedLinkDriver, crate::sync::Shared> =
+            TypedHold { typed, _hold: hold };
         assert!(
             typed.try_recv().is_none(),
             "the typed hold reads the link as its own type"
         );
         assert!(place.resolve().is_some(), "and the place reaches it");
+        assert_eq!(
+            CellRc::handles(&gate),
+            2,
+            "CONTROL: the hold keeps a handle on the gate's cell"
+        );
         drop(typed);
         assert!(
             place.resolve().is_none(),
             "the hold's drop retired the place"
         );
         assert_eq!(drops.get(), 1, "and let the link go, once");
+        assert_eq!(
+            CellRc::handles(&gate),
+            1,
+            "and gave back its handle on the gate's cell"
+        );
+    }
+
+    /// `place_held` answers a typed hold that reads the link as its own type and a place that
+    /// reaches it while the hold stands; the hold lets the link go once, no copy of the place read
+    /// after (`place_held`'s contract). Turned red by a typed hold of another link, or a hold that
+    /// lets the link go twice or not at all.
+    #[test]
+    fn a_held_link_placed_by_place_held_is_let_go_once_by_its_typed_hold() {
+        use crate::session_drive::HoldsLink;
+
+        let drops = Rc::new(Cell::new(0));
+        let held =
+            <dyn BoxedLinkDriver as HoldsLink<Dropping, OneTask>>::hold(Dropping(drops.clone()))
+                .expect("the heap has room");
+        // SAFETY: the place is read only before the typed hold is dropped.
+        let (place, typed) =
+            unsafe { place_held::<Dropping, dyn BoxedLinkDriver, crate::sync::Shared>(held) }
+                .expect("the heap has room");
+        assert!(typed.try_recv().is_none(), "the typed hold reads the link");
+        assert!(place.resolve().is_some(), "and the place reaches it");
+        drop(typed);
+        assert_eq!(drops.get(), 1, "the hold let the link go, once");
     }
 }

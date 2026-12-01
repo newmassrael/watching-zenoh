@@ -1991,7 +1991,9 @@ pub(crate) struct Takes {
     /// The reads whose wait was a wait on the input of the session's links and ports, which
     /// the step's read follows.
     pub(crate) polls: core::sync::atomic::AtomicUsize,
-    /// The sends on a face marked as the session's holder's while they were made (`SendingOn`).
+    /// The sends on a face marked as the session's holder's while they were made (`SendingOn`):
+    /// read by the host's tests alone (`tests::plain_put`, `std`).
+    #[cfg(feature = "std")]
     pub(crate) face_marks: core::sync::atomic::AtomicUsize,
     /// The faces' send places a publish's walk of the faces tried or held for a leg (`direct`).
     #[cfg(wz_face_places)]
@@ -2347,8 +2349,9 @@ impl Takes {
     }
 
     /// The looks that found a face not quiet, each term that failed with its count, what a
-    /// stalled test of the read task on a host's links prints (`tests::listen_host`).
+    /// stalled test of the read task on a host's links prints (`tests::listen_host`, `std`).
     #[cfg(all(
+        feature = "std",
         not(wz_round),
         feature = "threads",
         feature = "listen",
@@ -8877,20 +8880,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ))]
     fn tell_decl_watches_owed(&self) {
         let watches = &self.session.decl_watches;
-        let links = &self.transport.links;
+        // The faces as the session's face table holds them, each beside its row: the supervisor
+        // holds no face of its own.
         let rows = &self.session.faces;
         let faces = move || {
-            links.placed().filter_map(move |(at, face)| {
+            rows.placed().filter_map(move |(_, place)| {
+                let face = place.face;
                 face.link.wire()?;
                 // A link in its handshake names no peer yet: its facts come with it up.
-                let up = face.up(rows, at).is_some();
+                let up = face.up(place.row).is_some();
                 let peer = decl_watch::named(|| {
                     face.facts
                         .as_ref()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((&*rows.get(at)?.row, peer))
+                Some((&**place.row, peer))
             })
         };
         // SAFETY: `Core` is reached under the session's lock alone, the round writer's lock.
@@ -8910,20 +8915,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ))]
     fn next_decl_watch_call(&self, told: &mut decl_watch::Told) -> Option<decl_watch::WatchCall> {
         let watches = &self.session.decl_watches;
-        let links = &self.transport.links;
+        // The faces as the session's face table holds them, each beside its row: the supervisor
+        // holds no face of its own.
         let rows = &self.session.faces;
         let faces = move || {
-            links.placed().filter_map(move |(at, face)| {
+            rows.placed().filter_map(move |(_, place)| {
+                let face = place.face;
                 face.link.wire()?;
                 // A link in its handshake names no peer yet: its facts come with it up.
-                let up = face.up(rows, at).is_some();
+                let up = face.up(place.row).is_some();
                 let peer = decl_watch::named(|| {
                     face.facts
                         .as_ref()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((&*rows.get(at)?.row, peer))
+                Some((&**place.row, peer))
             })
         };
         watches.next_call(faces, told)
@@ -11044,9 +11051,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How often the session's own due was read since the open (`Core::quiet_due_ms`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
-    // Read only by the read task's tests (`tests::listen_host`), so compiled where they are.
+    // Read only by the read task's tests (`tests::listen_host`, `std`), so compiled where they are.
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         feature = "listen",
         feature = "query",
@@ -13238,7 +13246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 continue;
             }
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
-            #[cfg(test)]
+            #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
             // A link not lent to the put skips it, as a link that is down does.
             let Some(sent) = publish_through(wire, tx, leg, how) else {

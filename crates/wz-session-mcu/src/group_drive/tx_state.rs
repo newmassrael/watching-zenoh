@@ -16,6 +16,7 @@
 //! messages, which tells a deployment its declared limit is too small. No frame leaves ahead of
 //! the group's first JOIN: the first sent takes the JOIN out at once ahead of it.
 
+use core::mem::ManuallyDrop;
 use core::sync::atomic::Ordering;
 
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
@@ -120,7 +121,10 @@ pub trait GroupTxAnswers {
 /// A group's transmit state over the runtime `R` it is made in and the typed handle `D` on the
 /// driver it sends through.
 pub struct GroupTxCore<R: SessionRuntime, D> {
-    pub(super) tx: GroupTx<R>,
+    /// The transmit half, let go of by this state's drop before the driver, whatever the order
+    /// of the fields: the place it sends by may name a gate only the driver's hold keeps
+    /// ([`Self::placed`]).
+    pub(super) tx: ManuallyDrop<GroupTx<R>>,
     pub(super) driver: D,
     /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
     /// the batch, which the transport's datagram may cut (`Self::new`'s `framing`).
@@ -130,6 +134,14 @@ pub struct GroupTxCore<R: SessionRuntime, D> {
     quota: MaxMulticastRepliesHeld,
     /// What the state counts and tells of itself, read by holders that do not send through it.
     counts: GroupTxCounts<R>,
+}
+
+impl<R: SessionRuntime, D> Drop for GroupTxCore<R, D> {
+    fn drop(&mut self) {
+        // SAFETY: the transmit half is let go of here once, and nothing reads it after: the
+        // driver, which may keep the gate its place names (`Self::placed`), goes after it.
+        unsafe { ManuallyDrop::drop(&mut self.tx) }
+    }
 }
 
 /// What a group's transmit state counts and tells of itself in counts and a flag of its runtime's
@@ -246,8 +258,14 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// [`Self::new`] over a link its holder placed already: `place`, the handle the state's
     /// transmit half keeps on the link, and `driver`, the typed handle the state reads the driver
     /// by, which keeps the link where its holder keeps it there (`TypedHold`): it goes after the
-    /// transmit half, as the state's fields are let go of in their order.
-    pub fn placed(
+    /// transmit half, which this state's drop lets go of first.
+    ///
+    /// # Safety
+    ///
+    /// `driver` keeps the gate `place` names where it lies until `driver` is dropped, as the
+    /// typed hold `wz_runtime_coop::owned_session::place_held` answers beside its place does: the
+    /// place counts nothing, and the state reads it until its transmit half goes.
+    pub unsafe fn placed(
         place: R::LinkPlace,
         driver: D,
         params: &MulticastParams,
@@ -278,7 +296,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// The state over `tx`, its transmit half, and `driver`.
     fn of(tx: GroupTx<R>, driver: D, params: &MulticastParams, limits: &SessionLimits) -> Self {
         Self {
-            tx,
+            tx: ManuallyDrop::new(tx),
             driver,
             params: params.clone(),
             quota: limits.max_multicast_replies_held(),
