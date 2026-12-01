@@ -139,8 +139,8 @@ What the ruling changes (landed as D-API-1, section 6):
 | place | before | after |
 |---|---|---|
 | `configs/profiles/host-peer.conf` | the release profile without its doors: the four switches and the twenty behaviours | the four switches alone over the zenoh-pico defconfig |
-| `pico_windows_package.py` | `RELEASE_DOORS`; `FEATURE_CASES` the twin and each door over it | `RELEASE_BEHAVIOURS` (the twenty), `HELD_APART` (doors, then behaviours); `FEATURE_CASES` adds `pico-api-windows-WIDTH-with-BEHAVIOUR`; `CASE_TARGETS` a ratchet for each behaviour; `door_findings` holds the release to the twin and exactly `HELD_APART`; a behaviour's reading states no `door_bytes` |
-| `deploy/pico_host_ceiling.json` | 36 Windows rows of the twin and the doors | and 40 rows of the behaviours, each unfilled (`{"target": "ratchet", "ratio_at_most": null}`) until the first `--size-features` reading prints it |
+| `pico_windows_package.py` | `RELEASE_DOORS`; `FEATURE_CASES` the twin and each door over it | `RELEASE_BEHAVIOURS` (twenty-five), `HELD_APART` (doors, then behaviours); `FEATURE_CASES` adds `pico-api-windows-WIDTH-with-BEHAVIOUR`; `CASE_TARGETS` a ratchet for each behaviour; `door_findings` holds the release to the twin and exactly `HELD_APART`; a behaviour's reading states no `door_bytes` |
+| `deploy/pico_host_ceiling.json` | 36 Windows rows of the twin and the doors | and 50 rows of the behaviours, one of each width, each unfilled (`{"target": "ratchet", "ratio_at_most": null}`) until the first `--size-features` reading prints it |
 | `capability_cost_gate.py` `pico-api-coop-nostd` | the twin with the behaviours | the twin without them; it forbids `COOKIE_MAC` (no `accept-cookie`, so no cookie MAC is linked, as `pico-peer` holds) |
 
 What it moves, expected and not read: the twin falls by about the behaviours' sum of section 2,
@@ -151,7 +151,7 @@ on Windows; so the twin's ceiling row and its
 size-ledger rows print tighter rows to commit, and an area that crosses to WIN (language, from
 59,961 against 59,485) fails until its row is locked. The release DLL's rows do not move. Each door's
 row is read over the smaller twin: its ratio falls by the same bytes, and what the door adds is
-read again. The 40 behaviour rows fail the Windows package job's `--size-features` step until a
+read again. The behaviour rows fail the Windows package job's `--size-features` step until a
 reading fills them: the job prints each row to paste. The `pico-api-coop-nostd` budget of
 1,056,200 bytes is far above the new reading and is set again from it (`budget_for`).
 

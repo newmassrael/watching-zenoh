@@ -118,7 +118,10 @@ pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFac
 /// that keeps the token's row itself. Answers the row, which its owner retracts on the session's
 /// engine. `existing` is the caller's own key when it is already a declaration, which is shared
 /// rather than declared again.
-#[cfg(any(test, feature = "advanced"))]
+#[cfg(any(
+    feature = "advanced",
+    all(test, not(feature = "engine-tokio"), feature = "peer")
+))]
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,

@@ -539,33 +539,31 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
             KeyWireForm::Declared,
         );
         let heard = hear(&client, "lab/**", WireKey::literal());
-        let filter = listener
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "lab/**",
-                &WireKey::literal(),
-                None,
-                false,
-                None,
-            )
-            .expect("a session with ids left declares")
-            .id;
-        sim.turns_until("the client's subscriber to open the filter", || {
-            !listener.write_filter_active(filter)
+        // Each filter's row names its puts as its entity was declared: the first by the
+        // dictionary's id, the second whole.
+        let filters = [
+            ("lab/rig/alpha", WireKey::aliased(41, None)),
+            ("lab/mark", WireKey::literal()),
+        ]
+        .map(|(key, wire)| {
+            let filter = listener
+                .declare_write_filter(FilterPlane::Subscribers, key, &wire, None, false, None)
+                .expect("a session with ids left declares")
+                .id;
+            (key, filter)
+        });
+        sim.turns_until("the client's subscriber to open the filters", || {
+            filters
+                .iter()
+                .any(|(_, filter)| !listener.write_filter_active(*filter))
         });
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        for (key, mapping) in [("lab/rig/alpha", 41), ("lab/mark", 0)] {
+        for (key, filter) in filters {
             assert!(
                 matches!(
-                    listener.put_plain_filtered(
-                        filter,
-                        key,
-                        wz_session_core::session_tables::KeyexprRef::by_id(mapping),
-                        b"value",
-                        &params
-                    ),
+                    listener.put_plain_filtered(filter, b"value", &params),
                     FilteredPut::Sent(Ok(_))
                 ),
                 "{key} goes plain"
@@ -957,15 +955,9 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                 .acquire_keyexpr("lab/p")
                 .expect("a session with ids left declares");
             let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+            // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    "lab/p",
-                    &WireKey::literal(),
-                    None,
-                    false,
-                    None,
-                )
+                .declare_write_filter(FilterPlane::Subscribers, "lab/p", &wire, None, false, None)
                 .expect("a session with ids left declares")
                 .id;
             sim.turns_until("the client's subscriber to open the filter", || {
@@ -982,7 +974,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             for _ in 0..4 {
                 assert!(
                     matches!(
-                        listener.publish_filtered(filter, "lab/p", &wire, b"v", None),
+                        listener.publish_filtered(filter, b"v", None),
                         FilteredPut::Sent(Ok(_))
                     ),
                     "the bare put goes plain"

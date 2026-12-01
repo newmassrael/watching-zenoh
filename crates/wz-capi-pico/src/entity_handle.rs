@@ -74,13 +74,19 @@ impl EntityHandle {
     }
 
     /// The session's engine: read by the entity id door (`unstable-api`) and the tests.
-    #[cfg(any(test, feature = "unstable-api"))]
+    #[cfg(any(
+        feature = "unstable-api",
+        all(test, not(feature = "engine-tokio"), feature = "peer")
+    ))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
     }
 
     /// The entity's row: read by the entity id door (`unstable-api`) and the tests.
-    #[cfg(any(test, feature = "unstable-api"))]
+    #[cfg(any(
+        feature = "unstable-api",
+        all(test, not(feature = "engine-tokio"), feature = "peer")
+    ))]
     pub(crate) fn row(&self) -> EntityRow {
         EntityRow::from_bits(self.row.get())
     }
