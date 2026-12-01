@@ -856,7 +856,9 @@ files::decl_watch_doors::"
     # reads, only with `connectivity` (`tests::faces::`), and its periodic jobs only with `ticker`
     # (`tests::ticker::`, 7). MEASURED: 32 passed with the seven before `ticker`, 6 s. The
     # advanced subscriber's host runs on this engine against a stand-in that plays the advanced
-    # publisher (`tests::advanced::`, 5, compiled with `ticker`, `query` and `liveliness`), and
+    # publisher (`tests::advanced::`, 5, compiled with `ticker`, `query` and `liveliness`; the
+    # subscriber's machine is a column of its row, which only `advanced` keeps, so four of them
+    # are compiled with it, and a build without it runs the one that names its refusal), and
     # the session on two faces, a second router dialled beside the first (`tests::face_table::`,
     # 4, compiled with `query`, `queryable` and `local-queryable`), and the session that listens,
     # taking two clients of its own engine over loopback (`tests::listen::`, 5, compiled with
@@ -868,7 +870,7 @@ files::decl_watch_doors::"
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    "wz-capi-coop|hook|connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
@@ -991,9 +993,11 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # its member's tag, so the module's other tests, a get and its answer among them, run there too.
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::group::"
     # The engine's own tests of a group, each in a build a row above makes: a member's departure
-    # held in its group's member table across the place's sessions until it is told
-    # (`engine::group::place_tests::`, `connectivity`); a member's key, its group above its place
-    # (`engine::member_key_tests::`); the receive buffer each group is lent (`group`); and the
+    # told once, the member that stood as its group's session ended among them, and every reader
+    # of the members reading them in the order they came, each a peer row of the group's face
+    # (`tests::group::watched::`, `connectivity`; the members are read off those rows, so the
+    # member table and the member key these rows named before are gone); the receive buffer each
+    # group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
     # round's: the engine keeps a round only where its form has no value locks (`wz_round`, its
@@ -1002,8 +1006,9 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
     # named here so the leg refuses to run nothing.
     "wz-capi-coop|hook|app-transport,group,connectivity|\
-engine::group::place_tests::a_places_member_table_keeps_a_departure_across_its_sessions"
-    "wz-capi-coop|hook|app-transport,group|engine::member_key_tests::"
+tests::group::watched::each_members_departure_is_told_once"
+    "wz-capi-coop|hook|app-transport,group,connectivity|\
+tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
     # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
@@ -1017,12 +1022,12 @@ engine::group::place_tests::a_places_member_table_keeps_a_departure_across_its_s
     # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
     # tests on `std` is unless the environment withholds the value locks): the receive half split
     # out of a group's transport and the read that waits in it to its deadline
-    # (`engine::group::side_tests::`) and the mark a send on a group makes
-    # (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above. NOT
-    # YET MEASURED.
+    # (`engine::group::side_tests::`) and the room a put behind a send on a group's row is judged
+    # by (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above.
+    # NOT YET MEASURED.
     "wz-capi-coop|hook|app-transport,group|engine::group::side_tests::"
     "wz-capi-coop|hook|app-transport,group|\
-engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
+engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # The node's message reading (`resource-snapshot`): what a link received, and what a group
     # received, kept across a join again and the close. One build for both rows.
     "wz-capi-coop|hook|app-transport,group,resource-snapshot|tests::congestion::the_sessions_message_reading_counts_what_its_link_received"
@@ -2839,8 +2844,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-tokio|hook|session-unicast-accept|face_pump::tests::"
     # The limits a creator states to the tables it opens (`limits::enforcement::`): the bounds
     # read by the key-id dictionary and the link's noted requests (`shared-key-ids`) and by the
-    # program's links (`app-link`) are tests no other row builds.
-    "wz-session-core|hook|shared-key-ids,app-link|limits::enforcement::"
+    # program's links (`app-link`) are tests no other row builds. The tables are handed frames,
+    # so the build names the receive they are lent through (`codec-frame`, `session-unicast`).
+    "wz-session-core|hook|shared-key-ids,app-link,codec-frame,session-unicast|limits::enforcement::"
     # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
     # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
     # this build and dropped in one without it, which the crate's wide row above builds (`query-get`
