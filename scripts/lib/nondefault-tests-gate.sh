@@ -3995,10 +3995,13 @@ fi
 rc=0
 deferred=()
 records="$(mktemp)" || exit 1
-trap 'rm -f -- "$records"' EXIT
+# The feature sets cargo resolves for the legs' spellings, asked once and read by both calls below.
+resolved="$(mktemp)" || exit 1
+trap 'rm -f -- "$records" "$resolved"' EXIT
 emit_leg_records "$records" "$want_all" || rc=1
 legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
-    --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv")
+    --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv"
+    --resolved "$resolved")
 shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
     echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
          "$legs_shard of $legs_shards" >&2

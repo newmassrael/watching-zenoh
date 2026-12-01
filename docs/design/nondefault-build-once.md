@@ -47,8 +47,13 @@ A leg row is unchanged (`<pkg>|<scope>|<features>|<filter>|<handoff>`), and so i
 
 - the package;
 - `--no-default-features` or not (the `-default` token);
-- the feature names, SORTED and deduplicated (today's `leg_build` keys on the spelling, so two rows
-  that name one set in two orders are two builds; sorted, they are one);
+- the feature set cargo RESOLVES for the package (`cargo tree -p <pkg> <feature arguments> -e
+  normal,build,dev -f {f}`): the named features, the defaults, every feature they imply and those
+  a dev-dependency turns on for the package's tests. Two rows that spell one set differently (an
+  order, a feature another implies, the defaults named or not) are one build; keyed on the spelling
+  they were two keys of one cargo unit, and evicting the first key's units took the second's
+  executables (a shard leg that exited 101 with no test output). A key is built with
+  `--no-default-features --features <resolved set>`;
 - the `@env:WZ_...=...` words, sorted (`WZ_COOP_VALUE_LOCKS=off` and its kind change the build,
   and they are passed to the run too, as today);
 - the profile (`test` of `dev`) and the host target, fixed for this gate but written in the key so a
