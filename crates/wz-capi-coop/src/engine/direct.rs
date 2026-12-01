@@ -2314,12 +2314,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
         let facts = site.facts();
         facts.read_wrote(mark, link);
         let actions = &records.actions;
-        facts.tell(
-            ReadFacts::of_link(link, actions.is_established(), actions.close_reason_word())
-                .after_step(took),
-        );
         // The node a refused handshake's admission was asked about counts as the node its link
-        // reached, as the record's own read of it does (`LinkSession::node`).
+        // reached, as the record's own read of it does (`LinkSession::node`). Told before the
+        // session's state: a reader that finds the handshake over (another thread's look at the
+        // face's life) finds the node and the link's direction told with it, which the judging of
+        // a second link to the node reads (`LinkSupervisor::read_dial_node`).
         #[cfg(feature = "listen")]
         if !facts.has_node() {
             if let Some(node) = actions
@@ -2329,6 +2328,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
                 facts.tell_node(&node, !actions.link_accepted());
             }
         }
+        facts.tell(
+            ReadFacts::of_link(link, actions.is_established(), actions.close_reason_word())
+                .after_step(took),
+        );
     }
 
     /// Drop the pump, when one is written, and what its steps are handed, the link retired first.
