@@ -613,7 +613,9 @@ where
 
     /// Forget every leg of `get`, which its row retired, each taken out of its face's chain, the
     /// face found in `faces`: no Final it is still owed is waited on. One walk for every kind,
-    /// over each relation's rows in turn.
+    /// over each relation's rows in turn. Out of line: a get's end and its cancel each reach one
+    /// body of it.
+    #[inline(never)]
     pub fn forget<Fs: LegFaces<F> + ?Sized>(&mut self, get: H, faces: &mut Fs) {
         let mut own = self.own.chain();
         let relations = [
