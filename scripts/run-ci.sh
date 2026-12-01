@@ -6765,13 +6765,19 @@ layer_c1b_cargo_test_alloc() {
 # Open-debt item 913 added `a_member_interest_on_its_own_alias_is_answered`, a
 # group member's interest on the alias it declared, to the module under both gates:
 # 6 and 10.
+#
+# Both legs name `session-unicast`: the module's tests hand the tables frames, and since
+# 223d70b864 a table test lends a frame's records through a receive, so the module is built
+# only with `codec-frame` and a receive (`session-unicast`, or a group's `wz_group_frames`).
+# Without one the filter selected nothing, 0 where 6 and 10 were pinned. With it the legs
+# print 6 and 10 again: the same tests, none added or lost.
 layer_c1c_cargo_test_codec_declare() {
     (cd crates && cargo test -p wz-session-core --features codec-declare --quiet) || return 1
     _runci_guarded_test C1c 6 \
-        cargo test -p wz-session-core --features declare-subscriber \
+        cargo test -p wz-session-core --features declare-subscriber,session-unicast \
         --lib sub_interest_reply_tests --quiet || return 1
     _runci_guarded_test C1c 10 \
-        cargo test -p wz-session-core --features declare-subscriber,declare-undeclare \
+        cargo test -p wz-session-core --features declare-subscriber,declare-undeclare,session-unicast \
         --lib sub_interest_reply_tests --quiet || return 1
     _runci_guarded_test C1c 1 \
         cargo test -p wz-session-core --features liveliness-token \
