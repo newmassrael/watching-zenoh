@@ -325,6 +325,22 @@ pub trait SessionDatagramLink: LinkReadiness {
     }
 }
 
+/// Where a read a socket posted into its link's buffer stands, for a socket whose reads complete
+/// into the buffer they are given after the call that posts them (a Windows socket on a completion
+/// port, docs/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
+/// while one is posted, and steps the link before any wait once one has completed. A socket whose
+/// reads complete in the call answers [`PostedRead::None`] always.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostedRead {
+    /// No read is posted: the link's buffer is its own.
+    None,
+    /// A read is posted and has not completed: the stack may write the buffer at any time.
+    Pending,
+    /// A read is posted and has completed: its bytes lie in the buffer, for the link's next read to
+    /// take, and the stack writes nothing more there.
+    Done,
+}
+
 /// Who waits for the input of the links a stack makes: each link in its own loop
 /// ([`WaitsInLoop`]), or the owner of every link, with nothing of the session held
 /// ([`WaitedByOwner`]). A type of the stack's, carried by the links it makes, so that a link whose
