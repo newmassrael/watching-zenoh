@@ -4979,8 +4979,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Whether a read waiting in a group's receive owes the session a turn at `now_us`
-    /// (`Self::read_owed`): what the group's tests ask.
-    #[cfg(all(test, feature = "group", feature = "threads"))]
+    /// (`Self::read_owed`): what the group's tests ask, so built where they are (`tests::group`).
+    #[cfg(all(
+        test,
+        not(wz_round),
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn group_read_owed(&self, now_us: u64) -> bool {
         self.read_owed(now_us)
     }
