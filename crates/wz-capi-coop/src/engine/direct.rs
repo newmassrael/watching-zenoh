@@ -6655,7 +6655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .enumerate()
             .filter_map(|(at, face)| {
                 let held = face?.try_slot()?;
-                let in_row = held.0.group.is_some();
+                let in_row = held.0.rx().group.is_some();
                 in_row.then_some(at)
             })
             .collect();

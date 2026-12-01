@@ -3672,3 +3672,186 @@ mod member_keyexprs {
         SessionDrive::close(&*session);
     }
 }
+
+/// A session that joins two groups, each entity limited to a set of slots: the group in row `k`
+/// of the session's list of groups is slot `32 + k`, so a set that names slot 32 reaches the first
+/// group and not the second. The program's stack keeps what the session sends on each group, by the
+/// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
+/// subject of `tests::link_sets`.
+#[cfg(feature = "link-sets")]
+mod link_slots {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_session_core::app_link_table::{
+        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    };
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleView;
+
+    use super::super::link_sets::{sets_policy, slots};
+    use super::{eventually, member_config, Engine, Table, GROUP};
+    use crate::tests::app_links;
+    use crate::EngineHold;
+
+    /// The second group the session joins, row 1 of its list: slot 33.
+    const SECOND: &str = "udp/239.7.7.8:7447#iface=lan7";
+
+    /// What the session sent on its groups.
+    #[derive(Default)]
+    struct Sent {
+        /// Each group link the session opened, with its locator.
+        groups: Mutex<Vec<(LinkHandle, String)>>,
+        /// Each datagram sent on a group, with the group's locator, in the order sent.
+        on_groups: Mutex<Vec<(String, Vec<u8>)>>,
+    }
+
+    impl Sent {
+        /// Whether a datagram sent on the group `locator` holds `bytes`.
+        fn on(&self, locator: &str, bytes: &[u8]) -> bool {
+            self.on_groups
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(on, _)| on == locator)
+                .any(|(_, datagram)| datagram.windows(bytes.len()).any(|at| at == bytes))
+        }
+    }
+
+    /// The program's stack: it joins every group it is asked to and keeps what is sent on each,
+    /// and opens nothing else.
+    struct GroupsPort(Arc<Sent>);
+
+    impl AppPort for GroupsPort {
+        fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+            if kind != AppLinkKind::Group {
+                return ProgramOpen::Refused;
+            }
+            let joined = (link, locator.to_owned());
+            self.0.groups.lock().unwrap().push(joined);
+            ProgramOpen::Up
+        }
+
+        fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            let group = self
+                .0
+                .groups
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(held, _)| *held == link)
+                .map(|(_, locator)| locator.clone());
+            match group {
+                Some(locator) => {
+                    let sent = (locator, bytes.to_vec());
+                    self.0.on_groups.lock().unwrap().push(sent);
+                    ProgramSend::Wrote(bytes.len())
+                }
+                None => ProgramSend::Failed,
+            }
+        }
+
+        fn close(&self, _link: LinkHandle) {}
+    }
+
+    /// A member that joins [`GROUP`] (row 0, slot 32) and [`SECOND`] (row 1, slot 33) and dials
+    /// nothing, under a policy that admits a set, its read task started, and what it sends on each
+    /// group.
+    fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
+        let mut config = member_config(1, GROUP);
+        let mut second = config.groups[0].clone();
+        second.endpoint = SECOND.to_owned();
+        config.groups.push(second);
+        let sent = Arc::new(Sent::default());
+        let transport = Arc::new(AppTransport::new(
+            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            Box::new(GroupsPort(Arc::clone(&sent))),
+        ));
+        let links = app_links(SessionTransport::new(transport, &config.limits));
+        let engine =
+            Engine::open_with_policy(links, PosixClock, PosixEntropy, config, sets_policy())
+                .expect("the session joins both groups");
+        assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        (engine, sent)
+    }
+
+    /// A publish limited to slot 32 is sent on the first group alone, not on the second, slot 33.
+    /// The CONTROL is the publish on every link, sent after it, which both groups are sent: the
+    /// limited one would have been sent on each before it. Turned red by a fan-out that tests a
+    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than 32
+    /// and its row (`link_sets::group`).
+    #[test]
+    fn a_publish_on_slot_32_is_sent_on_the_first_group_alone() {
+        let (engine, sent) = open_on_two_groups();
+        let remote = || PublishOptions::put().with_locality(Locality::Remote);
+        for (links, payload) in [
+            (slots([32]), &b"first-group-only"[..]),
+            (LinkRestriction::Any, &b"every-link"[..]),
+        ] {
+            engine
+                .publish_on_wire_all(
+                    "demo/slots/p",
+                    &WireKey::literal(),
+                    payload,
+                    &remote().with_links(links),
+                )
+                .expect("a session whose policy admits a set publishes on it");
+        }
+        eventually(
+            "the publish on every link to be sent on both groups",
+            || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
+        );
+        assert!(
+            sent.on(GROUP, b"first-group-only"),
+            "slot 32 is the first group"
+        );
+        assert!(
+            !sent.on(SECOND, b"first-group-only"),
+            "the second group is slot 33"
+        );
+        SessionDrive::close(&*engine);
+    }
+
+    /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
+    /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
+    /// Turned red by a declaration told to every group whatever its set (`Core::announce_row`), or
+    /// to none of them.
+    #[test]
+    fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {
+        let (engine, sent) = open_on_two_groups();
+        let subscriber_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    },
+                )
+                .expect("the session declares the subscriber on its set");
+        };
+        subscriber_on("demo/slots/limited", slots([32]));
+        subscriber_on("demo/slots/every", LinkRestriction::Any);
+        eventually(
+            "the subscriber on every link to be announced on both groups",
+            || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
+        );
+        assert!(
+            sent.on(GROUP, b"demo/slots/limited"),
+            "slot 32 is the first group"
+        );
+        assert!(
+            !sent.on(SECOND, b"demo/slots/limited"),
+            "the second group is slot 33"
+        );
+        SessionDrive::close(&*engine);
+    }
+}
