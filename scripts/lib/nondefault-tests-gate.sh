@@ -1020,12 +1020,12 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
     # tests on `std` is unless the environment withholds the value locks): the receive half split
     # out of a group's transport and the read that waits in it to its deadline
-    # (`engine::group::side_tests::`) and the mark a send on a group makes
-    # (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above. NOT
-    # YET MEASURED.
+    # (`engine::group::side_tests::`) and the room a put behind a send on a group's row is judged
+    # by (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above.
+    # NOT YET MEASURED.
     "wz-capi-coop|hook|app-transport,group|engine::group::side_tests::"
     "wz-capi-coop|hook|app-transport,group|\
-engine::sending_on_tests::a_send_on_a_group_is_marked_as_a_send"
+engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # The node's message reading (`resource-snapshot`): what a link received, and what a group
     # received, kept across a join again and the close. One build for both rows.
     "wz-capi-coop|hook|app-transport,group,resource-snapshot|tests::congestion::the_sessions_message_reading_counts_what_its_link_received"
