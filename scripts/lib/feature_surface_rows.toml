@@ -482,9 +482,10 @@
 # `admin-space` it is off by default; unlike it, upstream has no name for them.
 "off_axis wz-capi-pico clock-source" = ""
 
-# `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
+# `config-document` gates the doors `zext_config_apply_document` and, on a host,
+# `zext_config_from_file` with its bound `CONFIG_FILE_MOST_BYTES`, of `pub mod config_policy`
 # (its two siblings are in every build), declared in `zext.h`; off by default, as
-# zenoh-pico reads no document and the door links a JSON5 reader.
+# zenoh-pico reads no document and the doors link a JSON5 reader.
 "off_axis wz-capi-pico config-document" = ""
 
 # `config-drive` gates wz's own door `zext_config_set_drive`, declared in `zext.h`; off by default,

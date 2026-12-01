@@ -66,9 +66,10 @@ mode the config holds, else `client`, pico's default. A mode-dependent object wi
 that mode states nothing.
 
 Refused, not stepped over, because a session would open on something other than what the document
-states: `mode: "router"` (pico has no router role); two or more endpoints in one list (this config
-holds one value a key); an `id` other than `null` (the zenoh id form and the pico key's UUID form
-are not mapped yet); a `scouting/multicast/interface` other than `"auto"` (the scouting group's
+states: `mode: "router"` (pico has no router role); two or more endpoints in the list of the
+session's mode (this config holds one value a key); an `id` other than `null` (the zenoh id form
+and the pico key's UUID form are not mapped yet); a `namespace` other than `null` (it would
+prefix every key the session names); a `scouting/multicast/interface` other than `"auto"` (the scouting group's
 locator takes no interface part here). An empty endpoint list states nothing.
 
 ## 3. The four rules
