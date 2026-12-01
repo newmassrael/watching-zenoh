@@ -52,12 +52,14 @@ impl EntityHandle {
         }
     }
 
-    /// The session's engine.
+    /// The session's engine: read by the entity id door (`unstable-api`) and the tests.
+    #[cfg(any(test, feature = "unstable-api"))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
     }
 
-    /// The entity's row.
+    /// The entity's row: read by the entity id door (`unstable-api`) and the tests.
+    #[cfg(any(test, feature = "unstable-api"))]
     pub(crate) fn row(&self) -> EntityRow {
         self.row
     }
@@ -237,8 +239,13 @@ mod tests {
 
     /// A declaration its door refuses leaves the caller's block null, whatever it held: the door
     /// nulls it first and writes a handle only for an entity declared. Turned red by a handle
-    /// written for a refusal, or a block left as it was.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    /// written for a refusal, or a block left as it was. The refusal is the outbound key gate's
+    /// (`outbound-key-canon`), so a build without the gate has none to make.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "outbound-key-canon"
+    ))]
     #[test]
     fn a_refused_declaration_leaves_the_block_null() {
         use crate::session::{listening_on_loopback, z_session_drop, z_session_move};

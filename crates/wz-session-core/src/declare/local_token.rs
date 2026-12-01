@@ -446,7 +446,7 @@ impl<P: Storage> core::ops::Deref for TokenAnswers<P> {
 impl<P: Storage> TokenAnswers<P> {
     /// Say which link the face whose peer's interests this stages answers to came in on: a held
     /// token is told only through a face its links admit ([`RowLinks::admits`]).
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
     }

@@ -1936,11 +1936,15 @@ pub enum HandshakeEnd {
     NoAnswerInTime,
 }
 
-/// A port the session listens on, and the row of the endpoint its links are stated for, when the
-/// session states one. A build without `listen` opens no port, so it holds none of them.
+/// A port the session listens on, its row in the session's list of ports to listen on, and the row
+/// of the endpoint its links are stated for, when the session states one. A build without
+/// `listen` opens no port, so it holds none of them.
 #[cfg(feature = "listen")]
 struct Listening<T> {
     listener: T,
+    /// Its row in the list the session was opened with, which a port that breaks leaves to it: a
+    /// link it takes is named by that row and not by its place among the ports open now.
+    row: usize,
     endpoint: Option<usize>,
     /// What the port gave the last read's wait to wait on, when the port is asked for a
     /// connection only once a wait found it ready (`LinkListener::asked_when_ready`); `None` for
@@ -1953,8 +1957,9 @@ struct Listening<T> {
 /// What a link taken off a port came to ([`LinkSupervisor::accept_at`]).
 #[cfg(feature = "listen")]
 pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
-    /// A connection, with the endpoint its port is stated for.
-    Link(OpenedLink<P, N>, Option<DialEndpoint>),
+    /// A connection, with the endpoint its port is stated for and the port's row in the list the
+    /// session listens on.
+    Link(OpenedLink<P, N>, Option<DialEndpoint>, usize),
     /// No connection waits on the port now, no wait found it ready since it last had none, or the
     /// stack had nothing left to take one with.
     Idle,
@@ -2710,14 +2715,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         crate::dial::begin::<N, L>(endpoint, &self.links)
     }
 
-    /// Listen on `at`, whose links are stated for the endpoint in row `endpoint` of the session's
-    /// texts when the session states one.
+    /// Listen on `at`, the port in `row` of the list the session listens on, whose links are stated
+    /// for the endpoint in row `endpoint` of the session's texts when the session states one.
     #[cfg(feature = "listen")]
-    pub fn listen(&mut self, at: Locator, endpoint: Option<usize>) -> Result<(), LinkOpenError> {
+    pub fn listen(
+        &mut self,
+        at: Locator,
+        row: usize,
+        endpoint: Option<usize>,
+    ) -> Result<(), LinkOpenError> {
         let listener = self.links.open_listener(at)?;
         self.moved();
         self.listeners.push(Listening {
             listener,
+            row,
             endpoint,
             on: None,
             ready: false,
@@ -2756,7 +2767,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return Some(Accepted::Idle);
         }
         Some(match listening.listener.accept() {
-            Ok(Some(opened)) => Accepted::Link(opened, listening.endpoint.map(DialEndpoint::Port)),
+            Ok(Some(opened)) => Accepted::Link(
+                opened,
+                listening.endpoint.map(DialEndpoint::Port),
+                listening.row,
+            ),
             Ok(None) => {
                 listening.ready = false;
                 Accepted::Idle
@@ -3682,7 +3697,7 @@ mod tests {
 
         #[cfg(feature = "listen")]
         fn listen(&mut self, at: Locator, endpoint: Option<usize>) -> Result<(), LinkOpenError> {
-            self.links.listen(at, endpoint)
+            self.links.listen(at, 0, endpoint)
         }
 
         #[cfg(feature = "listen")]

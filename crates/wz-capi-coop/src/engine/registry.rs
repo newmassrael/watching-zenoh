@@ -740,8 +740,10 @@ const GROUP_PEERS: usize = crate::arena::GROUP_FACES * wz_session_core::caps::MA
 
 /// Write in `place` the place of face `id` of the face table: its row's set columns by `make_row`,
 /// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
-/// which make the row whole, nothing told of the face yet, and the engine's record of the face's
-/// link by `make_record`. Each column is written where the place lies, so no frame holds the row.
+/// which make the row whole, and the link `link` it is numbered by (`link_sets`), which its peer's
+/// messages are heard through for as long as the face stands; nothing told of the face yet, and the
+/// engine's record of the face's link by `make_record`. Each column is written where the place
+/// lies, so no frame holds the row.
 ///
 /// # Safety
 /// `make_row` writes the set columns of the row it is handed whole, or they lie written there
@@ -751,6 +753,7 @@ pub(super) unsafe fn make_place<Rec>(
     place: &mut MaybeUninit<FacePlace<Rec>>,
     id: FaceId,
     life: (LinkTimes, LinkRole, usize),
+    link: wz_session_core::link_restriction::FaceLink,
     make_row: impl FnOnce(&mut MaybeUninit<RowHold>),
     make_record: impl FnOnce(&mut MaybeUninit<Rec>),
 ) {
@@ -772,6 +775,7 @@ pub(super) unsafe fn make_place<Rec>(
         let row = core::ptr::addr_of_mut!((*at).row);
         make_row(&mut *row.cast::<MaybeUninit<RowHold>>());
         FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
+        super::link_sets::set_face_link(&mut *RowHold::row_at(row), link);
         core::ptr::addr_of_mut!((*at).told).write(Told::default());
         make_record(&mut *core::ptr::addr_of_mut!((*at).record).cast::<MaybeUninit<Rec>>());
     }
@@ -1694,6 +1698,19 @@ pub(super) fn peer_class(
     face: HeldFace,
 ) -> Option<wz_session_core::key_gate::ClassId> {
     faces.set(face)?.peer.subscribers.class()
+}
+
+/// The link of face `face`'s peer, which a row hears its messages through only when its links
+/// admit it: unnamed for a face the session holds no more.
+#[cfg(not(wz_round))]
+pub(super) fn peer_link(
+    faces: &dyn FaceSets,
+    face: HeldFace,
+) -> wz_session_core::link_restriction::FaceLink {
+    faces.set(face).map_or(
+        wz_session_core::link_restriction::FaceLink::UNNAMED,
+        super::link_sets::face_link,
+    )
 }
 
 /// What a dispatch of one face does with the parts [`Dispatch::with_face`] hands it: the
@@ -2707,10 +2724,11 @@ pub(super) fn settle_set<S>(
 }
 
 /// The token liveliness subscriber `id` is owed next by its history, from where `cursor` stands:
-/// the faces `faces` holds in ascending id, and on each the token of the lowest id above the last
-/// one handed that its peer holds and the subscriber's pattern matches, as `app`'s tables hold the
-/// subscriber. With it, the cursor to ask for the one after; `None` once every face is read. A face
-/// that came up since is read in its turn, and one that went down is passed over.
+/// the faces `faces` holds in ascending id that the subscriber's links admit, and on each the token
+/// of the lowest id above the last one handed that its peer holds and the subscriber's pattern
+/// matches, as `app`'s tables hold the subscriber. With it, the cursor to ask for the one after;
+/// `None` once every face is read. A face that came up since is read in its turn, and one that
+/// went down is passed over.
 #[cfg(feature = "liveliness")]
 pub(super) fn next_history_token<'a>(
     app: &'a App,
@@ -2723,8 +2741,21 @@ pub(super) fn next_history_token<'a>(
         None => next_face_id(faces, None)?,
     };
     let mut after = cursor.after;
+    // A subscriber limited to a set is handed the tokens of the faces its links admit alone.
+    let links = app
+        .tables
+        .liveliness_subscribers()
+        .iter()
+        .find(|(_, row)| u64::from(row.id()) == id)
+        .map_or(
+            wz_session_core::link_restriction::RowLinks::ANY,
+            |(_, row)| row.links(),
+        );
     loop {
-        if let Some(set) = faces.set(faces.held(face)) {
+        let admitted = faces
+            .set(faces.held(face))
+            .filter(|set| links.admits(super::link_sets::face_link(set)));
+        if let Some(set) = admitted {
             if let Some((token, key)) =
                 set.peer
                     .tokens
@@ -2980,6 +3011,11 @@ pub(super) mod test_faces {
                     place,
                     id,
                     (TIMES, role, 0),
+                    if id == DIAL_FACE {
+                        super::super::link_sets::dialled()
+                    } else {
+                        wz_session_core::link_restriction::FaceLink::UNNAMED
+                    },
                     |row| sets.make_set(at, row),
                     |record| {
                         record.write(());

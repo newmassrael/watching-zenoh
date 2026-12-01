@@ -2211,8 +2211,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// Take on the rows `laid` laid out and every sum of them, as this plan would have laid them
     /// out itself, listing as many of its listed rows as this plan lists: a plan of one form read
-    /// in another, as a test compares a region's plan with one an open laid out.
-    #[cfg(all(test, feature = "runtime-plan"))]
+    /// in another, as a test compares a region's plan with one an open laid out. Built where its
+    /// readers are, the host's tests (`crate::tests`, `std`).
+    #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
     pub(crate) fn take_on<const LAID: usize>(&mut self, laid: &ArenaPlan<LAID>) {
         let ArenaPlan {
             rows,

@@ -50,6 +50,7 @@
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
 //! a client that only dials, owes no face the Final, whatever its config says.
 
+use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
@@ -60,6 +61,7 @@ use wz_runtime_coop::ClockSource;
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
 use wz_session_core::link_life::LinkPhase;
+use wz_session_core::link_restriction::{FaceLink, RowLinks};
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 use wz_session_core::row_callback::ListenerKind;
@@ -314,7 +316,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn emit(&self, at: usize, place: usize, tx: super::LinkTxOf<'_, C, L>) -> Option<bool> {
         let wire = self.session.faces.face(at)?.link.wire()?;
         let tables = super::tables(&self.session.app);
-        let declared = declared_at(tables, place);
+        // A declaration whose links do not admit the face is not told to it, which counts as
+        // taken: its retraction is not told to it either (`Self::retract_at`).
+        let link = self
+            .session
+            .faces
+            .get(at)
+            .map_or(FaceLink::UNNAMED, |held| link_sets::face_link(&held.row));
+        let declared =
+            declared_at(tables, place).filter(|declared| tables.links_of(*declared).admits(link));
         super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
             declared.is_none_or(|declared| tell(tables, actions, declared))
         })
@@ -526,18 +536,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) -> bool {
         let place = self.place_of(declared);
         let app = &self.session.app;
+        // An entity declared on a set is told to the faces its links admit alone.
+        let links = super::tables(app).links_of(declared);
         let taken = announce_on(
             self.transport.links.places_mut(&mut self.session.faces),
             place,
             on_refusal,
             &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(app), actions, declared),
             undo,
+            links,
             tx,
         );
         // A group's row is told it once the faces took it, from the same row, as the group's
         // declarations tell it (`tell_group`): the one fan-out of a declaration over every row.
+        // No group is of a set's slots yet.
         #[cfg(feature = "group")]
-        if taken {
+        if taken && link_sets::reaches_groups(links) {
             let tables = super::tables(app);
             for group in self.transport.groups() {
                 super::through_group::<L, C>(group, tx, |push| {
@@ -583,25 +597,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if let Some(at) = rank {
             let place = self.place(DeclaredTable::Interests, at);
             let retract = interest.map(|interest| Retract::Interest(u64::from(interest)));
-            self.retract_at(place, retract, tx);
+            self.retract_at(place, retract, RowLinks::ANY, tx);
         }
     }
 
     /// The declaration that lay at `place` in the replay's order was removed: tell `retract`,
-    /// when there is one, to each face that is up and whose peer was told of it, through `tx`
-    /// ([`tell_on`]), and move every face's replay past it. Call it once, after the row went,
-    /// with the place read while it stood: a send then finds none of the session's tables
-    /// borrowed, and nothing is kept to send later.
+    /// when there is one, to each face that is up, that `links` (the declaration's, read while it
+    /// stood) admits and whose peer was told of it, through `tx` ([`tell_on`]), and move every
+    /// face's replay past it. Call it once, after the row went, with the place read while it
+    /// stood: a send then finds none of the session's tables borrowed, and nothing is kept to
+    /// send later.
     #[inline(never)]
     pub(super) fn retract_at(
         &mut self,
         place: usize,
         retract: Option<Retract<'_>>,
+        links: RowLinks,
         tx: super::LinkTxOf<'_, C, L>,
     ) {
         // A group's row is told it as the group was told what went (`Retract::tell_group`).
         #[cfg(feature = "group")]
-        if let Some(retract) = retract {
+        if let Some(retract) = retract.filter(|_| link_sets::reaches_groups(links)) {
             for group in self.transport.groups() {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
@@ -624,7 +640,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             } else {
                 !face.replay.lap_owed
             };
-            if let Some(retract) = retract.filter(|_| told) {
+            // A face the declaration's links did not admit was never told it.
+            let admitted = links.admits(link_sets::face_link(&*held.row));
+            if let Some(retract) = retract.filter(|_| told && admitted) {
                 tell_on(wire, tx, retract);
             }
         }
@@ -982,11 +1000,16 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     on_refusal: OnRefusal,
     send: &dyn SendTo<C, SinkOf<L>>,
     undo: Option<Retract<'_>>,
+    links: RowLinks,
     tx: super::LinkTxOf<'_, C, L>,
 ) -> bool {
     // Whether the replay of `face` is past the declaration, so its link is told it now: in a
-    // build that reaches no pace, once the lap its link came up with ran.
-    let emits_now = |face: &Face<C, L>| {
+    // build that reaches no pace, once the lap its link came up with ran. A face the
+    // declaration's links do not admit is told nothing of it, now or in its replay.
+    let emits_now = |face: &Face<C, L>, row: &super::registry::RowHold| {
+        if !links.admits(link_sets::face_link(row)) {
+            return false;
+        }
         if !ReplayPacing::REACHABLE {
             return !face.replay.lap_owed;
         }
@@ -999,7 +1022,7 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         let Some(wire) = face.up(held.row) else {
             continue;
         };
-        if emits_now(face)
+        if emits_now(face, held.row)
             && super::send_through(wire, tx, send) == Some(false)
             && on_refusal == OnRefusal::Undo
         {
@@ -1011,7 +1034,7 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         for (_, held) in faces.placed().take_while(|(at, _)| *at < refused) {
             let face = held.face;
             if let (Some(wire), Some(undo)) = (face.up(held.row), undo) {
-                if emits_now(face) {
+                if emits_now(face, held.row) {
                     tell_on(wire, tx, undo);
                 }
             }
