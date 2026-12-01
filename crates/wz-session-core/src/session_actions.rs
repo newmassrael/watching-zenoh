@@ -12097,7 +12097,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
     /// of each caller's own type would give the dispatch one copy per caller. The
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
-    /// caller: a caller that held it would carry its size in its own frame.
+    /// caller: a caller that held it would carry its size in its own frame. Out of line for the
+    /// same reason: each caller is a call to the one dispatch, not a copy of it.
+    #[inline(never)]
     #[cfg(all(
         any(not(feature = "alloc"), feature = "tx-lend-only"),
         any(
