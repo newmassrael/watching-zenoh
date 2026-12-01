@@ -197,6 +197,7 @@ crates/wz-integration-tests/tests/it/files/pico_header_arm_layout.rs	system	proc
 crates/wz-integration-tests/tests/it/files/pico_initial_interest_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_link_harness.rs	system	clock,socket,thread,process	the probe processes of the pico link legs and the relays on loopback that put a fault on the link between them: the host sockets and processes are its subject
+crates/wz-integration-tests/tests/it/files/pico_link_policy_effects.rs	system	clock,socket,thread,process	the measurement of the link policies: probe processes of the library measured and the relays on loopback that stall or cut their link, timed on the host clock, are its subject
 crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs	system	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_listen_and_connect_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_local_delivery_upstream_tests_on_wz.rs	system	process	census 2026-11-28: reached before the crate joined the gate

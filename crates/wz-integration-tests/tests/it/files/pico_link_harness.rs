@@ -12,6 +12,10 @@
 //! ([`GroupRelay`]) joins two multicast groups of the loopback interface and loses, delays and so
 //! reorders the publisher's frames while it impairs.
 //!
+//! `pico_link_qos_on_wz_capi` holds the drop-in to zenoh's definitions of congestion control and
+//! reliability with them; `pico_link_policy_effects` measures what the session policies that act
+//! on a full, stalled or cut link change in a pico program's puts and deliveries.
+//!
 //! The relays inject the fault from the same code for every library, which is what makes a
 //! difference between two libraries' runs a statement about the libraries: a transport the program
 //! supplies (`zext_transport_*`) is a wz door zenoh-pico does not have, and a fault injected there
@@ -931,21 +935,26 @@ impl Probes {
     /// Compile the probe against the real zenoh-pico and against wz's drop-in, through the same
     /// header arm. A probe that does not build is a hard failure, never a skip.
     pub(super) fn build() -> Self {
-        let dir = tempfile::tempdir().expect("a directory for the probe");
-        let src = dir.path().join("link_qos_probe.c");
-        std::fs::write(&src, PROBE_SRC).expect("write the probe");
-        let pico = compile_pico_source(
-            &src,
-            dir.path(),
-            &zenoh_pico_include_dirs(),
-            &zenoh_pico_library_dir(),
-            "zenohpico",
-        )
-        .unwrap_or_else(|diag| {
-            panic!("the probe does not build against the real zenoh-pico\n{diag}")
-        });
+        Self::build_linking(|| PicoHeaderArm::MultiThreaded.wz_cdylib())
+    }
+
+    /// [`Probes::build`], with the drop-in linked from `cdylib` (a `libwz_capi_pico.so` built
+    /// for the reference header arm) instead of the one the header arm resolves.
+    pub(super) fn build_with(cdylib: &Path) -> Self {
+        assert!(
+            cdylib.is_file(),
+            "{} is not a file: the drop-in to measure is not built",
+            cdylib.display()
+        );
+        Self::build_linking(|| cdylib.to_path_buf())
+    }
+
+    /// The control's build first, then the drop-in `cdylib` names.
+    fn build_linking(cdylib: impl FnOnce() -> PathBuf) -> Self {
+        let ControlProbe { _dir: dir, pico } = ControlProbe::build();
+        let src = dir.path().join(PROBE_FILE);
         let arm = PicoHeaderArm::MultiThreaded;
-        let cdylib = arm.wz_cdylib();
+        let cdylib = cdylib();
         let wz = compile_pico_source(
             &src,
             dir.path(),
@@ -959,6 +968,37 @@ impl Probes {
             pico,
             wz,
         }
+    }
+}
+
+/// The probe's source file, in the directory of its builds.
+const PROBE_FILE: &str = "link_qos_probe.c";
+
+/// The probe built against the real zenoh-pico alone, and the directory that holds it: what a
+/// measurement of the control needs when no drop-in is given.
+pub(super) struct ControlProbe {
+    _dir: tempfile::TempDir,
+    pub(super) pico: PathBuf,
+}
+
+impl ControlProbe {
+    /// Write the probe and compile it against the real zenoh-pico. A probe that does not build is
+    /// a hard failure, never a skip.
+    pub(super) fn build() -> Self {
+        let dir = tempfile::tempdir().expect("a directory for the probe");
+        let src = dir.path().join(PROBE_FILE);
+        std::fs::write(&src, PROBE_SRC).expect("write the probe");
+        let pico = compile_pico_source(
+            &src,
+            dir.path(),
+            &zenoh_pico_include_dirs(),
+            &zenoh_pico_library_dir(),
+            "zenohpico",
+        )
+        .unwrap_or_else(|diag| {
+            panic!("the probe does not build against the real zenoh-pico\n{diag}")
+        });
+        Self { _dir: dir, pico }
     }
 }
 
@@ -1076,6 +1116,12 @@ impl Probe {
 
     /// What the subscriber has received so far.
     pub(super) fn report(&mut self) -> Result<Report, String> {
+        let lines = self.report_lines()?;
+        Report::parse(&lines).map_err(|why| self.failure(&why))
+    }
+
+    /// The lines of the subscriber's report, without its closing `end`.
+    pub(super) fn report_lines(&mut self) -> Result<Vec<String>, String> {
         self.send("report")?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut lines = Vec::new();
@@ -1087,7 +1133,7 @@ impl Probe {
                 Err(_) => return Err(self.failure("did not finish its report")),
             }
         }
-        Report::parse(&lines).map_err(|why| self.failure(&why))
+        Ok(lines)
     }
 
     /// Ask the probe to end, and end it if it does not within five seconds.
@@ -1316,6 +1362,13 @@ impl StreamProxy {
     pub(super) fn stall(&self, stalled: bool) {
         *self.shared.stalled.lock().expect("the relay lock") = stalled;
         self.shared.resumed.notify_all();
+    }
+
+    /// Stop reading what the dialler sends for `length`, then read again; returns once it reads.
+    pub(super) fn stall_for(&self, length: Duration) {
+        self.stall(true);
+        std::thread::sleep(length);
+        self.stall(false);
     }
 
     /// Close both sockets of every connection carried so far, as a link that breaks does; the
