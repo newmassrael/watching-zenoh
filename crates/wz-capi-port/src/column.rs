@@ -300,24 +300,33 @@ impl ColumnHold {
 
 impl Drop for ColumnHold {
     fn drop(&mut self) {
-        // SAFETY: this hold keeps the place standing until the count falls to zero below.
-        let life = unsafe { self.0.as_ref() };
-        if life
-            .holds
-            .fetch_sub(1, core::sync::atomic::Ordering::Release)
-            != 1
-        {
-            return;
-        }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        // SAFETY: the last hold: the finisher was written by the first (`ColumnLife::first_hold`)
-        // and is read once, here, after every other release.
-        let finisher = unsafe { *life.finisher.get() };
-        let node = ColumnLife::let_go(self.0);
-        if let Some(finisher) = finisher {
-            // SAFETY: `Finisher::new`'s: called once, with no lock held, the node standing.
-            unsafe { (finisher.finish)(finisher.word, node) };
-        }
+        release(self.0);
+    }
+}
+
+/// Let go of one hold of the place `at`, running the engine's finisher once if it was the last.
+// Out of line: every reach the engine lets go of (a row, a side row, a get, a job, a walk) drops
+// its hold through this one body.
+#[inline(never)]
+fn release(at: NonNull<ColumnLife>) {
+    // SAFETY: the hold being let go of keeps the place standing until the count falls to zero
+    // below.
+    let life = unsafe { at.as_ref() };
+    if life
+        .holds
+        .fetch_sub(1, core::sync::atomic::Ordering::Release)
+        != 1
+    {
+        return;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+    // SAFETY: the last hold: the finisher was written by the first (`ColumnLife::first_hold`)
+    // and is read once, here, after every other release.
+    let finisher = unsafe { *life.finisher.get() };
+    let node = ColumnLife::let_go(at);
+    if let Some(finisher) = finisher {
+        // SAFETY: `Finisher::new`'s: called once, with no lock held, the node standing.
+        unsafe { (finisher.finish)(finisher.word, node) };
     }
 }
 
