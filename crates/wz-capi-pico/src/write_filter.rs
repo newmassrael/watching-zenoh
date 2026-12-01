@@ -133,6 +133,26 @@ pub(crate) fn declare_filtered(
     Ok((filter, declared))
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// The reads of a filter's row this thread made through [`WriteFilter`]: what a test of the
+    /// takes a put makes of its session beside its send counts.
+    static ROW_READS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// How many reads of a filter's row this thread made ([`ROW_READS`]).
+#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+pub(crate) fn row_reads() -> usize {
+    ROW_READS.with(core::cell::Cell::get)
+}
+
+/// One read of a filter's row more, counted for the tests.
+#[inline(always)]
+fn row_read() {
+    #[cfg(test)]
+    ROW_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
+}
+
 /// A publisher's or querier's write filter, and the matching listeners declared on it.
 /// Retracting it retires its listeners and releases the Interest it took.
 ///
@@ -148,6 +168,7 @@ pub(crate) fn declare_filtered(
 /// filter with it ([`Self::retract`]) before it lets go of the filter, while the declaration the
 /// filter's Interest names still stands: upstream's order (`_z_undeclare_publisher` clears the
 /// filter, then the key).
+#[repr(transparent)]
 pub(crate) struct WriteFilter {
     /// What the filter counts, on which key and whether the session's own entities count are the
     /// engine's, kept with this id, and its listeners count the same.
@@ -216,6 +237,7 @@ impl WriteFilter {
         &self,
         engine: &EngineHold,
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        row_read();
         engine.filter_key_loan(self.id)
     }
 
@@ -226,12 +248,14 @@ impl WriteFilter {
         engine: &EngineHold,
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
+        row_read();
         engine.filter_facts(self.id)
     }
 
     /// The schema the entity was declared with, where the filter's record on `engine` keeps it
     /// while the filter stands; `None` for none.
     pub(crate) fn schema(&self, engine: &EngineHold) -> Option<wz_capi_port::BytesView> {
+        row_read();
         engine.filter_schema(self.id)
     }
 

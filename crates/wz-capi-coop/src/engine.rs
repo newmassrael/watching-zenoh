@@ -3709,9 +3709,10 @@ fn row_id<K>(handle: Handle<K>) -> u64 {
     u64::from(handle.to_bits().get())
 }
 
-/// The row `id` names, as [`row_id`] made it; `None` for an id no handle is made of.
-fn row_of<K>(id: u64) -> Option<Handle<K>> {
-    Handle::from_bits(NonZeroU32::new(u32::try_from(id).ok()?)?)
+/// The row `id` names, as [`row_id`] or [`row_id_of`] made it; `None` for an id no handle is
+/// made of.
+fn row_of<K>(id: impl Into<u64>) -> Option<Handle<K>> {
+    Handle::from_bits(NonZeroU32::new(u32::try_from(id.into()).ok()?)?)
 }
 
 /// The row the port names an entity of the session's tables of declarations by: the row's word,
@@ -3720,11 +3721,12 @@ fn entity_row(row: DeclaredRow) -> EntityRow {
     EntityRow::from_bits(row.to_bits())
 }
 
-/// The id [`row_id`] makes of the handle of the row `row` names: the low half of the row's word,
-/// where [`DeclaredRow::to_bits`] puts the handle's bits. Read off a row whose table the caller
-/// knows, so its kind's handle is [`row_of`] the id.
-fn row_id_of(row: EntityRow) -> u64 {
-    row.bits() & u64::from(u32::MAX)
+/// The bits of the handle of the row `row` names, as [`row_id`] makes them, where
+/// [`DeclaredRow::to_bits`] puts them: the id a write filter is named by, which fits the 32 bits
+/// of a [`FilterId`]. Read off a row whose table the caller knows, so its kind's handle is
+/// [`row_of`] the id; `0`, which names no row, for a word of no row.
+fn row_id_of(row: EntityRow) -> FilterId {
+    DeclaredRow::from_bits(row.bits()).map_or(0, |row| row.row.get())
 }
 
 /// What the links are told when the entity `id` of a row of `table` is undeclared, its key named
@@ -16769,10 +16771,10 @@ mod row_id_tests {
         let id = row_id(handle);
         assert_eq!(id, 0x0003_0005);
         assert_eq!(row_of::<kind::WriteFilter>(id), Some(handle));
-        assert_eq!(row_of::<kind::WriteFilter>(0), None);
+        assert_eq!(row_of::<kind::WriteFilter>(0u32), None);
         assert_eq!(row_of::<kind::WriteFilter>(id + (1 << 32)), None);
         // The same slot at another generation is another row.
-        assert_ne!(row_of::<kind::WriteFilter>(0x0004_0005), Some(handle));
+        assert_ne!(row_of::<kind::WriteFilter>(0x0004_0005u32), Some(handle));
     }
 
     /// The word a declaration answers for a filter's row carries its table above the handle's
@@ -16783,7 +16785,7 @@ mod row_id_tests {
         let handle = WriteFilterHandle::from_bits(bits).expect("an index");
         let word = entity_row(DeclaredRow::of(handle));
         assert_ne!(word.bits(), row_id(handle));
-        assert_eq!(row_id_of(word), row_id(handle));
+        assert_eq!(u64::from(row_id_of(word)), row_id(handle));
         assert_eq!(row_of::<kind::WriteFilter>(row_id_of(word)), Some(handle));
     }
 

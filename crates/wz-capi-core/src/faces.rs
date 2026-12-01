@@ -7366,8 +7366,15 @@ impl SharedSession {
             [wire.declared(), KeyexprRef::default()],
             declaration_handed(wire),
         )?;
-        guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
-        let id = guard.next_filter_id;
+        // The next id no entry holds, `0` passed over: the 32 bits of a `FilterId` come round only
+        // after as many filters, and the entries held are fewer than the ids.
+        let id = loop {
+            guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
+            let id = guard.next_filter_id;
+            if id != 0 && !guard.filters.iter().any(|entry| entry.id == id) {
+                break id;
+            }
+        };
         #[cfg(feature = "multicast-transport")]
         Self::ask_filter_on_groups(
             &mut guard,

@@ -184,8 +184,9 @@ pub type SubId = wz_session_core::wire_id::EntityId;
 pub type MatchId = u64;
 
 /// A C-level WRITE FILTER id — zenoh-pico's `_z_write_filter_t`, which a publisher or querier
-/// holds for its whole life.
-pub type FilterId = u64;
+/// holds for its whole life. 32 bits, so an ABI's handle of the entity holds it beside the
+/// entity's facts of its own in the block pico lays out for the entity on every target.
+pub type FilterId = u32;
 
 /// A subscriber's callback, as an ABI hands it to an engine. It is called through a shared borrow
 /// ([`Self::call`]), from any thread and at any depth, a call from inside itself included:

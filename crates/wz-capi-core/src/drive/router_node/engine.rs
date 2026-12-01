@@ -15,7 +15,7 @@
 //! none.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -128,10 +128,12 @@ pub(super) struct EngineState {
     /// The entity ids the program's declarations take, from 1: `u32`, upstream's `EntityId`, and
     /// refused once spent rather than wrapped ([`Self::entity_id`]).
     next_entity_id: AtomicU64,
-    /// The ids of what the node holds for the program and never names to a peer: its write
-    /// filters and its periodic jobs. A space of their own, so they are not refused when the
-    /// entity ids are spent.
+    /// The ids of what the node holds for the program and never names to a peer: its periodic
+    /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     next_local_id: AtomicU64,
+    /// The ids of the program's write filters, which the node names to no peer: a space of their
+    /// own, of the 32 bits a [`FilterId`] holds, an id still held passed over as it comes round.
+    next_filter_id: AtomicU32,
     subscriptions: Mutex<HashMap<SubId, Subscribed>>,
     /// The node's record of each write filter of the program's ([`FilterRecord`]), which a
     /// publisher or a querier is lent its key from ([`SessionEngine::declare_write_filter`]).
@@ -181,6 +183,7 @@ impl EngineState {
             epoch: Instant::now(),
             next_entity_id: AtomicU64::new(1),
             next_local_id: AtomicU64::new(1),
+            next_filter_id: AtomicU32::new(1),
             subscriptions: Mutex::new(HashMap::new()),
             filters: Mutex::new(HashMap::new()),
             queryables: Mutex::new(HashMap::new()),
@@ -222,26 +225,31 @@ impl EngineState {
         count_local: bool,
         schema: Option<&[u8]>,
     ) -> wz_capi_port::Declared<FilterId> {
-        let id = self.local_id();
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key: Box<str> = keyexpr.into();
         let lent = wz_capi_port::KeyView::literal(&key);
-        self.filters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id,
-                FilterRecord {
-                    key,
-                    mapping_id,
-                    plane,
-                    count_local,
-                    listeners: Vec::new(),
-                    words: Box::new(wz_capi_port::FilterWords::new(id)),
-                    schema: schema.map(Box::from),
-                },
-            );
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        // The next id no record holds, `0` passed over: the 32 bits come round only after as many
+        // filters, and the records held are fewer than the ids.
+        let id = loop {
+            let id = self.next_filter_id.fetch_add(1, Ordering::Relaxed);
+            if id != 0 && !filters.contains_key(&id) {
+                break id;
+            }
+        };
+        filters.insert(
+            id,
+            FilterRecord {
+                key,
+                mapping_id,
+                plane,
+                count_local,
+                listeners: Vec::new(),
+                words: Box::new(wz_capi_port::FilterWords::new(id)),
+                schema: schema.map(Box::from),
+            },
+        );
         wz_capi_port::Declared { id, key: lent }
     }
 

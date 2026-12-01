@@ -1331,10 +1331,8 @@ impl Engine {
                     )
                     .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?
                     .id;
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the engine numbered a publisher {id}, which is more than an id holds")
-                        .into()
-                })
+                // A filter's id is the 32 bits an `Id` holds.
+                Ok(id)
             }
         }
     }
@@ -1347,10 +1345,7 @@ impl Engine {
                 .node
                 .forwarder()
                 .undeclare_local_interest(u64::from(id), false),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_write_filter(u64::from(id)),
+            Engine::Tokio(state) => state.shared.as_engine().undeclare_write_filter(id),
         }
     }
 
@@ -1554,10 +1549,8 @@ impl Engine {
                     )
                     .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?
                     .id;
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the engine numbered a querier {id}, which is more than an id holds")
-                        .into()
-                })
+                // A filter's id is the 32 bits an `Id` holds.
+                Ok(id)
             }
         }
     }
@@ -1570,10 +1563,7 @@ impl Engine {
                 .node
                 .forwarder()
                 .undeclare_local_interest(u64::from(id), true),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_write_filter(u64::from(id)),
+            Engine::Tokio(state) => state.shared.as_engine().undeclare_write_filter(id),
         }
     }
 
@@ -11663,7 +11653,7 @@ mod tests {
         /// when no queryable does, and one it does not hold says nothing.
         fn held(session: &Session, id: Id) -> bool {
             match &*session.0.engine {
-                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(u64::from(id)),
+                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
                 Engine::Router(_) => unreachable!("these tests open peers"),
             }
         }
@@ -14914,7 +14904,7 @@ mod tests {
         /// matches when no subscriber does, and one it does not hold says nothing.
         fn held(session: &Session, id: Id) -> bool {
             match &*session.0.engine {
-                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(u64::from(id)),
+                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
                 Engine::Router(_) => unreachable!("these tests open peers"),
             }
         }
