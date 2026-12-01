@@ -172,8 +172,10 @@ impl<W: WordCell> DueWord<W> {
         }
     }
 
-    /// [`write_marked`] on this link's word, under its lend's mark.
-    #[inline(always)]
+    /// [`write_marked`] on this link's word, under its lend's mark. One body for every door that
+    /// re-arms, reads or holds the due, which a door reaches off the per-sample path: inlined, each
+    /// door carried the compare loop and the choice of word again.
+    #[inline(never)]
     fn write(&self, from: Option<u64>, value: u64) {
         let (word, mark) = self.parts();
         write_marked(word, mark, from, value);
@@ -220,22 +222,28 @@ impl<W: WordCell> Default for OwnDue<W> {
 }
 
 impl<W: WordCell> OwnDue<W> {
+    /// [`write_marked`] on the word, one body for every door, as [`DueWord`]'s.
+    #[inline(never)]
+    fn write(&self, from: Option<u64>, value: u64) {
+        write_marked(&self.0, OWN_MARK, from, value);
+    }
+
     /// [`DueWord::rearm`].
     #[inline]
     pub fn rearm(&self) {
-        write_marked(&self.0, OWN_MARK, None, DUE_READ_ANEW);
+        self.write(None, DUE_READ_ANEW);
     }
 
     /// [`DueWord::begin_read`].
     #[inline]
     pub fn begin_read(&self) {
-        write_marked(&self.0, OWN_MARK, None, DUE_READING);
+        self.write(None, DUE_READING);
     }
 
     /// [`DueWord::hold`].
     #[inline]
     pub fn hold(&self, due_ms: u64) {
-        write_marked(&self.0, OWN_MARK, Some(DUE_READING), due_ms.min(NONE));
+        self.write(Some(DUE_READING), due_ms.min(NONE));
     }
 
     /// [`DueWord::held`].
@@ -246,9 +254,8 @@ impl<W: WordCell> OwnDue<W> {
 }
 
 /// Write `value` where `word` holds `from` (any value, `None`) and is marked with `mark`: nothing
-/// once the lend ended. One body for every door that re-arms, reads or holds the due, which a door
-/// reaches off the per-sample path: inlined, each door carried the compare loop again.
-#[inline(never)]
+/// once the lend ended. Inlined into the one out-of-line write of each form of the word.
+#[inline(always)]
 fn write_marked<W: WordCell>(word: &W, mark: u64, from: Option<u64>, value: u64) {
     let mut seen = word.load(Ordering::Acquire);
     loop {
