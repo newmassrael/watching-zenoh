@@ -10196,6 +10196,28 @@
         "After K1: L1 (connectivity hub held by the session's memory), wait_for_let_go by a telling, S5b (advanced subscriber as a session row kind, its count removed).",
         "ADR 0168 stage 2 step 3 measurement for the SCE session is unfinished; step 2 was reported (no change, open W-120 +46 Ir is run-to-run)."
       ]
+    },
+    "Round 4777": {
+      "decision_summary": "Lane orw-s5-1201 lands alone (owner 2026-12-01: green lanes land one at a time). A cooperative group's and a host's records are walked lent in every heap build: the session core's owned FramePayload ingest, owned event adapters and owned instruments go; a frame's Pushes are taken by their record; tokio routes a face's frames and folds a group's Pushes and Queries by their lent records; coop drops its copied-frame receive. Under the bounded tables every face of a shared half now votes apart (sharing() gives each face its own voter); before, new_static made every RemoteDeclPeer voter SOLE, so faces of a shared half voted as one and a lost face did not withdraw its peers' votes.",
+      "changes_bullets": [
+        "crates/wz-session-core: lent host batch and member retractions; group records lent with declarations on; owned ingest, instruments and event adapters deleted; a record's constructor out of sessionless builds; member alias refused past its bound with unicast off; group modules gated by their features; faces of a shared half vote apart; tests hand frames lent and count lent Pushes.",
+        "crates/wz-runtime-tokio: a face's frames routed by their lent records; a group's Pushes and Queries folded lent; session, switchboard, router and loop tests read lent records.",
+        "crates/wz-capi-coop: the engine's copied-frame receive deleted; each_mut deref clippy.",
+        "crates/wz-session-mcu, wz-session-lwip: tests lend the frames they hand a table."
+      ],
+      "verification_bullets": [
+        "Landing check on d975e9b8d4 alone (25 of 25 legs green through bx): session-core lib default 2031 and all-features 4697, clippy all-features all-targets; tokio lib default 857 and all-features 2742, it 303, clippy all-features all-targets; capi-coop lib default 374, group 407, threads+listen 406, round form 569, clippy; capi-pico lib 604 and clippy; capi-core 288; capi-c 240; zenoh lib 203; runtime-coop 409 and clippy; session-mcu; session-lwip; replay live 4; feature_gate_diagnostic, feature_public_surface_census and upstream_citation_anchor_gate.",
+        "The lane's coder self-checked each crate per form before (session-core clippy default/all-features/U5 set/matching sets; tokio routing-router-hat 1458; capi-coop host form 614/614/459)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "S5 4c (capi-core gossip lent-only, ap-demo-app, tokio integration tests) is on orw-s5-1201 past this landing (ffec7f2dbd); 4d deletes OWNED_RECORDS, owned_records and the Vec form.",
+        "router_forward: a lent Put not sent as shared bytes (droppable, or any under pubsub-ts-stack) is copied once for all subscribers; production receive was already lent, so this is standing cost made visible by the test, to be measured before it is filed.",
+        "tokio udp_multicast_config_tests an_extra_join binds the fixed port 47446 and failed once under load; the test should take its port from the system.",
+        "session-core member-watch machinery (MemberWatch, set_member_watch, the member table's take_untold/first_untold, session-mcu with_member_watch) has no capi reader once U5-1 lands; it goes with that lane."
+      ]
     }
   },
   "inventory_entries": {
