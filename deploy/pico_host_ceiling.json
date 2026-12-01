@@ -180,24 +180,24 @@
     },
     "pico-release-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": 4.797,
+      "ratio_at_most": 3.3382,
       "reading": {
-        "date": "2026-11-24",
-        "wz_text": 1963810,
-        "pico_text": 409384,
+        "date": "2026-12-01",
+        "wz_text": 1392637,
+        "pico_text": 417186,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.0; generator Visual Studio 18 2026 x64"
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x64; cmake version 4.2.1; generator Visual Studio 17 2022 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
     },
     "pico-release-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": 5.6461,
+      "ratio_at_most": 4.0742,
       "reading": {
-        "date": "2026-11-24",
-        "wz_text": 1793955,
-        "pico_text": 317739,
+        "date": "2026-12-01",
+        "wz_text": 1300348,
+        "pico_text": 319172,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.0; generator Visual Studio 18 2026 Win32"
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
     },
     "pico-api-windows-x64": {
@@ -404,8 +404,16 @@
     },
     "pico-api-windows-x64-with-switch-doors": {
       "target": "budget",
-      "budget": null,
-      "ratio_at_most": null
+      "verdict": "budget",
+      "budget": 9086,
+      "reading": {
+        "date": "2026-12-01",
+        "wz_text": 719645,
+        "pico_text": 417186,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x64; cmake version 4.2.1; generator Visual Studio 17 2022 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
+        "door_bytes": 8864
+      }
     },
     "pico-api-windows-x64-with-time-base": {
       "target": "budget",
@@ -855,8 +863,16 @@
     },
     "pico-api-windows-x86-with-switch-doors": {
       "target": "budget",
-      "budget": null,
-      "ratio_at_most": null
+      "verdict": "budget",
+      "budget": 11357,
+      "reading": {
+        "date": "2026-12-01",
+        "wz_text": 687024,
+        "pico_text": 319172,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
+        "door_bytes": 11080
+      }
     },
     "pico-api-windows-x86-with-time-base": {
       "target": "budget",
