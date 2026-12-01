@@ -228,6 +228,25 @@ reservation's resident pages at the open by page index, the twin's features):
   writes and the arena's first fall on two more pages or two fewer. The extra pages at 1000 are
   placement, and the gate's miss at the open at the build's default bound is that placement.
 
+**The probe's arms pinned to the preset's limits** (2026-12-02). From `58ae722d86` a pico session
+opens at the build's values, so a probe run at the host's defaults opens another session than the
+lent arm at `1f8b29c56f` did. The arms are therefore built at the pico preset's resolved build
+(`--no-default-features --features os-host,link-udp,scout,peer,multicast-transport,query,queryable,
+liveliness,liveliness-get,multi-thread`, `WZ_LIMIT_MAX_TASKS=11 MAX_FACES=10 MAX_ACCEPT_PENDING=1
+RX_POOL_BUFFERS=2 TX_POOL_SLOTS=2 APP_LINK_QUEUE_BYTES=2050 UDP_PORT_SLOTS=10`), the probe's own
+commits taken onto each arm. Bytes the process wrote:
+
+| arm | reserved | open | one face | ten faces |
+|---|---:|---:|---:|---:|
+| lent (`1f8b29c56f`) | 389,120 | 106,496 | 122,880 | 167,936 |
+| region, rows written at the open (`ac51facda9`) | 442,368 | 110,592 | 122,880 | 176,128 |
+| region, rows made as faces come, the merged lanes in (`80a8ca3ed9`) | 479,232 | 102,400 | 114,688 | 204,800 |
+
+- R1's own cost, the two arms of one era: one page at the open, none at one face, two pages at
+  ten faces, one past the gate.
+- The merged lanes after the flip (the gets on rows and plans, the session's waits) add seven
+  pages more at ten faces, about 4 KB a face, while the open writes no row but the dial role's.
+
 **R1b, recomputed.** What stays for the faces' rows: the lent set source (`SetSource::reserved`,
 `build`, 719 B on the twin at `3c97f5f212`), the pools' lend and the table lender's walk of a set
 (`TableLender` 481, `lend_seqs` 119, the pools' part of `PartsAt::init`). What R1b still deletes:
