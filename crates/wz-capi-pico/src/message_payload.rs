@@ -1229,6 +1229,7 @@ mod sized_tests {
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &zext_message_payload_options_t::default(),
+            |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_message_payload_options_default(at) },
         );

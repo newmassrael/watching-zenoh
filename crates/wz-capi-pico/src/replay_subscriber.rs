@@ -1270,6 +1270,28 @@ mod tests {
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &zext_replay_subscriber_options_t::default(),
+            |a, b| {
+                (
+                    a.struct_size,
+                    a.slots,
+                    a.slot_count,
+                    a.held,
+                    a.held_len,
+                    a.held_cell,
+                    a.depth,
+                ) == (
+                    b.struct_size,
+                    b.slots,
+                    b.slot_count,
+                    b.held,
+                    b.held_len,
+                    b.held_cell,
+                    b.depth,
+                ) && (a.max_in_flight, a.stream, a.progress_ms, a.round_ms)
+                    == (b.max_in_flight, b.stream, b.progress_ms, b.round_ms)
+                    && a.clock.is_none() == b.clock.is_none()
+                    && (a.clock_context, a.segment_profile) == (b.clock_context, b.segment_profile)
+            },
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_replay_subscriber_options_default(at) },
         );
