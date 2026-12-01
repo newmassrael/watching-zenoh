@@ -1460,13 +1460,20 @@ fn a_row_is_found_from_an_address_inside_it() {
     let (in_a, in_b) = (at(&map, a), at(&map, b));
     assert_eq!(map.handle_over(in_a), Some(a));
     assert_eq!(map.handle_over(in_b), Some(b));
+    assert_eq!(
+        map.row_over(in_b),
+        Some((b, &20)),
+        "the row with its handle"
+    );
     assert_eq!(map.handle_over(core::ptr::null()), None, "no row there");
+    assert_eq!(map.row_over(core::ptr::null()), None);
     assert!(map.remove(a).is_some());
     assert_eq!(
         map.handle_over(in_a),
         None,
         "a row that went is found no more"
     );
+    assert_eq!(map.row_over(in_a), None, "nor its row");
 }
 
 /// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
