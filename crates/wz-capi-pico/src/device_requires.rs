@@ -88,6 +88,7 @@ fn refused(why: OpenRefused) -> Refused {
         OpenRefused::Resolution(_) => {
             "the open refuses this config: the build refuses a policy or limit it states"
         }
+        OpenRefused::NoOwnedAddress => crate::session::NO_OWNED_ADDRESS,
         OpenRefused::KeyIds(_) => {
             "the open refuses this config: the build refuses the key ids or the key-wire form it \
              states"

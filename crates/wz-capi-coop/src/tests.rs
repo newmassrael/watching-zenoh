@@ -1245,6 +1245,28 @@ fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
     wz_session_core::sample::TimestampHint::new(0x6000_0000_0000_0001, &[zid; 4]).unwrap()
 }
 
+/// The defaults with the values of the `fixed-keys` profile over them, the snapshot a document
+/// that names it opens a session with. The test build keeps every value of every policy in its
+/// domain (`policy-selection`, a dev-dependency), so each statement is selected.
+/// Read by the tests of the profile's key ids and of its write filter, both of a listening build.
+#[cfg(all(feature = "shared-key-ids", feature = "listen"))]
+fn fixed_keys_policy() -> wz_session_core::policy::SessionPolicy {
+    use wz_session_core::policy::POLICIES;
+    use wz_session_core::policy_document::Profile;
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    let profile = Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
+    for statement in profile.statements {
+        let entry = POLICIES
+            .iter()
+            .find(|entry| entry.id() == statement.policy)
+            .expect("a profile states declared policies");
+        entry
+            .select(&mut policy, statement.value)
+            .expect("policy-selection keeps every value in the test build's domain");
+    }
+    policy
+}
+
 /// A client's config for `router`, which redials none.
 fn config(router: &Router) -> CoopConfig {
     CoopConfig {

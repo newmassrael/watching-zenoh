@@ -174,7 +174,9 @@ Each door returns zenoh-pico's result codes, and wz's own two outside their rang
 answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
 application drives answers `ZEXT_ERR_APP_DRIVEN` (-27) to a start of the read task,
 `ZEXT_ERR_NOT_DRIVE_THREAD` (-28) to a step or a close off its drive thread and
-`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call. A door that refuses a text
+`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call; `z_open` answers
+`ZEXT_ERR_NO_OWNED_ADDRESS` (-30) for a zid to derive from the node's own address with none
+stated (below). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`
 (-20), `_TYPE` (-21), `_RANGE` (-22), `_ABSENT` (-23) or `_WIRE` (-24), and
@@ -218,7 +220,15 @@ its `zext` member, so one file configures both. A program reads the file and han
 name and value `config\wz-config.schema.json` lists:
 
 * `profile`: a named set of policy values the session starts from. `standard` states every
-  policy at upstream's behaviour, whatever this build's defaults are.
+  policy at upstream's behaviour, whatever this build's defaults are. `fixed-keys` is
+  `standard` but for a deployment whose nodes share one dictionary of key ids and send no
+  declarations: keys go by id, a peer that echoes no handshake cookie opens, the zid starts
+  with the node's own address, the write filter asks nothing, a query on an id outside the
+  dictionary is answered at once and a reconnect replays declarations in turns. A document that
+  names it states the key ids and `owned-address` beside it (example below).
+* `owned-address`: the node's own IPv4 address, which heads a zid derived from the address
+  (`zid-derivation` `address-ports`); a session that only dials, states no zid and no
+  `owned-address` under that policy is refused by `z_open` with `ZEXT_ERR_NO_OWNED_ADDRESS`.
 * `policies`: a policy's id mapped to one of its values' ids, over the profile.
 * `limits`: a session limit's id mapped to a whole number or `"unbounded"`, over the build's.
 * `key-ids`: the key ids every node of the deployment shares (the shared-key-ids capability).
@@ -228,6 +238,16 @@ name and value `config\wz-config.schema.json` lists:
   nothing is stated) or `"application"`, the transport the program hands the config
   (`zext_config_transport`); `z_open` refuses a config whose document states `"application"` and
   that was handed none, and a library without that door refuses the document.
+
+A dialling node of a fixed-keys deployment, in a library with the shared-key-ids and
+config-document capabilities (the address and the keys are made up):
+
+```c
+zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447");
+z_result_t rc = zext_config_document(z_config_loan_mut(&config),
+    "{ zext: { profile: \"fixed-keys\", \"owned-address\": \"192.0.2.7\","
+    "  \"key-ids\": { dictionary: [ { id: 7, key: \"lab/rig/speed\" } ] } } }");
+```
 
 A session's policies are composed lowest first: this build's defaults, the profile
 (`zext_config_profile`'s, else the document's), the document's `policies`, then each
