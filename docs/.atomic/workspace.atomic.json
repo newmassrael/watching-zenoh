@@ -10475,6 +10475,24 @@
         "The six new ceiling rows hold no reading; the Windows package job prints their ratchet rows to commit on its first reading.",
         "pico-api-coop-nostd and pico-client-coop-nostd sessions areas are over their rows: the size debt of the 12-01 structural landing, being repaid lane by lane."
       ]
+    },
+    "Round 4790": {
+      "decision_summary": "Repay two clippy reds of wz-session-mcu in feature sets no lane lints: under group (the slot profile) and any build without a heap, PumpTx keeps its own transmit state by value, so its Own variant is the large one beside an empty Unmade; the pump holds Own for its whole life and boxing needs a heap those builds lack, so large_enum_variant is allowed in exactly that cfg, as ip_stack.rs allows it for the slot profile's driver. Under transport-multicast,codec-push the stage test's hold closure nested its unsafe block inside the joined call's (Round 4783 added both), which unused_unsafe refused; the closure is now made outside, each unsafe covering its own contract. The capi-coop no-default std,group red seen in Round 4783 was already repaid on main by 6583974671.",
+      "changes_bullets": [
+        "crates/wz-session-mcu/src/group_drive.rs: PumpTx carries cfg_attr(not(all(alloc, not(session-slot))), allow(clippy::large_enum_variant)) with the reason.",
+        "crates/wz-session-mcu/src/group_drive/stage.rs: the joined test helper makes its hold closure before the unsafe block of GroupTxCore::joined."
+      ],
+      "verification_bullets": [
+        "cargo clippy -D warnings --all-targets of wz-session-mcu through bx, rc 0 each: transport-multicast,codec-push; with multicast-send-hold; group; group,multicast-send-hold; default.",
+        "cargo test wz-session-mcu transport-multicast,codec-push,multicast-send-hold --lib: 62 passed, 22 of them group_drive stage and driver tests; group --lib 121 passed.",
+        "cargo fmt --check of wz-session-mcu, wz-capi-coop, wz-runtime-coop: clean; wz-capi-coop no-default std,group clippy rc 0 on main."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "debt-vtsan-soft-step-hides-reds stays open until two consecutive green main runs after 3870e5a84; no main run had completed when this round was written."
+      ]
     }
   },
   "inventory_entries": {
