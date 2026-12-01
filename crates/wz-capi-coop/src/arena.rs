@@ -589,7 +589,7 @@ const fn kinds_with_places() -> usize {
 
 /// Whether the build keeps rows of `kind` at all: a kind whose feature the build leaves out keeps
 /// none, whatever the session's limits say ([`entity_rows`]).
-const fn build_keeps(kind: EntityKind) -> bool {
+pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
     match kind {
         EntityKind::Publisher
         | EntityKind::Subscriber
