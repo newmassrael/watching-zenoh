@@ -5815,6 +5815,9 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
+// One session in two groups, each member stepped by its read task.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+mod two_groups;
 // The keys the program's objects hold in the session's key arena, counted as its blocks: a session
 // whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
 #[cfg(not(wz_on_use))]
