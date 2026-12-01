@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Which faces an entity's set of links reaches (policy `entity-link-restriction`): the slot each
+//! face of the session is numbered by, kept in the face's peer half from the face's making
+//! ([`set_face_link`]), and the test every send to a face or a group, and every walk of the faces,
+//! makes of a set.
+//!
+//! # The numbering
+//!
+//! The dial role's face is slot 0. A face taken off a port is slot 1 and the port's row in the list
+//! the session listens on: the order the session was opened with, so a port that breaks renumbers
+//! none of the others, and the faces one port takes share its slot. A port past `PORT_SLOTS` names
+//! no slot, the slots after them being the groups'. A group and a face the program attaches name
+//! none yet (`group`, `attached`): only an entity that states no set reaches them.
+//!
+//! A build without `link-sets` keeps no slot: every face is unnamed, every row admits it, and the
+//! engine refuses a set by name.
+
+use wz_capi_port::StatementNotHonoured;
+#[cfg(feature = "link-sets")]
+use wz_session_core::link_restriction::LinkSlot;
+use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
+use wz_session_core::publish_options::PublishOptions;
+#[cfg(feature = "query")]
+use wz_session_core::query_options::QueryOptionsOf;
+
+use super::registry::FaceRow;
+
+/// How many ports of the session's list name a slot of their own: slots 1 to 31, the slots past
+/// them being left to the groups.
+#[cfg(feature = "listen")]
+pub(super) const PORT_SLOTS: usize = 31;
+
+/// The link of the dial role's face: slot 0.
+pub(super) fn dialled() -> FaceLink {
+    #[cfg(feature = "link-sets")]
+    {
+        FaceLink::of(LinkSlot::new(0))
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        FaceLink::UNNAMED
+    }
+}
+
+/// The link of a face taken off the port in `row` of the list the session listens on: slot
+/// `row + 1`, and none for a port past [`PORT_SLOTS`].
+#[cfg(feature = "listen")]
+pub(super) fn taken(row: usize) -> FaceLink {
+    #[cfg(feature = "link-sets")]
+    {
+        let slot = u8::try_from(row)
+            .ok()
+            .filter(|_| row < PORT_SLOTS)
+            .and_then(|row| LinkSlot::new(row + 1));
+        FaceLink::of(slot)
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = row;
+        FaceLink::UNNAMED
+    }
+}
+
+/// The link of a group's face: none yet, so only an entity that states no set reaches a group.
+/// The one place a group's slot is to be named once groups are numbered.
+#[cfg(any(feature = "group", feature = "query"))]
+pub(super) fn group() -> FaceLink {
+    FaceLink::UNNAMED
+}
+
+/// The link of a face the program attaches beside the dial role's: none, so only an entity that
+/// states no set reaches it.
+#[cfg(feature = "listen")]
+pub(super) fn attached() -> FaceLink {
+    FaceLink::UNNAMED
+}
+
+/// What a row and a send keep of `links`: the set itself where the build keeps sets, every link
+/// otherwise, which is all a build that refuses a set ever holds.
+pub(super) fn of_set(links: LinkRestriction) -> RowLinks {
+    #[cfg(feature = "link-sets")]
+    {
+        RowLinks::of(links)
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = links;
+        RowLinks::ANY
+    }
+}
+
+/// Whether `links` reaches the session's groups, none of which a slot names yet.
+#[cfg(any(feature = "group", feature = "query"))]
+pub(super) fn reaches_groups(links: RowLinks) -> bool {
+    links.admits(group())
+}
+
+/// The link of the face whose row is `row`, as its making said it ([`set_face_link`]).
+pub(super) fn face_link(row: &FaceRow) -> FaceLink {
+    row.peer.face_link()
+}
+
+/// Say the link of the face whose row is `row`: what its peer's messages are heard through and
+/// what it is told by. Nothing in a build that keeps no slot.
+pub(super) fn set_face_link(row: &mut FaceRow, link: FaceLink) {
+    #[cfg(feature = "link-sets")]
+    row.peer.set_face_link(link);
+    #[cfg(not(feature = "link-sets"))]
+    let _ = (row, link);
+}
+
+/// The set of links `opts` limits a publish to; every link in a build that reads none.
+pub(super) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestriction {
+    #[cfg(feature = "link-sets")]
+    {
+        opts.links
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = opts;
+        LinkRestriction::Any
+    }
+}
+
+/// What this engine refuses of a publish's statements, by name: a retry and the all-or-none form
+/// always, and a set of links where `refuses_links` says the session does not honour one (a build
+/// without `link-sets`, or a session whose `entity-link-restriction` is off), asked only of a
+/// publish that states a set. The first statement refused, in the order
+/// [`StatementNotHonoured::of_publish`] names them.
+pub(super) fn refused_of_publish(
+    opts: &PublishOptions<'_>,
+    refuses_links: impl FnOnce() -> bool,
+) -> Result<(), StatementNotHonoured> {
+    #[cfg(feature = "link-sets")]
+    {
+        if opts.links.is_restricted() && refuses_links() {
+            return Err(StatementNotHonoured::Links);
+        }
+        if opts.admission_retry.is_some() {
+            return Err(StatementNotHonoured::AdmissionRetry);
+        }
+        if opts.atomic_tx {
+            return Err(StatementNotHonoured::AtomicTx);
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = refuses_links;
+        StatementNotHonoured::of_publish(opts)
+    }
+}
+
+/// What this engine refuses of a query's statements, by name: a set of links where
+/// `refuses_links` says the session does not honour one, asked only of a query that states a set,
+/// and a target node always.
+#[cfg(feature = "query")]
+pub(super) fn refused_of_query(
+    opts: &QueryOptionsOf<'_>,
+    refuses_links: impl FnOnce() -> bool,
+) -> Result<(), StatementNotHonoured> {
+    #[cfg(feature = "link-sets")]
+    {
+        if opts.links.is_restricted() && refuses_links() {
+            return Err(StatementNotHonoured::Links);
+        }
+        if opts.target_peer.is_some() {
+            return Err(StatementNotHonoured::TargetPeer);
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = refuses_links;
+        StatementNotHonoured::of_query(opts)
+    }
+}
+
+#[cfg(all(test, feature = "link-sets"))]
+mod tests {
+    use super::*;
+
+    fn slot(n: u8) -> Option<LinkSlot> {
+        LinkSlot::new(n)
+    }
+
+    /// The dial role's face is slot 0, a port's faces slot 1 and its row, and a port past the
+    /// slots, a group and a face the program attaches name none. Turned red by a numbering that
+    /// counts the ports from 0, or that names a slot past the ports' for a port.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_faces_are_numbered_dial_first_then_by_the_ports_row() {
+        assert_eq!(dialled().slot(), slot(0));
+        assert_eq!(taken(0).slot(), slot(1));
+        assert_eq!(taken(1).slot(), slot(2));
+        assert_eq!(taken(PORT_SLOTS - 1).slot(), slot(31));
+        assert_eq!(
+            taken(PORT_SLOTS).slot(),
+            None,
+            "a port past the slots names none"
+        );
+        assert_eq!(taken(usize::MAX).slot(), None);
+        assert_eq!(attached(), FaceLink::UNNAMED);
+    }
+
+    /// A set reaches the faces of its slots and no other; no set reaches every face. Turned red by
+    /// a set kept as every link (`of_set`).
+    #[test]
+    fn a_set_reaches_the_faces_of_its_slots_alone() {
+        let one = of_set(LinkRestriction::only([0]).expect("one slot"));
+        assert!(one.admits(dialled()));
+        assert!(!one.admits(FaceLink::of(slot(1))));
+        assert!(!one.admits(FaceLink::UNNAMED));
+        assert!(of_set(LinkRestriction::Any).admits(FaceLink::of(slot(1))));
+    }
+
+    /// A set reaches no group, none of which a slot names yet, and no set reaches every group.
+    /// Turned red by a group's face named by a slot a set may hold.
+    #[cfg(any(feature = "group", feature = "query"))]
+    #[test]
+    fn a_set_reaches_no_group_and_no_set_reaches_every_group() {
+        assert_eq!(group(), FaceLink::UNNAMED);
+        assert!(!reaches_groups(of_set(
+            LinkRestriction::only([0]).expect("one slot")
+        )));
+        assert!(reaches_groups(of_set(LinkRestriction::Any)));
+    }
+
+    /// A publish's set is refused only where the session does not honour one, and only when it
+    /// states one; a retry and the all-or-none form are refused whatever the session honours. The
+    /// CONTROL is the publish that states nothing, never refused.
+    #[test]
+    fn a_publishs_set_is_refused_only_where_the_session_honours_none() {
+        use wz_session_core::admission_retry::AdmissionRetry;
+        let one = LinkRestriction::only([1]).expect("one slot");
+        let plain = PublishOptions::put();
+        assert_eq!(refused_of_publish(&plain, || true), Ok(()), "CONTROL");
+        let limited = PublishOptions::put().with_links(one);
+        assert_eq!(of_publish(&limited), one);
+        assert_eq!(refused_of_publish(&limited, || false), Ok(()));
+        assert_eq!(
+            refused_of_publish(&limited, || true),
+            Err(StatementNotHonoured::Links)
+        );
+        let retry = AdmissionRetry {
+            attempts: 2,
+            delay_ms: 5,
+        };
+        assert_eq!(
+            refused_of_publish(&PublishOptions::put().with_admission_retry(retry), || false),
+            Err(StatementNotHonoured::AdmissionRetry)
+        );
+        assert_eq!(
+            refused_of_publish(&PublishOptions::put().with_atomic_tx(), || false),
+            Err(StatementNotHonoured::AtomicTx)
+        );
+    }
+
+    /// A query's set is refused only where the session does not honour one, and a target node
+    /// always. The CONTROL is the query that states nothing.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_querys_set_is_refused_only_where_the_session_honours_none() {
+        let one = LinkRestriction::only([1]).expect("one slot");
+        assert_eq!(
+            refused_of_query(&QueryOptionsOf::default(), || true),
+            Ok(()),
+            "CONTROL"
+        );
+        let limited = QueryOptionsOf::default().with_links(one);
+        assert_eq!(refused_of_query(&limited, || false), Ok(()));
+        assert_eq!(
+            refused_of_query(&limited, || true),
+            Err(StatementNotHonoured::Links)
+        );
+        assert_eq!(
+            refused_of_query(&QueryOptionsOf::default().with_target_peer([0xc3]), || {
+                false
+            }),
+            Err(StatementNotHonoured::TargetPeer)
+        );
+    }
+}
