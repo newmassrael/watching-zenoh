@@ -539,33 +539,31 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
             KeyWireForm::Declared,
         );
         let heard = hear(&client, "lab/**", WireKey::literal());
-        let filter = listener
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "lab/**",
-                &WireKey::literal(),
-                None,
-                false,
-                None,
-            )
-            .expect("a session with ids left declares")
-            .id;
-        sim.turns_until("the client's subscriber to open the filter", || {
-            !listener.write_filter_active(filter)
+        // Each filter's row names its puts as its entity was declared: the first by the
+        // dictionary's id, the second whole.
+        let filters = [
+            ("lab/rig/alpha", WireKey::aliased(41, None)),
+            ("lab/mark", WireKey::literal()),
+        ]
+        .map(|(key, wire)| {
+            let filter = listener
+                .declare_write_filter(FilterPlane::Subscribers, key, &wire, None, false, None)
+                .expect("a session with ids left declares")
+                .id;
+            (key, filter)
+        });
+        sim.turns_until("the client's subscriber to open the filters", || {
+            filters
+                .iter()
+                .any(|(_, filter)| !listener.write_filter_active(*filter))
         });
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        for (key, mapping) in [("lab/rig/alpha", 41), ("lab/mark", 0)] {
+        for (key, filter) in filters {
             assert!(
                 matches!(
-                    listener.put_plain_filtered(
-                        filter,
-                        key,
-                        wz_session_core::session_tables::KeyexprRef::by_id(mapping),
-                        b"value",
-                        &params
-                    ),
+                    listener.put_plain_filtered(filter, b"value", &params),
                     FilteredPut::Sent(Ok(_))
                 ),
                 "{key} goes plain"
