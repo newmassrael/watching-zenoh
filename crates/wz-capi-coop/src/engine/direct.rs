@@ -3682,7 +3682,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         // so the empty key names them all, and no zid is read for it.
         let _ended = self.slot.rx_mut().router_mut().abort_peer(&[]);
         if let Some(id) = self.face.face_id(core) {
-            core.lose_face_link(at, id);
+            // Read off the read's own handle on the link's actions, which the slot lets go of
+            // below: the face holds no wire to read it from.
+            core.lose_face_link(at, id, self.slot.end_cause());
             // A get whose last leg the face held ended with it: the delivery after the read hands
             // it out.
             #[cfg(feature = "query")]

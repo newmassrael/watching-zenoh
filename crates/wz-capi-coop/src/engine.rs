@@ -7981,7 +7981,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
     /// failed, a Close from the router (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _zp_unicast_failed_result(ztu, executor);`).
     fn lose(&mut self, core: &mut Core<L, C>, at: usize) {
-        core.lose_face_link(at, self.id);
+        core.lose_face_link(at, self.id, wz_session_core::link::LinkCause::UNSTATED);
     }
 
     /// The face table decides whether the node is held already.
@@ -8552,8 +8552,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
-    /// its room, what its peer declared, and the face's watchers are told it went.
-    fn lose_face_link(&mut self, at: usize, id: FaceId) {
+    /// its room, what its peer declared, and the face's watchers are told it went, for `told`
+    /// when the caller read why off the link's session, else for what the row or the link says.
+    fn lose_face_link(&mut self, at: usize, id: FaceId, told: wz_session_core::link::LinkCause) {
+        #[cfg(not(feature = "connectivity"))]
+        let _ = told;
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
@@ -8564,15 +8567,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 faces, watchers, ..
             } = &mut self.session;
             if let Some(place) = self.transport.links.place_mut(faces, at) {
-                // Why the link went: told to the row by the read that saw its session end
-                // (`Self::end_closed_facts`), else read off the link's session as it goes.
-                let ending = place.face.link().wire().map_or(
-                    wz_session_core::link::LinkCause::UNSTATED,
-                    FaceSession::end_cause,
-                );
+                // Why the link went: what the caller read off the link's session, else what the
+                // read that saw its session end told the row (`Self::end_closed_facts`), else
+                // read off the link's session as it goes. A session can note why its link ended
+                // while it still counts as established, so the row may hold no cause yet.
+                let ending = if told.is_stated() {
+                    told
+                } else {
+                    place.face.link().wire().map_or(
+                        wz_session_core::link::LinkCause::UNSTATED,
+                        FaceSession::end_cause,
+                    )
+                };
                 if let Some(mut row) = place.face.facts.as_mut().and_then(|facts| facts.row.take())
                 {
-                    if !row.cause.is_stated() {
+                    if told.is_stated() || !row.cause.is_stated() {
                         row.cause = ending;
                     }
                     watchers.went(&mut place.told.untold, row);
