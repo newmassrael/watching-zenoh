@@ -52,6 +52,7 @@
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
@@ -360,13 +361,42 @@ struct EscapedParts {
 /// A query kept past its dispatch: the id of the engine's keep, released once, at the drop, and
 /// the session, held weakly as zenoh-pico's `_z_query_t` holds its session, so a copy kept past its
 /// session holds none of the session's memory. The query's key and parameters are the copy's own
-/// ([`QueryMarshal::kept_texts`]).
+/// ([`QueryMarshal::kept_texts`]). The owned queries that hold it are counted, as zenoh-pico counts
+/// the clones of its `_z_query_rc_t`: a clone of a kept query is one count more of the same object,
+/// and the last let go of drops it, with its keep, so the query's Final leaves once.
 struct Deferred {
     engine: EngineHandle,
     id: wz_capi_port::HeldQueryId,
+    /// The owned queries that hold this one, one at its escape.
+    copies: AtomicU32,
 }
 
 impl Deferred {
+    /// The keep `id` of the query on `engine`, held by its one escaped copy.
+    fn kept(engine: &EngineHandle, id: wz_capi_port::HeldQueryId) -> Self {
+        Self {
+            engine: Clone::clone(engine),
+            id,
+            copies: AtomicU32::new(1),
+        }
+    }
+
+    /// One owned query more holds this one: refused with `Z_ERR_OVERFLOW` when the count is at the
+    /// most it holds, which it never passes.
+    fn hold_once_more(&self) -> Result<(), ZResult> {
+        self.copies
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |copies| {
+                copies.checked_add(1)
+            })
+            .map(|_| ())
+            .map_err(|_| crate::result::Z_ERR_OVERFLOW)
+    }
+
+    /// One owned query that held this one lets go: whether it was the last.
+    fn let_go_once(&self) -> bool {
+        self.copies.fetch_sub(1, Ordering::AcqRel) == 1
+    }
+
     /// Answer the query, whose key is `query_key`, now, on its own route
     /// ([`wz_capi_port::SessionEngine::reply_held`]); a session gone answers nothing.
     fn reply(&self, query_key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
@@ -383,6 +413,8 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        #[cfg(test)]
+        tests::KEEPS_RELEASED.with(|released| released.set(released.get() + 1));
         // A session gone took its keep of the query with its memory.
         if let Some(engine) = self.engine.upgrade() {
             wz_capi_port::SessionEngine::release_held(&*engine, self.id);
@@ -472,9 +504,10 @@ pub(crate) struct QueryMarshal {
     /// Present only on an ESCAPED marshal: the query held past its dispatch,
     /// which a reply issued long after it goes through. `None` means this
     /// marshal is the ordinary borrowed one, whose replies go to the dispatch's
-    /// responder while the callback runs ([`Self::answer_with`]). Each escape is its own hold (pushing the same
-    /// query into two channels is legal), released on its own drop; an escaped
-    /// marshal is the end of the chain and is not escaped again.
+    /// responder while the callback runs ([`Self::answer_with`]). Each escape from a callback
+    /// is its own hold (pushing the same query into two channels is legal); a clone of an escaped
+    /// marshal is one count more of it ([`Deferred::hold_once_more`]), and the hold is released
+    /// with the last of them.
     deferred: Option<Deferred>,
     /// The dispatch's responder, while the callback this marshal is handed to runs
     /// ([`Self::answer_with`]), and none otherwise.
@@ -662,6 +695,9 @@ impl QueryMarshal {
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for one and holds none.
     unsafe fn write_deferred_copy(&self, at: *mut Self, held: Deferred, parts: EscapedParts) {
+        // The copy is one object every clone of it reads, from any thread: its key is judged
+        // here, once, so no reply on it writes the verdict it keeps.
+        let _ = self.own_key();
         let EscapedParts {
             payload,
             attachment,
@@ -691,9 +727,9 @@ impl QueryMarshal {
                 .write(crate::encoding::z_loaned_encoding_t::unbound());
             core::ptr::addr_of_mut!((*at).rid).write(self.rid);
             core::ptr::addr_of_mut!((*at).qos).write(self.qos);
-            // The COPY is the escaped end of the chain: it carries the held query, which is what
-            // makes it un-escapable ([`clone_query_marshal`]) and what says whether its session
-            // has since been closed; the face's holder was lent for the callback alone.
+            // The COPY carries the held query, which its clones count ([`clone_query_marshal`]) and
+            // which says whether its session has since been closed; the face's holder was lent for
+            // the callback alone.
             core::ptr::addr_of_mut!((*at).holder).write(None);
             core::ptr::addr_of_mut!((*at).session).write(None);
             core::ptr::addr_of_mut!((*at).is_local).write(self.is_local);
@@ -1082,7 +1118,14 @@ pub(crate) fn queryable_sink(
 /// # Safety
 /// `handle` must be a live `QueryMarshal` handle.
 unsafe fn free_query_marshal(handle: *mut c_void) {
-    crate::object_slot::release(handle.cast::<QueryMarshal>());
+    let marshal = handle.cast::<QueryMarshal>();
+    // A kept query another owned one still holds stays where it lies.
+    if let Some(deferred) = (*marshal).deferred.as_ref() {
+        if !deferred.let_go_once() {
+            return;
+        }
+    }
+    crate::object_slot::release(marshal);
 }
 
 /// Escape a borrowed query into an owned one bound to a deferred responder.
@@ -1093,14 +1136,16 @@ unsafe fn clone_query_marshal(src: *const z_loaned_query_t) -> Result<*mut c_voi
     let Some(marshal) = query_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    // Only a marshal the DISPATCH built can be escaped: the session it must reply through, held
-    // weakly by the copy, and the holder the keep is taken through both come from there. A
+    // A query kept already is the one object every clone of it holds: one count more of it.
+    if let Some(deferred) = marshal.deferred.as_ref() {
+        deferred.hold_once_more()?;
+        return Ok(src.cast_mut().cast::<c_void>());
+    }
+    // Only a marshal the DISPATCH built is escaped by a copy: the session it must reply through,
+    // held weakly by the copy, and the holder the keep is taken through both come from there. A
     // marshal with neither is one this crate built outside a dispatch (a unit-test fixture), and
     // escaping it would produce an owned query with no way to answer, reported as a failure rather
-    // than silently handed back. An escaped copy is the end of the chain and is not escaped again.
-    if marshal.deferred.is_some() {
-        return Err(crate::result::Z_ERR_GENERIC);
-    }
+    // than silently handed back.
     let (Some(holder), Some(engine)) = (marshal.holder(), marshal.session()) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
@@ -1133,10 +1178,7 @@ fn keep_escaped(
     engine: &EngineHandle,
 ) -> Result<Deferred, ZResult> {
     match holder.keep_query(marshal) {
-        Ok(Some(id)) => Ok(Deferred {
-            engine: Clone::clone(engine),
-            id,
-        }),
+        Ok(Some(id)) => Ok(Deferred::kept(engine, id)),
         Ok(None) => Err(crate::result::Z_ERR_GENERIC),
         Err(wz_capi_port::Refusal::Closed) => Err(Z_ERR_SESSION_CLOSED),
         Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
@@ -1988,13 +2030,13 @@ pub unsafe extern "C" fn z_query_source_info(
     })
 }
 
-/// Deep-copy a query into an owned one (pico `z_query_clone`).
+/// Clone a query into an owned one (pico `z_query_clone`).
 ///
-/// Routed through the SAME `clone_query_marshal` `z_query_take_from_loaned`
-/// uses, so the two cannot diverge; the only difference is that this leaves the
-/// source intact. Both are ESCAPES: the copy carries a deferred responder and
-/// holds the `ResponseFinal` open until it is dropped, which is what makes "the
-/// query is answered when the C side drops it" true for a clone too.
+/// Routed through the SAME `clone_query_marshal` `z_query_take_from_loaned` uses, so the two
+/// cannot diverge. A callback's query is copied once into a kept query, which holds the
+/// `ResponseFinal` open; a kept query is cloned as zenoh-pico clones its `_z_query_rc_t`, one count
+/// more of the same object, and its Final leaves when the last clone is dropped. A count at the most
+/// it holds refuses the clone with `Z_ERR_OVERFLOW`.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
@@ -2681,12 +2723,127 @@ mod tests {
 
     /// A keep of a query held by a session that is gone.
     fn held_by_no_session() -> Deferred {
-        Deferred {
-            engine: no_session(),
-            id: wz_capi_port::HeldQueryId {
+        Deferred::kept(
+            &no_session(),
+            wz_capi_port::HeldQueryId {
                 generation: 0,
                 rid: 7,
             },
+        )
+    }
+
+    std::thread_local! {
+        /// How many keeps of a query this thread's copies let go of: each is the Final the
+        /// query's session sends once its last hold is let go.
+        pub(super) static KEEPS_RELEASED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// A clone of a kept query is one count more of the same object, not a copy: it reads the same
+    /// key where the kept query lies, a drop of either lets go of nothing while the other holds it,
+    /// and the last one let go of releases the keep once, which is when the query's Final leaves.
+    /// The clone outlives the query it was cloned from, reads its key and replies on its route (a
+    /// session gone answers as closed, as the first would). The CONTROL is the escape, kept once.
+    /// Turned red by a clone that copies, one refused, a drop that releases the keep while a clone
+    /// holds it, or a keep released twice.
+    #[test]
+    fn a_cloned_querys_keep_is_released_once_after_its_last_clone() {
+        let view = FakeQuery {
+            keyexpr: "demo/kept/clones".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        let holder = Keeping::answering(KEPT);
+        let session = no_session();
+        let (code, mut first) = clone_in_callback(&view, &holder, Some(&session));
+        assert_eq!(code, Z_OK, "CONTROL: the query is kept");
+        drop(view);
+        let released = || KEEPS_RELEASED.with(core::cell::Cell::get);
+        let before = released();
+        // SAFETY: an owned element's null value is all zero bits; the queries are live and owned
+        // here, and each is dropped once.
+        unsafe {
+            let mut second: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(z_query_clone(&mut second, z_query_loan(&first)), Z_OK);
+            let mut third: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_query_clone(&mut third, z_query_loan(&second)),
+                Z_OK,
+                "a clone of a clone is a clone"
+            );
+            assert_eq!(holder.asked.load(Ordering::SeqCst), 1, "kept once");
+            assert!(
+                core::ptr::eq(z_query_loan(&first), z_query_loan(&third)),
+                "every clone is the one kept query"
+            );
+            z_query_drop(z_query_move(&mut first));
+            z_query_drop(z_query_move(&mut second));
+            assert_eq!(released(), before, "the third clone holds the keep");
+            let query = z_query_loan(&third);
+            assert_eq!(
+                keyexpr_str(z_query_keyexpr(query)),
+                Some("demo/kept/clones"),
+                "the clone reads its key after the first was let go"
+            );
+            let mut payload = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut payload, c"late".as_ptr()),
+                Z_OK
+            );
+            assert_eq!(
+                z_query_reply(
+                    query,
+                    z_query_keyexpr(query),
+                    crate::bytes::z_bytes_move(&mut payload),
+                    core::ptr::null()
+                ),
+                Z_ERR_SESSION_CLOSED,
+                "the clone replies on the kept query's route"
+            );
+            z_query_drop(z_query_move(&mut third));
+        }
+        assert_eq!(
+            released(),
+            before + 1,
+            "the last clone released the keep once"
+        );
+    }
+
+    /// A clone of a kept query whose count is at the most it holds is refused, answered
+    /// `Z_ERR_OVERFLOW` with the destination left null, and the count stays where it was rather
+    /// than wrap to nothing. The CONTROL is the clone one under the most, taken. Turned red by a
+    /// count that wraps, which would let the next drop release the keep under its clones.
+    #[test]
+    fn a_clone_past_the_most_a_count_holds_is_refused() {
+        let view = FakeQuery {
+            keyexpr: "demo/kept/most".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        let holder = Keeping::answering(KEPT);
+        let session = no_session();
+        let (code, mut first) = clone_in_callback(&view, &holder, Some(&session));
+        assert_eq!(code, Z_OK);
+        // SAFETY: the kept query is live and owned here; its count is restored before its drop.
+        unsafe {
+            let marshal = &*z_query_loan(&first).cast::<QueryMarshal>();
+            let copies = &marshal.deferred.as_ref().expect("a kept query").copies;
+            copies.store(u32::MAX - 1, Ordering::SeqCst);
+            let mut taken: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_query_clone(&mut taken, z_query_loan(&first)),
+                Z_OK,
+                "CONTROL"
+            );
+            let mut refused: z_owned_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_query_clone(&mut refused, z_query_loan(&first)),
+                crate::result::Z_ERR_OVERFLOW
+            );
+            assert!(!z_internal_query_check(&refused), "nothing was handed out");
+            assert_eq!(copies.load(Ordering::SeqCst), u32::MAX);
+            copies.store(2, Ordering::SeqCst);
+            z_query_drop(z_query_move(&mut taken));
+            z_query_drop(z_query_move(&mut first));
         }
     }
 
