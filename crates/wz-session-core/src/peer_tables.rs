@@ -155,7 +155,7 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
-#[cfg(feature = "shared-application-half")]
+#[cfg(feature = "link-sets")]
 impl<P: Storage> PeerTables<P> {
     /// Say which link this face came in on: the rows of an application half that several faces
     /// share are reached through it, and told to it, by their links
@@ -167,7 +167,19 @@ impl<P: Storage> PeerTables<P> {
         #[cfg(feature = "liveliness-token")]
         self.token_answers.set_face_link(face);
     }
+}
 
+impl<P: Storage> PeerTables<P> {
+    /// The link this face came in on, as its peer's sides were told it
+    /// ([`Self::set_face_link`]): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
+    /// and in a build that keeps no link.
+    pub const fn face_link(&self) -> crate::link_restriction::FaceLink {
+        self.subscribers.face_link()
+    }
+}
+
+#[cfg(feature = "shared-application-half")]
+impl<P: Storage> PeerTables<P> {
     /// Give the peer's declarations a vote of their own in the matching watches of the shared
     /// half, apart from every other face's peer.
     #[cfg(feature = "session-matching")]

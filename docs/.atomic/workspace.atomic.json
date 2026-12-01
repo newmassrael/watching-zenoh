@@ -11080,7 +11080,7 @@
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) is read by the tokio engine alone (\"Only the tokio engine reads this policy\", deploy/wz-config.toml); the release DLL runs the cooperative engine, so a deployment that assigns each stream to chosen links or groups cannot be served. Paid when the cooperative engine honours link sets on every fan-out and the pico doors and zext/entity-links land (design docs/design/entity-link-sets.md, c23e694d3f)."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy (a publisher sends, a subscriber and queryable declare, a query goes only on the links of its set) was read by the tokio engine alone; the release DLL runs the cooperative engine. PARTLY PAID by the landing of branch link-sets (2026-12-01): the cooperative engine honours a set on the unicast faces in every build form (crates/wz-capi-coop/src/engine/link_sets.rs, cargo feature link-sets: dial role slot 0, a port 1 + its configured row). Still owed: a group's slot (32 + k, from the multicast group work's link names), the pico doors (zext_*_on_links) and zext/entity-links, and link-sets in the release DLL's build (design docs/design/entity-link-sets.md)."
     },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
@@ -11341,7 +11341,7 @@
     "debt-write-filter-per-link-scope": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decides per session whether a matching subscriber exists (as zenoh-pico does), not per link or group, so a put is sent on every link once any peer anywhere declared a match, and a deployment with no declarations needs the filter off explicitly. Paid when the write-filter-scope policy (session, link, off) lands in both engines with tests that a put reaches only the links whose peers declared a match and that off sends without asking interest."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the write filter decided per session whether a matching subscriber exists (as zenoh-pico does), not per link or group. PARTLY PAID by cec0822970 (item 337): the policy write-filter-scope (session, link, off) and the tokio engine's reading of it, with tests that a put and a querier's get reach only the faces whose peers declared a match, that a group declaring nothing takes every put without opening the unicast faces, and that off sends without asking interest (crates/wz-capi-core/src/faces.rs write_filter_scope_tests). Still owed: the cooperative engine's reading (its link fan-out, groups and gets) with the same tests, and a Mapped group whose member declared."
     },
     "debt-writer-queue-permit-in-link-driver-trait": {
       "status": "active",

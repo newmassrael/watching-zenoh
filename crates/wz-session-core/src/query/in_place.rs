@@ -403,6 +403,7 @@ impl QueryPeer {
             attachment_shared: None,
             #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
             ts_stack,
+            face: self.face,
             next: 0,
         }))
     }

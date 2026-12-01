@@ -5997,13 +5997,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return;
                 };
                 let core = &mut held.0;
-                let Some((opened, endpoint)) = core.transport.next_accepted(&mut port) else {
+                let Some((opened, endpoint, row)) = core.transport.next_accepted(&mut port) else {
                     return;
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is
                 // closed unread, as one past `max_faces` is.
-                let Some(at) = core.take_face(|core, at| self.make_row(core, at)) else {
+                let Some(at) = core.take_face(row, |core, at| self.make_row(core, at)) else {
                     continue;
                 };
                 (opened, endpoint, at)
@@ -6127,13 +6127,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// Number the take of a publish that holds `core`, and mark each face whose link is up with
-    /// that number (`DirectFace::up_at_take`): the faces the publish's legs go to, read once under
-    /// the take that decides it (`Self::put_on_faces`), as a column of the face table.
+    /// Number the take of a publish that holds `core`, and mark each face whose link is up and
+    /// whose link `links` admits with that number (`DirectFace::up_at_take`): the faces the
+    /// publish's legs go to, read once under the take that decides it (`Self::put_on_faces`), as a
+    /// column of the face table.
     #[cfg(wz_face_places)]
-    pub(super) fn mark_faces_up(&self, core: &Core<L, C>) -> u64 {
+    pub(super) fn mark_faces_up(&self, core: &Core<L, C>, links: RowLinks) -> u64 {
         let take = self.direct.next_put();
-        for (at, _) in core.up_wires_at() {
+        for (at, _) in core.up_wires_on(links) {
             if let Some(face) = self.direct.face_at(at) {
                 face.up_at_take.store(take, Ordering::Relaxed);
             }
@@ -6823,7 +6824,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             let take = self
                 .live()
-                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0));
+                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, RowLinks::ANY));
             let _ = self.on_face_legs(false, take, &mut { leg });
         }
         #[cfg(not(wz_face_places))]
