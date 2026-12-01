@@ -839,6 +839,49 @@ mod tests {
         );
     }
 
+    /// A loss of an earlier library, its reserved word 0, and one of this library, its
+    /// `struct_size` set, are both read whole by the program's rule (`zext.h`, THE STRUCTS A
+    /// CALLBACK IS HANDED: 0 is the struct of a library from before the word was named, every member
+    /// of this layout filled), and a member a later header adds past this struct is read from
+    /// neither. Turned red by a loss whose `struct_size` leaves a member of this layout out.
+    #[test]
+    fn a_loss_of_either_library_is_read_by_the_programs_rule() {
+        use core::mem::{offset_of, size_of};
+        let program_reads = |struct_size: u32, end: usize| {
+            let filled = match struct_size {
+                0 => size_of::<zext_stream_loss_t>(),
+                size => size as usize,
+            };
+            end <= filled
+        };
+        let value = [1u8, 2, 3];
+        let now = zext_stream_loss_t::of(&Loss {
+            stream: 2,
+            sender: 9,
+            errors: 1,
+            node_errors: 1,
+            value: Some(&value),
+        });
+        let earlier = zext_stream_loss_t {
+            struct_size: 0,
+            ..now
+        };
+        let ends = [
+            offset_of!(zext_stream_loss_t, node_errors) + 1,
+            offset_of!(zext_stream_loss_t, value_len) + size_of::<usize>(),
+        ];
+        for loss in [earlier, now] {
+            for end in ends {
+                assert!(program_reads(loss.struct_size, end), "{end}");
+            }
+            assert!(!program_reads(
+                loss.struct_size,
+                size_of::<zext_stream_loss_t>() + 8
+            ));
+        }
+        assert_eq!((now.stream, now.value_len), (2, 3));
+    }
+
     #[test]
     fn a_slot_has_the_layout_the_header_declares() {
         assert_eq!(core::mem::size_of::<zext_stream_slot_t>(), 20);

@@ -1246,10 +1246,12 @@ typedef struct zext_decl_event_t {
 
 /* THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
  * zext_replay_sample_t) are the library's, valid for the call, and state in
- * struct_size the bytes the library filled: a program built against a later
- * header reads a field only when its offset lies under struct_size. In this
- * struct and zext_stream_loss_t it is the 32-bit word they had reserved, so
- * their layout is unchanged.
+ * struct_size the bytes the library filled: a program reads a member only
+ * when the member ends at or under struct_size. In this struct and
+ * zext_stream_loss_t struct_size is the 32-bit word they had reserved, so
+ * their layout is unchanged, and every library before it was named wrote
+ * that word as 0: a struct_size of 0 is the layout above whole, every member
+ * declared here filled, and a member a later header adds is not there.
  *
  * The program's callback. It runs where the session hands out its callbacks,
  * with no lock of the library held, so it may call into the session. */
