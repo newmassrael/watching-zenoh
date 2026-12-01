@@ -1411,7 +1411,7 @@ mod tests {
             &self_params,
             None,
             &self_params.limits,
-            &runtime.gates().expect("the heap has room"),
+            &wz_runtime_coop::gates::new_gates().expect("the heap has room"),
         )
         .expect("the heap takes the driver");
         let mut captured = Captured::default();

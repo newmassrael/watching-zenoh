@@ -1125,7 +1125,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
     }
 
-    /// Drain a batch of owned records through [`Self::dispatch_declare_with_local`].
+    /// Drain a batch of owned records through [`Self::dispatch_declare_with_local`]. Answers
+    /// whether the batch carried the final of the initial interest, which ends the peer's first
+    /// declarations for the kind that waits on it (`ends_first_declarations`).
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1134,10 +1136,15 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&Criterion) -> bool,
-    ) {
+    ) -> bool {
         let peer_keyexpr_table = peer_keyexpr_table.into();
+        let mut ended = false;
         for message in messages {
             if let NetworkMessage::Declare(decl) = message {
+                ended |= ends_first_declarations(
+                    matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)),
+                    decl.interest_id,
+                );
                 self.dispatch_declare_with_local(
                     kind,
                     peer,
@@ -1147,11 +1154,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 );
             }
         }
+        ended
     }
 
     /// One record lent where its frame lies, through the table of `kind`: a Declare read as
     /// [`Self::dispatch_declare_view_with_local`] reads it; a record of any other kind is another
-    /// plane's. What a dispatch that tells the record's kind hands a Declare to.
+    /// plane's. What a dispatch that tells the record's kind hands a Declare to. Answers whether
+    /// the record is the final of the initial interest (`ends_first_declarations`).
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -1163,9 +1172,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&Criterion) -> bool,
-    ) {
+    ) -> bool {
         let Some(declare) = record.declare() else {
-            return;
+            return false;
         };
         self.dispatch_declare_view_with_local(
             kind,
@@ -1174,7 +1183,23 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
             local_matching,
         );
+        ends_first_declarations(
+            matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
+            declare.interest_id,
+        )
     }
+}
+
+/// Whether a record ends the peer's first declarations: a `DeclareFinal` (`is_final`) of the
+/// initial interest ([`crate::extbound::INITIAL_INTEREST_ID`]). Another interest's final answers
+/// some other question, and an unsolicited one ends nothing.
+#[cfg(all(
+    feature = "codec-declare",
+    any(feature = "alloc", feature = "storage-profile")
+))]
+#[inline(always)]
+fn ends_first_declarations(is_final: bool, interest_id: Option<u64>) -> bool {
+    is_final && interest_id == Some(crate::extbound::INITIAL_INTEREST_ID)
 }
 
 #[cfg(all(test, feature = "alloc", feature = "codec-declare"))]

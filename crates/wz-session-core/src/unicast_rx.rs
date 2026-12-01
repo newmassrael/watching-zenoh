@@ -160,6 +160,12 @@ impl<D, H: core::ops::Deref<Target = crate::step_lend::LendCell<D>>> RouterLend<
         self.0.lend_for(router, f)
     }
 
+    /// [`Self::lend_for`] where one owner lends the place one step at a time
+    /// ([`StepLend::lend_alone_for`](crate::step_lend::StepLend::lend_alone_for)).
+    pub fn lend_alone_for<T>(&self, router: &mut D, f: impl FnOnce() -> T) -> T {
+        self.0.lend_alone_for(router, f)
+    }
+
     /// Whether the Router is lent here now, and not taken out by a call.
     pub fn is_lent(&self) -> bool {
         self.0.is_lent()

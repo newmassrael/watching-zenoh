@@ -60,6 +60,26 @@ impl<D, H: Deref<Target = LendCell<D>>> StepLend<D, H> {
         f()
     }
 
+    /// [`Self::lend_for`] where one owner lends the place one step at a time, so it holds nothing
+    /// lent as the step begins and is left holding nothing after it: no earlier value is kept
+    /// across the step to be put back.
+    pub fn lend_alone_for<T>(&self, value: &mut D, f: impl FnOnce() -> T) -> T {
+        /// Leaves the place holding nothing, however `f` ends.
+        struct Empty<'a, D>(&'a Cell<Option<NonNull<D>>>);
+        impl<D> Drop for Empty<'_, D> {
+            fn drop(&mut self) {
+                self.0.set(None);
+            }
+        }
+        let was = self.0.replace(Some(NonNull::from(value)));
+        debug_assert!(
+            was.is_none(),
+            "a place lent alone holds nothing as its step begins"
+        );
+        let _empty = Empty(&self.0);
+        f()
+    }
+
     /// Whether the value is lent here now, and not taken out by a call.
     pub fn is_lent(&self) -> bool {
         self.0.get().is_some()
@@ -129,6 +149,24 @@ mod tests {
         assert!(!holder.is_lent(), "taken back when the step ends");
         assert_eq!(holder.with(|value| *value), None);
         assert_eq!(owned, 2, "the owner reads what the call wrote");
+    }
+
+    /// A place one owner lends alone is reached inside the step as one lent and put back is, and
+    /// holds nothing after it. Turned red by a lend that leaves the value in the place.
+    #[test]
+    fn a_place_lent_alone_holds_nothing_after_its_step() {
+        let place = StepLend::<u32>::new();
+        let holder = place.clone();
+        let mut owned = 4;
+        let seen = place.lend_alone_for(&mut owned, || {
+            holder.with(|value| {
+                *value += 1;
+                *value
+            })
+        });
+        assert_eq!(seen, Some(5), "reached inside the step");
+        assert!(!holder.is_lent(), "holding nothing after it");
+        assert_eq!(owned, 5, "the owner reads what the call wrote");
     }
 
     /// One block of an arena's memory, aligned as an arena's spans start.

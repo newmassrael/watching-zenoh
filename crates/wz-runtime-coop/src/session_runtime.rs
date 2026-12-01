@@ -327,7 +327,7 @@ pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell> {
 
 #[cfg(not(feature = "session-slot"))]
 impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> GatedHold<D, N, W> {
-    /// The hold of `row`, with `gates`, a count on the runtime's table its gate lies in, or
+    /// The hold of `row`, with `gates`, a count on the table its gate lies in, or
     /// `None` where the gate lies in a table that outlives the hold.
     ///
     /// # Safety
@@ -744,7 +744,7 @@ mod cookie_nonce_draw_tests {
         let (place, _hold) = unsafe {
             crate::owned_session::row_placed::<dyn BoxedLinkDriver, crate::sync::Shared>(
                 <NullDriver as DynSink>::owner_into_dyn_sink(owner),
-                &runtime.gates().expect("the heap has room"),
+                &crate::gates::new_gates().expect("the heap has room"),
             )
         }
         .expect("the heap has room");
