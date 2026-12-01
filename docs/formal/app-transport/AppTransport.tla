@@ -33,20 +33,50 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Links, Datagram, MaxOut, MaxIn, Queue,
+    \* @type: Set(Str);
+    Links,
+    \* @type: Set(Str);
+    Datagram,
+    \* @type: Int;
+    MaxOut,
+    \* @type: Int;
+    MaxIn,
+    \* @type: Int;
+    Queue,
     \* the session's writers: tasks that each send on one link at a time
+    \* @type: Set(Str);
     Writers,
     \* the most would-blocks the program answers on a link, so that it takes bytes in the end
+    \* @type: Int;
     MaxBlocks,
     \* the most writables the program reports on a link that it did not owe
+    \* @type: Int;
     MaxSpurious,
     \* how a ticket sees a writable, and the modulus of the counter
-    WritableMark, WrapAt,
+    \* @type: Str;
+    WritableMark,
+    \* @type: Int;
+    WrapAt,
     \* a value that names no link (a model value)
+    \* @type: Str;
     NoLink,
     \* the parts
-    SeeWritables, ResumeAtOffset, OneCallPerLink, RefuseTakesNothing, DrainedAtHalf,
-    NoCloseOnGone, FreeWhenNoCallOut, ReleaseOwesNoDrained
+    \* @type: Bool;
+    SeeWritables,
+    \* @type: Bool;
+    ResumeAtOffset,
+    \* @type: Bool;
+    OneCallPerLink,
+    \* @type: Bool;
+    RefuseTakesNothing,
+    \* @type: Bool;
+    DrainedAtHalf,
+    \* @type: Bool;
+    NoCloseOnGone,
+    \* @type: Bool;
+    FreeWhenNoCallOut,
+    \* @type: Bool;
+    ReleaseOwesNoDrained
 
 Parts == {SeeWritables, ResumeAtOffset, OneCallPerLink, RefuseTakesNothing, DrainedAtHalf,
           NoCloseOnGone, FreeWhenNoCallOut, ReleaseOwesNoDrained}
@@ -60,39 +90,95 @@ Machine == {"None", "Opening", "Open", "Blocked", "Closing", "Closed"}
 Answers == {"took", "block", "closed", "failed"}
 
 VARIABLES
-    \* the table: each link's machine, whether the session let it go, whether its row is free,
-    \* its close and its drained owed to the program, its send flag, and how it sees writables
-    m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
-    \* the program's calls out on each link: how many, and which; and how many the table counts
-    \* out, from the call it let through to the answer it heard
-    calls, openOut, closeOut, drainOut, tcalls,
-    \* the session's open was called; how many closes it called
-    openCalled, closeCalls,
-    \* the program's open answered and not yet heard by the table
+    \* The table: each link's machine, whether the session let it go, whether its row is free, its
+    \* close and its drained owed to the program, its send flag, and how it sees writables. The
+    \* program's calls out on each link: how many, and which; and how many the table counts out,
+    \* from the call it let through to the answer it heard. The session's open was called; how
+    \* many closes it called; the program's open answered and not yet heard. The host: the item it
+    \* took from the table and has not finished, and its link. The session's bytes: written, the
+    \* offset its writers send from, the last byte the last send let through offered. Each
+    \* writer's send. The program: bytes taken, would-blocks answered, a writable owed, writables
+    \* reported not owed, an open answered pending and not resolved. Ghosts the promise reads.
+    \* Incoming: bytes the table took, read, a refusal for full not yet read down, the program
+    \* waiting to be told drained, and the bytes the program handed that were taken.
+    \* @type: Str -> Str;
+    m,
+    \* @type: Str -> Bool;
+    released,
+    \* @type: Str -> Bool;
+    freed,
+    \* @type: Str -> Bool;
+    closeDue,
+    \* @type: Str -> Bool;
+    drainDue,
+    \* @type: Str -> Bool;
+    sending,
+    \* @type: Str -> Int;
+    writables,
+    \* @type: Str -> Bool;
+    sinceBegin,
+    \* @type: Str -> Int;
+    calls,
+    \* @type: Str -> Bool;
+    openOut,
+    \* @type: Str -> Bool;
+    closeOut,
+    \* @type: Str -> Bool;
+    drainOut,
+    \* @type: Str -> Int;
+    tcalls,
+    \* @type: Str -> Bool;
+    openCalled,
+    \* @type: Str -> Int;
+    closeCalls,
+    \* @type: Str -> Str;
     openAns,
-    \* the host: the item it took from the table and has not finished, and its link
-    hostPh, hostL,
-    \* the session's bytes: written, the offset its writers send from, the last byte the last
-    \* send let through offered
-    wanted, off, offEnd,
-    \* each writer's send: its phase, link, what its ticket saw, how many it offered, the
-    \* program's answer and how many it took
+    \* @type: Str;
+    hostPh,
+    \* @type: Str;
+    hostL,
+    \* @type: Str -> Int;
+    wanted,
+    \* @type: Str -> Int;
+    off,
+    \* @type: Str -> Int;
+    offEnd,
+    \* @type: Str -> {ph: Str, l: Str, seen: Int, n: Int, ans: Str, k: Int};
     tk,
-    \* the program: bytes taken, would-blocks answered, a writable owed, writables reported
-    \* not owed, an open answered pending and not resolved
-    taken, blocks, owesWritable, spurious, pendingOpen,
-    \* ghosts the promise reads: the last send answered would-block, a writable came since the
-    \* last send began, a send answered closed or failed (or a datagram taken in part)
-    blockedAns, writableSince, fatal,
-    \* incoming: bytes the table took, read, a refusal for full not yet read down, the program
-    \* waiting to be told drained, and the bytes the program handed that were taken
-    handed, read, refusedFull, waitsDrained, given
+    \* @type: Str -> Int;
+    taken,
+    \* @type: Str -> Int;
+    blocks,
+    \* @type: Str -> Bool;
+    owesWritable,
+    \* @type: Str -> Int;
+    spurious,
+    \* @type: Str -> Bool;
+    pendingOpen,
+    \* @type: Str -> Bool;
+    blockedAns,
+    \* @type: Str -> Bool;
+    writableSince,
+    \* @type: Str -> Bool;
+    fatal,
+    \* @type: Str -> Int;
+    handed,
+    \* @type: Str -> Int;
+    read,
+    \* @type: Str -> Bool;
+    refusedFull,
+    \* @type: Str -> Bool;
+    waitsDrained,
+    \* @type: Str -> Int;
+    given
 
 tableV == <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
 callV == <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns>>
+\* @type: <<Str, Str>>;
 hostV == <<hostPh, hostL>>
 sessV == <<wanted, off, offEnd, tk>>
 progV == <<taken, blocks, owesWritable, spurious, pendingOpen>>
+\* @type: <<Str -> Bool, Str -> Bool, Str -> Bool>>;
 ghostV == <<blockedAns, writableSince, fatal>>
 inV == <<handed, read, refusedFull, waitsDrained, given>>
 vars == <<tableV, callV, hostV, sessV, progV, ghostV, inV>>
@@ -101,29 +187,78 @@ Ticket == [ph : {"idle", "out", "back"}, l : Links \cup {NoLink}, seen : 0..(Wra
            n : 0..MaxOut, ans : Answers \cup {"none"}, k : 0..MaxOut]
 IdleTicket == [ph |-> "idle", l |-> NoLink, seen |-> 0, n |-> 0, ans |-> "none", k |-> 0]
 
+TV1 == m \in [Links -> Machine]
+TV2 == released \in [Links -> BOOLEAN]
+TV3 == freed \in [Links -> BOOLEAN]
+TV4 == closeDue \in [Links -> BOOLEAN]
+TV5 == drainDue \in [Links -> BOOLEAN]
+TV6 == sending \in [Links -> BOOLEAN]
+TV7 == writables \in [Links -> 0..(WrapAt - 1)]
+TV8 == sinceBegin \in [Links -> BOOLEAN]
+TV9 == calls \in [Links -> Nat]
+TV10 == openOut \in [Links -> BOOLEAN]
+TV11 == closeOut \in [Links -> BOOLEAN]
+TV12 == drainOut \in [Links -> BOOLEAN]
+TV13 == tcalls \in [Links -> Nat]
+TV14 == openCalled \in [Links -> BOOLEAN]
+TV15 == closeCalls \in [Links -> Nat]
+TV16 == openAns \in [Links -> {"none", "up", "pending", "refused"}]
+TV17 == hostPh \in {"idle", "close", "drained"}
+TV18 == hostL \in Links \cup {NoLink}
+TV19 == wanted \in [Links -> 0..MaxOut]
+TV20 == off \in [Links -> 0..MaxOut]
+TV21 == offEnd \in [Links -> 0..MaxOut]
+TV22 == tk \in [Writers -> Ticket]
+TV23 == taken \in [Links -> Nat]
+TV24 == blocks \in [Links -> 0..MaxBlocks]
+TV25 == owesWritable \in [Links -> BOOLEAN]
+TV26 == spurious \in [Links -> 0..MaxSpurious]
+TV27 == pendingOpen \in [Links -> BOOLEAN]
+TV28 == blockedAns \in [Links -> BOOLEAN]
+TV29 == writableSince \in [Links -> BOOLEAN]
+TV30 == fatal \in [Links -> BOOLEAN]
+TV31 == handed \in [Links -> Nat]
+TV32 == read \in [Links -> Nat]
+TV33 == refusedFull \in [Links -> BOOLEAN]
+TV34 == waitsDrained \in [Links -> BOOLEAN]
+TV35 == given \in [Links -> 0..MaxIn]
+
 TypeOK ==
-    /\ m \in [Links -> Machine]
-    /\ released \in [Links -> BOOLEAN] /\ freed \in [Links -> BOOLEAN]
-    /\ closeDue \in [Links -> BOOLEAN] /\ drainDue \in [Links -> BOOLEAN]
-    /\ sending \in [Links -> BOOLEAN] /\ writables \in [Links -> 0..(WrapAt - 1)]
-    /\ sinceBegin \in [Links -> BOOLEAN]
-    /\ calls \in [Links -> Nat]
-    /\ openOut \in [Links -> BOOLEAN] /\ closeOut \in [Links -> BOOLEAN]
-    /\ drainOut \in [Links -> BOOLEAN] /\ tcalls \in [Links -> Nat]
-    /\ openCalled \in [Links -> BOOLEAN] /\ closeCalls \in [Links -> Nat]
-    /\ openAns \in [Links -> {"none", "up", "pending", "refused"}]
-    /\ hostPh \in {"idle", "close", "drained"} /\ hostL \in Links \cup {NoLink}
-    /\ wanted \in [Links -> 0..MaxOut] /\ off \in [Links -> 0..MaxOut]
-    /\ offEnd \in [Links -> 0..MaxOut]
-    /\ tk \in [Writers -> Ticket]
-    /\ taken \in [Links -> Nat] /\ blocks \in [Links -> 0..MaxBlocks]
-    /\ owesWritable \in [Links -> BOOLEAN] /\ spurious \in [Links -> 0..MaxSpurious]
-    /\ pendingOpen \in [Links -> BOOLEAN]
-    /\ blockedAns \in [Links -> BOOLEAN] /\ writableSince \in [Links -> BOOLEAN]
-    /\ fatal \in [Links -> BOOLEAN]
-    /\ handed \in [Links -> Nat] /\ read \in [Links -> Nat]
-    /\ refusedFull \in [Links -> BOOLEAN] /\ waitsDrained \in [Links -> BOOLEAN]
-    /\ given \in [Links -> 0..MaxIn]
+    /\ TV1
+    /\ TV2
+    /\ TV3
+    /\ TV4
+    /\ TV5
+    /\ TV6
+    /\ TV7
+    /\ TV8
+    /\ TV9
+    /\ TV10
+    /\ TV11
+    /\ TV12
+    /\ TV13
+    /\ TV14
+    /\ TV15
+    /\ TV16
+    /\ TV17
+    /\ TV18
+    /\ TV19
+    /\ TV20
+    /\ TV21
+    /\ TV22
+    /\ TV23
+    /\ TV24
+    /\ TV25
+    /\ TV26
+    /\ TV27
+    /\ TV28
+    /\ TV29
+    /\ TV30
+    /\ TV31
+    /\ TV32
+    /\ TV33
+    /\ TV34
+    /\ TV35
 
 Init ==
     /\ m = [l \in Links |-> "None"]
@@ -155,6 +290,7 @@ Held(l) == m[l] # "None" /\ ~freed[l]
 \* is_done: the link is let go, closed, and its row owes nothing; with FreeWhenNoCallOut, nothing
 \* includes a call of the program's the table let through on the link (an open, a send, a close
 \* or a drained the host took) and has not heard the end of (tc).
+\* @type: (Str, Str, Bool, Bool, Bool, Str, Str, Int) => Bool;
 Done(l, mv, rel, cd, dd, hp, hl, tc) ==
     /\ rel /\ mv = "Closed" /\ ~cd /\ ~dd
     /\ FreeWhenNoCallOut => tc = 0
@@ -164,6 +300,7 @@ Done(l, mv, rel, cd, dd, hp, hl, tc) ==
 MayCall(l) == IF OneCallPerLink THEN tcalls[l] = 0 ELSE TRUE
 
 \* A writable the send's ticket did not see.
+\* @type: (Str, {ph: Str, l: Str, seen: Int, n: Int, ans: Str, k: Int}) => Bool;
 SawNewWritable(l, t) ==
     IF WritableMark = "flag" THEN sinceBegin[l] ELSE writables[l] # t.seen
 
@@ -514,6 +651,264 @@ BlockedOwed == \A l \in Links : m[l] = "Blocked" => owesWritable[l]
 CloseOnce == \A l \in Links : closeCalls[l] <= 1
 \* No call of the session's is out on a link whose handle is unknown.
 NothingOnFreed == \A l \in Links : freed[l] => calls[l] = 0 /\ ~(hostPh # "idle" /\ hostL = l)
+
+(***************************************************************************)
+(* The inductive invariant: what every reachable state keeps, strong       *)
+(* enough that each step keeps it (Apalache checks base, step and implies  *)
+(* at the holding sizes; AppTransportProof.tla proves it for every size).  *)
+(* Stated for the protocol with every part in and WritableMark = "flag".   *)
+(***************************************************************************)
+\* A writer's ticket is on l and not idle.
+OnLink(w, l) == tk[w].ph # "idle" /\ tk[w].l = l
+\* The calls the table counts out on l, by what holds them.
+SendHeld(l) == \E w \in Writers : OnLink(w, l)
+HostHolds(l) == hostPh # "idle" /\ hostL = l
+Busy(l) == openOut[l] \/ openAns[l] # "none" \/ SendHeld(l) \/ HostHolds(l)
+           \/ closeOut[l] \/ drainOut[l]
+ProgramBusy(l) == openOut[l] \/ closeOut[l] \/ drainOut[l]
+                  \/ \E w \in Writers : tk[w].ph = "out" /\ tk[w].l = l
+
+G1 ==
+    \A w \in Writers : tk[w].ph # "idle" => tk[w].l \in Links /\ tk[w].n >= 1
+
+G2 ==
+    \A w \in Writers : tk[w].ph = "idle" => tk[w] = IdleTicket
+
+G3 ==
+    \A w1, w2 \in Writers : \A l \in Links : OnLink(w1, l) /\ OnLink(w2, l) => w1 = w2
+
+G4 ==
+    \A w \in Writers : tk[w].ph = "back" => tk[w].ans # "none"
+
+G5 ==
+    \A w \in Writers : tk[w].ph = "out" => tk[w].ans = "none" /\ tk[w].k = 0
+
+G6 ==
+    \A w \in Writers : tk[w].ph = "back" /\ tk[w].ans = "took" => tk[w].k \in 1..tk[w].n
+
+G7 ==
+    \A w \in Writers : tk[w].ph = "back" /\ tk[w].ans # "took" => tk[w].k = 0
+
+G8 ==
+    hostPh = "idle" <=> hostL = NoLink
+
+\* the calls the table counts out, and the calls of the program's out, one at most
+\* @type: (Str) => Bool;
+L1(l) ==
+    tcalls[l] = (IF Busy(l) THEN 1 ELSE 0)
+
+\* @type: (Str) => Bool;
+L2(l) ==
+    calls[l] = (IF ProgramBusy(l) THEN 1 ELSE 0)
+
+\* @type: (Str) => Bool;
+L3(l) ==
+    openOut[l] => ~(openAns[l] # "none") /\ ~SendHeld(l) /\ ~HostHolds(l)
+                    /\ ~closeOut[l] /\ ~drainOut[l]
+
+\* @type: (Str) => Bool;
+L4(l) ==
+    openAns[l] # "none" => ~SendHeld(l) /\ ~HostHolds(l) /\ ~closeOut[l] /\ ~drainOut[l]
+
+\* @type: (Str) => Bool;
+L5(l) ==
+    SendHeld(l) => ~HostHolds(l) /\ ~closeOut[l] /\ ~drainOut[l]
+
+\* @type: (Str) => Bool;
+L6(l) ==
+    HostHolds(l) => ~closeOut[l] /\ ~drainOut[l]
+
+\* @type: (Str) => Bool;
+L7(l) ==
+    ~(closeOut[l] /\ drainOut[l])
+
+\* @type: (Str) => Bool;
+L8(l) ==
+    sending[l] = SendHeld(l)
+
+\* @type: (Str) => Bool;
+L9(l) ==
+    openOut[l] \/ openAns[l] # "none" => openCalled[l]
+
+\* a link not yet reserved holds nothing
+\* @type: (Str) => Bool;
+L10(l) ==
+    m[l] = "None" => /\ ~released[l] /\ ~freed[l] /\ ~openCalled[l] /\ ~Busy(l)
+                        /\ ~closeDue[l] /\ ~drainDue[l] /\ wanted[l] = 0 /\ off[l] = 0
+                        /\ taken[l] = 0 /\ handed[l] = 0 /\ read[l] = 0
+                        /\ given[l] = 0 /\ ~refusedFull[l] /\ ~waitsDrained[l]
+                        /\ closeCalls[l] = 0
+
+\* a send is let through on an open link, from the byte after the last one taken
+\* @type: (Str) => Bool;
+L11(l) ==
+    \A w \in Writers : OnLink(w, l) =>
+           /\ offEnd[l] = off[l] + tk[w].n /\ off[l] + tk[w].n <= wanted[l]
+           /\ taken[l] = off[l] + tk[w].k
+
+\* @type: (Str) => Bool;
+L12(l) ==
+    off[l] <= taken[l] /\ taken[l] <= wanted[l] /\ offEnd[l] <= wanted[l]
+
+\* @type: (Str) => Bool;
+L13(l) ==
+    (m[l] \in {"Opening", "Open", "Blocked"} /\ ~SendHeld(l)) => off[l] = taken[l]
+
+\* @type: (Str) => Bool;
+L14(l) ==
+    off[l] <= offEnd[l]
+
+\* nothing is sent or handed in before the link is up
+\* @type: (Str) => Bool;
+L15(l) ==
+    m[l] \in {"None", "Opening"} =>
+           /\ off[l] = 0 /\ taken[l] = 0 /\ offEnd[l] = 0 /\ ~fatal[l] /\ ~SendHeld(l)
+           /\ ~owesWritable[l] /\ ~blockedAns[l] /\ blocks[l] = 0
+           /\ handed[l] = 0 /\ given[l] = 0 /\ read[l] = 0 /\ ~refusedFull[l]
+           /\ ~waitsDrained[l] /\ ~drainDue[l]
+
+\* @type: (Str) => Bool;
+L16(l) ==
+    m[l] = "Blocked" => ~SendHeld(l) /\ owesWritable[l]
+
+\* @type: (Str) => Bool;
+L17(l) ==
+    \A w \in Writers : OnLink(w, l) /\ tk[w].ph = "back" /\ tk[w].ans = "block"
+                          /\ ~sinceBegin[l] => owesWritable[l]
+
+\* the session's side of the link's end
+\* @type: (Str) => Bool;
+L18(l) ==
+    m[l] \in {"Opening", "Open", "Blocked"} => ~released[l]
+
+\* @type: (Str) => Bool;
+L19(l) ==
+    m[l] = "Closing" => released[l]
+
+\* @type: (Str) => Bool;
+L20(l) ==
+    ~released[l] => ~freed[l] /\ ~closeDue[l] /\ closeCalls[l] = 0
+
+\* @type: (Str) => Bool;
+L21(l) ==
+    closeDue[l] => closeCalls[l] = 0 /\ ~closeOut[l]
+
+\* @type: (Str) => Bool;
+L22(l) ==
+    (hostPh = "close" /\ hostL = l) => closeCalls[l] = 0 /\ ~closeDue[l]
+
+\* @type: (Str) => Bool;
+L23(l) ==
+    closeOut[l] => closeCalls[l] = 1
+
+\* @type: (Str) => Bool;
+L24(l) ==
+    (hostPh = "close" /\ hostL = l) => released[l] /\ m[l] \in {"Closing", "Closed"}
+
+\* @type: (Str) => Bool;
+L25(l) ==
+    closeOut[l] => released[l] /\ m[l] \in {"Closing", "Closed"}
+
+\* @type: (Str) => Bool;
+L26(l) ==
+    closeDue[l] => m[l] \in {"Closing", "Closed"}
+
+\* @type: (Str) => Bool;
+L27(l) ==
+    closeCalls[l] = 1 => released[l] /\ m[l] \in {"Closing", "Closed"}
+
+\* the drained the table owes, holds or has called, and the program waiting for it
+\* @type: (Str) => Bool;
+L28(l) ==
+    refusedFull[l] => waitsDrained[l]
+
+\* @type: (Str) => Bool;
+L29(l) ==
+    drainDue[l] => waitsDrained[l] /\ ~refusedFull[l]
+
+\* @type: (Str) => Bool;
+L30(l) ==
+    ((hostPh = "drained" /\ hostL = l) \/ drainOut[l]) =>
+           waitsDrained[l] /\ ~drainDue[l] /\ ~refusedFull[l]
+
+\* @type: (Str) => Bool;
+L31(l) ==
+    closeCalls[l] <= 1
+
+\* @type: (Str) => Bool;
+L32(l) ==
+    m[l] = "Closing" => closeDue[l] \/ (hostPh = "close" /\ hostL = l) \/ closeOut[l]
+
+\* @type: (Str) => Bool;
+L33(l) ==
+    freed[l] => /\ released[l] /\ m[l] = "Closed" /\ ~Busy(l) /\ ~closeDue[l]
+                   /\ ~drainDue[l]
+
+\* @type: (Str) => Bool;
+L34(l) ==
+    released[l] => ~drainDue[l] /\ ~refusedFull[l]
+
+\* incoming
+\* @type: (Str) => Bool;
+L35(l) ==
+    handed[l] = given[l] /\ read[l] <= handed[l]
+
+\* @type: (Str) => Bool;
+L36(l) ==
+    refusedFull[l] => ~drainDue[l]
+
+
+\* @type: (Str) => Bool;
+LinkInv(l) ==
+    /\ L1(l)
+    /\ L2(l)
+    /\ L3(l)
+    /\ L4(l)
+    /\ L5(l)
+    /\ L6(l)
+    /\ L7(l)
+    /\ L8(l)
+    /\ L9(l)
+    /\ L10(l)
+    /\ L11(l)
+    /\ L12(l)
+    /\ L13(l)
+    /\ L14(l)
+    /\ L15(l)
+    /\ L16(l)
+    /\ L17(l)
+    /\ L18(l)
+    /\ L19(l)
+    /\ L20(l)
+    /\ L21(l)
+    /\ L22(l)
+    /\ L23(l)
+    /\ L24(l)
+    /\ L25(l)
+    /\ L26(l)
+    /\ L27(l)
+    /\ L28(l)
+    /\ L29(l)
+    /\ L30(l)
+    /\ L31(l)
+    /\ L32(l)
+    /\ L33(l)
+    /\ L34(l)
+    /\ L35(l)
+    /\ L36(l)
+
+IndRest ==
+    /\ G1
+    /\ G2
+    /\ G3
+    /\ G4
+    /\ G5
+    /\ G6
+    /\ G7
+    /\ G8
+    /\ \A l \in Links : LinkInv(l)
+
+IndInv == TypeOK /\ IndRest
 
 (***************************************************************************)
 (* The promise                                                             *)
