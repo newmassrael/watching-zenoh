@@ -542,15 +542,6 @@ const PEER_ROWS: usize =
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
 const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
-/// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
-/// arena lends them: put only for a session whose faces share their pools, so counted where a build
-/// shares them at all. A session whose tables take their memory on use counts its relation of
-/// them instead.
-const OWED_ROWS: usize = (cfg!(all(
-    wz_lent,
-    feature = "liveliness",
-    any(feature = "listen", feature = "group")
-)) && SHARES_ROWS) as usize;
 /// The session's declarations, the session's one table set and the key arena, where the arena
 /// lends them (`wz_lent`; `ArenaPlan::put_entities`).
 const ENTITY_ROWS: usize = 2 * cfg!(wz_lent) as usize;
@@ -628,7 +619,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
-    + OWED_ROWS
     + ENTITY_ROWS
     + CELL_ROWS
     + HANDLE_ROWS

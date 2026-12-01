@@ -1357,8 +1357,8 @@ pub(super) struct RegistryRows {
 }
 
 /// Where the parts of the session's state its one walk lends are written (`Self::init`): the
-/// application's half, the legs of the gets where the session asks them, what the faces that went
-/// owe, and the session's table of faces with what builds each face's row.
+/// application's half, the legs of the gets where the session asks them, what the faces'
+/// departures count, and the session's table of faces with what builds each face's row.
 #[cfg(wz_lent)]
 pub(super) struct PartsAt<Rec> {
     pub(super) app: NonNull<AppHold>,
