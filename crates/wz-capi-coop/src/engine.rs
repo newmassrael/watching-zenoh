@@ -3928,6 +3928,21 @@ fn tables_mut(app: &mut App) -> &mut CoopTables {
     &mut app.tables
 }
 
+/// One more hold of the column that lies at `owner`, a get's or a job's owner, taken from the
+/// subscriber row that holds it; none when no row of the session holds a column there.
+// Out of line: a get's first leg and a job's start find the column by this one walk.
+#[cfg(all(feature = "advanced", any(feature = "ticker", feature = "query")))]
+#[inline(never)]
+fn column_hold_of(
+    app: &App,
+    owner: *const core::ffi::c_void,
+) -> Option<wz_capi_port::column::ColumnHold> {
+    tables(app)
+        .subscribers()
+        .iter()
+        .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
+}
+
 /// The session's registry as the tasks of its links and groups reach it: lent to them for the
 /// length of each pass of the session's tasks ([`Core::run_tasks`], and a group's wait for room in
 /// a publish), and the session state's own value between, read and written by `&` and `&mut`.
@@ -14680,12 +14695,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A get a subscriber's column owns holds the column's place in its row while it
                 // stands, the hold let go of after its callback, whose drop is the get's end.
                 #[cfg(feature = "advanced")]
-                let shown = GetShown::new(ask.expose).holding(callback.owner().and_then(|owner| {
-                    tables(&hand.state.app)
-                        .subscribers()
-                        .iter()
-                        .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
-                }));
+                let shown = GetShown::new(ask.expose).holding(
+                    callback
+                        .owner()
+                        .and_then(|owner| column_hold_of(&hand.state.app, owner)),
+                );
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
                 let row = ReplyRow::for_get(callback, shown);
@@ -15617,12 +15631,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         let now_ms = core.0.clock.now_us() / 1000;
         // A job a subscriber's column owns holds the column's place in its row while it stands.
         #[cfg(feature = "advanced")]
-        let hold = tick.owner().and_then(|owner| {
-            tables(&core.0.session.app)
-                .subscribers()
-                .iter()
-                .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
-        });
+        let hold = tick
+            .owner()
+            .and_then(|owner| column_hold_of(&core.0.session.app, owner));
         #[cfg(not(feature = "advanced"))]
         let hold = ticker::JobHold;
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
