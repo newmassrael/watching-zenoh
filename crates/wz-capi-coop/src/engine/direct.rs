@@ -4859,12 +4859,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Whether the read owes the session a turn of its own at `now_us`: its bookkeeping
     /// (`Ledger::owes`, what a face's turn looks at first) or a periodic job due. A closed
     /// session is owed the read's end.
+    ///
+    /// Where the session's due is a word read with nothing held, it is read off that word, which
+    /// the step that read the datagram wrote as it let the session go, and which a hold of any
+    /// other thread since wrote again (`SessionDue`): a read waiting in a group's receive so asks
+    /// once a datagram with no take of the session's lock, as zenoh-pico's read task handles a
+    /// datagram with no look at its session's timers, and the word owes a turn wherever the
+    /// bookkeeping or a periodic job does.
     #[cfg(feature = "group")]
     fn read_owed(&self, now_us: u64) -> bool {
+        #[cfg(feature = "threads")]
+        if <LinkWord as RowWordRead>::UNLOCKED {
+            return self.closed.load(Ordering::Acquire)
+                || self
+                    .core
+                    .1
+                    .due_us(self.epoch_us)
+                    .is_none_or(|due_us| now_us >= due_us);
+        }
         let Some(held) = self.live() else {
             return true;
         };
         held.0.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
+    }
+
+    /// Whether a read waiting in a group's receive owes the session a turn at `now_us`
+    /// (`Self::read_owed`): what the group's tests ask.
+    #[cfg(all(test, feature = "group", feature = "threads"))]
+    pub(crate) fn group_read_owed(&self, now_us: u64) -> bool {
+        self.read_owed(now_us)
     }
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
