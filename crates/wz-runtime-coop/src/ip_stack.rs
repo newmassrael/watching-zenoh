@@ -36,7 +36,7 @@ use crate::erased_socket::OneOf;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::erased_socket::{ErasedSocket, HoldsSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
+use crate::group_transport::{GroupJoiner, GroupOptions, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
@@ -1038,9 +1038,10 @@ where
         &self,
         _endpoint: &str,
         group: &GroupLocator,
+        options: GroupOptions,
     ) -> Result<G::Transport, LinkOpenError> {
         let rx = self.group_rx.buffer()?;
-        self.groups.join(group, rx)
+        self.groups.join(group, options, rx)
     }
 
     fn tells_groups_apart(&self) -> bool {
@@ -2825,7 +2826,11 @@ mod tests {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial);
         let endpoint = "udp/239.1.2.3:7447#iface=lo";
         assert!(matches!(
-            links.open_group(endpoint, &group_of(endpoint)),
+            links.open_group(
+                endpoint,
+                &group_of(endpoint),
+                crate::group_transport::GroupOptions::default()
+            ),
             Err(LinkOpenError::Unsupported)
         ));
     }
@@ -2886,6 +2891,7 @@ mod tests {
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
+                _options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
             ) -> Result<Held, LinkOpenError> {
                 let lent = match rx {
@@ -2903,7 +2909,11 @@ mod tests {
         let group = group_of(GROUP);
         let plain = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_groups(joiner());
         let _own = plain
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("CONTROL: a group with a buffer of its own");
         assert_eq!(
             *plain.groups.lent.borrow(),
@@ -2930,12 +2940,20 @@ mod tests {
         let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_groups(joiner());
         links.lend_groups(Some(groups));
         let mut first = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group in the table's buffer");
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
-                links.open_group(GROUP, &group),
+                links.open_group(
+                    GROUP,
+                    &group,
+                    crate::group_transport::GroupOptions::default()
+                ),
                 Err(LinkOpenError::Exhausted)
             ),
             "a second group finds the table held"
@@ -2954,7 +2972,11 @@ mod tests {
         drop(buf);
         assert_eq!(groups.in_use(), 0, "the table has its buffer again");
         let _next = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("the buffer serves the next group");
         assert_eq!(*links.groups.lent.borrow(), [true, true]);
     }
@@ -3005,6 +3027,7 @@ mod tests {
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
+                _options: GroupOptions,
                 rx: GroupBuffer,
             ) -> Result<Quiet, LinkOpenError> {
                 let sized = match rx {
@@ -3024,11 +3047,19 @@ mod tests {
             })
             .counted_by::<OnHeap<OneTask>>();
         let _widest = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("CONTROL: a group given no length");
         links.lend_groups(HeapGroups::sized(48));
         let _sized = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group of the session's batch");
         assert_eq!(*links.groups.seen.borrow(), [None, Some(48)]);
     }
@@ -3066,9 +3097,11 @@ mod tests {
             }
         }
 
-        /// Joins the one group it names, and records every group it was asked for.
+        /// Joins the one group it names, and records every group it was asked for and what the
+        /// session stated of it.
         struct Joiner {
             asked: RefCell<Vec<SocketAddr>>,
+            stated: RefCell<Vec<GroupOptions>>,
         }
         impl GroupJoiner for Joiner {
             type Transport = Quiet;
@@ -3076,6 +3109,7 @@ mod tests {
             fn join(
                 &self,
                 group: &GroupLocator,
+                options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
             ) -> Result<Quiet, LinkOpenError> {
                 assert!(
@@ -3084,6 +3118,7 @@ mod tests {
                 );
                 let at = group.udp().expect("a udp group").group();
                 self.asked.borrow_mut().push(at);
+                self.stated.borrow_mut().push(options);
                 if at.ip() == Ipv4Addr::new(239, 1, 2, 3) {
                     Ok(Quiet)
                 } else {
@@ -3095,17 +3130,30 @@ mod tests {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
             .with_groups(Joiner {
                 asked: RefCell::new(Vec::new()),
+                stated: RefCell::new(Vec::new()),
             })
             .with_tls(Dial);
         let (joins, refused) = ("udp/239.1.2.3:7447#iface=lo", "udp/239.9.9.9:7447#iface=lo");
         let mut joined = links
-            .open_group(joins, &group_of(joins))
+            .open_group(
+                joins,
+                &group_of(joins),
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("the joiner joins the group it names");
         assert!(joined.open());
+        let off = GroupOptions {
+            loopback: Some(wz_session_core::policy::MulticastLoopback::Off),
+        };
         assert!(matches!(
-            links.open_group(refused, &group_of(refused)),
+            links.open_group(refused, &group_of(refused), off),
             Err(LinkOpenError::Refused)
         ));
+        assert_eq!(
+            *links.groups.stated.borrow(),
+            [GroupOptions::default(), off],
+            "what the session states of each group reaches the joiner"
+        );
         assert_eq!(
             *links.groups.asked.borrow(),
             [

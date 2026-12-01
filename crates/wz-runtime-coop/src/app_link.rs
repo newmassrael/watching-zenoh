@@ -2073,10 +2073,16 @@ where
         &self,
         endpoint: &str,
         group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<AppGroupTransport, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
         };
+        // The program's stack owns the group's sockets: a loopback the session states of the
+        // group is a choice no call of the transport carries, so the group is not joined without it.
+        if options.loopback.is_some() {
+            return Err(LinkOpenError::Unsupported);
+        }
         let first = self
             .joined
             .port_of(udp, self.tells_groups_apart())?
@@ -3390,13 +3396,21 @@ mod tests {
         links.lend_groups(Some(groups));
         let group = group_of(GROUP);
         let mut first = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group in the table's buffer");
         assert!(first.lends_until_next_receive());
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
-                links.open_group(GROUP, &group),
+                links.open_group(
+                    GROUP,
+                    &group,
+                    crate::group_transport::GroupOptions::default()
+                ),
                 Err(LinkOpenError::Exhausted)
             ),
             "a second group finds the table held"
@@ -3419,13 +3433,31 @@ mod tests {
         // group the program joins: refused, with nothing asked of the program.
         let unpinned = "udp/239.7.7.7:7447";
         assert!(matches!(
-            links.open_group(unpinned, &group_of(unpinned)),
+            links.open_group(
+                unpinned,
+                &group_of(unpinned),
+                crate::group_transport::GroupOptions::default()
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(script.opens.lock().unwrap().is_empty());
         let pinned = "udp/239.7.7.7:7447#iface=lan7";
+        // A loopback stated of the group is a choice no call of the program's transport carries:
+        // refused, with nothing asked of the program.
+        let stated = crate::group_transport::GroupOptions {
+            loopback: Some(wz_session_core::policy::MulticastLoopback::Off),
+        };
+        assert!(matches!(
+            links.open_group(pinned, &group_of(pinned), stated),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(script.opens.lock().unwrap().is_empty());
         let mut group = links
-            .open_group(pinned, &group_of(pinned))
+            .open_group(
+                pinned,
+                &group_of(pinned),
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group the program joins");
         let (handle, kind, locator) = script.opens.lock().unwrap()[0].clone();
         assert_eq!(
@@ -3597,6 +3629,7 @@ mod tests {
                     .open_group(
                         "udp/239.7.7.7:7447#iface=lan7",
                         &group_of("udp/239.7.7.7:7447#iface=lan7"),
+                        crate::group_transport::GroupOptions::default(),
                     )
                     .is_err()
             };
@@ -4652,7 +4685,11 @@ mod tests {
         let endpoint = "udp/239.7.7.7:7447#iface=lan7";
         let (_, unbound) = transport();
         let mut joined = AppLinks::new(session(&unbound, 64))
-            .open_group(endpoint, &group_of(endpoint))
+            .open_group(
+                endpoint,
+                &group_of(endpoint),
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("CONTROL: a group joined at once");
         assert_eq!(
             joined.split_receive().map(|receive| receive.opening()),
@@ -4670,7 +4707,11 @@ mod tests {
             script.opens.lock().unwrap().clear();
             *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
             let mut group = links
-                .open_group(endpoint, &group_of(endpoint))
+                .open_group(
+                    endpoint,
+                    &group_of(endpoint),
+                    crate::group_transport::GroupOptions::default(),
+                )
                 .expect("a join under way is not refused");
             let receive = group.split_receive().expect("the group's receive");
             assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");

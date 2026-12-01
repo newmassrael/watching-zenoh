@@ -996,6 +996,15 @@ impl SplitGroup for NoGroup {
     }
 }
 
+/// What a session states of one group beside its endpoint: the choices of the group's sockets that
+/// the endpoint's keys do not carry. `Default` states none, and the joiner takes the session's.
+#[cfg(feature = "session-unicast")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupOptions {
+    /// The `multicast-loopback` value the group's sockets take in place of the session's.
+    pub loopback: Option<wz_session_core::policy::MulticastLoopback>,
+}
+
 /// What joins the multicast groups a stack's links are asked for
 /// ([`SessionLinks::open_group`](crate::session_drive::SessionLinks::open_group)) when the stack
 /// itself is a host's sockets: the joining is the host's (its interface table, its membership
@@ -1016,9 +1025,15 @@ pub trait GroupJoiner {
     /// buffer the transport receives into, as its session gave it ([`GroupSource::buffer`]): the
     /// session's, or the length of one of the transport's own ([`GroupRx::given`]). A buffer of
     /// its own the heap refuses is [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError).
+    ///
+    /// `options` is what the session states of this group beside its endpoint; a joiner that
+    /// cannot carry out a choice it states refuses the group as
+    /// [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported)
+    /// rather than join it without that choice.
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<Self::Transport, wz_session_core::transport_refusal::LinkOpenError>;
 
@@ -1053,9 +1068,10 @@ impl GroupJoiner for NoGroups {
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<NoGroup, wz_session_core::transport_refusal::LinkOpenError> {
-        let _ = (group, rx);
+        let _ = (group, options, rx);
         Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
     }
 }
