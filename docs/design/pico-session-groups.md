@@ -28,10 +28,11 @@ z_result_t zext_config_group(z_loaned_config_t *config, const char *id,
                              const char *locator,
                              const zext_group_options_t *options);
 
-/* Name the link a numbered key opens: role "connect" (the dial role) or
- * "listen" (the listener, or the group the listen key names). */
+/* Name a link the config's keys or document open: role "connect" (the dial
+ * role; endpoint NULL) or "listen" (endpoint: one entry of the listen list,
+ * written as the config writes it). */
 z_result_t zext_config_link_name(z_loaned_config_t *config, const char *role,
-                                 const char *id);
+                                 const char *endpoint, const char *id);
 ```
 
 `zext_config_group` adds one group row to the config. `locator` is a group locator as the listen key
@@ -46,8 +47,10 @@ program written for the preset that does so must keep that meaning.
 Codes: `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for text that is not UTF-8, a locator
 that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside the name rule, an
 id another link name of the config holds (section 2), a port another row states (section 4), or an
-option outside its range (section 3); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds
-`MAX_SESSION_GROUPS` rows and `id` replaces none. A refused call leaves the config as it was.
+option outside its range (section 3); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
+(the group slots, section 2) or has no room left for the row's text, and `id` replaces none. How
+many groups a session joins is judged at the open, against the session's `MAX_SESSION_GROUPS`
+(section 2). A refused call leaves the config as it was.
 
 ### 1.2 The config document
 
@@ -61,13 +64,15 @@ option outside its range (section 3); `Z_ERR_CONFIG_FAILED_INSERT` when the conf
       { id: "cell", endpoint: "udp/239.10.0.2:7451#iface=eth1",
         loopback: "off", members: 8, batch_bytes: 1024 },
     ],
-    link_names: { listen: "site" },
+    link_names: { connect: "uplink",
+                  listen: { "udp/224.0.0.224:7447#iface=eth0": "site" } },
+    limits: { MAX_SESSION_GROUPS: 8 },
   },
 }
 ```
 
-- `listen/endpoints` (of the session's mode) is lifted from "at most one" (`docs/design/pico-config-file.md`
-  on `cfg-file-1201`, section 2) for group locators: the list may hold any number of group locators
+- `listen/endpoints` (of the session's mode) is lifted from "at most one"
+  (`docs/design/pico-config-file.md` on `cfg-file-1201`, section 2) for group locators: the list may hold any number of group locators
   and at most one unicast locator. The unicast locator, or with none the first group locator, is
   written to `Z_CONFIG_LISTEN_KEY` exactly as the one-entry list is today (rule 1 of that note
   unchanged); each other group locator becomes an unnamed group row of the document, in list order.
@@ -79,7 +84,8 @@ option outside its range (section 3); `Z_ERR_CONFIG_FAILED_INSERT` when the conf
 - `zext/groups` is an array of rows, each the C door's arguments as members: `endpoint` (required),
   `id`, `loopback` (`"session"`, `"os-default"`, `"on"`, `"off"`), `members`, `batch_bytes`.
   Any other member name in a row is refused, as rule 2 of that note refuses one.
-- `zext/link_names` names the links of the numbered keys: `connect` and `listen`, each an id.
+- `zext/link_names` names links as the C door does: `connect`, an id; `listen`, an object of listen
+  entries (written as the list writes them) to ids.
 
 Layering is the zext layer's (order-free): the door's rows over the document's, a door row with a
 document row's id replacing it in place, a second document replacing the document's rows. Rule 4
@@ -97,10 +103,10 @@ pico session does not forward between its groups, as it forwards between none of
 ## 2. Names and link slots (to agree with the per-entity link selection lane)
 
 **The name rule.** 1 to 31 bytes of ASCII letters, digits, `_` and `-`, the first a letter;
-compared byte for byte. One name space a session: the names of its group rows and of its two
-roles are unique among themselves, checked at the door against what the config holds and at the
-open over the composed set (a name stated twice by two layers is the replacement of section 1.2,
-not a clash). A name is local: it is not sent on any wire, so two nodes may use the same names.
+compared byte for byte. One name space a session: the names of its group rows and of the links
+`zext_config_link_name` names are unique among themselves, checked at the door against what the
+config holds and at the open over the composed set (a name stated twice by two layers is the
+replacement of section 1.2, not a clash). A name is local: it is not sent on any wire, so two nodes may use the same names.
 Unnamed links have slots and no name; the doors that take a set of links take names, so an
 unnamed link is reached only by the doors that take no set.
 
@@ -112,20 +118,44 @@ number says what it is, and the numbering of one kind never moves with the count
 | slots | link | engine's derivation |
 |---|---|---|
 | 0 | the dial role | as today (`link_slot_of_face`, `crates/wz-capi-core/src/faces.rs`) |
-| 1 to 31 | the listener bound `n`th, slot `n + 1` | as today, narrowed from 1 to 63 |
+| 1 to 31 | listener row `r`, slot `1 + r` | as today, narrowed from 1 to 63 |
 | 32 to 63 | group `k` of the session's groups (section 1.3), slot `32 + k` | new |
 
-A listener past the 31st has no slot, as one past the 63rd has none today (a pico session has one
-listener; the zenoh-c ABI's sessions are the ones the narrowing could reach). `MAX_SESSION_GROUPS`,
-a new limit (`deploy/Kconfig.limits`, default 4, at most 32 = the group slots), bounds the rows a
-config holds and the groups a session joins; the cooperative engine holds it under its task cells
-too (`MAX_TASKS`, `crates/wz-capi-coop/src/arena.rs` @ `MAX_FACE_SETS`), and the open refuses a
-plan past either.
+A listener's row `r` is its place among the unicast entries of the listen list in the order the
+config writes them, not the order the binds finish in: the tokio engine numbers its listeners so
+already (`ListenLeg::index`, `crates/wz-capi-core/src/drive.rs`, "The place it was STATED at"), and
+its open takes the group entries out of the list before it numbers the rest
+(`crates/wz-capi-core/src/open_plan.rs`, `group_endpoints`). Group entries of the listen list take
+group slots, so a list that mixes the two kinds numbers each kind on its own. A pico session has one
+listener, row 0, slot 1. A listener past row 30 has no slot, as one past row 62 has none today; the
+zenoh-c ABI's sessions are the ones the narrowing could reach.
+
+**Naming a listen entry: by its text, not its row number.** `zext_config_link_name(config,
+"listen", endpoint, id)` takes the entry as the config writes it, and the open turns it into the
+entry's row and so its slot (`1 + r` for a listener, the group's slot for a group entry). Reasons:
+the text names the link it means, so a list reordered in a file keeps each name on its link, where a
+row number is a second numbering the program must keep in step with a list it may write elsewhere;
+the text needs no rule for which entries a row counts in a list that mixes listeners and groups; and
+the ABI already names a link by its endpoint text where the peer is not known before the open
+(`zext_config_key_wire_form_for`). The door cannot judge the text, as the keys may be written after
+it: the open refuses a name whose text no listen entry of the session has, with
+`Z_ERR_CONFIG_INVALID_VALUE`. This is also the one way to name the group the listen key opens and
+the unnamed groups of the document's listen list.
+
+**How many groups.** `MAX_SESSION_GROUPS` is a session limit of the limits table
+(`deploy/wz-config.toml`, `WZ_LIMIT_MAX_SESSION_GROUPS`), default 4, which a config raises or lowers
+in `zext/limits` as it states any session limit, up to the build's bound: 32 (the group slots) and,
+on the cooperative engine, the groups its task cells hold (`GROUP_FACES` = `MAX_TASKS`, default 16,
+`crates/wz-capi-coop/src/arena.rs`). So a program on a shipped library goes past 4 without a rebuild.
+Nothing in the config is sized by it: the rows' text lies in the config's text store, as the keys'
+text does (`CONFIG_TEXT_BYTES`), and their index is a table of 32 small records, so the open, not the
+door, judges the count, with `Z_ERR_CONFIG_INVALID_VALUE` past the session's limit. The engines lay
+out their group tables from the count the open hands them, as they do for one group.
 
 **Who owns the mapping.** `crates/wz-session-core/src/link_restriction.rs` owns the slot ranges
-(`DIAL_SLOT`, `LISTENER_SLOTS`, `GROUP_SLOTS`, `LinkSlot::listener(n)`, `LinkSlot::group(k)`), the
+(`DIAL_SLOT`, `LISTENER_SLOTS`, `GROUP_SLOTS`, `LinkSlot::listener(r)`, `LinkSlot::group(k)`), the
 name rule (`LinkName`, a fixed-size value) and `LinkNames`, the fixed table of a session's names to
-slots (at most 2 + `MAX_SESSION_GROUPS` rows, no allocation), engine-neutral and `no_std`. The pico
+slots (at most `LINK_SLOTS` rows, no allocation), engine-neutral and `no_std`. The pico
 ABI composes it at the open from the config (`crates/wz-capi-pico/src/session_groups.rs`, new) and
 the session keeps it; the per-entity door resolves each name it is handed through it and answers a
 name the session has no link of with `Z_EINVAL`. `link_slot_of_face` takes its numbers from
@@ -204,7 +234,13 @@ document that states `zext/groups` or a second `listen/endpoints` entry is refus
 
 ## 7. Tests
 
-Each for both engines unless stated, on `lo` with `#iface=lo` and the loopback on.
+Each for both engines unless stated, with the loopback on. Tests 1 to 3 and 8 run unchanged on a
+Windows host too (the release library's), so they assume nothing of Linux: the interface is named by
+address (`#iface=127.0.0.1`, or the value of `WZ_TEST_GROUP_IFACE` where a host's loopback carries no
+multicast), never by a Linux interface name; the groups are administratively scoped (`239.x`); each
+run takes its ports from the harness's free-port probe and gives each group its own; and nothing
+reads `IP_MULTICAST_ALL`, `SO_REUSEPORT` or a `/proc` file. The main session runs them on that
+host.
 
 1. **Two groups.** Session A joins G1 (port P1) and G2 (port P2); B joins G1 only; C joins G2 only.
    A's put on each key reaches B and C; B's and C's puts reach A.
@@ -213,7 +249,8 @@ Each for both engines unless stated, on `lo` with `#iface=lo` and the loopback o
 3. **Same port.** Two rows on one port and two addresses: the door refuses the second with
    `Z_EINVAL`; the same pair stated by the listen key and a row: `z_open` answers
    `Z_ERR_CONFIG_INVALID_VALUE` and joins nothing (a session opened next on that port joins it).
-   Over a program's transport: the same refusals, no `open` call made.
+   Over a program's transport: the same refusals, no `open` call made. The refusal does not depend on
+   the host, so the test asserts the same on every host.
 4. **Program's transport.** Two rows open two `ZEXT_LINK_GROUP` links, each `open` handed its own
    locator; a datagram handed in on the first link is dispatched to the first group's session alone.
 5. **Names and slots** (unit, `wz-session-core`): the rule's accepted and refused ids (empty, 32
@@ -226,8 +263,19 @@ Each for both engines unless stated, on `lo` with `#iface=lo` and the loopback o
 7. **Options:** a row with `members: 1` refuses a second member's Join and counts it; a row with
    `loopback: "off"` beside one with `"on"`: only the second hears the session's own send at
    the socket.
+8. **The basis of section 4, measured** (host sockets, no session): two sockets made as a group
+   link's receiver is (wildcard bound, the group's port shared), one joined to G1 and one to G2 on one
+   port; a datagram sent to G2 is looked for on the G1 socket. The test reports, as one line, whether
+   the host delivered it (expected on Linux, by `IP_MULTICAST_ALL`; to be measured on Windows), and
+   asserts only that a datagram sent to G1 reaches the G1 socket, so it passes on either answer. Run
+   by name; its answer on each host is written into section 4 when it is known.
 
 ## 8. Left out
 
-A destination-reporting receive door (which would lift section 4); a group's lease and Join period
-per row; naming the links of the zenoh-c ABI's config, which has a listen list of its own.
+- A destination-reporting receive door, which would lift section 4.
+- The same group address and port joined on two interfaces (redundant network interfaces, one group
+  link each). Section 4 refuses it too: the two links share a port, and a wildcard-bound socket on
+  one interface may read the other's datagrams. Refusing is right for now; a later design that
+  binds each link to its interface's own receive path, or reads the arrival interface, can admit it.
+- A group's lease and Join period per row.
+- Naming the links of the zenoh-c ABI's config, which has a listen list of its own.
