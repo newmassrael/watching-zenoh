@@ -2292,12 +2292,13 @@ mod woken {
             .acquire_keyexpr("demo/group/plain")
             .expect("a session with ids left declares a keyexpr");
         let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        // Each filter is declared on the key's own declaration, which its row names its puts by.
         let declare = || {
             member
                 .declare_write_filter(
                     FilterPlane::Subscribers,
                     "demo/group/plain",
-                    &WireKey::literal(),
+                    &wire,
                     None,
                     false,
                     None,
@@ -2307,7 +2308,7 @@ mod woken {
         };
         let bare = declare();
         assert_eq!(
-            member.publish_filtered(bare, "demo/group/plain", &wire, b"general", None),
+            member.publish_filtered(bare, b"general", None),
             wz_capi_port::FilteredPut::NotPlain,
             "CONTROL: a row that keeps no plain way sends nothing itself"
         );
@@ -2323,7 +2324,7 @@ mod woken {
         );
         assert!(
             matches!(
-                member.publish_filtered(filter, "demo/group/plain", &wire, b"plain", None),
+                member.publish_filtered(filter, b"plain", None),
                 wz_capi_port::FilteredPut::Sent(Ok(_))
             ),
             "the bare put is sent the plain way"
