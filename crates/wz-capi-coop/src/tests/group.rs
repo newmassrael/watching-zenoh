@@ -2462,12 +2462,13 @@ mod woken {
             .acquire_keyexpr("demo/group/plain")
             .expect("a session with ids left declares a keyexpr");
         let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        // Each filter is declared on the key's own declaration, which its row names its puts by.
         let declare = || {
             member
                 .declare_write_filter(
                     FilterPlane::Subscribers,
                     "demo/group/plain",
-                    &WireKey::literal(),
+                    &wire,
                     None,
                     false,
                     None,

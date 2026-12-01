@@ -436,7 +436,10 @@ fn open_link(
         progress = transport.with(|table| table.poll_open(handle, waker));
         progress == OpenProgress::Opening
     };
+    // A bound transport's program says the link is up on the drive thread alone, after this call:
+    // the open looks once and a link not up yet is refused, as one not up in time is.
     match bound {
+        _ if transport.waits_are_looks() => waits.wait_while(0, opening),
         Some(bound) => waits.wait_while_bound(bound, OPEN_WAIT_MS, opening),
         None => waits.wait_while(OPEN_WAIT_MS, opening),
     }
@@ -490,20 +493,27 @@ impl Held {
 
     /// Offer the program `bytes` once, as far as it takes them now: how many it took, 0 when it
     /// would block (or the link is not writable yet).
+    /// Off the drive thread of a bound transport the program is not called and nothing of the
+    /// link is marked: it took nothing, and the drive thread's next step offers what is held.
     fn send_once(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
         if bytes.is_empty() {
             return Ok(0);
         }
+        let caller = self.transport.caller();
         loop {
-            let gate = self
-                .transport
-                .with(|table| table.begin_send(self.handle, None));
+            let gate = self.transport.with(|table| {
+                table
+                    .may_call(caller)
+                    .then(|| table.begin_send(self.handle, None))
+            });
             let ticket = match gate {
-                SendGate::Go(ticket) => ticket,
-                SendGate::Blocked | SendGate::Opening | SendGate::Busy => return Ok(0),
-                SendGate::Closed => return Err(AppLinkError::Closed),
+                Some(SendGate::Go(ticket)) => ticket,
+                None | Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
+                    return Ok(0)
+                }
+                Some(SendGate::Closed) => return Err(AppLinkError::Closed),
             };
-            let answer = self.transport.port().send(self.handle, bytes);
+            let answer = self.transport.call(|port| port.send(self.handle, bytes));
             let (step, effects) = self
                 .transport
                 .with(|table| table.send_answered(ticket, bytes.len(), answer));
@@ -525,6 +535,8 @@ impl Held {
     /// announce that it takes the rest. Another writer offering the link's remainder now offers
     /// it for this one.
     fn flush(&self) -> Result<(), AppLinkError> {
+        // What a thread that may not call the program left due is made first, on the drive thread.
+        self.transport.settle();
         loop {
             let mut sent = Ok(0);
             let Some((taken, _)) = self.transport.offer_remainder(self.handle, |bytes| {
@@ -566,10 +578,21 @@ impl Held {
         Ok(())
     }
 
+    /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does. A datagram
+    /// offered from a thread that may not call the program is not sent and is counted on the
+    /// transport ([`AppTransport::count_send_not_made`]), never dropped unseen.
+    fn send_datagram(&self, datagram: &[u8]) -> Result<usize, AppLinkError> {
+        if !self.transport.may_call() {
+            self.transport.count_send_not_made();
+            return Ok(0);
+        }
+        self.send_once(datagram)
+    }
+
     /// Wait up to `timeout_ms` for input, offering what is held on the way.
     fn wait_readable(&self, timeout_ms: c_int) {
         let _ = self.flush();
-        let timeout_ms = u64::try_from(timeout_ms).unwrap_or(0);
+        let timeout_ms = looked(&self.transport, u64::try_from(timeout_ms).unwrap_or(0));
         self.waits.wait_while(timeout_ms, |waker| {
             !self
                 .transport
@@ -597,6 +620,7 @@ impl Held {
     /// the link's bound, or the link has ended, which the send that follows reports.
     fn wait_room(&self, timeout_ms: u64) -> bool {
         let mut room = false;
+        let timeout_ms = looked(&self.transport, timeout_ms);
         self.waits.wait_while(timeout_ms, |waker| {
             let _ = self.flush();
             room = self
@@ -620,6 +644,17 @@ impl Drop for Held {
     }
 }
 
+/// The longest a wait for a program event may take: `timeout_ms`, or none on a transport bound to
+/// a drive thread ([`AppTransport::waits_are_looks`]), whose program hands its events in on that
+/// thread alone, after the call that would wait for them: the wait is a look.
+fn looked(transport: &AppTransport, timeout_ms: u64) -> u64 {
+    if transport.waits_are_looks() {
+        0
+    } else {
+        timeout_ms
+    }
+}
+
 /// Wait up to `timeout_ms` for the program to take bytes on `handle` again, calling `offer` before
 /// each look: `true` once the table answers the link writable (open and holding nothing for the
 /// program, or ended, which the send that follows reports).
@@ -631,6 +666,7 @@ fn until_writable(
     mut offer: impl FnMut(),
 ) -> bool {
     let mut writable = false;
+    let timeout_ms = looked(transport, timeout_ms);
     waits.wait_while(timeout_ms, |waker| {
         offer();
         writable = transport.with(|table| table.poll_writable(handle, waker));
@@ -694,6 +730,9 @@ impl AppWaits {
 
 impl LinkWaits for AppWaits {
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        // A wait is made by a step: what a thread that may not call the program left due is made
+        // first, on the drive thread.
+        self.transport.settle();
         if on.is_empty() {
             return;
         }
@@ -705,9 +744,10 @@ impl LinkWaits for AppWaits {
         } else {
             timeout_ms
         };
+        let timeout_ms = looked(&self.transport, u64::from(timeout_ms));
         // `any` stops at the first that is ready, whose wait then ends: only a wait that goes on
         // needs every waker kept, and it has asked every entry.
-        self.wake.wait_while(u64::from(timeout_ms), |waker| {
+        self.wake.wait_while(timeout_ms, |waker| {
             !on.iter().any(|wait| self.ready(*wait, waker))
         });
     }
@@ -1065,7 +1105,7 @@ impl DatagramSocket for AppDatagramSocket {
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
         // A datagram goes whole or not at all: one the program cannot take now is dropped, as a
         // socket whose buffer is full drops it.
-        match self.held.send_once(bytes)? {
+        match self.held.send_datagram(bytes)? {
             taken if taken == bytes.len() => Ok(()),
             0 => Err(AppLinkError::WouldBlock),
             _ => Err(AppLinkError::Failed),
@@ -1264,7 +1304,7 @@ impl GroupTransport for AppGroupTransport {
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as a multicast send is: what the program cannot take now is not sent.
         if let Some(held) = &self.held {
-            let _ = held.send_once(datagram);
+            let _ = held.send_datagram(datagram);
         }
     }
 
@@ -1275,7 +1315,7 @@ impl GroupTransport for AppGroupTransport {
         let Some(held) = &self.held else {
             return GroupSend::Failed;
         };
-        match held.send_once(datagram) {
+        match held.send_datagram(datagram) {
             Ok(taken) if taken == datagram.len() => GroupSend::Sent,
             Ok(0) => GroupSend::Full,
             Ok(_) | Err(_) => GroupSend::Failed,
@@ -3434,5 +3474,136 @@ mod tests {
             );
             assert!(opened.pump.try_recv().is_none());
         }
+    }
+
+    std::thread_local! {
+        static MARK: u8 = const { 0 };
+    }
+
+    /// The calling thread's word: the address of its own mark, which no other running thread
+    /// shares, and never 0.
+    fn this_thread() -> usize {
+        MARK.with(|mark| core::ptr::from_ref(mark) as usize)
+    }
+
+    /// A transport over `Port` that can be bound to a drive thread.
+    fn bindable() -> (Arc<Script>, Arc<AppTransport>) {
+        let script = Arc::new(Script::default());
+        let transport = Arc::new(
+            AppTransport::new(
+                Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
+                Box::new(Port(Arc::clone(&script))),
+            )
+            .with_thread_reader(this_thread),
+        );
+        (script, transport)
+    }
+
+    /// A stream dialled over `transport` from the calling thread.
+    fn dialled(transport: &Arc<AppTransport>) -> AppStreamSocket {
+        AppStreamDial {
+            transport: session(transport, 64),
+            waits: AppWaits::new(Arc::clone(transport)),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .expect("the program answers up")
+    }
+
+    /// On a transport bound to the test's thread, a write made on another thread calls the program
+    /// not at all and leaves the link open, its bytes held; the drive thread's next read offers
+    /// them, in order behind nothing. The CONTROL is the same write on the drive thread, which the
+    /// program takes at once. Turned red by a send made off the drive thread, and by a link marked
+    /// blocked by a send that never asked the program.
+    #[test]
+    fn a_write_off_the_drive_thread_is_held_and_leaves_at_the_drive_threads_next_read() {
+        let (script, transport) = bindable();
+        let stream = dialled(&transport);
+        let word = transport.bind_drive().expect("the test's thread binds");
+        assert_eq!(stream.write(b"ab"), Ok(2));
+        assert_eq!(
+            script.sent.lock().unwrap().as_slice(),
+            b"ab",
+            "CONTROL: the drive thread's write is taken at once"
+        );
+        let written = std::thread::scope(|scope| {
+            scope
+                .spawn(|| stream.write(b"cde"))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(written, Ok(3), "held, not failed");
+        assert_eq!(
+            script.sent.lock().unwrap().as_slice(),
+            b"ab",
+            "the program was not called off the drive thread"
+        );
+        assert_eq!(held(&transport, stream.held.handle), b"cde");
+        assert_eq!(
+            transport.with(|table| table.state(stream.held.handle)),
+            Some(wz_session_core::app_link::AppLinkState::Open),
+            "the link is not marked blocked"
+        );
+        let mut buf = [0u8; 8];
+        assert_eq!(stream.try_read(&mut buf), Ok(None), "nothing to read");
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcde");
+        assert!(held(&transport, stream.held.handle).is_empty());
+        transport.release_drive(word);
+    }
+
+    /// On a transport bound to the test's thread, a datagram sent on another thread is not sent and
+    /// is counted; the drive thread's is sent. Turned red by a datagram dropped with no count, and
+    /// by one sent off the drive thread.
+    #[test]
+    fn a_datagram_off_the_drive_thread_is_counted_not_sent() {
+        let (script, transport) = bindable();
+        let socket = AppDatagramSocket::dial(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            PEER,
+        )
+        .expect("the program answers up");
+        let word = transport.bind_drive().expect("the test's thread binds");
+        let sent = std::thread::scope(|scope| {
+            scope
+                .spawn(|| socket.send_to(PEER, b"x"))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(sent, Err(AppLinkError::WouldBlock));
+        assert!(script.sent.lock().unwrap().is_empty());
+        assert_eq!(transport.take_sends_not_made(), 1);
+        assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
+        assert_eq!(
+            transport.take_sends_not_made(),
+            0,
+            "CONTROL: the drive thread's datagram is not counted"
+        );
+        transport.release_drive(word);
+    }
+
+    /// On a bound transport a wait for a program event is a look: the program may hand its events
+    /// in on the drive thread alone, after the call that would wait. A link the program blocked,
+    /// with nothing to read, answers each wait at once, however long the wait asked: a wait would
+    /// end only after ten minutes, failing the run. Turned red by a wait on a bound transport.
+    #[test]
+    fn the_waits_of_a_bound_transport_are_looks() {
+        const LONG_MS: u64 = 600_000;
+        let (script, transport) = bindable();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let stream = dialled(&transport);
+        assert_eq!(stream.write(b"abc"), Ok(3));
+        assert_eq!(
+            transport.with(|table| table.state(stream.held.handle)),
+            Some(wz_session_core::app_link::AppLinkState::Blocked),
+            "CONTROL: the program blocked the link"
+        );
+        let word = transport.bind_drive().expect("the test's thread binds");
+        assert!(!stream.held.wait_writable(LONG_MS));
+        stream.held.wait_readable(c_int::MAX);
+        let waits = AppWaits::new(Arc::clone(&transport));
+        assert!(!waits.wait_room(WaitOn::AppLink(stream.held.handle), LONG_MS * 1_000));
+        transport.release_drive(word);
     }
 }
