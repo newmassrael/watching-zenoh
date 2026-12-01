@@ -2376,22 +2376,18 @@ where
         FaceTable::places(self)
     }
 
-    #[inline(always)]
     fn face(&self, at: usize) -> Option<&F> {
         FaceTable::get(self, at)?.record.get()
     }
 
-    #[inline(always)]
     fn face_mut(&mut self, at: usize) -> Option<&mut F> {
         FaceTable::get_mut(self, at)?.record.get_mut()
     }
 
-    #[inline(always)]
     fn place(&self, at: usize) -> Option<PlaceRef<'_, F, D, N>> {
         place_ref(FaceTable::get(self, at)?)
     }
 
-    #[inline(always)]
     fn place_mut(&mut self, at: usize) -> Option<PlaceMut<'_, F, D, N>> {
         place_mut(FaceTable::get_mut(self, at)?)
     }
@@ -2401,8 +2397,8 @@ where
         F: 'a,
         D: 'a,
     {
-        self.taken()
-            .filter_map(move |(at, _)| Some((at, place_ref(FaceTable::get(self, at)?)?)))
+        self.held_places()
+            .filter_map(|(at, place)| Some((at, place_ref(place)?)))
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, PlaceMut<'a, F, D, N>)>
@@ -2410,7 +2406,7 @@ where
         F: 'a,
         D: 'a,
     {
-        self.held_mut()
+        self.held_places_mut()
             .filter_map(|(at, place)| Some((at, place_mut(place)?)))
     }
 
@@ -2429,7 +2425,7 @@ where
     }
 
     fn keep_dial_only(&mut self) {
-        for (at, place) in self.held_mut() {
+        for (at, place) in self.held_places_mut() {
             if at != 0 {
                 place.record.clear();
             }
@@ -2442,7 +2438,6 @@ where
         Self: 'a,
         F: 'a;
 
-    #[inline(always)]
     fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut F, Self::Beside<'a>)> {
         let (place, beside) = FaceTable::split_mut(self, at)?;
         let face = place.record.get_mut()?;

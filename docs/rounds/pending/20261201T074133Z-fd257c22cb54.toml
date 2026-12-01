@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/current-status"]
+decision = '''
+Hold the row's read column under its read slot and keep the faces' rows in the runtime's pump row table, then cut what that move cost in the shipped pico library. The cooperative engine's DirectSlot goes: the read slot guards the row's read column, the group pump lies in the row's receiver, and the faces' rows live in wz-runtime-coop's PumpRows (one, lent or made-on-use rows). The size cuts inline what one caller each used and take one face's pass out of line once.
+'''
+changes = '''
+- crates/wz-capi-coop: DirectSlot removed; RowRead over LinkRx; DirectFace carries the drop order; registry test faces built only where tests read them.
+- crates/wz-runtime-coop: pump_rows.rs (PumpRows, RowStore, RowBound, OneRow) and once_rows.rs moved from capi-coop.
+- crates/wz-session-core: Legs::hold and forget_on inline, PeerRows::step inline, held/free inline, one out-of-line face_pass.
+- Merged origin/main c335226f79 (mark_faces_up keeps main's Reach signature).
+'''
+verification = '''
+- wz-capi-coop clippy --all-targets -D warnings: 12 forms green.
+- wz-capi-coop lib tests: default 383, threads+listen 510, group 477, round 584/584, no-threads std 339, std+listen+query+queryable+threads 535, remote-declaration-watch 404, listen on-use 462, group on-use 429; no failure.
+- wz-runtime-coop pump_rows tests 7/7; wz-session-core clippy clean, face_table 12, get_legs 12.
+- Size ledger explain pico-api-coop-nostd on fd257c22cb: sessions area 244,618 B against 250,607 B on main plus the open red fixes (-5,989); the gated twin .text 792,092 -> 784,140 across the cuts.
+'''
+carry = '''
+- The sessions area is still above its row (225,104 B); the other size lanes (U2, U3, U5) carry their cuts next.
+'''

@@ -1748,7 +1748,7 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// and the look for a due job share the step's reading and its take. Turned red by a step that
 /// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
 /// takes the session for the groups of a session that joined none (a pass over them beside the
-/// walk of `CoopEngine::read_faces`, whose groups' rows move their groups in their own turns).
+/// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).
 #[test]
 fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
     let router = Router::start(CatchAll::None);
