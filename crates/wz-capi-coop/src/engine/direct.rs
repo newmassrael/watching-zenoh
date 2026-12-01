@@ -3457,7 +3457,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         // so the empty key names them all, and no zid is read for it.
         let _ended = self.slot.rx_mut().router_mut().abort_peer(&[]);
         if let Some(id) = self.face.face_id(core) {
-            core.lose_face_link(at, id);
+            core.engine.lose_face_link(&mut core.session, at, id);
             // A get whose last leg the face held ended with it: the delivery after the read hands
             // it out.
             #[cfg(feature = "query")]
@@ -3470,7 +3470,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, core: &mut Core<L, C>, at: usize, now_us: u64) {
         if let Some(facts) = records_of(self.slot).map(FaceRecords::up_facts) {
-            core.bring_up_with(at, now_us, facts);
+            core.engine
+                .bring_up_with(&mut core.session, at, now_us, facts);
         }
         if let Some(record) = core
             .engine
@@ -3494,7 +3495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
             .links
             .put_link(&mut core.session.faces, at, Link::Idle);
         self.debt.owe(self.face.clear(self.slot));
-        core.remove_face(at);
+        core.engine.remove_face(&mut core.session, at);
     }
 
     fn begin_handshake(&mut self, core: &mut Core<L, C>, _at: usize) -> LinkInput {
@@ -3623,7 +3624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // What the open moved (each group's face placed and first stepped) is settled
                 // here, as the look that brings a dialled link up settles it: a count the open
                 // left moved would bound the first read's wait at nothing (`Self::link_wait`).
-                core.settle_ledger();
+                core.engine.settle_ledger(&mut core.session);
                 return Ok(());
             }
             let now_us = core.now_us();
@@ -4873,7 +4874,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(held) = self.live() else {
             return true;
         };
-        held.0.engine.ledger.owes(now_us, held.0.seen()) || held.0.jobs_due_at(now_us).is_some()
+        held.0
+            .engine
+            .ledger
+            .owes(now_us, held.0.engine.seen(&held.0.session))
+            || held.0.jobs_due_at(now_us).is_some()
     }
 
     /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
@@ -5190,7 +5195,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // held for the wait tries it again at once (`LinkRooms::for_held`).
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let most_ms = if looks && held.0.engine.ledger.counts_moved(held.0.seen()) {
+        let most_ms = if looks
+            && held
+                .0
+                .engine
+                .ledger
+                .counts_moved(held.0.engine.seen(&held.0.session))
+        {
             0
         } else {
             most_ms
@@ -5366,7 +5377,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut replays = false;
         // Whether this look brought the link up, which owes its peer the replay's first turn.
         let mut brought_up = false;
-        if moves_link || chains_due || core.engine.ledger.owes(now_us, core.seen()) {
+        if moves_link
+            || chains_due
+            || core
+                .engine
+                .ledger
+                .owes(now_us, core.engine.seen(&core.session))
+        {
             #[cfg(test)]
             core.engine.services.set(core.engine.services.get() + 1);
             if chains_due {
@@ -5432,7 +5449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     })
                     && record.is_none_or(|row| !matches!(row.link, Link::Dialing(_))),
             );
-            core.settle_ledger();
+            core.engine.settle_ledger(&mut core.session);
         }
         let jobs_due_ms = core.jobs_due_at(now_us);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -5533,7 +5550,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 NotQuiet::LedgerDue,
             ),
             (
-                core.engine.ledger.counts_moved(core.seen()),
+                core.engine
+                    .ledger
+                    .counts_moved(core.engine.seen(&core.session)),
                 NotQuiet::CountsMoved,
             ),
         ]
@@ -5868,7 +5887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             "a link is placed only once the last one's actions went"
         );
         face.end.ready();
-        let params = core.link_params()?;
+        let params = core.engine.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(core).ok_or(TransportRefusal::NoEndpoint)?;
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -5940,7 +5959,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(feature = "shared-key-ids"))]
         let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
-        core.link_tables(held_face, reads_key_ids);
+        core.engine
+            .link_tables(&mut core.session, held_face, reads_key_ids);
         *slot.beside_mut() = Some(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         face.read.marks.set_rests(false);
@@ -6007,9 +6027,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return TurnEnd::Kept;
         }
         let end = if ReplayPacing::REACHABLE {
-            core.replay_turn(at, now_us / 1000, tx)
+            core.engine
+                .replay_turn(&mut core.session, at, now_us / 1000, tx)
         } else {
-            core.tell_in_one_lap(at, tx)
+            core.engine.tell_in_one_lap(&mut core.session, at, tx)
         };
         if end == TurnEnd::EndsLink {
             core.engine
@@ -6120,7 +6141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     );
                 }
             } else {
-                core.remove_face(at);
+                core.engine.remove_face(&mut core.session, at);
             }
         }
         // What the making owed the face's place is carried out with the session let go of.
@@ -6131,7 +6152,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "listen")]
     fn drop_taken(&self, at: usize) {
         if let Some(mut live) = self.live() {
-            live.0.remove_face(at);
+            let core = &mut live.0;
+            core.engine.remove_face(&mut core.session, at);
         }
     }
 

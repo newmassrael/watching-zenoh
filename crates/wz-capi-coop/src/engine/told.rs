@@ -294,44 +294,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         faces.collect()
     }
 
-    /// Keep the taken face at `at`, whose link went, as a departed place while its departure is
-    /// untold: its tables go now, as a removed face's do, and its place, which no face takes
-    /// meanwhile, once the departure is told. `false` for a face whose departure is told, and for
-    /// the dial role's, which stays. Only a face taken besides the dial (`listen`) is removed.
-    #[cfg(feature = "listen")]
-    pub(super) fn keep_departed(&mut self, at: usize) -> bool {
-        let Some((id, owes)) = self
-            .session
-            .faces
-            .place(at)
-            .map(|place| (place.row.id, place.told.owes_departure()))
-        else {
-            return false;
-        };
-        if id == DIAL_FACE || !owes {
-            return false;
-        }
-        // The face is not dialled again: its life, closed with its link, moves no more. Let go of
-        // through the faces, which keep what the link counted.
-        self.engine
-            .transport
-            .links
-            .put_link(&mut self.session.faces, at, Link::Idle);
-        // Its tables are given back while its place is kept: the place is no longer found as the
-        // face's own (`registry::FaceTable`'s `FaceSets`) from here.
-        self.session.departed.depart(
-            #[cfg(feature = "query")]
-            &mut self.session.gets,
-            &self.session.matching,
-            &mut self.session.faces,
-            HeldFace::new(at, id),
-        );
-        if let Some(place) = self.session.faces.get_mut(at) {
-            place.told.departed = true;
-        }
-        true
-    }
-
     /// Let go of the place at `at` when it is a departed face's owed to no one.
     fn let_go_if_spent(&mut self, at: usize) {
         let spent = self.session.faces.face(at).is_some()
@@ -358,6 +320,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 .count()
         };
         full_for_untold(faces.faces().count(), untold, self.engine.config.max_faces)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> {
+    /// Keep the taken face at `at`, whose link went, as a departed place while its departure is
+    /// untold: its tables go now, as a removed face's do, and its place, which no face takes
+    /// meanwhile, once the departure is told. `false` for a face whose departure is told, and for
+    /// the dial role's, which stays. Only a face taken besides the dial (`listen`) is removed.
+    #[cfg(feature = "listen")]
+    pub(super) fn keep_departed(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+    ) -> bool {
+        let Some((id, owes)) = session
+            .faces
+            .place(at)
+            .map(|place| (place.row.id, place.told.owes_departure()))
+        else {
+            return false;
+        };
+        if id == DIAL_FACE || !owes {
+            return false;
+        }
+        // The face is not dialled again: its life, closed with its link, moves no more. Let go of
+        // through the faces, which keep what the link counted.
+        self.transport
+            .links
+            .put_link(&mut session.faces, at, Link::Idle);
+        // Its tables are given back while its place is kept: the place is no longer found as the
+        // face's own (`registry::FaceTable`'s `FaceSets`) from here.
+        session.departed.depart(
+            #[cfg(feature = "query")]
+            &mut session.gets,
+            &session.matching,
+            &mut session.faces,
+            HeldFace::new(at, id),
+        );
+        if let Some(place) = session.faces.get_mut(at) {
+            place.told.departed = true;
+        }
+        true
     }
 }
 

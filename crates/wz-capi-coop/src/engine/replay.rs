@@ -76,7 +76,7 @@ use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, FilterInterest
 use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::{EntityId, ExprId};
 
-use super::{Core, Face};
+use super::{Core, EngineHalf, Face, FaceRec, SessionState};
 use crate::LinkCount;
 
 /// The order the session's tables of declarations are told in. A declaration names what it depends
@@ -304,245 +304,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
     }
 
-    /// How many declarations the session holds, which is how many a replay owes.
-    fn sequence_len(&self) -> usize {
-        held_before(super::tables(&self.session.app), None)
-    }
-
-    /// Tell the peer of the face at `at` of the declaration at `place` through the link's wire
-    /// `tx` ([`super::send_through`]), read off its row as it is sent ([`tell`]): whether the
-    /// link took it, a place with nothing to send counting as taken. `None` while the face holds
-    /// no link, or `tx` no wire.
-    fn emit(&self, at: usize, place: usize, tx: super::LinkTxOf<'_, C, L>) -> Option<bool> {
-        let wire = self.session.faces.face(at)?.link.wire()?;
-        let tables = super::tables(&self.session.app);
-        // A declaration whose links do not admit the face is not told to it, which counts as
-        // taken: its retraction is not told to it either (`Self::retract_at`).
-        let link = self
-            .session
-            .faces
-            .get(at)
-            .map_or(FaceLink::UNNAMED, |held| link_sets::face_link(&held.row));
-        let declared =
-            declared_at(tables, place).filter(|declared| tables.links_of(*declared).admits(link));
-        super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-            declared.is_none_or(|declared| tell(tables, actions, declared))
-        })
-    }
-
-    /// The link of the face at `at` has been established: begin to tell its peer what the session
-    /// holds, and send the first turn of it through the link's wire `tx`; what that turn leaves of
-    /// the link. In a build that reaches no pace the first turn is the whole of it
-    /// ([`Self::tell_in_one_lap`]).
-    /// Out of line: a link brought up and a redeclare each begin a replay.
-    #[inline(never)]
-    pub(super) fn begin_replay(
-        &mut self,
-        at: usize,
-        now_ms: u64,
-        tx: super::LinkTxOf<'_, C, L>,
-    ) -> TurnEnd {
-        if !ReplayPacing::REACHABLE {
-            return self.tell_in_one_lap(at, tx);
-        }
-        self.start_replay(at, now_ms);
-        self.replay_turn(at, now_ms, tx)
-    }
-
-    /// Set the replay of the face at `at` to tell its peer, from `now_ms` on, everything the
-    /// session holds, its first turn due at once. A build that reaches no pace, whose replay is
-    /// one lap and keeps no cursor, marks the lap owed: what is declared or retracted before it
-    /// runs is the lap's to tell, not the operation's.
-    pub(super) fn start_replay(&mut self, at: usize, now_ms: u64) {
-        if !ReplayPacing::REACHABLE {
-            if let Some(face) = self
-                .engine
-                .transport
-                .links
-                .face_mut(&mut self.session.faces, at)
-            {
-                face.replay.lap_owed = true;
-            }
-            return;
-        }
-        let owed = self.sequence_len();
-        if let Some(face) = self
-            .engine
-            .transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-        {
-            face.replay.begin(owed, now_ms);
-        }
-    }
-
-    /// Tell the peer of the face at `at` every declaration the session holds, in the replay's
-    /// order, in one lap through the link's wire `tx`, as upstream's reopen sends its whole cache
-    /// of declarations (see the module's note): what the lap leaves of the link,
-    /// [`TurnEnd::EndsLink`] at the first send the link refuses, as the reopen clears a transport
-    /// it could not send one over. The replay of a build that reaches no pace, which keeps no
-    /// cursor: the lap ends before the session does anything else, so nothing is owed past it. A
-    /// lap with no wire to tell it through stops at its first place.
-    /// The lap is ended by the `DeclareFinal` of the initial interest when its link owes one
-    /// ([`Self::end_initial_interest`]).
-    pub(super) fn tell_in_one_lap(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
-        if let Some(face) = self
-            .engine
-            .transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-        {
-            face.replay.lap_owed = false;
-        }
-        let end = self.tell_lap(at, tx);
-        self.end_initial_interest(at, end, tx)
-    }
-
-    /// [`Self::tell_in_one_lap`] without the Final: the declarations of the lap.
-    fn tell_lap(&self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
-        for place in 0..self.sequence_len() {
-            match self.emit(at, place, tx) {
-                Some(true) => {}
-                Some(false) => return TurnEnd::EndsLink,
-                None => break,
-            }
-        }
-        TurnEnd::Kept
-    }
-
-    /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
-    /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): owe
-    /// its peer the `DeclareFinal` of the initial interest once the replay has told it
-    /// everything when the session's config ends a push so and the two meet as the peer hat's
-    /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
-    /// none.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
-    pub(super) fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
-        let owed = self.engine.config.initial_interest && peer_hat == Some(true);
-        if let Some(face) = self
-            .engine
-            .transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-        {
-            face.replay.owe_initial_final(owed);
-        }
-    }
-
-    /// Send the face at `at` the `DeclareFinal` of the initial interest through the link's wire
-    /// `tx` when the turn that ended as `end` told its peer the last of what it was owed and the
-    /// Final is owed ([`Replay::take_initial_final`]), after every declaration of the replay, as
-    /// upstream's peer ends what it propagates to a new face with it. What the turn leaves of the
-    /// link, as it left it. The Final is written as an answer to an interest is, from its parts
-    /// into the slot the link lends where the build lends one, so a session with no heap frame
-    /// sends it too. A Final with no wire to go through stays owed.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
-    fn end_initial_interest(
-        &mut self,
-        at: usize,
-        end: TurnEnd,
-        tx: super::LinkTxOf<'_, C, L>,
-    ) -> TurnEnd {
-        let due = self
-            .engine
-            .transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-            .is_some_and(|face| face.replay.take_initial_final(end));
-        if !due {
-            return end;
-        }
-        let sent = self
-            .session
-            .faces
-            .face(at)
-            .and_then(|face| face.link.wire())
-            .and_then(|wire| {
-                super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    actions.send_declare_final_reply(INITIAL_INTEREST_ID);
-                    true
-                })
-            });
-        if sent.is_none() {
-            if let Some(face) = self
-                .engine
-                .transport
-                .links
-                .face_mut(&mut self.session.faces, at)
-            {
-                face.replay.owe_initial_final(true);
-            }
-        }
-        end
-    }
-
-    /// The end of a turn in a build that neither listens nor answers an Interest, whose links are
-    /// owed no Final: what the turn leaves of the link, as it left it.
-    #[cfg(not(any(wz_interest_answer, feature = "listen")))]
-    fn end_initial_interest(
-        &self,
-        _at: usize,
-        end: TurnEnd,
-        _tx: super::LinkTxOf<'_, C, L>,
-    ) -> TurnEnd {
-        end
-    }
-
-    /// One turn of the replay of the face at `at` through the link's wire `tx`, if one is owed
-    /// and due: the burst of the pace, or everything when the session is not paced, from the
-    /// entry the last turn stopped at, ended by the `DeclareFinal` of the initial interest when
-    /// it is the turn that finishes a replay that owes one ([`Self::end_initial_interest`]).
-    /// What the turn leaves of the link: [`TurnEnd::EndsLink`] when the replay was given up on a
-    /// refused send, which the caller answers by ending the link.
-    pub(super) fn replay_turn(
-        &mut self,
-        at: usize,
-        now_ms: u64,
-        tx: super::LinkTxOf<'_, C, L>,
-    ) -> TurnEnd {
-        let end = self.tell_turn(at, now_ms, tx);
-        self.end_initial_interest(at, end, tx)
-    }
-
-    /// [`Self::replay_turn`] without the Final: the declarations of one turn.
-    fn tell_turn(&mut self, at: usize, now_ms: u64, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
-        // A place with no face has no replay to send.
-        let Some(Face { replay, .. }) = self.session.faces.face(at) else {
-            return TurnEnd::Kept;
-        };
-        if replay.cursor.finished() || now_ms < replay.next_turn_ms {
-            return TurnEnd::Kept;
-        }
-        let pacing = self.session.replay_pacing;
-        let burst = pacing.map_or(usize::MAX, |pace| pace.burst());
-        let mut cursor = replay.cursor;
-        let mut told = false;
-        let mut refused = false;
-        for place in cursor.turn(burst) {
-            match self.emit(at, place, tx) {
-                Some(true) => told = true,
-                Some(false) => {
-                    cursor.refused(place);
-                    refused = true;
-                    break;
-                }
-                // No wire to tell it through: the turn stops at the declaration, which is no
-                // refusal, and the next turn tells the rest.
-                None => {
-                    cursor.refused(place);
-                    break;
-                }
-            }
-        }
-        self.engine
-            .transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-            .map_or(TurnEnd::Kept, |face| {
-                face.replay.settle(cursor, told, refused, now_ms, pacing)
-            })
-    }
-
     /// Tell each face that is up of the declaration `declared` names, from its row, unless it is
     /// not to be told now, and say whether it was taken: the tables stored it before any link is
     /// told of it. It is not told to a face that is not up, which declares it when it comes up, and
@@ -680,6 +441,254 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 tell_on(wire, tx, retract);
             }
         }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> {
+    /// How many declarations the session holds, which is how many a replay owes.
+    fn sequence_len(&self, session: &SessionState<FaceRec<C, L>>) -> usize {
+        held_before(super::tables(&session.app), None)
+    }
+
+    /// Tell the peer of the face at `at` of the declaration at `place` through the link's wire
+    /// `tx` ([`super::send_through`]), read off its row as it is sent ([`tell`]): whether the
+    /// link took it, a place with nothing to send counting as taken. `None` while the face holds
+    /// no link, or `tx` no wire.
+    fn emit(
+        &self,
+        session: &SessionState<FaceRec<C, L>>,
+        at: usize,
+        place: usize,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> Option<bool> {
+        let wire = session.faces.face(at)?.link.wire()?;
+        let tables = super::tables(&session.app);
+        // A declaration whose links do not admit the face is not told to it, which counts as
+        // taken: its retraction is not told to it either (`Self::retract_at`).
+        let link = session
+            .faces
+            .get(at)
+            .map_or(FaceLink::UNNAMED, |held| link_sets::face_link(&held.row));
+        let declared =
+            declared_at(tables, place).filter(|declared| tables.links_of(*declared).admits(link));
+        super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+            declared.is_none_or(|declared| tell(tables, actions, declared))
+        })
+    }
+
+    /// The link of the face at `at` has been established: begin to tell its peer what the session
+    /// holds, and send the first turn of it through the link's wire `tx`; what that turn leaves of
+    /// the link. In a build that reaches no pace the first turn is the whole of it
+    /// ([`Self::tell_in_one_lap`]).
+    /// Out of line: a link brought up and a redeclare each begin a replay.
+    #[inline(never)]
+    pub(super) fn begin_replay(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        now_ms: u64,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        if !ReplayPacing::REACHABLE {
+            return self.tell_in_one_lap(session, at, tx);
+        }
+        self.start_replay(session, at, now_ms);
+        self.replay_turn(session, at, now_ms, tx)
+    }
+
+    /// Set the replay of the face at `at` to tell its peer, from `now_ms` on, everything the
+    /// session holds, its first turn due at once. A build that reaches no pace, whose replay is
+    /// one lap and keeps no cursor, marks the lap owed: what is declared or retracted before it
+    /// runs is the lap's to tell, not the operation's.
+    pub(super) fn start_replay(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        now_ms: u64,
+    ) {
+        if !ReplayPacing::REACHABLE {
+            if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
+                face.replay.lap_owed = true;
+            }
+            return;
+        }
+        let owed = self.sequence_len(session);
+        if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
+            face.replay.begin(owed, now_ms);
+        }
+    }
+
+    /// Tell the peer of the face at `at` every declaration the session holds, in the replay's
+    /// order, in one lap through the link's wire `tx`, as upstream's reopen sends its whole cache
+    /// of declarations (see the module's note): what the lap leaves of the link,
+    /// [`TurnEnd::EndsLink`] at the first send the link refuses, as the reopen clears a transport
+    /// it could not send one over. The replay of a build that reaches no pace, which keeps no
+    /// cursor: the lap ends before the session does anything else, so nothing is owed past it. A
+    /// lap with no wire to tell it through stops at its first place.
+    /// The lap is ended by the `DeclareFinal` of the initial interest when its link owes one
+    /// ([`Self::end_initial_interest`]).
+    pub(super) fn tell_in_one_lap(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
+            face.replay.lap_owed = false;
+        }
+        let end = self.tell_lap(session, at, tx);
+        self.end_initial_interest(session, at, end, tx)
+    }
+
+    /// [`Self::tell_in_one_lap`] without the Final: the declarations of the lap.
+    fn tell_lap(
+        &self,
+        session: &SessionState<FaceRec<C, L>>,
+        at: usize,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        for place in 0..self.sequence_len(session) {
+            match self.emit(session, at, place, tx) {
+                Some(true) => {}
+                Some(false) => return TurnEnd::EndsLink,
+                None => break,
+            }
+        }
+        TurnEnd::Kept
+    }
+
+    /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
+    /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): owe
+    /// its peer the `DeclareFinal` of the initial interest once the replay has told it
+    /// everything when the session's config ends a push so and the two meet as the peer hat's
+    /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
+    /// none.
+    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    pub(super) fn owe_link_initial_final(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        peer_hat: Option<bool>,
+    ) {
+        let owed = self.config.initial_interest && peer_hat == Some(true);
+        if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
+            face.replay.owe_initial_final(owed);
+        }
+    }
+
+    /// Send the face at `at` the `DeclareFinal` of the initial interest through the link's wire
+    /// `tx` when the turn that ended as `end` told its peer the last of what it was owed and the
+    /// Final is owed ([`Replay::take_initial_final`]), after every declaration of the replay, as
+    /// upstream's peer ends what it propagates to a new face with it. What the turn leaves of the
+    /// link, as it left it. The Final is written as an answer to an interest is, from its parts
+    /// into the slot the link lends where the build lends one, so a session with no heap frame
+    /// sends it too. A Final with no wire to go through stays owed.
+    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    fn end_initial_interest(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        end: TurnEnd,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        let due = self
+            .transport
+            .links
+            .face_mut(&mut session.faces, at)
+            .is_some_and(|face| face.replay.take_initial_final(end));
+        if !due {
+            return end;
+        }
+        let sent = session
+            .faces
+            .face(at)
+            .and_then(|face| face.link.wire())
+            .and_then(|wire| {
+                super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                    actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+                    true
+                })
+            });
+        if sent.is_none() {
+            if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
+                face.replay.owe_initial_final(true);
+            }
+        }
+        end
+    }
+
+    /// The end of a turn in a build that neither listens nor answers an Interest, whose links are
+    /// owed no Final: what the turn leaves of the link, as it left it.
+    #[cfg(not(any(wz_interest_answer, feature = "listen")))]
+    fn end_initial_interest(
+        &self,
+        _session: &SessionState<FaceRec<C, L>>,
+        _at: usize,
+        end: TurnEnd,
+        _tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        end
+    }
+
+    /// One turn of the replay of the face at `at` through the link's wire `tx`, if one is owed
+    /// and due: the burst of the pace, or everything when the session is not paced, from the
+    /// entry the last turn stopped at, ended by the `DeclareFinal` of the initial interest when
+    /// it is the turn that finishes a replay that owes one ([`Self::end_initial_interest`]).
+    /// What the turn leaves of the link: [`TurnEnd::EndsLink`] when the replay was given up on a
+    /// refused send, which the caller answers by ending the link.
+    pub(super) fn replay_turn(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        now_ms: u64,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        let end = self.tell_turn(session, at, now_ms, tx);
+        self.end_initial_interest(session, at, end, tx)
+    }
+
+    /// [`Self::replay_turn`] without the Final: the declarations of one turn.
+    fn tell_turn(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+        now_ms: u64,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> TurnEnd {
+        // A place with no face has no replay to send.
+        let Some(Face { replay, .. }) = session.faces.face(at) else {
+            return TurnEnd::Kept;
+        };
+        if replay.cursor.finished() || now_ms < replay.next_turn_ms {
+            return TurnEnd::Kept;
+        }
+        let pacing = session.replay_pacing;
+        let burst = pacing.map_or(usize::MAX, |pace| pace.burst());
+        let mut cursor = replay.cursor;
+        let mut told = false;
+        let mut refused = false;
+        for place in cursor.turn(burst) {
+            match self.emit(session, at, place, tx) {
+                Some(true) => told = true,
+                Some(false) => {
+                    cursor.refused(place);
+                    refused = true;
+                    break;
+                }
+                // No wire to tell it through: the turn stops at the declaration, which is no
+                // refusal, and the next turn tells the rest.
+                None => {
+                    cursor.refused(place);
+                    break;
+                }
+            }
+        }
+        self.transport
+            .links
+            .face_mut(&mut session.faces, at)
+            .map_or(TurnEnd::Kept, |face| {
+                face.replay.settle(cursor, told, refused, now_ms, pacing)
+            })
     }
 }
 

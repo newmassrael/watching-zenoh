@@ -40,9 +40,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         }
         let at = held.at();
-        let Ok(wire) = self.open_wire(held, opened, SessionRole::Acceptor, endpoint.as_ref())
-        else {
-            self.remove_face(at);
+        let Ok(wire) = self.engine.open_wire(
+            &mut self.session,
+            &mut self.registry_lend,
+            held,
+            opened,
+            SessionRole::Acceptor,
+            endpoint.as_ref(),
+        ) else {
+            self.engine.remove_face(&mut self.session, at);
             return;
         };
         self.engine.transport.links.advance_face_id();
