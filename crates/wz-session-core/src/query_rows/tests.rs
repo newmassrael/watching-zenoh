@@ -365,3 +365,18 @@ fn on_use_rows_take_their_memory_at_the_first_request_and_hold_their_count() {
     assert!(!rows.arrive(1, 2, 0), "no row past the count");
     assert_eq!((rows.len(), rows.refused()), (1, 1));
 }
+
+/// The counts of refused and forgotten requests hold at the most a count holds rather than wrap
+/// to nothing. Turned red by a count that wraps.
+#[test]
+fn the_counts_of_the_rows_hold_at_their_most() {
+    let mut rows = holds(0);
+    rows.refused = u16::MAX;
+    rows.forgotten = u16::MAX;
+    assert!(!rows.arrive(1, 7, 0), "no row to take");
+    rows.forget(1, 7);
+    assert_eq!(
+        (rows.refused(), rows.forgotten()),
+        (u32::from(u16::MAX), u32::from(u16::MAX))
+    );
+}

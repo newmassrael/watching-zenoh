@@ -183,11 +183,13 @@ impl<P: Storage> KeptAnswers for Kept<P> {
 /// before the arena is given back (`QueryPlane::let_go`); or taking its rows at its first value.
 pub struct FinalHolds<P: Storage, K: KeptAnswers = NoKeeps> {
     holds: HeldFinals<P>,
-    /// The Requests refused as they arrived, for want of a row.
-    refused: u32,
+    /// The Requests refused as they arrived, for want of a row, up to the most a count holds:
+    /// with the next count, one word of the table.
+    refused: u16,
     /// The Requests whose dispatch neither owed their Final nor closed them: a defect of the
-    /// dispatch, each one owed a Final of its own ([`Self::forget`]).
-    forgotten: u32,
+    /// dispatch, each one owed a Final of its own ([`Self::forget`]), up to the most a count
+    /// holds.
+    forgotten: u16,
     /// The most queries the table answers at once (`MAX_PENDING_FINALS`), as the session's
     /// creator resolved it ([`Self::limit_to`]): what bounds a table whose storage grows, and a
     /// lowered limit on one whose rows are fixed. Held in no byte where the build fixes it.
@@ -314,7 +316,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
 
     /// How many Requests were refused as they arrived, for want of a row ([`Self::arrive`]).
     pub fn refused(&self) -> u32 {
-        self.refused
+        u32::from(self.refused)
     }
 
     /// Where the row of `rid` on link `generation` lies.
@@ -520,7 +522,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
 
     /// How many Requests a dispatch left neither owed nor closed ([`Self::forget`]).
     pub fn forgotten(&self) -> u32 {
-        self.forgotten
+        u32::from(self.forgotten)
     }
 
     /// The row at `at` goes when nothing holds it: the Final it owes.
