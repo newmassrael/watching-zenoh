@@ -529,7 +529,7 @@ derived from the declaration and never chosen by hand:
        only refuses growth. A reading over `ratio_at_most` by more than the tolerance fails; a
        reading under it by more passes and prints the tighter row to commit; a reading that is a
        WIN passes and is not locked.
-     - **budget** (`pico-api-windows-<width>-with-<door>`, the 32 single-door rows of rule 9): one
+     - **budget** (`pico-api-windows-<width>-with-<door>`, the 34 single-door rows of rule 9): one
        door over the like-for-like library. No win target: every extension door, at both widths,
        is held to a size budget of its own, the bytes of text it adds over
        `pico-api-windows-<width>` read in the same run (`door_bytes`), proposed with the reasons of
@@ -544,7 +544,11 @@ derived from the declaration and never chosen by hand:
        7, in bytes at x64 and x86: app-transport 24,000 and 23,000, config-policy 12,000 and 11,000,
        config-document 22,000 and 20,000, device-requires 4,000 and 4,000, shared-key-ids 11,000
        and 10,000, time-base 5,000 and 5,000, remote-declaration-watch 7,000 and 7,000,
-       e2e-supervision 8,000 and 8,000. The other eight doors (conformance-digest, e2e-receiver,
+       e2e-supervision 8,000 and 8,000. Approved by the owner on 2026-12-01 for switch-doors, the
+       doors that limit an entity to a set of links, which the release keeps whatever they cost: the
+       bytes read on the owner's Windows host with the measurement's spread beside them, 9,086 and
+       11,357 (8,864 and 11,080 read on 2026-12-01, two builds of x64 reading the same bytes, plus
+       the gate's own 2.5% tolerance between hosts). The other eight doors (conformance-digest, e2e-receiver,
        e2e-sender, e2e-sender-demux, instance-key, message-catalog, message-payload, replay-cache)
        get budgets proposed the same way; until each is approved its rows state none. A budget
        moves only by the owner's ruling: after the first body-by-body reading of the doors (M0 of

@@ -1,0 +1,17 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"]
+decision = '''
+Carry an entity's set of links to the pico ABI and the release DLL (docs/design/entity-link-sets.md 4.4): the cooperative engine numbers a group slot 32 + its configured row and reaches a group its set names; the pico ABI states a set by slot (zext_link_set_from_slots and the zext_*_on_links doors) on both engines, a publisher's set kept by its write filter; the release profile carries the doors, held to the size budget the owner approved on 2026-12-01.
+'''
+changes = '''
+wz-capi-coop: link_sets::group(row) numbers a group 32 + row; announce, retract, ask, rejoin, gets and puts reach a group by its slot; a publisher's set kept in its write filter row (limit_write_filter_links) and read by every put of it.
+wz-capi-core: the tokio engine keeps a publisher's set in its filter's entry. wz-capi-port: DeclareRequest.links, FilteredRequest.links, SessionEngine::limit_write_filter_links.
+wz-capi-pico: link_sets.rs and door_links.rs, zext_link_set_t, zext_link_set_from_slots, zext_declare_{publisher,subscriber,queryable,querier}_on_links, zext_liveliness_declare_{token,subscriber}_on_links, zext_get_on_links, zext_put_on_links; the capability switch-doors names the pico ABI; configs/profiles/host-peer-ext.conf turns it on.
+deploy/pico_host_ceiling.json: switch-doors locked at its budget (9,086 x64, 11,357 x86), the release rows at their readings; nondefault-tests-gate legs for the pico doors; the coop debt says what is paid.
+'''
+verification = '''
+Linux on origin/main: wz_config --check, fmt, silent_skip, sce_feature_model; wz-capi-coop tests and clippy -D warnings in every build form (face places 586, groups 118, one send place 19, dial only 10, round 24, default 383); wz-session-core 161; wz-capi-core 6; wz-capi-pico switch-doors 57, default 625, engine-tokio switch-doors 4, and clippy of each; wz-capi-c checks. nondefault_feature_legs fails only on the session-mcu face-departures leg another session repays.
+Windows (pc3-win, 2026-12-01): the release package of each width built and its regression test passed at x64; --size-judge PASS both widths; --size-features for switch-doors: 8,864 bytes x64 (two builds, same bytes), 11,080 x86; pico_windows_package --selftest and pico_host_ceiling --selftest pass.
+'''
+carry = '''
+Links named by configured id (zext_link_set_from_ids, zext_config_link_name, zext/link_names) and zext/entity-links wait for the multicast group work's LinkNames and config reader (branch mgroup-1201); then debt-coop-entity-link-restriction-tokio-only closes.
+'''

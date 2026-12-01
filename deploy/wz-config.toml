@@ -1722,17 +1722,20 @@ help = "A subscriber whose callback runs off the receive path: every face copies
 [[capability]]
 id = "switch-doors"
 kconfig = "WZ_CAP_SWITCH_DOORS"
-# Off by default: zenoh-c has no such statements, and the doors are for a client that states the
-# links an entity may use, a publish's retry or all-or-none form, or a query's target node. The
-# policies they read (entity-link-restriction, publisher-admission-retry, multi-route-atomic-tx,
-# targeted-query) are off in a build made as upstream is, and a stated value is refused while its
-# policy is off.
+# Off by default: neither zenoh-c nor zenoh-pico has such statements, and the doors are for a client
+# that states the links an entity may use, a publish's retry or all-or-none form, or a query's
+# target node. The policies they read (entity-link-restriction, publisher-admission-retry,
+# multi-route-atomic-tx, targeted-query) are off in a build made as upstream is, and a stated value
+# is refused while its policy is off. The pico ABI's doors state the links alone (a zext_link_set_t
+# handed to the zext_*_on_links twins of its declaring doors, of z_get and of z_put), part of its
+# unstable surface as its other wz-own doors are; on the cooperative engine they select its
+# link-sets, which numbers its links.
 default = "off"
 os_needs = []
-upstream_off = ["zenoh", "zenoh-c"]
-abis = ["core", "c"]
-implies = ["query", "queryable", "liveliness"]
-help = "The statements of a call beyond the zenoh-c options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the wz_capi_c_*_ext doors, wz-own, refused while the policy that admits the statement is off)."
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = ["query", "queryable", "liveliness", "unstable-api"]
+help = "The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off)."
 
 [[capability]]
 id = "config-policy"
