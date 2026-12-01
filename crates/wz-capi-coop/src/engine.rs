@@ -16056,14 +16056,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let tables = tables(&guard.0.session.app);
         // An entity's words lie in the table of entities, a publisher's or a querier's in its
         // filter's row: each table answers only for words of a row of its own.
-        let key = match tables.entity_of_key_loan(words) {
-            Some(row) => tables.entity_key(row),
-            None => tables
-                .filter_of_key_loan(words)
-                .and_then(|handle| tables.write_filters().get(handle))
-                .map(|row| row.lent_key()),
-        };
-        key.map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+        tables
+            .key_of_loan(words)
+            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
     }
 
     fn entity_key_loan(

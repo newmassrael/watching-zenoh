@@ -4113,14 +4113,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<DeclaredRow> {
+        self.entity_over(words).map(|(handle, found)| DeclaredRow {
+            table: DeclaredTable::of_listener(found.callback.kind()),
+            row: handle.to_bits(),
+        })
+    }
+
+    /// The key of the row whose own words ([`KeyLoan`]) lie at `words`, an entity's or a write
+    /// filter's, read where the row keeps it: one lookup of each table, the row found by the
+    /// words' address read for its key as it is found. `None` for words of no standing row.
+    pub fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<RowKey> {
+        match self.entity_over(words) {
+            Some((_, found)) => Some(found.key.lent()),
+            None => self.filter_over(words).map(|(_, found)| found.lent_key()),
+        }
+    }
+
+    /// The row of the one table of entities whose own words lie at `words`, with its handle.
+    fn entity_over(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
         let handle = self
             .subscribers
             .handle_over(words.as_ptr().cast_const().cast())?;
         let found = self.subscribers.get(handle)?;
-        (found.loan.words() == words).then(|| DeclaredRow {
-            table: DeclaredTable::of_listener(found.callback.kind()),
-            row: handle.to_bits(),
-        })
+        (found.loan.words() == words).then_some((handle, found))
+    }
+
+    /// The write filter's row whose own words lie at `words`, with its handle, where the tables
+    /// keep write filters.
+    fn filter_over(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
+        let filters = self.kept_write_filters()?;
+        let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
+        let found = filters.get(handle)?;
+        (found.loan.words() == words).then_some((handle, found))
     }
 
     /// The write filter whose row's own words ([`KeyLoan`]) lie at `words`, read back from their
@@ -4132,9 +4165,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<WriteFilterHandle> {
-        let filters = self.kept_write_filters()?;
-        let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
-        (filters.get(handle)?.loan.words() == words).then_some(handle)
+        self.filter_over(words).map(|(handle, _)| handle)
     }
 
     /// The row of the one table of entities `row` names, of the kind its table's name says, read
