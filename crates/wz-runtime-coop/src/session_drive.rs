@@ -325,6 +325,22 @@ pub trait SessionDatagramLink: LinkReadiness {
     }
 }
 
+/// Where a read a socket posted into its link's buffer stands, for a socket whose reads complete
+/// into the buffer they are given after the call that posts them (a Windows socket on a completion
+/// port, docs/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
+/// while one is posted, and steps the link before any wait once one has completed. A socket whose
+/// reads complete in the call answers [`PostedRead::None`] always.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostedRead {
+    /// No read is posted: the link's buffer is its own.
+    None,
+    /// A read is posted and has not completed: the stack may write the buffer at any time.
+    Pending,
+    /// A read is posted and has completed: its bytes lie in the buffer, for the link's next read to
+    /// take, and the stack writes nothing more there.
+    Done,
+}
+
 /// Who waits for the input of the links a stack makes: each link in its own loop
 /// ([`WaitsInLoop`]), or the owner of every link, with nothing of the session held
 /// ([`WaitedByOwner`]). A type of the stack's, carried by the links it makes, so that a link whose
@@ -428,9 +444,29 @@ pub trait LinkWaits: Send + Sync {
     /// [`Self::wait`], moving the entries of `on` the wait found ready to its front, in any
     /// order: how many they are. A port is asked for a connection only once a wait found it ready,
     /// so a stack that cannot tell which were ready answers every entry, and each is looked at.
+    ///
+    /// A stack that holds its links' waits registered ([`Self::attach`]) answers this by taking
+    /// what its registrations completed, in one call, and finds ready the entries of `on` they
+    /// name; an entry it holds no registration for (another stack's handle) bounds that call at a
+    /// look of a millisecond, as [`Self::wait`] bounds one it cannot name.
     fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         self.wait(on, timeout_ms);
         on.len()
+    }
+
+    /// Register `on`, the input wait of a link just placed in its session, for as long as the link
+    /// lives: what a stack whose waits are made by registration and not gathered each pass needs
+    /// once a link (a Windows socket on the session's completion port, the key of its packets
+    /// `on` itself; docs/win-budget/win-io-structure.md section 4.1). Called by the session's one
+    /// reader, as the link is placed. Nothing undoes it: the registration ends with the link's
+    /// handle, and a packet that names a handle closed meanwhile is a hint the step looks at
+    /// again, as every wait's answer is ([`WaitOn`]). What the stack wrote into a link's buffer
+    /// for it is ended by the link itself before the buffer goes
+    /// (`StreamSocket::read_posted`, `DatagramSocket::recv_posted`). A stack that cannot register
+    /// `on` leaves it to be waited on as `wait_ready` waits on an entry it holds none for. The
+    /// provided form registers nothing, for a stack that gathers its waits.
+    fn attach(&self, on: WaitOn) {
+        let _ = on;
     }
 
     /// Wait up to `timeout_us` microseconds for `on` to take more bytes: `true` once it will

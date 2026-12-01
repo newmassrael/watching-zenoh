@@ -5846,6 +5846,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         face.up_at_take.store(0, Ordering::Relaxed);
         // The face's record holds the wire's waits, read once here, and no handle.
         let (input, room) = (wire.input_wait(), wire.room_wait());
+        // A stack whose waits are registrations takes the link's input once, for the link's life
+        // (`LinkWaits::attach`): its reads then take what completed rather than gather the link's
+        // wait each pass. One that gathers its waits takes nothing here.
+        if let Some(on) = input {
+            wz_runtime_coop::session_drive::LinkWaits::attach(core.engine.rooms.waits(), on);
+        }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             slot.rx_mut().input_on = input;

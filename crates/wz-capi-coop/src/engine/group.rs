@@ -1093,6 +1093,10 @@ impl<R: GroupReceive> GroupReceive for RoundReceive<R> {
         self.inner.input_wait()
     }
 
+    fn holds_input(&self) -> bool {
+        self.inner.holds_input()
+    }
+
     fn failed(&self) -> bool {
         self.inner.failed()
     }
