@@ -112,6 +112,7 @@ use wz_session_core::reassembly_dispatch::ManyPeers;
     all(not(wz_round), feature = "group")
 )))]
 use wz_session_core::reassembly_dispatch::OnePeer;
+use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{RowCallback, ThreadForm};
 #[cfg(feature = "local-queryable")]
@@ -641,6 +642,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// zenoh-pico's peer ends its push to a new peer with it; a build that does neither, a client
     /// that only dials, sends it to no face whatever this says.
     pub initial_interest: bool,
+    /// How the session reads which reply keys a query accepts, on its gets, its liveliness
+    /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
+    /// through, which the ABI states and no configuration moves.
+    pub reply_keys: ReplyKeyDialect,
 }
 
 impl CoopConfig {
@@ -668,6 +673,7 @@ impl CoopConfig {
             clock_moves,
             limits,
             initial_interest,
+            reply_keys,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -691,6 +697,7 @@ impl CoopConfig {
             clock_moves,
             limits,
             initial_interest,
+            reply_keys,
         };
         (config, endpoints, listen)
     }
@@ -1924,6 +1931,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     rooms: PlacedRef<LinkRooms<L::Waits>>,
     wait_before_drop_us: u64,
     held_drop: HeldDrop,
+    /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    reply_keys: ReplyKeyDialect,
     /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
@@ -1969,6 +1979,13 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// [`Self::transport_stats`], where a link's session charges its own.
     #[cfg(feature = "transport-stats")]
     unsent_drops: AtomicU64,
+    /// The messages dropped on receive because their first fragment found no buffer in the
+    /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
+    /// keeps no datagram to read on from): counted by the session and not by the face, so a drop
+    /// is still read after the face that made it is gone. Charged to the transport's received
+    /// drops in [`Self::transport_stats`].
+    #[cfg(feature = "transport-stats")]
+    reassembly_drops: AtomicU64,
     /// What the session delivered under the lock, handed out after it: the records for its
     /// callbacks, in the order they arrived, in the session's round of deliveries
     /// (`crate::round`). A change of a matching status takes no record's room: it is owed in the
@@ -2314,10 +2331,16 @@ pub(crate) struct Takes {
     pub(crate) before_owed_pay: AfterBringUp,
     /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
     /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
-    /// ended it. What a test that loses a link names in its failure, the first few kept. Noted by
-    /// the read that hands each record out as it is read, the one form that notes it.
-    #[cfg(all(feature = "std", not(wz_round)))]
-    pub(crate) link_ends: std::sync::Mutex<std::vec::Vec<std::string::String>>,
+    /// ended it. What a test that loses a link names in its failure, the first few kept.
+    #[cfg(all(
+        feature = "std",
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) link_ends: std::sync::Mutex<LinkEnds>,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -2341,8 +2364,168 @@ impl Drop for SlotWaiting<'_> {
 }
 
 /// How many reasons a link session ended for a test keeps (`Takes::link_ends`).
-#[cfg(all(test, feature = "std", not(wz_round)))]
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
 const LINK_ENDS_KEPT: usize = 16;
+
+/// The bytes of one reason a test keeps (`Takes::link_ends`): a longer one is cut there.
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+const LINK_END_BYTES: usize = 160;
+
+/// The reasons a face's link session ended, kept in rows the engine holds from its build: noting
+/// one writes its text into the next row, so a face lost takes no memory of the heap in a test
+/// that counts what its reads allocate (`tests::redial_heap`).
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(crate) struct LinkEnds {
+    rows: [[u8; LINK_END_BYTES]; LINK_ENDS_KEPT],
+    lens: [usize; LINK_ENDS_KEPT],
+    kept: usize,
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+impl Default for LinkEnds {
+    fn default() -> Self {
+        Self {
+            rows: [[0; LINK_END_BYTES]; LINK_ENDS_KEPT],
+            lens: [0; LINK_ENDS_KEPT],
+            kept: 0,
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+impl LinkEnds {
+    /// Write `why` into the next row, cut at its bytes; nothing once every row is kept.
+    fn note(&mut self, why: core::fmt::Arguments<'_>) {
+        let Some(row) = self.rows.get_mut(self.kept) else {
+            return;
+        };
+        let mut cut = CutRow { row, len: 0 };
+        let _ = core::fmt::write(&mut cut, why);
+        self.lens[self.kept] = cut.len;
+        self.kept += 1;
+    }
+
+    /// The reasons kept, in the order they came.
+    fn texts(&self) -> std::vec::Vec<std::string::String> {
+        self.rows
+            .iter()
+            .zip(self.lens)
+            .take(self.kept)
+            .map(|(row, len)| std::string::String::from_utf8_lossy(&row[..len]).into_owned())
+            .collect()
+    }
+}
+
+/// A row being written, which takes what fits and drops the rest.
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+struct CutRow<'a> {
+    row: &'a mut [u8; LINK_END_BYTES],
+    len: usize,
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+impl core::fmt::Write for CutRow<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let take = text.len().min(LINK_END_BYTES - self.len);
+        self.row[self.len..self.len + take].copy_from_slice(&text.as_bytes()[..take]);
+        self.len += take;
+        Ok(())
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    not(wz_round),
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod link_ends_tests {
+    use super::{LinkEnds, LINK_ENDS_KEPT, LINK_END_BYTES};
+
+    /// A reason noted is written into its row with no memory of the heap, cut at the row's bytes,
+    /// and the reasons past the rows kept are dropped. Turned red by a note that formats into a
+    /// string of its own or keeps its reasons in a list that grows (`LinkEnds::note`).
+    #[test]
+    fn a_reason_is_kept_in_its_row_with_nothing_allocated() {
+        let mut ends = LinkEnds::default();
+        let long = "x".repeat(LINK_END_BYTES + 8);
+        let allocations = crate::tests::redial_heap::counted(|| {
+            ends.note(format_args!("Lease({})", 7));
+            ends.note(format_args!("{long}"));
+        });
+        assert_eq!(allocations, 0, "a note takes no memory of the heap");
+        for _ in 2..LINK_ENDS_KEPT + 2 {
+            ends.note(format_args!("later"));
+        }
+        let texts = ends.texts();
+        assert_eq!(texts.len(), LINK_ENDS_KEPT, "the rows kept, and no more");
+        assert_eq!(texts[0], "Lease(7)");
+        assert_eq!(
+            texts[1].len(),
+            LINK_END_BYTES,
+            "a long reason is cut at its row"
+        );
+    }
+}
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
 #[cfg(all(test, feature = "std", not(wz_round)))]
@@ -2351,15 +2534,19 @@ pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>
 #[cfg(test)]
 impl Takes {
     /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
-    #[cfg(all(feature = "std", not(wz_round)))]
-    pub(crate) fn note_link_end(&self, why: std::string::String) {
-        let mut ends = self
-            .link_ends
+    #[cfg(all(
+        feature = "std",
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn note_link_end(&self, why: core::fmt::Arguments<'_>) {
+        self.link_ends
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ends.len() < LINK_ENDS_KEPT {
-            ends.push(why);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(why);
     }
 
     /// What [`Self::note_link_end`] kept, in the order it came: read by the listener tests that
@@ -2376,7 +2563,7 @@ impl Takes {
         self.link_ends
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .texts()
     }
 
     /// Run, once, what a test set to run after a look that brought the one link up
@@ -6461,6 +6648,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
 {
     #[cfg(feature = "queryable")]
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A message dropped for want of a chain buffer is the session's count, kept in its round,
+        // which outlives the link that dropped it.
+        if matches!(
+            event,
+            IterationEvent::ReassemblyDropped(
+                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
+            )
+        ) {
+            self.lane.count_chain_refused();
+        }
         // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
         #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
         if lent_interest(&event) {
@@ -6543,6 +6740,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
 
     #[cfg(not(feature = "queryable"))]
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A message dropped for want of a chain buffer is the session's count, kept in its round,
+        // which outlives the link that dropped it.
+        if matches!(
+            event,
+            IterationEvent::ReassemblyDropped(
+                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
+            )
+        ) {
+            self.lane.count_chain_refused();
+        }
         // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
         #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
         if lent_interest(&event) {
@@ -7805,8 +8012,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// node shares, which its tables read from then on. Before the link carries anything.
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
+        let reply_keys = self.config.reply_keys;
         if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
+            set.read_reply_keys_in(reply_keys);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
                 set.read_shared_key_ids(ids.clone());
@@ -8542,6 +8751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // answer a query whose key they cannot resolve by the session's policy.
             {
                 let times = link_times(&self.config);
+                let reply_keys = self.config.reply_keys;
                 let Core {
                     transport,
                     session,
@@ -8586,6 +8796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 };
                 let set = &mut *place.row;
                 set.answer_unresolved_with(policy.query_unanswerable_final());
+                set.read_reply_keys_in(reply_keys);
                 // Each member's keyexprs are its own, and the face holds them all.
                 #[cfg(feature = "multicast-declarations")]
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -10904,6 +11115,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe { core.rooms.share() };
         let wait_before_drop_us = core.config.tx_queue.wait_before_drop_us;
         let held_drop = core.config.tx_queue.held_drop;
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        let reply_keys = core.config.reply_keys;
         let longest_key = resolve_limits(&core.config).max_keyexpr_bytes();
         #[cfg(all(not(wz_round), feature = "group"))]
         let joins_groups = !core.config.groups.is_empty();
@@ -10960,6 +11173,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(any(feature = "query", feature = "queryable"))]
+            addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             os::mutex_in(
@@ -10977,6 +11192,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
+            #[cfg(feature = "transport-stats")]
+            addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             #[cfg(wz_round)]
             addr_of_mut!((*at).samples).write(samples);
             #[cfg(not(wz_round))]
@@ -11052,6 +11269,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                #[cfg(any(feature = "query", feature = "queryable"))]
+                    reply_keys: _,
                 sending_on: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed: _,
@@ -11066,6 +11285,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
                     unsent_drops: _,
+                #[cfg(feature = "transport-stats")]
+                    reassembly_drops: _,
                 #[cfg(wz_round)]
                     samples: _,
                 #[cfg(not(wz_round))]
@@ -12083,7 +12304,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// joined, summed, and in
     /// `tx.n_dropped`, where a link's session charges the messages it dropped for congestion,
     /// the droppable publishes this engine dropped before they reached a link (one each,
-    /// whatever the number of links). A link's counters leave with it, as a tokio session's
+    /// whatever the number of links), and in `rx.n_dropped` the messages dropped for want of a
+    /// chain buffer in the session's pool, whichever face dropped them. A link's counters leave
+    /// with it, as a tokio session's
     /// leave with that session; a closed session reports the engine's drops alone.
     #[cfg(feature = "transport-stats")]
     pub fn transport_stats(&self) -> wz_session_core::stats::TransportStatsReport {
@@ -12111,6 +12334,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .tx
             .n_dropped
             .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
+        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
+        // Where the links are tasks their dispatch counts the drops in the session's round.
+        #[cfg(wz_round)]
+        let rejoined = rejoined.saturating_add(self.samples.chains_refused());
+        report.rx.n_dropped = report
+            .rx
+            .n_dropped
+            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
         report
     }
 
@@ -12129,12 +12360,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .0
                 .retired_groups
                 .total(groups.map(|group| group.message_reading()));
-            total.merge(&held.0.transport.links.message_reading());
+            total.merge(
+                &held
+                    .0
+                    .transport
+                    .links
+                    .message_reading(&held.0.session.faces),
+            );
             total
         }
         #[cfg(not(feature = "group"))]
         {
-            held.0.transport.links.message_reading()
+            held.0
+                .transport
+                .links
+                .message_reading(&held.0.session.faces)
         }
     }
 
@@ -12551,6 +12791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 query.keyexpr(),
                 query.parameters(),
                 query.qos(),
+                self.reply_keys,
                 &mut onward,
             );
             // The queries the callback keeps are held through the session, as the face's holder.
@@ -14897,7 +15138,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut started = false;
         // What every link is asked by a query, read from the options once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
-        // come, under no key gate.
+        // come, under the key gate of the session's dialect alone
+        // (`ReplyKeyDialect::snapshot_accepts`).
         let request = asked_for.opts.map(|opts| opts.query_parts());
         // What every leg of this get is held with, its one callback among it until its row holds
         // it; whether that callback shows a reply's timestamp is read under the first hold.
@@ -14908,10 +15150,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 wz_session_core::query_mode::ConsolidationMode::None,
                 |request| request.sink_consolidation(),
             ),
-            accept: asked_for.opts.map_or(
-                wz_session_core::reply_acceptance::ReplyKeyExpr::Any,
-                |opts| opts.effective_accept_replies(),
-            ),
+            accept: asked_for
+                .opts
+                .map_or(self.reply_keys.snapshot_accepts(), |opts| {
+                    opts.effective_accept_replies_in(self.reply_keys)
+                }),
             expose: false,
             callback: Some(callback),
             get,
@@ -16058,6 +16301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             rid,
             target: opts.effective_target(),
             qos,
+            reply_keys: self.reply_keys,
         };
         // A body the codec refuses is one no link could carry either: no queryable is asked, and
         // the Final is owed as one that matched none.

@@ -342,6 +342,22 @@ where
     }
 }
 
+#[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
+impl<C, D, K, L> OwnedPump<C, D, K, L>
+where
+    C: ClockSource,
+    D: ?Sized + DynSink + BoxedLinkDriver + 'static,
+    K: LockKind,
+    L: SessionDatagramLink,
+{
+    /// The session's reassembly Router, and through it the arena and its table
+    /// ([`SessionPump::reassembly`]): what a caller that owns the link reads of the slots as a
+    /// caller of the pump alone does.
+    pub fn reassembly(&self) -> &crate::reassembly_rx::InPlaceReassembly {
+        self.pump.reassembly()
+    }
+}
+
 /// The steps of the session over `link`, as `session_drive::session_task` makes them, for a
 /// session of any driver and lock kind. The pump is built here, in the task, so a dialling
 /// session speaks only once the task that steps it exists.

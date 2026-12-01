@@ -4541,7 +4541,12 @@ mod negotiated_mtu_tests {
         );
         // Peer InitAck advertises 512 — a conforming reduction (< own 1024).
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, 512);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(
             actions.negotiated_batch_mtu(),
@@ -4559,7 +4564,12 @@ mod negotiated_mtu_tests {
         // Peer 0 (an unconfigured wz peer advertises its params verbatim)
         // is the same sentinel: contributes the ceiling, not 0.
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, 0);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(
             actions.negotiated_batch_mtu(),
@@ -4578,7 +4588,12 @@ mod negotiated_mtu_tests {
         let (actions, driver) =
             crate::test_fixtures::handshaking_actions_with_params(fixture_session_init_params());
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, 64);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
 
         let value: Vec<u8> = (0..200u32).map(|i| (i * 3) as u8).collect();
@@ -4618,7 +4633,12 @@ mod negotiated_mtu_tests {
         let (actions, driver) =
             crate::test_fixtures::recording_actions_length_prefixed(fixture_session_init_params());
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, BATCH as u16);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(actions.negotiated_batch_mtu(), BATCH);
         assert_eq!(actions.batch_envelope_bytes(), length);
@@ -4664,7 +4684,12 @@ mod negotiated_mtu_tests {
             COMPANION,
         );
         let wire = craft_initack_wire_with_caps(&[0xC0], 0x00, BATCH as u16);
-        actions.handle_inbound(&wire).expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         actions.enter_established();
         assert_eq!(
             actions
@@ -4715,7 +4740,12 @@ mod negotiated_mtu_tests {
 
         let (plain, _) =
             crate::test_fixtures::recording_actions_length_prefixed(fixture_session_init_params());
-        plain.handle_inbound(&wire).expect("parse InitAck");
+        plain.admit_init(
+            &plain
+                .handle_inbound(&wire)
+                .expect("parse InitAck")
+                .control_facts(),
+        );
         plain.enter_established();
         let reliable = plain.negotiated_tx_limits_for(Reliability::Reliable);
         assert!(reliable.is_some(), "established, the limits are settled");
@@ -4781,9 +4811,12 @@ mod derived_initial_sn_tests {
     fn opensyn_announces_the_derived_origin_not_zero() {
         let (actions, _driver) =
             crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-        actions
-            .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
-            .expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
+                .expect("parse InitAck")
+                .control_facts(),
+        );
 
         let wire = actions
             .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -4810,9 +4843,12 @@ mod derived_initial_sn_tests {
     fn openack_announces_the_derived_origin_not_zero() {
         let (actions, _driver) =
             crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-        actions
-            .handle_inbound(&craft_initsyn_wire())
-            .expect("parse InitSyn");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&craft_initsyn_wire())
+                .expect("parse InitSyn")
+                .control_facts(),
+        );
 
         let wire = actions
             .encode_open_with_role(true, None, ExtChainRole::OpenAck)
@@ -4843,9 +4879,12 @@ mod derived_initial_sn_tests {
     fn the_announced_origin_is_the_first_minted_frame_sn() {
         let (actions, _driver) =
             crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-        actions
-            .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
-            .expect("parse InitAck");
+        actions.admit_init(
+            &actions
+                .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
+                .expect("parse InitAck")
+                .control_facts(),
+        );
 
         let wire = actions
             .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -4878,7 +4917,12 @@ mod derived_initial_sn_tests {
             // Overwrite the crafted InitAck's 4-byte zid in place (offset 3:
             // header, version, cbyte, then the zid).
             wire[3..7].copy_from_slice(peer_zid);
-            actions.handle_inbound(&wire).expect("parse InitAck");
+            actions.admit_init(
+                &actions
+                    .handle_inbound(&wire)
+                    .expect("parse InitAck")
+                    .control_facts(),
+            );
             announced_initial_sn(
                 &actions
                     .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -4903,9 +4947,12 @@ mod derived_initial_sn_tests {
         let attempt = || {
             let (actions, _driver) =
                 crate::test_fixtures::handshaking_actions_with_params(params_with_res2());
-            actions
-                .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
-                .expect("parse InitAck");
+            actions.admit_init(
+                &actions
+                    .handle_inbound(&craft_initack_wire_with_caps(&[], SN_RES_SEQ2_REQ2, 1024))
+                    .expect("parse InitAck")
+                    .control_facts(),
+            );
             announced_initial_sn(
                 &actions
                     .encode_open_with_role(false, None, ExtChainRole::OpenSyn)
@@ -8524,8 +8571,9 @@ mod reconnect_tx_tests {
             .send_declare_keyexpr(7, "home/base")
             .expect("declare keyexpr");
 
-        // Stamp the handshake-scoped slots the open path would populate.
-        actions.link.fact_established_at(|slot| *slot = Some(42));
+        // Stamp the handshake-scoped slots the open path would populate, the establishment as
+        // the machine's `Established` entry makes it.
+        actions.enter_established();
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));

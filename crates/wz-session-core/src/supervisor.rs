@@ -41,7 +41,7 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The id every checkpoint's machine is built under (SCE ADR 0045: the host gives a machine its
 /// id). A constant, so the generated constructor never refuses it.
-const SUPERVISION_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-supervision");
+const SUPERVISION_SESSION_ID: SessionId = sce_rust_runtime::session_id!("supervision");
 
 // The deadline comparison is the one the resource sampler also asks, so it lives in
 // `wrapping_ticks`; these are the names it has always had here.

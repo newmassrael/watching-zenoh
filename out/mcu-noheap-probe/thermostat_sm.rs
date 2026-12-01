@@ -366,10 +366,27 @@ pub struct ThermostatPolicy {
 }
 
 impl ThermostatPolicy {
-    fn build(session_id: &'static str) -> Self {
-        Self {
-            session_id,
+
+    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str) -> &'s mut Self {
+        let sce_policy = sce_slot.as_mut_ptr();
+        // SAFETY: `sce_policy` is the slot's address, which is valid for writes of the
+        // policy and aligned for it; each field is written exactly once, through
+        // its own address, so no reference to memory not yet written is formed.
+        unsafe {
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).session_id), || session_id);
+
+
         }
+        let _every_field_is_listed = |sce_policy: &Self| {
+            let Self {
+                session_id: _,
+
+
+            } = sce_policy;
+        };
+        // SAFETY: every field was written above, and the check beside the writes
+        // makes that a property of the source.
+        unsafe { sce_slot.assume_init_mut() }
     }
 
     /// Build the machine under the session id its host gives: the host's own
@@ -389,7 +406,20 @@ impl ThermostatPolicy {
     /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
     /// refused with the reason, and no machine is built.
     pub fn new_with_session_id(session_id: &'static str) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::checked(session_id)?))
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_session_id_in_place(slot, session_id))
+    }
+
+    /// [`new_with_session_id`](Self::new_with_session_id), built in `slot` with
+    /// no copy of it on any stack (docs/adr/0175): the policy an engine is built
+    /// around in its own slot (`Engine::new_in_place_with`,
+    /// `Engine::new_boxed_with`).
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id): the id is judged
+    /// before anything is written, and a refused one leaves the slot as it was.
+    pub fn new_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &'static str) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::checked(session_id)?))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) under an id already
@@ -397,7 +427,13 @@ impl ThermostatPolicy {
     /// the id written as `sce_rust_runtime::session_id!("...")`, a bad one is a
     /// compile error and the program carries no run-time check of it.
     pub fn new_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId) -> Self {
-        Self::build(session_id.as_str())
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_with_checked_session_id_in_place(slot, session_id))
+    }
+
+    /// [`new_with_checked_session_id`](Self::new_with_checked_session_id), built
+    /// in `slot` with no copy of it on any stack (docs/adr/0175).
+    pub fn new_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId) -> &'s mut Self {
+        Self::build_in_place(slot, session_id.as_str())
     }
 
 
@@ -713,10 +749,22 @@ impl StatePolicy for ThermostatPolicy {
     }
 
 
+
     // docs/adr/0045: this session's own id, the one its host gave.
     fn own_session_id(&self) -> &str {
         self.session_id
     }
+}
+
+// docs/adr/0175, D8: what entering and exiting each state runs and each
+// transition's content, a function each, which the hooks above call by the
+// state's or the transition's number. A hook holds no content of its own, so
+// the stack a step needs is the content it runs.
+impl ThermostatPolicy {
+
+
+
+
 }
 
 
@@ -736,7 +784,11 @@ pub type ThermostatMachine = ThermostatCompiled;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl ThermostatPolicy {
     fn sce_guard_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
         matches!(sce_event_data, ThermostatEventData::TempReading(ev) if ev.celsius_centi > 3000)

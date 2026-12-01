@@ -4676,6 +4676,9 @@ pub struct OpenStance {
     /// peer, and zenoh-pico's session sends it to every peer link it adds as a peer. The rule
     /// itself only sends from a peer to a peer, so a client session sends none either way.
     pub initial_interest: bool,
+    /// How the session reads which reply keys a query accepts; see
+    /// [`SessionResources::reply_keys`].
+    pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
     /// R3074 -- how a peer or router session gossips, or `None` for one that does not: it tells
     /// a face it meets which nodes it knows and where they are, and dials the nodes it is told
     /// of ([`SessionResources::gossip`]). zenoh-c's ABI resolves it from its config (R3075: the
@@ -4956,6 +4959,7 @@ pub fn open_blocking(
         #[cfg(feature = "scout")]
         scouting,
         initial_interest,
+        reply_keys,
         #[cfg(feature = "peer")]
         gossip,
         #[cfg(feature = "peer")]
@@ -5126,6 +5130,7 @@ pub fn open_blocking(
                 local_delivery,
                 liveliness_to_self,
                 initial_interest,
+                reply_keys,
                 #[cfg(feature = "peer")]
                 gossip: gossip.map(|policy| GossipSetup {
                     whatami: dial_whatami,
@@ -6680,6 +6685,7 @@ mod tests {
             liveliness_to_self: false,
             scouting: None,
             initial_interest: true,
+            reply_keys: Default::default(),
             gossip: None,
             listen_phase: ListenPhase::SHIPPED,
             face_drive: FaceDrive::Serial,

@@ -873,12 +873,16 @@ impl SessionDatagramLink for SimEnd {
         self.kept.get()
     }
 
+    // Unless the test has the world's links keep nothing (`Sim::links_keep_nothing`), as a link
+    // that receives into no buffer of its own does.
     fn keeps_input(&self) -> bool {
-        true
+        !WORLD.with(|world| world.keeps_nothing.get())
     }
 
     fn keep(&self) {
-        self.keeping.set(true);
+        if self.keeps_input() {
+            self.keeping.set(true);
+        }
     }
 
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
@@ -1570,6 +1574,8 @@ struct World {
     /// Whether a wait at rest (`SimWaits::at_rest`) spends its bound of the clock
     /// (`Sim::spend_idle_waits`).
     spends_idle: Cell<bool>,
+    /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
+    keeps_nothing: Cell<bool>,
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
@@ -1807,6 +1813,7 @@ impl Sim {
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
+            world.keeps_nothing.set(false);
             (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
@@ -2184,6 +2191,14 @@ impl Sim {
     /// bound still spends nothing.
     pub(super) fn spend_idle_waits(&self) {
         WORLD.with(|world| world.spends_idle.set(true));
+    }
+
+    /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
+    /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
+    /// into no buffer of its own.
+    #[cfg(all(not(wz_round), feature = "listen"))]
+    pub(super) fn links_keep_nothing(&self) {
+        WORLD.with(|world| world.keeps_nothing.set(true));
     }
 
     /// Run `run` once, on this thread, inside the first wait at rest once `when` holds, before that wait would spend its bound

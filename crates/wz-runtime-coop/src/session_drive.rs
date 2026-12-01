@@ -2216,6 +2216,13 @@ impl<
         self.transport.rx().path_counts()
     }
 
+    /// Whether the last datagram's dispatch stopped at a reliable fragment that waits for a chain
+    /// buffer (`UnicastRx::waits_for_chain_buffer`): the link keeps it, to be read again once
+    /// the session's pool gives a buffer back.
+    pub fn waits_for_chain_buffer(&self) -> bool {
+        self.transport.rx().waits_for_chain_buffer()
+    }
+
     /// Advance the session by one iteration ([`LinkSession::step`] with the pump's own
     /// transport). `Some(outcome)` means the session is finished (terminal FSM state, or the
     /// test iteration cap); `None` means call again.

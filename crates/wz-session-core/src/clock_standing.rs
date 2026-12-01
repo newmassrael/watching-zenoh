@@ -25,7 +25,7 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The id the machine is built under (SCE ADR 0045: the host gives a machine its id). A
 /// constant, so the generated constructor never refuses it.
-const CLOCK_QUALITY_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-clock-quality");
+const CLOCK_QUALITY_SESSION_ID: SessionId = sce_rust_runtime::session_id!("clock-quality");
 
 #[derive(Default)]
 struct QualityBinding {

@@ -156,9 +156,8 @@ fn a_begun_dial_completes_its_handshake_one_step_for_each_ask() {
 /// A loopback port that refuses every connect for as long as the value lives. Its number is the
 /// near end of a connection the value holds open, so no other socket is bound to it, and nothing
 /// listens on it, so a connect to it is answered with a reset. The tree's guard
-/// (`wz_runtime_tokio_test_support::refusing_port`, a socket bound and never listening) needs a
-/// call the standard library does not make, and its crate would bring the tokio runtime into
-/// these tests.
+/// (`wz_runtime_tokio_test_support::refusing_port`) is this shape over `socket2`, and its crate
+/// would bring the tokio runtime into these tests.
 struct RefusingPort {
     _listener: TcpListener,
     held: TcpStream,

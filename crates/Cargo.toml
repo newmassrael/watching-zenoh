@@ -454,18 +454,10 @@ codegen-units = 1
 inherits = "ship"
 panic = "abort"
 
-# The pico C ABI's host library without `std` (`wz-capi-pico-lib` over `wz-capi-pico`'s `os-host`,
-# a POSIX host or Windows), selected with `cargo build --profile capi-nostd`. A library without
-# `std` has no unwinder, so a panic aborts the process. It is linked as one program (`fat`, stated
-# here as well as by `ship` because this library needs it whatever `ship` says): what none of its
-# exports reaches is not carried, and no landing pad of the prebuilt `core` is kept to name the
-# personality routine `std` would define. On a POSIX host its unwind tables are dropped by
-# the configuration beside it (`.cargo/capi-nostd.toml`), since a profile cannot carry a code
-# generation flag on a stable toolchain; a Windows build keeps them (that file says why).
-[profile.capi-nostd]
-inherits = "ship"
-panic = "abort"
-lto = "fat"
+# The pico C ABI's host library without `std` is built with the profile `capi-nostd`, which its
+# configuration (`.cargo/capi-nostd.toml`) defines beside its flags, so a repository that pins wz
+# and builds its own library over the ABI crate names that one file and gets the same profile:
+# cargo applies the profiles of the root workspace's manifest only.
 
 # The code that runs once, when a node is handed a document or a session is opened, built for size:
 # the schema's tokenizer, parser and linker (`wz-app-schema`), the handshake's auth methods
@@ -473,7 +465,8 @@ lto = "fat"
 # reader of a TLS key's PEM material (`wz-tls-pem`). What reads and writes every sample keeps the
 # profile's `opt-level = 3`; the crate boundary is the line between the two. The level is a crate's
 # own code: a generic it defines is built at the level of the crate that instantiates it. Stated for
-# each profile a release library is built with, so no profile builds the crate otherwise.
+# each profile a release library is built with, so no profile builds the crate otherwise (the C
+# library's profile states them in its configuration, `.cargo/capi-nostd.toml`).
 [profile.release.package.wz-app-schema]
 opt-level = "s"
 
@@ -481,9 +474,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.capi-small.package.wz-app-schema]
-opt-level = "s"
-
-[profile.capi-nostd.package.wz-app-schema]
 opt-level = "s"
 
 [profile.release.package.wz-auth]
@@ -495,9 +485,6 @@ opt-level = "s"
 [profile.capi-small.package.wz-auth]
 opt-level = "s"
 
-[profile.capi-nostd.package.wz-auth]
-opt-level = "s"
-
 [profile.release.package.wz-tls-pem]
 opt-level = "s"
 
@@ -507,16 +494,10 @@ opt-level = "s"
 [profile.capi-small.package.wz-tls-pem]
 opt-level = "s"
 
-[profile.capi-nostd.package.wz-tls-pem]
-opt-level = "s"
-
 # SHA-256 in the C libraries: its one caller there is the acceptor's cookie MAC, run a few times a
 # handshake (`wz-session-core`'s `sha256-compact`), so the compression is built for size in the
 # profiles the C libraries are built with and at the profile's level everywhere else.
 [profile.capi-small.package.sha2]
-opt-level = "s"
-
-[profile.capi-nostd.package.sha2]
 opt-level = "s"
 
 # socket2 0.6.3 does not compile for QNX on the io-sock network stack: `libc` has no

@@ -118,7 +118,7 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 /// The id every reassembly slot machine is built under (SCE ADR 0045: the host gives a machine
 /// its id, and the generated constructor refuses a text that is not an XML Nmtoken). A constant,
 /// so that refusal is never met.
-const REASSEMBLY_SLOT_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-reassembly-slot");
+const REASSEMBLY_SLOT_SESSION_ID: SessionId = sce_rust_runtime::session_id!("reassembly-slot");
 // R311mh — `sweep_reporting` (below) raises an IterationEvent on a timed-out
 // chain; the event surface is the `driver_loop` module's, which a storage profile
 // (heap or per-session slot) compiles, so the reporting wrapper is gated on that
@@ -1258,6 +1258,38 @@ where
     /// reassembly the node can still take on.
     pub fn staging_available(&self) -> usize {
         self.staging.available()
+    }
+
+    /// Whether a fragment of `peer_key` on (`reliable`, `priority`), marked as a chain's first
+    /// (`first`), would open a chain now that finds no room: no chain of its channel is open, it
+    /// begins one (where the session uses fragment markers, it carries the start marker), the peer
+    /// is under its quota, and either the staging has no buffer to give or every slot holds
+    /// another peer's chain and the overflow policy evicts none. Ingested, such a start is refused
+    /// as pool exhaustion and its message lost; a reader that can leave the fragment where its
+    /// link holds it asks first and reads it once a chain ends. Every other fragment answers
+    /// `false`: what the ingest makes of it needs no room, or is the peer's own quota.
+    pub fn start_waits_for_buffer(
+        &self,
+        peer_key: &[u8],
+        reliable: bool,
+        priority: Priority,
+        first: bool,
+    ) -> bool {
+        let census = self.census(peer_key, reliable, priority);
+        if census.active.is_some() || (self.config.fragmentation_markers && !first) {
+            return false;
+        }
+        let slots_full = census.free.is_none() && !self.evicts_for_room();
+        census.of_peer < self.config.per_peer_quota && (slots_full || self.staging.available() == 0)
+    }
+
+    /// Whether a start that finds every slot held is given the slot of an open chain
+    /// ([`Self::make_room`]): under [`PoolOverflow::OldestWins`], in a Router that tells peers
+    /// apart, with a chain open.
+    fn evicts_for_room(&self) -> bool {
+        P::KEYED
+            && self.config.pool_overflow == PoolOverflow::OldestWins
+            && self.slots.iter().any(|slot| slot.open.is_some())
     }
 
     /// Number of slots currently holding an in-progress chain (test /
@@ -2778,6 +2810,85 @@ mod tests {
             IngestOutcome::Begun
         );
         assert_eq!(cells.in_use(), 1);
+    }
+
+    /// A start the staging has no buffer for is named before it is ingested
+    /// (`start_waits_for_buffer`), so a reader can leave its fragment unread rather than lose it:
+    /// a reliable first fragment while the session's one buffer is another Router's, and not one
+    /// that continues an open chain, nor one without the start marker where the session uses
+    /// markers, nor any once the buffer is given back. Ingested anyway, the named start is the one
+    /// refused as pool exhaustion. Turned red by an answer that differs from what the ingest does
+    /// with the same fragment.
+    #[test]
+    fn a_start_the_staging_has_no_buffer_for_is_named_before_it_is_ingested() {
+        use crate::chain_staging::LentStaging;
+
+        let cells = lent_cells(8, 1);
+        let router = || -> ReassemblyDispatcher<4, 64, LentStaging<4, 64>> {
+            ReassemblyDispatcher::with_staging(
+                ReassemblyConfig::new(2, 5_000),
+                LentStaging::over(&cells, 2),
+            )
+        };
+        let (mut holder, mut waiting) = (router(), router());
+        let waits = |d: &ReassemblyDispatcher<4, 64, LentStaging<4, 64>>, peer, first| {
+            d.start_waits_for_buffer(peer, true, Priority::DEFAULT, first)
+        };
+        assert!(
+            !waits(&waiting, PEER_B, false),
+            "CONTROL: the buffer is free"
+        );
+        assert_eq!(
+            holder.ingest(frag(PEER_A, true, 1, 1, b"aaaa"), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        assert!(waits(&waiting, PEER_B, false), "the one buffer is held");
+        assert!(
+            !waits(&holder, PEER_A, false),
+            "a fragment that continues an open chain takes no buffer"
+        );
+        waiting.set_fragmentation_markers(true);
+        assert!(
+            !waits(&waiting, PEER_B, false),
+            "without the start marker no chain opens"
+        );
+        assert!(waits(&waiting, PEER_B, true), "a marked start waits");
+        waiting.set_fragmentation_markers(false);
+        assert_eq!(
+            waiting.ingest(frag(PEER_B, true, 1, 1, b"cccc"), MASK, 0, |_| {}),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "ingested anyway, the start is refused"
+        );
+        assert_eq!(
+            holder.ingest(frag(PEER_A, true, 2, 0, b"bbbb"), MASK, 0, |_| {}),
+            IngestOutcome::Reassembled
+        );
+        assert!(!waits(&waiting, PEER_B, false), "the buffer given back");
+
+        // A Router the links of several peers share, with buffers to spare: every slot holds
+        // another peer's chain, so a third peer's start waits for a slot as it would for a buffer.
+        const PEER_C: &[u8] = &[0xcc; 16];
+        let spare = lent_cells(8, 4);
+        let mut shared: ReassemblyDispatcher<2, 64, LentStaging<2, 64>, FacePeers> =
+            ReassemblyDispatcher::with_staging(
+                ReassemblyConfig::new(2, 5_000),
+                LentStaging::over(&spare, 2),
+            );
+        for peer in [PEER_A, PEER_B] {
+            assert_eq!(
+                shared.ingest(frag(peer, true, 1, 1, b"aaaa"), MASK, 0, |_| {}),
+                IngestOutcome::Begun
+            );
+        }
+        assert!(
+            shared.start_waits_for_buffer(PEER_C, true, Priority::DEFAULT, false),
+            "every slot holds another peer's chain"
+        );
+        assert_eq!(
+            shared.ingest(frag(PEER_C, true, 1, 1, b"cccc"), MASK, 0, |_| {}),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "CONTROL: ingested anyway, the start is refused"
+        );
     }
 
     /// A chain ingested to be kept is handed up as its own buffer, read where it was staged: the

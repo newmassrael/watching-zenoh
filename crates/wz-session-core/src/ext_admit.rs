@@ -1712,7 +1712,10 @@ impl<'a> ChainAdmission<'a> {
                 feature = "codec-keep-alive"
             )
         ))]
-        if self.refused.is_none() && crate::ext_chain::reads_received_ext(header) {
+        if self.refused.is_none()
+            && keeps_chain(self.carrier)
+            && crate::ext_chain::reads_received_ext(header)
+        {
             if let Err(refused) = crate::ext_chain::received_entry(entry) {
                 self.refused = Some(refused);
             }
@@ -2159,6 +2162,195 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
     }
 }
 
+/// The hook a transport message's read shows its chain to where no step waits on the chain's
+/// verdict: a JOIN or a transport OAM a participant refuses whatever it says, and a group's JOIN,
+/// whose terms the group's own rule judges. It is the crate's one chain hook, so every read of an
+/// extension chain in the build is the generated walk of one hook type, of which the build links
+/// one copy. The hook refuses no entry while the read runs, so the read refuses what a read with
+/// no hook refuses; its verdict is not asked.
+#[cfg(all(
+    any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    ),
+    any(
+        feature = "codec-join",
+        all(feature = "storage-profile", feature = "alloc")
+    )
+))]
+pub(crate) fn transport_read_hook<'a>(mid: u8) -> ChainAdmission<'a> {
+    ChainAdmission::new(ExtCarrier::Transport(mid))
+}
+
+/// Whether the slot profile keeps the chain of the message `carrier` names, and so refuses an
+/// entry its keeping refuses: a handshake message's, whose read the step takes the chain of. A
+/// JOIN or a transport OAM is refused whatever it says and keeps nothing, and a network message's
+/// chain is kept by its own read, so the keeping is neither asked of them nor paid for.
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "session-slot",
+    any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    )
+))]
+const fn keeps_chain(carrier: ExtCarrier) -> bool {
+    use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_INIT, T_MID_KEEP_ALIVE, T_MID_OPEN};
+    matches!(
+        carrier,
+        ExtCarrier::Transport(T_MID_INIT | T_MID_OPEN | T_MID_CLOSE | T_MID_KEEP_ALIVE)
+    )
+}
+
+/// `transport_read_hook` of a build that compiles no chain hook: the read with none.
+#[cfg(all(
+    not(any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    )),
+    any(
+        feature = "codec-join",
+        all(feature = "storage-profile", feature = "alloc")
+    )
+))]
+pub(crate) fn transport_read_hook(_mid: u8) {}
+
 /// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
 /// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
 /// build chooses one set (`Added`): with the session core's `ext-body-rules`, the module
@@ -2590,6 +2782,41 @@ mod tests {
     };
     use super::*;
     use crate::ext_header::EXT_ENC_MASK;
+
+    /// The slot profile's keeping of a chain entry is asked of the chain of a handshake message,
+    /// whose read the step takes, and of no other: a refused JOIN or OAM keeps nothing, so its
+    /// read costs the heap nothing. Turned red by a `keeps_chain` that answers `true` for every
+    /// transport message.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "session-slot",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ))]
+    #[test]
+    fn the_slot_keeping_is_asked_of_a_handshake_messages_chain_alone() {
+        for mid in [
+            wire_const::T_MID_INIT,
+            wire_const::T_MID_OPEN,
+            wire_const::T_MID_CLOSE,
+            wire_const::T_MID_KEEP_ALIVE,
+        ] {
+            assert!(keeps_chain(ExtCarrier::Transport(mid)), "mid {mid:#x}");
+        }
+        for mid in [wire_const::T_MID_OAM, wire_const::T_MID_JOIN] {
+            assert!(
+                !keeps_chain(ExtCarrier::Transport(mid)),
+                "a refused message keeps nothing: mid {mid:#x}"
+            );
+        }
+        assert!(!keeps_chain(ExtCarrier::Network(NetworkEnvelope::Push)));
+    }
 
     /// The crate's chain hook gives a final's chain the verdict the rule gives the chain's own walk: an entry no rule refuses read past, the first offender kept over a later
     /// one, and a chain against a space this build cannot name unjudged where a message with no
