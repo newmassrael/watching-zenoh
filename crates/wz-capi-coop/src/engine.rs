@@ -3424,6 +3424,16 @@ impl<'r> LegKey<'r> {
             Self::Named(key) => key.keyexpr,
         }
     }
+
+    /// What the put's write filter counts on the key (`PutKey::matching`): none for a planned
+    /// put, whose plan names its key with no filter's count.
+    #[cfg(wz_face_places)]
+    fn matching(&self) -> Option<FilterMatch<'r>> {
+        match self {
+            Self::Planned(..) => None,
+            Self::Named(key) => key.matching,
+        }
+    }
 }
 
 /// What a publish that found no outbound slot for its put sends again after each wait
@@ -13058,7 +13068,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // group's.
         // The faces and groups the put reaches: those of its set, and under
         // `write-filter-scope = link` those its filter sends it to, read under this take.
-        let reach = Reach::new(links, key.as_ref().and_then(|key| key.matching));
+        let reach = Reach::new(links, key.matching());
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
         // A put limited to a set reaches no group, none of which a slot names yet.
