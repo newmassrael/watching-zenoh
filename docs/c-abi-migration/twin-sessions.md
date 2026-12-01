@@ -924,8 +924,8 @@ MC4b; the fold goes largest first by an explain of this lane's tree. Asked of ma
   `--features group` and `WZ_COOP_VALUE_LOCKS=off` with `--features group,threads,listen`.
 - 6.7 step 2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features rx-in-place,codec-keep-alive,codec-open-body a_read_stops_where_the_sessions_sink_takes_no_further_record`
   (count `ran=`: 1) beside `a_kept_datagram_is_read_on_from_where_its_receive_noted_it_stopped`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib --features alloc,session-unicast,rx-in-place`;
-  clippy of `wz-runtime-coop` with and without `rx-in-place`, of `wz-session-core` with `--features rx-in-place`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib --features alloc,session-unicast`;
+  clippy of `wz-runtime-coop` (whose `session-unicast` reads in place in every build), of `wz-session-core` with `--features rx-in-place`;
   `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads`
   (`direct_receive::a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once` now stops the
   link's kept datagram at the close). Layer C1cs: both cases lower than `8985169f4d`'s by step 2's range.
