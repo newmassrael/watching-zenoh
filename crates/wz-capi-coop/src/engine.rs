@@ -8449,6 +8449,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // the group's among them, on the session's clock; where the read steps the group's session
         // itself, by the group's own write of its stage, on the same clock: the session's one pace.
         let pace = alloc::rc::Rc::clone(&self.group_pace);
+        // The runtime's gate table the group's driver is placed on a gate of.
+        let gates = self.session_time.gates().ok_or(OpenError::HeapRefused)?;
         Ok(GroupJoining {
             face,
             declarations: join.declarations,
@@ -8470,6 +8472,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             policy: self.policy,
             limits: *resolve_limits(&self.config),
             pace,
+            gates,
             #[cfg(feature = "queryable")]
             generation,
         })

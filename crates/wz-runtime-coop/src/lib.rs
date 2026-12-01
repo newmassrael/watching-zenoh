@@ -286,6 +286,14 @@ pub mod app_link;
 ))]
 pub mod either_links;
 
+// The gate table of a runtime's owned sessions (ruling g2). Documented in its own `//!`.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub mod gates;
+
 // A session whose link one owner holds: the drive loop's spawn over a closed set whose links are
 // owned by their sink, its actions sending through a gate beside them. Documented in its own `//!`.
 #[cfg(all(

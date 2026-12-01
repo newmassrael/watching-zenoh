@@ -1161,8 +1161,17 @@ enum PumpTx<C: ClockSource> {
 impl<C: ClockSource> PumpTx<C> {
     /// The pump's own transmit state, framed by the datagram of `transport`.
     #[cfg(not(feature = "session-slot"))]
-    fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
-        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits);
+    fn own<T: GroupTransport>(
+        params: &MulticastParams,
+        transport: &T,
+        runtime: &CoopRuntime<C>,
+    ) -> Self {
+        // The driver is placed on a gate of the runtime's table, which a runtime that cannot
+        // make it leaves the pump without.
+        let Some(gates) = runtime.gates() else {
+            return Self::Unmade;
+        };
+        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits, &gates);
         // The state goes on the heap its driver went to; a heap that refuses it leaves none, as
         // one that refuses the driver does.
         #[cfg(feature = "alloc")]
@@ -1663,7 +1672,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         transport: &'a mut T,
         pass: ExecutorPass,
     ) -> Self {
-        let tx = PumpTx::own(cfg.params, transport);
+        let tx = PumpTx::own(cfg.params, transport, runtime);
         Self::made(dispatcher, cfg, policy, runtime, transport, pass, tx)
     }
 
