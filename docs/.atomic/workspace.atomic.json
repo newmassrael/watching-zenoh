@@ -11503,6 +11503,11 @@
       "status": "active",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one. reliable-gap-reconnect has no effect on the release library as measured on 2026-12-01 (docs/link-policy-effects.md, rows R0 and R5): a TCP link never jumps (S3), and on a lossy multicast group (S5) `always` loses and reports exactly what the standard row does, so the group path does not read the policy, and no reopen after a gap was observed. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
+    "debt-coop-round-wait-blind-to-link-deadlines": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: where the cooperative engine's links run as tasks (the round form, wz_round), each link's keep-alive and lease deadlines lie in its task, which reads them on every pass and registers no timer, so the round's wait cannot see them and bounds itself by idle_wait_ms instead: a session at rest wakes every idle_wait_ms though nothing is due, and a keep-alive is served up to idle_wait_ms late. The step report (Core::step_left_ms, landed 11e78ecbb) reports that same bound. Paid when the round's wait and the step report read each link's own next deadline (the pump's wake budget, SessionDatagramLink::uses_wake_budget / service_within, or the transport's due_ms carried to the round) at a measured per-pass cost, and a test shows a resting round sleeping until its keep-alive."
+    },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
       "source": "open-debt register",
