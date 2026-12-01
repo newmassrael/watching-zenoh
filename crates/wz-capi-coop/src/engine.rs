@@ -5706,26 +5706,6 @@ enum LegHeld {
     Refused { table_full: bool, row: ReplyRow },
 }
 
-/// A group member's key (`SessionEngine::next_group_member`): its group's place in the session's
-/// groups in the high half, its place in the group's member table in the low one, so the keys
-/// order by group first. Each half is a `u32`, so the two never overlap.
-#[cfg(feature = "group")]
-fn member_key(group: u32, member: u32) -> u64 {
-    let [g0, g1, g2, g3] = group.to_be_bytes();
-    let [m0, m1, m2, m3] = member.to_be_bytes();
-    u64::from_be_bytes([g0, g1, g2, g3, m0, m1, m2, m3])
-}
-
-/// The group's place and the member's place a key is made of (`member_key`).
-#[cfg(feature = "group")]
-fn member_places(key: u64) -> (u32, u32) {
-    let [g0, g1, g2, g3, m0, m1, m2, m3] = key.to_be_bytes();
-    (
-        u32::from_be_bytes([g0, g1, g2, g3]),
-        u32::from_be_bytes([m0, m1, m2, m3]),
-    )
-}
-
 /// The engine's mutex, held until the guard drops; one poisoned by a panic is recovered, since
 /// every critical section here leaves its value consistent ([`os::Mutex::lock`]).
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -8165,11 +8145,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             pace,
             #[cfg(feature = "queryable")]
             generation,
-            // SAFETY: the group's session reads the watchers while it runs, which ends when the
-            // engine's links' end stops the group and runs it out (`Core::end_links`), before
-            // the session's state, which owns them, is dropped.
-            #[cfg(feature = "connectivity")]
-            watchers: unsafe { self.session.watchers.share() },
         })
     }
 
@@ -8409,10 +8384,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(feature = "group")]
     fn members_went(&mut self, at: usize) {
         let faces = &mut self.session.faces;
-        while let Some(id) = faces.peers_of(at).next().map(|(id, _)| id) {
-            #[cfg(target_has_atomic = "ptr")]
+        loop {
+            let Some(id) = faces.peers_of(at).next().map(|(id, _)| id) else {
+                break;
+            };
+            #[cfg(feature = "connectivity")]
             let went = faces.depart_peer(at, id, &self.session.watchers);
-            #[cfg(not(target_has_atomic = "ptr"))]
+            #[cfg(not(feature = "connectivity"))]
             let went = faces.drop_peer(at, id);
             if !went {
                 break;
@@ -8491,8 +8469,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     joined.owe_liveliness_ask();
                     if let Some(ended) = self.transport.group_at_mut(at) {
                         // A change of a member untold outlives the join that ended in the
-                        // group's member table, which the joined face holds and its session
-                        // renews; what the join received was retired as its end was read.
+                        // member's peer row of the group's face; what the join received was
+                        // retired as its end was read.
                         *ended = joined;
                     }
                 }
@@ -15345,32 +15323,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .min_by_key(|(id, _)| *id)
     }
 
-    /// A member's key is its group's place in the session's groups above its own place in the
-    /// group's member table.
+    /// A member's key is the order it came in among every face's peers (`PeerId::arrival`), which
+    /// names it while it stands and no member after it goes: a walk reads each member that stands
+    /// throughout it once, whatever goes meanwhile.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
         let core = self.live()?;
-        let (first_group, first_member) = member_places(from);
+        let faces = &core.0.session.faces;
         // A local of its own, dropped before the guard whose rows it walks.
-        let mut groups = core
+        let members = core
             .0
             .transport
-            .groups()
-            .enumerate()
-            .skip(usize::try_from(first_group).ok()?);
-        groups.find_map(|(at, group)| {
-            // A group, or a member, whose place does not fit its half of a key has no key,
-            // and so is not listed.
-            let place = u32::try_from(at).ok()?;
-            let from_member = if place == first_group {
-                first_member
-            } else {
-                0
-            };
-            let (member, zid) = group.member_zid_from(usize::try_from(from_member).ok()?)?;
-            Some((member_key(place, u32::try_from(member).ok()?), zid))
-        })
+            .placed_groups()
+            .flat_map(|(at, _)| faces.peers_of(at))
+            .map(|(id, facts)| (id.arrival(), facts.zid))
+            .filter(|(key, _)| *key >= from);
+        members.min_by_key(|(key, _)| *key)
     }
 
     /// Each group's session sends its JOIN at its next step, which this call takes, as the tokio
@@ -16984,27 +16953,6 @@ mod leg_deadline_tests {
             leg_deadline_ms(u64::MAX, u32::MAX),
             18_446_744_073_709_552 + 4_294_967_295
         );
-    }
-}
-
-#[cfg(all(test, feature = "group"))]
-mod member_key_tests {
-    //! How a group member's key names its group and its place in the group's member table.
-    use super::{member_key, member_places};
-
-    /// A member's key holds its group's place above its own, and gives both back; the key past a
-    /// group's last place is the next group's first.
-    ///
-    /// # Control
-    ///
-    /// Swapping the halves in `member_key` reds the first assertion.
-    #[test]
-    fn a_members_key_holds_its_group_above_its_place() {
-        assert_eq!(member_key(1, 2), 0x0000_0001_0000_0002);
-        assert_eq!(member_places(0x0000_0001_0000_0002), (1, 2));
-        assert_eq!(member_key(u32::MAX, u32::MAX), u64::MAX);
-        assert_eq!(member_places(u64::MAX), (u32::MAX, u32::MAX));
-        assert_eq!(member_places(member_key(3, u32::MAX) + 1), (4, 0));
     }
 }
 

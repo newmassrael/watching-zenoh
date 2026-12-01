@@ -1896,9 +1896,9 @@ impl Dispatch<'_> {
                 let Some(id) = faces.add_peer(at, facts) else {
                     return;
                 };
-                #[cfg(target_has_atomic = "ptr")]
+                #[cfg(feature = "connectivity")]
                 faces.peer_came(id, &self.state.watchers);
-                #[cfg(not(target_has_atomic = "ptr"))]
+                #[cfg(not(feature = "connectivity"))]
                 let _ = id;
             }
             IterationEvent::MulticastPeerLost(lost) => {
@@ -1909,9 +1909,10 @@ impl Dispatch<'_> {
                 else {
                     return;
                 };
-                #[cfg(target_has_atomic = "ptr")]
+                // A departure is held only where the session's watchers of its faces are told it.
+                #[cfg(feature = "connectivity")]
                 faces.depart_peer(at, id, &self.state.watchers);
-                #[cfg(not(target_has_atomic = "ptr"))]
+                #[cfg(not(feature = "connectivity"))]
                 faces.drop_peer(at, id);
             }
             _ => {}
