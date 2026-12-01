@@ -633,6 +633,21 @@ read by line.
 | U4g | the declarer's four entries (`PlainEntities` as `Declarer`, 642 + 501, and `prefixed_subscription` 805) | one method per entity, each building its own request | one entry with the entity's role and order as data (`Declarer::entity`, `EntityRole`), as the engine declares every kind by one entry since the entity machine's E5 | -300 to -700 |
 | U4f | `on_late_publisher` 1,477, `on_heartbeat` 959 | the `@adv` key parsed and the get issued inline in each | one body that turns a publisher's key into a get, shared by both callbacks | -300 to -700 |
 
+**Read on main at `a4655f3c3d`** (after S5b, U4d at `aea7831804`): the change U4a, U4c, U4e and U4f
+name is already the code, written by the steps since the dump this table read, so none of them has a
+commit of its own. U4a: the cache's keep is the ring's one out-of-line writer
+(`crates/wz-ext-pubsub/src/advanced_cache/ring.rs` @ `// Out of line: the cache's put and the subscriber's hold-back keep through this one body.`),
+and the put keeps the stamps its options went out with (`crates/wz-ext-pubsub/src/advanced_publisher.rs`
+@ `keep.keep(body, opts.source_info.as_ref(), timestamp);`). U4c: one out-of-line declaration
+(`crates/wz-capi-pico/src/advanced.rs` @ `// Out of line: one sequence over the options, apart from the door's checks of its arguments.`),
+the beacon's job holding a keep of the publisher's place (`crates/wz-capi-pico/src/advanced_block.rs`
+@ `crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();`). U4e: one search
+of a chain's held record for both orders (`crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` @
+`self.ring.as_ref()?.chain_find(chain, order, key)`). U4f: both callbacks walk the machine, and one
+reader of the `@adv` key serves the heartbeat and the late publisher
+(`crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` @ `parse_heartbeat_source(token.keyexpr)`).
+What each of those bodies weighs now is the explain's to read at this tip; B8c is the step left.
+
 ### 10.5 What this section reaches, and the gap
 
 Sum of the ranges: B8 -300 to -900, U4 -2,700 to -5,800: about -3,000 to -6,700 on the twin,
@@ -652,7 +667,7 @@ B8a, B8b (`wz-ext-pubsub`: `advanced_cache.rs`, `advanced_cache/ring.rs`,
 `advanced_subscriber/state.rs`, `advanced_publisher.rs`; `wz-capi-pico/src/advanced_block.rs`) and
 U4b (the same files) are on main, and S5 landed as S5b (9.8: `wz-capi-port/src/column.rs`, each
 engine's column, `wz-ext-pubsub/src/advanced_subscriber/host.rs`, `wz-capi-pico/src/advanced.rs`).
-Left, in order: U4d read again on S5b's body, U4a (the files of B8a), U4c, U4e, U4f, and B8c last
+U4d is `aea7831804`, and U4a, U4c, U4e and U4f are the code already (10.4). Left: B8c
 (`wz-runtime-tokio`, `wz-zenoh`, `wz-capi-c` as well). Every code step is written on main.
 
 ### 10.7 Landed in this batch
@@ -665,8 +680,8 @@ Left, in order: U4d read again on S5b's body, U4a (the files of B8a), U4c, U4e, 
 | `5e52ce7bc7` | the integration branch's tip `8db9b04200` merged under the lane | (merge) |
 | `25cbae9808` | U4g: the subscriber's four entities declared by one entry (`Declarer::entity`, `EntityRole`) | yes: expected -300 to -700 B, client 0 |
 
-Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main. U4d (read again
-on S5b's body), U4a, U4c, U4e and U4f, then B8c, are written on main in that order (10.6).
+Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main. U4d is
+`aea7831804`; U4a, U4c, U4e and U4f are the code already (10.4); B8c is left (10.6).
 
 ### 10.8 Rulings on this section (main, 2026-11-30)
 
