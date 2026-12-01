@@ -506,8 +506,10 @@ impl ReplySlots {
     }
 
     /// Hand `admit` each queued reply in the order queued, after `join` where a JOIN is owed
-    /// ahead of them, and leave the share empty.
-    fn drain(&self, join: impl FnOnce(), mut admit: impl FnMut(&OutboundMessage<'_>)) {
+    /// ahead of them, and leave the share empty. Out of line, over its callers' sends as objects:
+    /// a settle's send through an operation's hold and a turn's through the read's are one body.
+    #[inline(never)]
+    fn drain(&self, join: &mut dyn FnMut(), admit: &mut dyn FnMut(&OutboundMessage<'_>)) {
         if self.join_owed.swap(false, Ordering::AcqRel) {
             join();
         }
@@ -1733,10 +1735,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     pub(super) fn send_queued<P: GroupPush + ?Sized>(&self, push: &P) {
         let replies = self.slot.replies();
         if replies.owes() {
-            replies.drain(
-                || push.join_ahead(&self.shared),
-                |message| push.admit(message),
-            );
+            replies.drain(&mut || push.join_ahead(&self.shared), &mut |message| {
+                push.admit(message)
+            });
         }
     }
 
@@ -3042,10 +3043,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
     /// row's send place lends it, in the order it was queued: a JOIN a member's ask owed first.
     /// Under the session's lock, which every queue is made under.
     pub(super) fn drain_into(&self, tx: &GroupTx<K, C, G>) {
-        self.reads.replies.slot.replies().drain(
-            || tx.join_ahead(&self.reads.shared),
-            |message| tx.admit(message),
-        );
+        self.reads
+            .replies
+            .slot
+            .replies()
+            .drain(&mut || tx.join_ahead(&self.reads.shared), &mut |message| {
+                tx.admit(message)
+            });
     }
 }
 
@@ -3824,14 +3828,11 @@ mod reply_slot_tests {
     /// The bytes of each message `slots` hands its drain, in order.
     fn drained(slots: &ReplySlots) -> Vec<Vec<u8>> {
         let mut sent = Vec::new();
-        slots.drain(
-            || {},
-            |message| {
-                let mut room = [0u8; 64];
-                let len = write_body_into(message.body, &mut room).expect("a kept body is written");
-                sent.push(room[..len].to_vec());
-            },
-        );
+        slots.drain(&mut || {}, &mut |message| {
+            let mut room = [0u8; 64];
+            let len = write_body_into(message.body, &mut room).expect("a kept body is written");
+            sent.push(room[..len].to_vec());
+        });
         sent
     }
 
@@ -3890,10 +3891,9 @@ mod reply_slot_tests {
         assert!(slots.owes(), "a JOIN alone is owed");
         assert!(keep_final(&slots, 1));
         let order = RefCell::new(Vec::new());
-        slots.drain(
-            || order.borrow_mut().push("join"),
-            |_| order.borrow_mut().push("reply"),
-        );
+        slots.drain(&mut || order.borrow_mut().push("join"), &mut |_| {
+            order.borrow_mut().push("reply")
+        });
         assert_eq!(*order.borrow(), ["join", "reply"]);
         assert!(!slots.owes());
     }
