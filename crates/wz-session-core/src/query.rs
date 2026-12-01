@@ -6641,6 +6641,46 @@ mod tests {
         );
     }
 
+    /// A queryable's callback that panics while its request's arrival is open unwinds out of the
+    /// dispatch with its own panic: the arrival dropped as the panic unwinds does not panic a
+    /// second time, which would abort the process, and the request is still owed a Final, so its
+    /// requester is answered. The CONTROL is the payload caught, the callback's own. Turned red by
+    /// an arrival whose drop asserts while a panic unwinds (the test process aborts), or one that
+    /// leaves the request unanswered.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_callback_that_panics_with_an_arrival_open_unwinds_and_its_request_is_answered() {
+        let mut reg = QueryableRegistry::new();
+        reg.register("home/temp", |_q, _responder| {
+            panic!("the callback's own panic");
+        })
+        .expect("no quota is stated on this table");
+        let messages = vec![NetworkMessage::Request(Box::new(request_query(
+            9,
+            0,
+            Some("home/temp"),
+        )))];
+        let mut replies = ReplyStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            QueryPeer::default().dispatch_messages(
+                &mut reg,
+                &messages,
+                &HashMap::new(),
+                &mut replies,
+                &mut finals.of_link(1, 0),
+            );
+        }));
+        let payload = caught.expect_err("the callback's panic unwinds out of the dispatch");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the callback's own panic"),
+            "CONTROL: the panic caught is the callback's"
+        );
+        assert_eq!(finals.forgotten(), 1, "the arrival dropped as it unwound");
+        assert_eq!(owed(&mut finals), [(9, QosLevel::DEFAULT)]);
+    }
+
     #[test]
     fn dispatch_messages_emits_final_when_query_matches_zero_queryables() {
         // R311y337 — INVERTED. This assertion used to read `finals.is_empty()`

@@ -92,7 +92,18 @@ extern crate alloc;
 // by the std `TokioRuntime` crate alone (`wz-runtime-tokio/Cargo.toml`), and a payload of
 // several slices that stay apart (`link.rs` @ `struct SlicedStorage {`) joins them once, the
 // first time a reader asks for one run, behind a `std::sync::OnceLock`.
-#[cfg(any(test, feature = "transport-multilink", feature = "rx-shared-bytes"))]
+//
+// And wherever a panic unwinds (`panic = "unwind"`), which only `std`'s unwinder does: an arrival
+// dropped as a panic unwinds asks `std` whether one is, so as not to panic a second time
+// (`reply_stage.rs` @ `impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {`). An image
+// that aborts on panic, every bare-metal one and the C ABI's library without `std` among them,
+// unwinds nothing and links no `std` for it.
+#[cfg(any(
+    test,
+    panic = "unwind",
+    feature = "transport-multilink",
+    feature = "rx-shared-bytes"
+))]
 extern crate std;
 
 // R311y211 (reconnect×multilink coherence slice-1) — the y205
