@@ -171,16 +171,26 @@ def lock_packages(text: str) -> set[tuple[str, str]]:
     return out
 
 
-def lock_findings(graph: list[Mapping], wz_lock: set[tuple[str, str]]) -> list[str]:
-    """A package of the library's graph that is not wz's own and whose version wz's lock does not
-    resolve: the library would be built from another graph than wz's."""
-    findings = []
-    for pkg in graph:
-        if pkg.get("source") is None or str(pkg.get("source", "")).startswith("git+"):
+def tree_packages(text: str) -> list[tuple[str, str, bool]]:
+    """(name, version, from a registry) of every package `cargo tree --prefix none --format {p}`
+    prints, each once in the order printed: a path or git package prints its source in parentheses
+    after the version, a registry package nothing but the marks `(*)` and `(proc-macro)`."""
+    out: dict[tuple[str, str], bool] = {}
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < 2 or not words[1].startswith("v"):
             continue
-        if (pkg["name"], pkg["version"]) not in wz_lock:
-            findings.append(f"{pkg['name']} {pkg['version']} is not the version crates/Cargo.lock resolves")
-    return findings
+        local = any(w.startswith("(") and w not in ("(*)", "(proc-macro)") for w in words[2:])
+        out.setdefault((words[0], words[1][1:]), not local)
+    return [(name, version, registry) for (name, version), registry in out.items()]
+
+
+def lock_findings(graph: list[tuple[str, str, bool]], wz_lock: set[tuple[str, str]]) -> list[str]:
+    """A registry package of the library's graph (`tree_packages`) at a version wz's lock does not
+    resolve: the library would be built from another graph than wz's. wz's own packages, from its
+    checkout, are not read."""
+    return [f"{name} {version} is not the version crates/Cargo.lock resolves"
+            for name, version, registry in graph if registry and (name, version) not in wz_lock]
 
 
 def patched_names(manifest: str) -> set[str]:
@@ -237,11 +247,19 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
     finding = toolchain_finding(run(["rustc", "-vV"], workspace), pinned_channel(TOOLCHAIN_FILE.read_text("utf-8")))
     if finding:
         raise Refusal(finding)
-    graph = build_normalization.graph_packages(metadata, crate)
+    try:
+        args, env_lines = wz_config.build_of(wz_config.load_decl(), "pico", presets)
+    except wz_config.PresetError as err:
+        raise Refusal(f"the presets do not resolve: {err}") from err
+    feature_args = respelled(args, key)
+    # The graph of the build as it is asked, not the metadata's of every feature.
+    graph = tree_packages(run(["cargo", "tree", "--manifest-path", str(manifest), "-p", crate, *feature_args,
+                               "--target", target, "-e", "normal,build", "--prefix", "none",
+                               "--format", "{p}"], workspace))
     findings = lock_findings(graph, lock_packages((CRATES / "Cargo.lock").read_text("utf-8")))
     patched = patched_names((CRATES / "Cargo.toml").read_text("utf-8"))
-    findings += [f"{p['name']} is a package wz patches ([patch.crates-io]), which reaches no dependent"
-                 for p in graph if p["name"] in patched]
+    findings += [f"{name} is a package wz patches ([patch.crates-io]), which reaches no dependent"
+                 for name, _, _ in graph if name in patched]
     if findings:
         raise Refusal("; ".join(findings))
     for name in extra:
@@ -261,11 +279,7 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
             configs.append(path)
     ship_config, _, _ = build_normalization.ship_remap(manifest, crate, target, out_dir, env)
     configs.append(ship_config)
-    try:
-        args, env_lines = wz_config.build_of(wz_config.load_decl(), "pico", presets)
-    except wz_config.PresetError as err:
-        raise Refusal(f"the presets do not resolve: {err}") from err
-    return command(manifest, crate, target, configs, respelled(args, key)), env_lines
+    return command(manifest, crate, target, configs, feature_args), env_lines
 
 
 def selftest() -> int:
@@ -319,12 +333,15 @@ def selftest() -> int:
     lock = lock_packages('[[package]]\nname = "heapless"\nversion = "0.8.0"\nsource = "x"\n\n'
                          '[[package]]\nname = "wz-a"\nversion = "0.1.0"\n')
     expect("a lock's packages are read by name and version", lock == {("heapless", "0.8.0"), ("wz-a", "0.1.0")})
-    graph = [{"name": "wz-a", "version": "0.1.0", "source": None},
-             {"name": "wz-b", "version": "0.1.0", "source": "git+https://example.invalid/wz#abc"},
-             {"name": "heapless", "version": "0.8.0", "source": "registry+x"},
-             {"name": "sha2", "version": "0.10.9", "source": "registry+x"}]
+    graph = tree_packages("pinned-lib v0.1.0 (/p)\nwz-a v0.1.0 (/c/git/checkouts/wz-1/abc/crates/wz-a)\n"
+                          "wz-b v0.1.0 (https://example.invalid/wz?rev=abc#abc)\nheapless v0.8.0\n"
+                          "sha2 v0.10.9\nheapless v0.8.0 (*)\nmacros v1.0.0 (proc-macro)\n")
+    expect("cargo tree's packages are read once each, a path or git source told from a registry",
+           graph == [("pinned-lib", "0.1.0", False), ("wz-a", "0.1.0", False), ("wz-b", "0.1.0", False),
+                     ("heapless", "0.8.0", True), ("sha2", "0.10.9", True), ("macros", "1.0.0", True)])
     expect("a registry package at another version than wz's lock is a finding, wz's own packages are not",
-           lock_findings(graph, lock) == ["sha2 0.10.9 is not the version crates/Cargo.lock resolves"])
+           lock_findings(graph, lock | {("macros", "1.0.0")})
+           == ["sha2 0.10.9 is not the version crates/Cargo.lock resolves"])
     expect("the packages wz patches are read from its manifest's table alone",
            patched_names('[dependencies]\nx = "1"\n[patch.crates-io]\nring = { path = "a" }\n'
                          'socket2 = { path = "b" }\n[profile.release]\nlto = "thin"\n') == {"ring", "socket2"})
