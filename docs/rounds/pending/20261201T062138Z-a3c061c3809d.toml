@@ -1,0 +1,15 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Owner ruling 2026-12-01 (every gap is a store debt the first release pays): the pico C library's program-transport stress test, the first leg of Layer S, fails on main with puts refused out of memory, so Layer S stops before its later legs; it is registered as an active, release-blocking debt.
+'''
+changes = '''
+- docs/.atomic/workspace.atomic.json: active inventory row debt-pico-stability-put-refused-out-of-memory, source open-debt register, reason opening with OPEN, RELEASE-BLOCKING and stating what pays it.
+'''
+verification = '''
+- query of the inventory before writing: no active row covers the stress test or its refusal.
+- validate-workspace before and after: T1 orphan total 14 (ledger 14, new +0) both times.
+- The failure read from a Layer S run on main 345ce16f78: four workers panic at stability.rs:1379 with left -78, right 0, and the layer reports 1 of 8 guarded legs reached.
+'''
+carry = '''
+- The cause is not read yet; the owner ruling of 2026-12-01 on the pico session defaults (sessions open at the build's bounds) lands separately and is re-measured against this test.
+'''
