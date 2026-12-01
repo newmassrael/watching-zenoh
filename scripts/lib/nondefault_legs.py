@@ -16,8 +16,11 @@ the `@env` words it builds in, on the gate's one profile and host. The resolved 
 row's features and the default ones, every feature they imply, and those a dev-dependency turns on
 for the package (resolver 2 unifies them for its tests). Two rows that spell one set differently
 (an order, a feature another implies, the defaults named or not) are one key and one build. Legs
-that agree share it; the filter only selects among what it built. A key is built with
-`--no-default-features --features <the resolved set>`, which cargo resolves to the same set. A key's TARGETS are the union of its legs': every test
+that agree share it; the filter only selects among what it built. A row's `<dependency>/<feature>`
+words are no feature of the package, so the resolved set leaves them out, and they change what the
+dependencies are built with (and which `required-features` targets build at all): they are part
+of the key as the row writes them. A key is built with `--no-default-features --features <the
+resolved set> <those words>`, which cargo resolves to the same build. A key's TARGETS are the union of its legs': every test
 target when a leg names none (`cargo test`'s default selection), else exactly the targets its
 legs name. Its id is the package and the CRC of that spelling, so it does not move when rows do.
 
@@ -150,6 +153,9 @@ class Spelling:
 
     pkg: str
     features: tuple[str, ...]
+    #: The `<dependency>/<feature>` words the row names: no feature of the package, so the
+    #: resolved set does not hold them, but they change what its dependencies are built with.
+    dep_features: tuple[str, ...]
     env: tuple[str, ...]
 
 
@@ -201,11 +207,13 @@ Resolver = Callable[[str, bool, tuple[str, ...]], tuple[str, ...]]
 
 def spelling(leg: Leg, resolve: Resolver) -> Spelling:
     no_default, names = requested(leg)
-    return Spelling(leg.pkg, resolve(leg.pkg, no_default, names), tuple(sorted(leg.env)))
+    return Spelling(leg.pkg, resolve(leg.pkg, no_default, names),
+                    tuple(n for n in names if "/" in n), tuple(sorted(leg.env)))
 
 
 def key_id(s: Spelling) -> str:
-    canon = "\n".join((s.pkg, ",".join(s.features), " ".join(s.env), PROFILE, HOST))
+    canon = "\n".join((s.pkg, ",".join(s.features), ",".join(s.dep_features), " ".join(s.env),
+                       PROFILE, HOST))
     return f"{s.pkg}:{zlib.crc32(canon.encode()):08x}"
 
 
@@ -253,10 +261,12 @@ def check_plan(legs: list[Leg], keys: list[Key], resolve: Resolver) -> list[str]
 
 
 def key_feature_args(key: Key) -> list[str]:
-    """The resolved set, spelled so that cargo resolves exactly it again."""
+    """The resolved set and the row's dependency features, spelled so that cargo resolves exactly
+    them again."""
     args = ["--no-default-features"]
-    if key.spelling.features:
-        args += ["--features", ",".join(key.spelling.features)]
+    names = (*key.spelling.features, *key.spelling.dep_features)
+    if names:
+        args += ["--features", ",".join(names)]
     return args
 
 
@@ -748,9 +758,9 @@ class Slot:
         its last leg then took the executable the second key's legs were about to run (exit 101, no
         test output, its key built in 0 s). Keys are now the resolved feature set, so two rows of
         one set are one key; two keys still name the same units when they differ only in `@env`
-        words, which cargo's unit hash does not hold. The `@env` barrier orders those, and this
-        hold is the guard that keeps a key in flight from losing a unit to a finished one whatever
-        the order: a finished key whose units a key in flight lists waits until that key has
+        words, which cargo's unit hash does not hold, or in a `<dependency>/<feature>` word the
+        package's features already turn on. The `@env` barrier orders the first, and this hold is
+        the guard that keeps a key in flight from losing a unit to a finished one in both: a finished key whose units a key in flight lists waits until that key has
         finished as well."""
         if self.keep:
             return
@@ -984,6 +994,14 @@ def selftest() -> int:
     merged = group([legs[0], *named], resolve)
     assert [[leg.idx for leg in k.legs] for k in sorted(merged, key=lambda k: k.legs[0].idx)] == [
         [0, 6], [7]], merged
+    # A dependency's feature is no feature of the package: the resolved set is the same, the build
+    # is not, so the row is a key of its own and its build names the word.
+    resolved[("a", False, ("wz-dep/q", "x", "y"))] = ("default", "x", "y")
+    with_dep = parse_records(rec(8, "a:*:8", "a", US.join(("--features", "x,y,wz-dep/q"))) + "\n")
+    split = sorted(group([legs[0], *with_dep], resolve), key=lambda k: k.legs[0].idx)
+    assert [[leg.idx for leg in k.legs] for k in split] == [[0], [8]], split
+    assert split[1].spelling.dep_features == ("wz-dep/q",) and build_argv(split[1])[3:6] == [
+        "--no-default-features", "--features", "default,x,y,wz-dep/q"], build_argv(split[1])
     by_first = {k.legs[0].idx: k for k in keys}
     assert [leg.idx for leg in by_first[0].legs] == [0, 1] and by_first[0].targets is None
     # Legs that each name a target build exactly the union of the targets.
