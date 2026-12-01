@@ -125,14 +125,15 @@ def wz_checkout(metadata: Mapping) -> pathlib.Path:
 
 
 def respelled(args: list[str], key: str) -> list[str]:
-    """wz's cargo arguments of a pico build, whose features are named through wz's own key
-    (`wz_config.PICO_ARTIFACT_DEP`), with each feature named through `key` instead."""
+    """wz's cargo arguments of a pico build (`wz_config.build_of`), whose features are the ABI
+    crate's own (`os-host`) or named through wz's key on it (`abi/os-host`), with each feature
+    named through the crate's dependency key `key` instead: the crate built is the library's, which
+    declares none of them itself."""
     out: list[str] = []
     listing = False
     for arg in args:
         if listing:
-            arg = ",".join(key + "/" + f.split("/", 1)[1] if "/" in f else f
-                           for f in arg.split(",") if f)
+            arg = ",".join(key + "/" + f.split("/", 1)[-1] for f in arg.split(",") if f)
         listing = arg == "--features"
         out.append(arg)
     return out
@@ -322,8 +323,11 @@ def selftest() -> int:
                {"name": ABI_CRATE, "kind": "dev"}]}), "does not depend"))
     expect("wz's checkout is two directories above the ABI crate's manifest",
            wz_checkout(metadata) == pathlib.Path("/c/git/checkouts/wz-1/abc"))
-    expect("wz's feature arguments are named through the crate's own key",
-           respelled(["--no-default-features", "--features", "abi/os-host,abi/peer"], "wzc")
+    expect("wz's feature arguments, the ABI crate's own or named through wz's key, are named through "
+           "the crate's own key",
+           respelled(["--no-default-features", "--features", "os-host,peer"], "wzc")
+           == ["--no-default-features", "--features", "wzc/os-host,wzc/peer"]
+           and respelled(["--no-default-features", "--features", "abi/os-host,abi/peer"], "wzc")
            == ["--no-default-features", "--features", "wzc/os-host,wzc/peer"]
            and respelled(["--no-default-features"], "wzc") == ["--no-default-features"])
     expect("the toolchain is held to wz's pin",
