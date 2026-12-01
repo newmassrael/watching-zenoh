@@ -256,7 +256,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// upstreams report it, read from its peer row of the group's face (`group`).
     pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {
         let groups = self.config.groups.as_slice();
-        let faces = self.session.faces.placed().filter_map(|(_, place)| {
+        let rows = &self.session.faces;
+        let faces = rows.placed().filter_map(|(_, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
