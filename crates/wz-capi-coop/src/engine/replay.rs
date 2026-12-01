@@ -585,7 +585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "group")]
         if taken {
             let tables = super::tables(app);
-            let groups = self.link.transport.groups();
+            let groups = self.link.groups.joins();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| {
                     tell_group(tables, group, push, declared);
@@ -652,7 +652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // the declaration's links reach the group.
         #[cfg(feature = "group")]
         if let Some(retract) = retract {
-            let groups = self.link.transport.groups();
+            let groups = self.link.groups.joins();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }

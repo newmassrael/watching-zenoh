@@ -134,7 +134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     UntoldChange::Went(()) => FaceEventKind::Down,
                 };
                 // A member of a group no longer held at its place is told by no row.
-                let change = self.link.transport.group_at(at).map(|group| {
+                let change = group_at(&self.session.faces, &self.link.groups, at).map(|group| {
                     let texts = FaceTexts {
                         names: None,
                         groups,
@@ -175,8 +175,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         {
             let faces = &self.session.faces;
             let member = self
-                .transport
-                .placed_groups()
+                .link
+                .groups
+                .placed()
                 .flat_map(|(place, group)| {
                     faces
                         .peers_of(place)
@@ -232,8 +233,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         {
             let faces = &self.session.faces;
             let member = self
-                .transport
-                .placed_groups()
+                .link
+                .groups
+                .placed()
                 .flat_map(|(place, group)| {
                     faces
                         .announced_peers_of(place)
@@ -275,23 +277,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face.facts(place.row)?.snapshot(&link, &texts)
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(
-            self.link
-                .transport
-                .placed_groups()
-                .flat_map(|(place, group)| {
-                    let texts = FaceTexts {
-                        names: None,
-                        groups,
-                    };
-                    rows.peers_of(place).map(move |(_, facts)| {
-                        let row = group.peer_row(facts);
-                        let mut face = FaceSnapshot::of_face_row(&row);
-                        face.links.extend(LinkSnapshot::of_row(&row, &texts));
-                        face
-                    })
-                }),
-        );
+        let faces = faces.chain(self.link.groups.placed().flat_map(|(place, group)| {
+            let texts = FaceTexts {
+                names: None,
+                groups,
+            };
+            rows.peers_of(place).map(move |(_, facts)| {
+                let row = group.peer_row(facts);
+                let mut face = FaceSnapshot::of_face_row(&row);
+                face.links.extend(LinkSnapshot::of_row(&row, &texts));
+                face
+            })
+        }));
         faces.collect()
     }
 

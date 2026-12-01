@@ -3597,7 +3597,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             })?;
             // Each group's row is the group's from its join on, which its read walks to.
             #[cfg(feature = "group")]
-            for group in core.link.transport.groups() {
+            for group in core.link.groups.joins() {
                 self.direct.hold_group(group.at());
             }
         }
@@ -4576,10 +4576,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let state = &mut held.0;
             let read_us = now_us.unwrap_or_else(|| state.link.clock.now_us());
             if !took_row
-                && state
-                    .link
-                    .transport
-                    .group_at(place)
+                && group_at(&state.session.faces, &state.link.groups, place)
                     .is_some_and(|group| group.changes_send_half(read_us))
             {
                 took_row = true;
@@ -4592,12 +4589,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
             // A group keeps its place across its joins.
-            let seated = state.link.transport.group_at_mut(place).and_then(|group| {
-                let seat = group.take_seat()?;
-                // The join's replies are tried through the row's send place from its first step.
-                group.seat_row(face);
-                Some(seat)
-            });
+            let seated = group_at_mut(&state.session.faces, &mut state.link.groups, place)
+                .and_then(|group| {
+                    let seat = group.take_seat()?;
+                    // The join's replies are tried through the row's send place from its first step.
+                    group.seat_row(face);
+                    Some(seat)
+                });
             let mut joined = None;
             if let Some(super::group::JoinSeat { seat, tx }) = seated {
                 #[cfg(all(
@@ -4712,10 +4710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
         }
-        let asks = state
-            .link
-            .transport
-            .group_at(place)
+        let asks = group_at(&state.session.faces, &state.link.groups, place)
             .is_some_and(|group| group.owes_asks());
         drop(held);
         drop(row);
@@ -4896,8 +4891,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let ended = held
             .0
             .link
-            .transport
-            .groups()
+            .groups
+            .joins()
             .find(|group| group.has_ended())
             .map(GroupFace::row);
         match ended {
@@ -5179,7 +5174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Input the link holds is read at once, so no deadline is gathered and the clock is not
         // read for a wait that would be none. What falls due meanwhile is served by the look at
         // the life that follows, which reads the clock whether or not the read waited.
-        if held.0.link.transport.holds_input(&held.0.session.faces) {
+        if held.0.holds_input() {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
             return Some(ReadWait::of(IdleWait::None));
@@ -5201,13 +5196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "group")]
         if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &wait) {
             if let [only] = on.as_slice() {
-                if held
-                    .0
-                    .link
-                    .transport
-                    .groups()
-                    .any(|group| group.awaits(only))
-                {
+                if held.0.link.groups.joins().any(|group| group.awaits(only)) {
                     *awaits = Some(u64::from(*ms) * 1000);
                 }
             }
@@ -5294,10 +5283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// steps the session reads to know a step now has work, and a simulated world whether the
     /// session rests. Input still in the links' stack is the stack's to tell.
     pub fn holds_input(&self) -> bool {
-        self.faces_hold_input()
-            || self
-                .live()
-                .is_some_and(|held| held.0.link.transport.holds_input(&held.0.session.faces))
+        self.faces_hold_input() || self.live().is_some_and(|held| held.0.holds_input())
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed, as its writers last
@@ -6412,10 +6398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut outcome = Ok(0);
         let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
-            if core
-                .link
-                .transport
-                .group_at(at)
+            if group_at(&core.session.faces, &core.link.groups, at)
                 .is_none_or(|joined| joined.has_ended())
                 || reached.is_some_and(|reached| !reached.contains(at))
             {
@@ -6684,7 +6667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rows = self.direct.group_rows().map(|(at, _)| at).collect();
         let places = self
             .live()
-            .map(|held| held.0.link.transport.groups().map(GroupFace::at).collect())
+            .map(|held| held.0.link.groups.joins().map(GroupFace::at).collect())
             .unwrap_or_default();
         (rows, places)
     }
@@ -6711,7 +6694,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .collect();
         let places = self
             .live()
-            .map(|held| held.0.link.transport.groups().map(GroupFace::at).collect())
+            .map(|held| held.0.link.groups.joins().map(GroupFace::at).collect())
             .unwrap_or_default();
         (rows, places)
     }
@@ -6980,8 +6963,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn group_replies_queued(&self) -> usize {
         self.live().map_or(0, |held| {
             held.0
-                .transport
-                .groups()
+                .link
+                .groups
+                .joins()
                 .map(GroupFace::replies_queued)
                 .sum()
         })

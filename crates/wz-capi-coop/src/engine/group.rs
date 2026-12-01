@@ -36,7 +36,7 @@ use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::transport::{GroupRecord, GroupRows};
+use wz_runtime_coop::transport::GroupRecord;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_round))]
 use wz_runtime_coop::CoopRuntime;
@@ -149,19 +149,17 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<GROU
 /// (`TablePlace`), so no session of the group takes its kilobytes of the heap.
 type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS>;
 
-/// The join a group's row holds ([`GroupSlot`]), with the place of its row in the face table.
-type RowJoin<K, C, G> = (usize, GroupFace<K, C, G>);
-
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
 /// the config states and kept where it lies for the session's life: the group's current join, held
-/// from its first by the place of its row in the face table; the transport, transmit state and
+/// from its first and reached by the key the group's face record holds ([`GroupKey`]); the
+/// transport, transmit state and
 /// cells each join places in it ([`GroupRow`]); and the group's member table, which each join's
 /// session is stepped over and renews. What a join hands its session, its read slot and its records reaches the row by a handle
 /// ([`SlotRef`]); no `&mut` of a row is made, so a handle stays good while the join is replaced.
 pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     // The join goes first, then what its handles reached, the row in its own order, then the
     // member table.
-    held: core::cell::UnsafeCell<Option<RowJoin<K, C, G>>>,
+    held: core::cell::UnsafeCell<Option<GroupFace<K, C, G>>>,
     /// The place of the group's session, where the read steps it, which the group's read slot
     /// alone reaches (`GroupPump`), across the group's joins.
     #[cfg(not(wz_round))]
@@ -207,14 +205,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             );
         }
     }
-
-    /// The join the row holds, with the place of its row in the face table.
-    fn held(&self) -> Option<&RowJoin<K, C, G>> {
-        // SAFETY: the join is changed only with the table held alone (`GroupTable`'s `&mut`),
-        // so no reference to it is live beside this shared one.
-        unsafe { &*self.held.get() }.as_ref()
-    }
 }
+
+/// The key of a group's row of the session's table of groups, which its face's record holds
+/// (`Face::group`): how the face table, which holds what every face has, names what a group alone
+/// has. The row's join is reached through the table by its key ([`GroupTable::group`]), so a join
+/// is borrowed as the table is, apart from the face table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GroupKey(usize);
 
 /// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
 #[cfg(not(wz_round))]
@@ -297,8 +295,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Coo
     pub(crate) const GROUP_REPLY_BYTES: usize = core::mem::size_of::<Option<QueuedReply>>();
 }
 
-/// The session's table of groups (`TransportState::groups`): a row for each group the config
-/// states, in the config's order, made at the open (`crate::arena::ArenaPlan::lay_group_rows`).
+/// The session's table of groups (`LinkHalf::groups`), the face table's subtype table: a row for
+/// each group the config states, in the config's order, made at the open
+/// (`crate::arena::ArenaPlan::lay_group_rows`), holding what a group alone has. A group's face
+/// record holds the key of its row (`GroupKey`), and the session keeps no index of its groups
+/// beside the faces.
 pub(super) struct GroupTable<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     rows: GroupSlots<K, C, G>,
     /// The heads and the bodies of the replies every group's session queues, each row's share of
@@ -662,46 +663,58 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             .map(|slot| SlotRef(core::ptr::NonNull::from(slot)))
     }
 
-    /// Hold `group`, joined at the place `at` of the face table, in the row of its config's
-    /// group, the join it replaces let go of; a group past the table is let go of.
-    pub(super) fn hold(&mut self, at: usize, group: GroupFace<K, C, G>) {
-        if let Some(slot) = self.rows.get(group.row()) {
-            // SAFETY: the table is held alone, so no reference to the row's join is live; the
-            // handles of the row reach its other parts alone.
-            unsafe { *slot.held.get() = Some((at, group)) };
+    /// The key of the row of the config's group `row`, which the record of the group's face holds;
+    /// `None` past the table.
+    pub(super) fn key(&self, row: usize) -> Option<GroupKey> {
+        (row < self.rows.len()).then_some(GroupKey(row))
+    }
+
+    /// The group the row `key` names holds, while it holds a join of it.
+    pub(super) fn group(&self, key: GroupKey) -> Option<&GroupFace<K, C, G>> {
+        // SAFETY: a join is changed only with the table borrowed unique (`Self::group_mut`,
+        // `Self::hold`, `Self::let_go`), and the row's other handles (`SlotRef`) never reach it,
+        // so no unique borrow of it is live beside this shared one.
+        self.rows
+            .get(key.0)
+            .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
+    }
+
+    /// The group the row `key` names holds, to change it.
+    pub(super) fn group_mut(&mut self, key: GroupKey) -> Option<&mut GroupFace<K, C, G>> {
+        // SAFETY: the table is borrowed unique, so this is the one borrow of the row's join.
+        self.rows
+            .get(key.0)
+            .and_then(|slot| unsafe { &mut *slot.held.get() }.as_mut())
+    }
+
+    /// Hold `group` in the row `key` names, the join it replaces let go of.
+    pub(super) fn hold(&mut self, key: GroupKey, group: GroupFace<K, C, G>) {
+        if let Some(slot) = self.rows.get(key.0) {
+            // SAFETY: as in `Self::group_mut`.
+            unsafe { *slot.held.get() = Some(group) };
         }
     }
-}
 
-impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupRows
-    for GroupTable<K, C, G>
-{
-    type Group = GroupFace<K, C, G>;
+    /// Let go of the join the row `key` names holds; the row stays, holding none.
+    pub(super) fn let_go(&mut self, key: GroupKey) {
+        if let Some(slot) = self.rows.get(key.0) {
+            // SAFETY: as in `Self::group_mut`.
+            drop(unsafe { (*slot.held.get()).take() });
+        }
+    }
 
-    fn placed(&self) -> impl Iterator<Item = (usize, &GroupFace<K, C, G>)> {
+    /// The groups the rows hold, in the order of the rows: the session's walk of every group it
+    /// joined, which needs no face.
+    pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G>> {
+        // SAFETY: as in `Self::group`.
         self.rows
             .iter()
-            .filter_map(|slot| slot.held().map(|(at, group)| (*at, group)))
+            .filter_map(|slot| unsafe { &*slot.held.get() }.as_ref())
     }
 
-    fn placed_mut(&mut self, at: usize) -> Option<&mut GroupFace<K, C, G>> {
-        self.rows.iter().find_map(|slot| {
-            // SAFETY: the table is held alone, so this is the one reference to the row's join.
-            let held = unsafe { &mut *slot.held.get() };
-            held.as_mut()
-                .filter(|(place, _)| *place == at)
-                .map(|(_, group)| group)
-        })
-    }
-
-    fn let_go(&mut self, free: &mut dyn FnMut(usize)) {
-        for slot in self.rows.iter() {
-            // SAFETY: as in `Self::placed_mut`.
-            if let Some((at, group)) = unsafe { &mut *slot.held.get() }.take() {
-                drop(group);
-                free(at);
-            }
-        }
+    /// [`Self::joins`], each with the place of its face in the face table.
+    pub(super) fn placed(&self) -> impl Iterator<Item = (usize, &GroupFace<K, C, G>)> {
+        self.joins().map(|group| (group.at(), group))
     }
 }
 
@@ -5150,8 +5163,10 @@ mod place_tests {
     /// The session's table of groups holds a row for each group its config states, made at the
     /// open, holding no join until one is held in it: a handle on a row reaches the row's member
     /// table, which no session built yet, and the row's one place of its session, which holds
-    /// none; a row past the table is none; a table that holds no join lets none go. Turned red by a table that makes no row (`GroupTable::filled`), hands one
-    /// past its rows (`GroupTable::slot`), or reads a row holding no join as a group.
+    /// none; a row past the table is none; the key a face's record holds of a row reads no group
+    /// before a join is held in it. Turned red by a table that makes no row (`GroupTable::filled`),
+    /// hands a handle or a key past its rows (`GroupTable::slot`, `GroupTable::key`), or reads a
+    /// row holding no join as a group.
     #[test]
     fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
         type Table = GroupTable<
@@ -5211,11 +5226,11 @@ mod place_tests {
             Some(first.place()),
             "every handle on the row reaches its one place"
         );
-        assert_eq!(table.placed().count(), 0, "no row holds a join yet");
-        assert!(table.placed_mut(0).is_none());
-        let mut freed = alloc::vec::Vec::new();
-        table.let_go(&mut |at| freed.push(at));
-        assert!(freed.is_empty(), "no join to let go of");
+        let first_key = table.key(0).expect("the first group's key");
+        assert!(table.group(first_key).is_none(), "no row holds a join yet");
+        assert!(table.group_mut(first_key).is_none());
+        assert_eq!(table.joins().count(), 0);
+        assert!(table.key(2).is_none(), "no key past the config's groups");
     }
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state
