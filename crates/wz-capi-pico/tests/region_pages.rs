@@ -13,6 +13,7 @@
 //! ```text
 //! region-pages: range start=<hex> bytes=<b>          (each range the peer's open mapped)
 //! region-pages: <point> faces=<n> reserved=<b> resident=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
+//! region-pages: map <point> pages=<runs>             (the held pages by index, `a-b,c`)
 //! ```
 //!
 //! The points are `open` (the peer open, its read task running, no face), `one-face`,
@@ -122,6 +123,15 @@ fn added(before: &[(usize, usize)], after: &[(usize, usize)]) -> Vec<(usize, usi
 /// page's entry of `/proc/self/pagemap`, which an unprivileged reader is given.
 #[cfg(target_os = "linux")]
 fn resident_pages(start: usize, end: usize) -> usize {
+    present_pages(start, end)
+        .into_iter()
+        .filter(|held| *held)
+        .count()
+}
+
+/// Whether the system holds each page of `[start, end)`, in page order.
+#[cfg(target_os = "linux")]
+fn present_pages(start: usize, end: usize) -> Vec<bool> {
     use std::io::{Read, Seek, SeekFrom};
     let mut map = std::fs::File::open("/proc/self/pagemap").expect("the process's page map");
     let first = start / PAGE;
@@ -132,11 +142,35 @@ fn resident_pages(start: usize, end: usize) -> usize {
     map.read_exact(&mut entries).expect("the page map reads");
     entries
         .chunks_exact(8)
-        .filter(|entry| {
-            let word = u64::from_le_bytes((*entry).try_into().expect("eight bytes"));
+        .map(|entry| {
+            let word = u64::from_le_bytes(entry.try_into().expect("eight bytes"));
             word >> 63 == 1
         })
-        .count()
+        .collect()
+}
+
+/// The runs of held pages of `present`, each `first-last` by page index (`first` alone for a
+/// run of one), in page order: where in a reservation its resident pages lie.
+fn held_runs(present: &[bool]) -> String {
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < present.len() {
+        if !present[at] {
+            at += 1;
+            continue;
+        }
+        let first = at;
+        while at < present.len() && present[at] {
+            at += 1;
+        }
+        let last = at - 1;
+        runs.push(if first == last {
+            format!("{first}")
+        } else {
+            format!("{first}-{last}")
+        });
+    }
+    runs.join(",")
 }
 
 /// The `Rss` of the mapping of `smaps` that holds `at`, in KiB.
@@ -185,6 +219,10 @@ fn report(point: &str, faces: usize, (start, end): (usize, usize)) {
         resident_pages(start, end) * PAGE,
         vma_rss_kib(&smaps, start).map_or(-1, |kib| kib as i64),
         vm_hwm_kib(&status).map_or(-1, |kib| kib as i64),
+    );
+    println!(
+        "region-pages: map {point} pages={}",
+        held_runs(&present_pages(start, end))
     );
 }
 
@@ -351,6 +389,17 @@ fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
     let after = [(0x1000, 0x3000), (0x5000, 0x7000), (0x8000, 0xb000)];
     assert_eq!(added(&before, &after), [(0x5000, 0x7000), (0x9000, 0xb000)]);
     assert!(added(&after, &after).is_empty(), "nothing new");
+}
+
+/// The held pages are read as runs by page index. Turned red by a run that ends a page early or
+/// late, or by a run of one written as a range.
+#[test]
+fn held_pages_are_read_as_runs() {
+    assert_eq!(
+        held_runs(&[true, true, false, true, false, false, true, true, true]),
+        "0-1,3,6-8"
+    );
+    assert_eq!(held_runs(&[false, false]), "");
 }
 
 /// A range behind a mapping that grants no access is a stack, and one behind any other mapping or
