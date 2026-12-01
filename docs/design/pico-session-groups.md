@@ -15,15 +15,13 @@ the zenoh-pico preset carries none of it.
 
 ```c
 typedef struct zext_group_options_t {
-  size_t   size;         /* sizeof(zext_group_options_t) as the program's header
-                            declares it: ZEXT_GROUP_OPTIONS_INIT sets it */
+  size_t   struct_size;  /* sizeof(zext_group_options_t) as the program's header
+                            declares it: {.struct_size = sizeof o} */
   uint8_t  loopback;     /* ZEXT_GROUP_LOOPBACK_SESSION (0): the session's policy;
                             _OS_DEFAULT, _ON, _OFF: the multicast-loopback values */
   uint16_t members;      /* 0: the session's MAX_GROUP_MEMBERS */
   uint16_t batch_bytes;  /* 0: the session's multicast batch */
 } zext_group_options_t;
-
-#define ZEXT_GROUP_OPTIONS_INIT { .size = sizeof(zext_group_options_t) }
 
 /* Join the group locator names, beside what the config's keys open. */
 z_result_t zext_config_group(z_loaned_config_t *config, const char *id,
@@ -47,18 +45,19 @@ second `zp_config_insert` of a key replaces the first. Repeated `zp_config_inser
 program written for the preset that does so must keep that meaning.
 
 The options struct is born with the extensible-struct rule of `docs/design/zext-abi-extensibility.md`
-(branch `zext-abi-1201`, section 1): its first member is `size`, set by the header's initialiser
-in the program, and the library reads `min(size, its own sizeof)` bytes into a zeroed struct of its
-layout. Every member's zero is its default, so a member a newer library adds reads as "not stated"
-from a program built before it; `size` is the one required member. There is no
+(branch `zext-abi-1201`, section 1, as it landed there): its first member is `struct_size`, which the
+program sets to `sizeof` of the struct as its header declares it (`{.struct_size = sizeof o}`, the
+rest zeroed), and the library reads it through `crate::sized_in::read_in`
+(`crates/wz-capi-pico/src/sized_in.rs`). Every member's zero is its default, so a member a newer
+library adds reads as "not stated" from a program built before it; `struct_size` is the base. There is no
 `zext_group_options_default`: a default the library writes would write its own layout into a
 struct the program sized by its header, which the rule exists to avoid.
 
 Codes: `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for text that is not UTF-8, a locator
 that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside the name rule, an
 id another link name of the config holds (section 2), or an option outside its range
-(section 3), or an options `size` of 0 or below `sizeof(size_t)`;
-`ZEXT_ERR_UNSUPPORTED` for an options `size` past the library's whose bytes past it are not all
+(section 3), or an options `struct_size` below its base; `ZEXT_ERR_UNSUPPORTED` for an options
+`struct_size` past the library's whose bytes past it are not all
 zero (a member this library does not have was set); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
 (the group slots, section 2) or has no room left for the row's text, and `id` replaces none. How
 many groups a session joins is judged at the open, against the session's `MAX_SESSION_GROUPS`
@@ -242,7 +241,7 @@ datagrams alone.
 one non-zero port, or one group and port on two interfaces, over a program's transport that does
 not hand destinations (or, for the second, interfaces), or over host sockets that cannot read them.
 Refused before any group is joined, by the later group's row, with a code that names the reason:
-`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` in the pico ABI (number given with the door, section 5),
+`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-30) in the pico ABI,
 `Z_EINVAL` in the zenoh-c ABI. Port 0 rows are given distinct ports and are never refused. One rule in
 the port (`wz_capi_port::group`) reads both the groups and what the session's receive can read, and
 both engines refuse by it.
@@ -261,12 +260,13 @@ session another group's datagrams, the preset does not.
   among groups." And: "A `#iface=` value in a locator on a program's transport is the program's to
   interpret: the session passes it on unread, and the program maps it to an interface of its own
   stack."
-- The door the destination is handed with, proposed here and to be fixed with the owner of the
-  extensible-struct rule (`docs/design/zext-abi-extensibility.md`), which both structs follow:
+- The door the destination is handed with, agreed with the owner of the extensible-struct rule
+  (`docs/design/zext-abi-extensibility.md` on `zext-abi-1201`), read with `crate::sized_in::read_in`
+  (its base ends after `source`; `destination` and `interface` read as NULL past `struct_size`):
 
   ```c
   typedef struct zext_datagram_meta_t {
-    size_t size;              /* ZEXT_DATAGRAM_META_INIT */
+    size_t struct_size;       /* {.struct_size = sizeof m} */
     const char *source;       /* "udp/<address>:<port>"; required on a group link */
     const char *destination;  /* "udp/<group>:<port>" it was sent to, or NULL */
     const char *interface;    /* the interface it arrived on, named as the program
@@ -278,12 +278,15 @@ session another group's datagrams, the preset does not.
                                           size_t len, const zext_datagram_meta_t *meta);
   ```
 
-  `zext_transport_t` gains an optional member after its calls, `uint32_t datagram_facts`, the facts
+  `zext_transport_t` gains an optional member after `drop` (its base ends after `close`, so an older
+  program's table reads it as 0), `uint32_t datagram_facts`, the facts
   every group datagram the program hands carries: `ZEXT_DATAGRAM_FACT_DESTINATION` (1),
   `ZEXT_DATAGRAM_FACT_INTERFACE` (2). Zero, what a program built before it passes, is today's
   transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`;
   `zext_transport_received` stays as it is, the door with no meta. The refusal code
-  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` is added beside the other `ZEXT_ERR_` codes.
+  `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-30; checked free against the lanes in flight before it
+  lands) is added beside the other `ZEXT_ERR_` codes. Order: these land after the size rule's item 1
+  is on main, which rewrites `zext_transport_t` and every program that builds one.
 
 ## 6. The two engines
 
@@ -350,9 +353,10 @@ host.
    `Z_ERR_CONFIG_FAILED_INSERT`; a unicast locator, a bad option, an unknown row member refused; the
    document's two-group `listen/endpoints` writes the key and one row; a build without
    `session-groups` refuses both document forms. The options struct as the extensible-struct
-   rule's tests take it: the current size; the size of a struct ending after `size` alone, in a
+   rule's tests take it: the current size; the size of a struct ending after `struct_size` alone, in a
    buffer exactly that long (every option its default); size 0 and one byte short (`Z_EINVAL`); a
-   larger size with a zero tail (taken) and a non-zero tail (`ZEXT_ERR_UNSUPPORTED`).
+   larger size with a zero tail (taken) and a non-zero tail (`ZEXT_ERR_UNSUPPORTED`), through
+   `crate::sized_in::the_size_rule_holds`.
 7. **Options:** a row with `members: 1` refuses a second member's Join and counts it; a row with
    `loopback: "off"` beside one with `"on"`: only the second hears the session's own send at
    the socket.
@@ -366,8 +370,8 @@ host.
 9. **Adapters.** A transport stating `ZEXT_DATAGRAM_FACT_DESTINATION`: a datagram handed on G1's link
    with G2's destination reaches G2's link alone; one with no destination is refused (`Z_EINVAL`);
    one for no group of the transport is dropped, `Z_OK`, counted. A transport stating none: handed as
-   today. The struct as the extensible-struct rule's tests take it (current size, the size ending after
-   `source`, 0, short, a zero and a non-zero tail).
+   today. The struct as the extensible-struct rule's tests take it
+   (`crate::sized_in::the_size_rule_holds`).
 
 ## 8. Left out
 
