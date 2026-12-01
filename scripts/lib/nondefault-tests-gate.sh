@@ -2841,8 +2841,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-tokio|hook|session-unicast-accept|face_pump::tests::"
     # The limits a creator states to the tables it opens (`limits::enforcement::`): the bounds
     # read by the key-id dictionary and the link's noted requests (`shared-key-ids`) and by the
-    # program's links (`app-link`) are tests no other row builds.
-    "wz-session-core|hook|shared-key-ids,app-link|limits::enforcement::"
+    # program's links (`app-link`) are tests no other row builds. The tables are handed frames,
+    # so the build names the receive they are lent through (`codec-frame`, `session-unicast`).
+    "wz-session-core|hook|shared-key-ids,app-link,codec-frame,session-unicast|limits::enforcement::"
     # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
     # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
     # this build and dropped in one without it, which the crate's wide row above builds (`query-get`
