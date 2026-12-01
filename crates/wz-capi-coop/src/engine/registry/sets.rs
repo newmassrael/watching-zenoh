@@ -73,7 +73,7 @@ pub(in crate::engine) struct SetSource {
     dial: bool,
     /// How many places the session's faces take: one for each set the plan counts. Read by the
     /// tests that build a face table of their own; the session's table counts its own places.
-    #[cfg(all(test, any(wz_lent, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
     places: usize,
 }
 
@@ -102,7 +102,7 @@ impl SetSource {
             peer: peers.rows,
             limits,
             dial: peers.dial,
-            #[cfg(all(test, wz_lent))]
+            #[cfg(all(test, wz_face_spans))]
             places,
         })
     }
@@ -141,13 +141,13 @@ impl SetSource {
     }
 
     /// How many places the session's faces take.
-    #[cfg(all(test, any(wz_lent, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
     pub(super) fn places(&self) -> usize {
         self.places
     }
 
     /// Where the span of place `at` starts: none for a place whose face has no peer.
-    #[cfg(all(test, wz_lent))]
+    #[cfg(all(test, wz_face_spans))]
     pub(super) fn span_start(&self, at: usize) -> Option<usize> {
         let index = at.checked_sub(usize::from(!self.dial))?;
         Some(self.spans.as_ptr() as usize + index * self.span)
@@ -155,7 +155,7 @@ impl SetSource {
 
     /// What each pool of the session's peers' rows holds now, read through its key arena: read by
     /// the tests of faces beside the dial role's.
-    #[cfg(all(test, wz_lent, any(feature = "listen", feature = "group")))]
+    #[cfg(all(test, wz_face_spans, any(feature = "listen", feature = "group")))]
     pub(super) fn pool_counts(&self) -> Option<wz_session_core::peer_tables::PeerPoolCounts> {
         wz_session_core::peer_tables::peer_pool_counts(self.keys)
     }

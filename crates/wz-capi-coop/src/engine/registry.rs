@@ -60,7 +60,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::key_arena::{lend_region, KeySpace};
 #[cfg(wz_face_spans)]
 use wz_session_core::limits::SessionLimits;
-#[cfg(wz_lent)]
+#[cfg(any(wz_lent, all(test, wz_face_spans)))]
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
@@ -276,7 +276,7 @@ impl Sets {
     /// How many places the session's faces take: the places of every table of the session's faces,
     /// as the table made by these sets has them (`FaceTable::places`). Read by the tests that build
     /// a face table of their own (`test_faces`).
-    #[cfg(all(test, any(wz_lent, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
     pub(super) fn face_places(&self) -> usize {
         self.source.places()
     }
@@ -2850,11 +2850,11 @@ unsafe fn let_go(app: &mut ManuallyDrop<App>) {
 
 /// A face table of the registry's tests, as the engine's is to the registry: each face's set built
 /// where its place lies by the registry under test, and released with the face.
-#[cfg(all(test, any(wz_lent, wz_on_use)))]
+#[cfg(all(test, any(wz_face_spans, wz_on_use)))]
 pub(super) mod test_faces {
     use super::*;
     #[cfg(any(
-        wz_lent,
+        wz_face_spans,
         all(
             feature = "std",
             feature = "liveliness",
@@ -2880,7 +2880,7 @@ pub(super) mod test_faces {
         ),
         wz_round,
         any(
-            wz_lent,
+            wz_face_spans,
             all(
                 feature = "std",
                 feature = "liveliness",
@@ -2901,7 +2901,7 @@ pub(super) mod test_faces {
         ),
         not(wz_round),
         any(
-            wz_lent,
+            wz_face_spans,
             all(
                 feature = "std",
                 feature = "liveliness",
@@ -2921,7 +2921,7 @@ pub(super) mod test_faces {
             feature = "declarations-synced-event"
         )),
         any(
-            wz_lent,
+            wz_face_spans,
             all(
                 feature = "std",
                 feature = "liveliness",
@@ -2939,7 +2939,7 @@ pub(super) mod test_faces {
     /// the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
-        wz_lent,
+        wz_face_spans,
         all(
             feature = "std",
             feature = "liveliness",
@@ -3043,7 +3043,7 @@ pub(super) mod test_faces {
     /// as the engine makes a face's: the key it is found by. Read by the lent registry's tests and
     /// by the on-use registry's test of owed tokens.
     #[cfg(any(
-        wz_lent,
+        wz_face_spans,
         all(
             feature = "std",
             feature = "liveliness",
@@ -3086,7 +3086,7 @@ pub(super) mod test_faces {
     /// Face `id` at the first free place of `state`'s table of faces: `None` past every place.
     #[cfg(all(
         any(feature = "listen", feature = "group"),
-        any(wz_lent, all(feature = "std", feature = "liveliness"))
+        any(wz_face_spans, all(feature = "std", feature = "liveliness"))
     ))]
     pub(in crate::engine) fn add_in(
         state: &mut super::super::SessionState<()>,
@@ -3100,7 +3100,7 @@ pub(super) mod test_faces {
     /// what it still owes kept in `state`'s departed part first, then its place with its row.
     #[cfg(all(
         any(feature = "listen", feature = "group"),
-        any(wz_lent, all(feature = "std", feature = "liveliness"))
+        any(wz_face_spans, all(feature = "std", feature = "liveliness"))
     ))]
     pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
         // The legs of a test's gets are its own, held apart from what its faces hold.
@@ -3119,7 +3119,7 @@ pub(super) mod test_faces {
     /// The row of face `id`, which `faces` holds.
     #[cfg(all(
         any(feature = "listen", feature = "group"),
-        any(wz_lent, all(feature = "std", feature = "liveliness"))
+        any(wz_face_spans, all(feature = "std", feature = "liveliness"))
     ))]
     pub(in crate::engine) fn row_in(faces: &mut FaceTable<()>, id: FaceId) -> &mut FaceRow {
         let held = faces.held(id);
@@ -3586,7 +3586,7 @@ mod leg_tests {
 // does; a build of the region's form is held by the region's tests (`crate::tests::region`). Each
 // test builds the registry of the build under test, so those of faces beside the dial role's are
 // built where the build takes such faces (`listen`, `group`).
-#[cfg(all(test, wz_lent))]
+#[cfg(all(test, wz_face_spans))]
 mod tests {
     //! Each face's set is lent its rows from its place's span of the session's arena as the face is
     //! made: the session takes no memory but its arena.
@@ -3596,9 +3596,12 @@ mod tests {
     use super::*;
     use crate::arena::{AllocatorMemory, SessionArena};
     use wz_session_core::bounded::{seq_rows, BoundedVec, RowCounts, SeqPlace};
-    use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, PeerTables};
+    #[cfg(wz_lent)]
+    use wz_session_core::peer_tables::PeerTables;
+    use wz_session_core::peer_tables::{PeerPoolRows, PeerRows};
     use wz_session_core::reply_stage::FinalStaging;
     use wz_session_core::sample::QosLevel;
+    #[cfg(wz_lent)]
     use wz_session_core::slot_observer::RequesterRows;
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
@@ -3630,10 +3633,44 @@ mod tests {
 
     /// A session's state, its parts lent their tables from `arena` and its keys kept in the key
     /// arena lent from it, and that arena: the state first, so its tables go before the memory they
-    /// lie in.
+    /// lie in. Where the tables lie in a region, its block last: the state's handles let go of
+    /// what lies in it first.
     struct Held {
         state: super::super::SessionState<()>,
         arena: SessionArena,
+        #[cfg(not(wz_lent))]
+        _block: RegionMemory,
+    }
+
+    /// A zeroed region of a session whose engine keeps no record beside a face's row, given back
+    /// when dropped.
+    #[cfg(not(wz_lent))]
+    struct RegionMemory(NonNull<crate::region::StateRegion<()>>);
+
+    #[cfg(not(wz_lent))]
+    impl RegionMemory {
+        fn zeroed() -> Self {
+            let layout = core::alloc::Layout::new::<crate::region::StateRegion<()>>();
+            // SAFETY: the layout is of a type of some bytes.
+            let at = unsafe { alloc::alloc::alloc_zeroed(layout) };
+            Self(NonNull::new(at.cast()).expect("the test allocator answers"))
+        }
+    }
+
+    #[cfg(not(wz_lent))]
+    impl Drop for RegionMemory {
+        fn drop(&mut self) {
+            // SAFETY: the region is dropped once, in place (its handles' fields are `MaybeUninit`s
+            // the drop leaves to the handles, dropped before it), then the block goes back with
+            // the layout it was given with.
+            unsafe {
+                core::ptr::drop_in_place(self.0.as_ptr());
+                alloc::alloc::dealloc(
+                    self.0.as_ptr().cast::<u8>(),
+                    core::alloc::Layout::new::<crate::region::StateRegion<()>>(),
+                );
+            }
+        }
     }
 
     /// A registry whose arena lends the tables of `faces` faces, one row of each table, and pools
@@ -3661,9 +3698,49 @@ mod tests {
         try_held_as(faces, pools, dial, observer_rows()).expect("the arena has the rows")
     }
 
+    /// The session's state [`held_as`] opens where its tables lie in a region: the application's
+    /// half and the legs in the region's head, bound to `rows`, and, lent from an arena after it,
+    /// the pools, a span for each place's set and the owed tokens, as the engine's open lends them;
+    /// or why the open refused it.
+    #[cfg(not(wz_lent))]
+    fn try_held_as(
+        faces: usize,
+        pools: PeerPoolRows,
+        dial: bool,
+        rows: wz_session_core::session_tables::TableRows,
+    ) -> Result<Held, LendRefused> {
+        let limits = SessionLimits::defaults();
+        let block = RegionMemory::zeroed();
+        let mut arena =
+            SessionArena::of_bytes(1 << 20, &AllocatorMemory).expect("the host has the memory");
+        let peers = test_peers(faces, pools, dial);
+        // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
+        // the state, whose handles let go of what lies in it first (`Held`).
+        let state = unsafe {
+            let keys = crate::region::StateRegion::place(block.0, &limits);
+            let registry = crate::region::StateRegion::registry_at(block.0);
+            lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
+            let sets = Sets::reserved(arena.arena_mut(), keys, &peers, limits)?;
+            let departed = Departed::lent(arena.arena_mut(), keys, peers.owed_tokens())?;
+            let app = placed::RegistryRegion::bind(registry, &limits, &rows);
+            #[cfg(feature = "query")]
+            let gets = placed::RegistryRegion::gets(registry);
+            #[cfg(not(feature = "query"))]
+            let gets = super::super::NoGets;
+            let table = placed::RegistryRegion::faces(registry, sets);
+            super::test_faces::state_of(app, departed, table, keys, gets)
+        };
+        Ok(Held {
+            state,
+            arena,
+            _block: block,
+        })
+    }
+
     /// The session's state [`held_as`] opens, the application's tables and lists lent `rows`, each
     /// part written at its place in this frame and read out of it into the state as the engine's is
     /// made (`test_faces::state_of`), or why the open refused it.
+    #[cfg(wz_lent)]
     fn try_held_as(
         faces: usize,
         pools: PeerPoolRows,
@@ -3726,6 +3803,7 @@ mod tests {
     }
 
     /// The tables of gets a test's registry of `faces` faces is lent: one row each.
+    #[cfg(wz_lent)]
     fn test_gets(faces: usize) -> GetTables {
         GetTables {
             rows: RequesterRows {
@@ -3754,6 +3832,7 @@ mod tests {
     }
 
     /// The counts the registry's own lines are lent for a test's registry of `faces` faces.
+    #[cfg(wz_lent)]
     fn registry_counts(faces: usize, pools: PeerPoolRows) -> RowCounts {
         let rows = observer_rows();
         let peers = test_peers(faces, pools, true);
@@ -3893,6 +3972,7 @@ mod tests {
     /// describes: each face's record holds its set. Turned red by a part read off other lines than
     /// the ones the open walks, by a line of sets or of marks left in the registry's description,
     /// by legs a set describes, or by a peer's part without the row its side composes keys in.
+    #[cfg(wz_lent)]
     #[test]
     fn the_plans_parts_of_the_registry_are_the_lines_of_their_counts() {
         let takes_faces = cfg!(any(feature = "listen", feature = "group"));
@@ -4000,6 +4080,7 @@ mod tests {
     /// session's token pool, and nothing of the registry's description lends one. Turned red by the
     /// owed tokens' line left in another description or lent another count.
     #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
+    #[cfg(wz_lent)]
     #[test]
     fn the_owed_tokens_are_lent_at_the_departed_part_exactly_their_line() {
         let pools = PeerPoolRows {
@@ -4036,6 +4117,7 @@ mod tests {
     /// left in the registry's description, by a relation lent another count, or by a plan's part
     /// read off lines other than the ones the legs are lent by.
     #[cfg(feature = "query")]
+    #[cfg(wz_lent)]
     #[test]
     fn the_legs_are_lent_at_the_gets_part_exactly_their_lines() {
         let faces = if cfg!(any(feature = "listen", feature = "group")) {
@@ -4117,6 +4199,7 @@ mod tests {
     /// counted, so the line is lent the subscriptions alone whichever count it reads. The CONTROL
     /// is the same open counting the table's own rows. Turned red by an entities' line of another
     /// room, or by a walk that lends a line past its room.
+    #[cfg(wz_lent)]
     #[test]
     fn a_count_past_a_lines_room_refuses_the_open() {
         use wz_session_core::session_tables::{TableRows, SUBSCRIBER_ROWS};
@@ -4172,6 +4255,7 @@ mod tests {
     /// stands. The CONTROL is the key the declaration holds before the drop. Turned red by a hold
     /// whose drop does not let its tables go (`AppHold`'s `Drop` not calling `let_go`), whose key
     /// then stays counted.
+    #[cfg(wz_lent)]
     #[test]
     fn the_applications_half_gives_back_its_keys_as_it_drops_apart_from_the_registry() {
         let pools = PeerPoolRows {
