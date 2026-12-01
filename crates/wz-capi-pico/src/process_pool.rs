@@ -8,7 +8,7 @@
 //! # What they hold
 //!
 //! Each kind of object has a pool of its own (`crate::object_slot::Kind`): the objects behind the
-//! owned handles (on the tokio engine its sessions, publishers and queriers, and the samples,
+//! owned handles (on the tokio engine its sessions and queriers, and the samples,
 //! replies, queries and encodings a program holds), and what a program makes before any session:
 //! its configs and the hellos it keeps. Beside them lie three pools of payload blocks: the bytes the
 //! owned payloads, strings and slices carry, each in a block of the smallest of the three whose
@@ -41,7 +41,7 @@
 //! a held value is bounded by the build's value of it (`crate::config_limits`), so an open past
 //! the region is one past the counts a program reserved through the doors. The build's counts
 //! are `HELD_SESSIONS` sessions, each holding as many entities as the session limits the library
-//! opens under admit within the build's values (`MAX_PUBLISHERS`, and for the gets it holds
+//! opens under admit within the build's values (for the gets it holds
 //! pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
 //! `HELD_SAMPLES`,
 //! `HELD_REPLIES`, `HELD_QUERIES` and `HELD_ENCODINGS` of the values it holds, `HELD_CONFIGS`
@@ -154,7 +154,6 @@ const fn block_of(bytes: usize) -> usize {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
     pub(crate) sessions: usize,
-    pub(crate) publishers: usize,
     pub(crate) samples: usize,
     pub(crate) replies: usize,
     pub(crate) queries: usize,
@@ -190,7 +189,6 @@ impl Counts {
     /// No object of any kind: what a reckoning of some counts leaves the others at.
     const NONE: Self = Self {
         sessions: 0,
-        publishers: 0,
         samples: 0,
         replies: 0,
         queries: 0,
@@ -533,7 +531,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
     let sessions = stated.sessions;
     Ok(Counts {
         sessions,
-        publishers: planned!(per_session(stated.publishers, sessions)),
         samples: stated.samples,
         replies: stated.replies,
         queries: stated.queries,
@@ -690,12 +687,9 @@ impl Plan {
         // An entity of the cooperative engine lies in its own session's arena, as many as the
         // limit that session opened under admits (`crate::object_slot::held_places`): a pool of
         // the process's would let one session's entities spend another's.
-        #[cfg(feature = "engine-tokio")]
-        {
-            plan = plan.with::<crate::pubsub::PublisherState>(Kind::Publisher, objects.publishers);
-        }
-        // A subscriber, a queryable, a liveliness token and a liveliness subscriber keep no place:
-        // their handles are their rows (`crate::entity_handle::EntityHandle`).
+        // A publisher, a subscriber, a queryable, a liveliness token and a liveliness subscriber
+        // keep no place: their handles are their engine and their row
+        // (`crate::entity_handle::EntityHandle`, `crate::pubsub::PublisherHandle`).
         plan = plan.with::<crate::pubsub::KeptSample>(Kind::Sample, objects.samples);
         #[cfg(feature = "query")]
         {
@@ -1296,10 +1290,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
     };
     let built = Counts {
         sessions: caps::HELD_SESSIONS,
-        publishers: match each::<{ caps::MAX_PUBLISHERS }>(limits.max_publishers()) {
-            Some(publishers) => publishers,
-            None => 0,
-        },
         // Each of these at the bound of its limit, which a count left at zero takes.
         samples,
         replies,
@@ -1374,13 +1364,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
     };
     #[cfg(feature = "engine-tokio")]
     let entities = Counts {
-        publishers: planned!(per_session(
-            match each::<{ caps::MAX_PUBLISHERS }>(limits.max_publishers()) {
-                Some(publishers) => publishers,
-                None => 0,
-            },
-            sessions,
-        )),
         queriers: planned!(entity_count::<{ caps::MAX_QUERIERS }>(
             cfg!(feature = "query"),
             limits.max_queriers(),
@@ -1516,7 +1499,6 @@ impl Counts {
         // Destructured whole, so a count added to the struct is refused here until it is scaled.
         let Self {
             sessions,
-            publishers,
             samples,
             replies,
             queries,
@@ -1537,7 +1519,6 @@ impl Counts {
         let each = |count: usize| count.saturating_mul(programs);
         Self {
             sessions: each(sessions),
-            publishers: each(publishers),
             samples: each(samples),
             replies: each(replies),
             queries: each(queries),
@@ -1806,7 +1787,6 @@ mod tests {
         }
         let one = Counts {
             sessions: 1,
-            publishers: 2,
             samples: 7,
             replies: 8,
             queries: 9,
@@ -1828,7 +1808,6 @@ mod tests {
             one.times(3),
             Counts {
                 sessions: 3,
-                publishers: 6,
                 samples: 21,
                 replies: 24,
                 queries: 27,
@@ -2040,13 +2019,12 @@ mod tests {
         }
     }
 
-    /// What no limit bounds is as stated: the publishers per session, the rest for all; the kept
-    /// hellos only in a build that scouts.
+    /// What no limit bounds is as stated, for all sessions together; the kept hellos only in a build
+    /// that scouts.
     #[test]
     fn what_no_limit_bounds_is_as_stated() {
         let stated = Counts {
             sessions: 3,
-            publishers: 2,
             samples: 5,
             replies: 6,
             queries: 7,
@@ -2065,7 +2043,6 @@ mod tests {
             link_events_listeners: 1,
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
-        assert_eq!(objects.publishers, 6);
         assert_eq!(
             (
                 objects.samples,
@@ -2103,7 +2080,7 @@ mod tests {
     fn counts_past_the_address_space_are_refused() {
         let stated = Counts {
             sessions: usize::MAX,
-            publishers: 2,
+            keyexprs: 2,
             ..counts()
         };
         assert_eq!(resolve(&stated, &BOUNDED), Err(Unplanned::TooLarge));
@@ -2142,7 +2119,7 @@ mod tests {
     #[test]
     fn a_kind_never_takes_a_slot_of_another_kind_of_the_same_size() {
         let mut memory = Memory([0; 512]);
-        let plan = plan_of(&[(Kind::Sample, 1, 16), (Kind::Publisher, 1, 16)]);
+        let plan = plan_of(&[(Kind::Sample, 1, 16), (Kind::Config, 1, 16)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
@@ -2154,7 +2131,7 @@ mod tests {
             "the sample pool is full, whatever the publisher pool holds"
         );
         let publisher = pools
-            .take(Kind::Publisher, 16)
+            .take(Kind::Config, 16)
             .expect("the publisher's own slot");
         assert_ne!(sample, publisher);
         let report = pools.report(0);
@@ -2173,13 +2150,13 @@ mod tests {
     #[test]
     fn a_place_goes_back_to_the_pool_it_lies_in_past_an_empty_one() {
         let mut memory = Memory([0; 512]);
-        let plan = plan_of(&[(Kind::Publisher, 2, 16), (Kind::Sample, 1, 64)]);
+        let plan = plan_of(&[(Kind::Config, 2, 16), (Kind::Sample, 1, 64)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
         let last_publisher = {
-            let _first = pools.take(Kind::Publisher, 16).expect("a free slot");
-            pools.take(Kind::Publisher, 16).expect("a free slot")
+            let _first = pools.take(Kind::Config, 16).expect("a free slot");
+            pools.take(Kind::Config, 16).expect("a free slot")
         };
         let sample = pools.take(Kind::Sample, 64).expect("the one sample slot");
         assert!(pools.give_back(sample), "the sample's place is the pools'");
@@ -2189,7 +2166,7 @@ mod tests {
             "it went back to its own pool, past the empty one"
         );
         assert!(pools.give_back(last_publisher));
-        assert_eq!(pools.take(Kind::Publisher, 16), Some(last_publisher));
+        assert_eq!(pools.take(Kind::Config, 16), Some(last_publisher));
         assert_eq!(pools.take(Kind::Config, 16), None, "no slot of its own");
     }
 
@@ -2198,18 +2175,18 @@ mod tests {
     #[test]
     fn a_full_pool_refuses_and_a_slot_given_back_is_taken_again() {
         let mut memory = Memory([0; 512]);
-        let plan = plan_of(&[(Kind::Publisher, 2, 16), (Kind::Sample, 3, 64)]);
+        let plan = plan_of(&[(Kind::Config, 2, 16), (Kind::Sample, 3, 64)]);
         let bytes = plan.bytes().expect("small");
         assert_eq!(bytes, 2 * 16 + 3 * 64);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
 
-        let first = pools.take(Kind::Publisher, 16).expect("a free slot");
-        let second = pools.take(Kind::Publisher, 16).expect("a free slot");
+        let first = pools.take(Kind::Config, 16).expect("a free slot");
+        let second = pools.take(Kind::Config, 16).expect("a free slot");
         assert_ne!(first, second);
         assert_eq!(
-            pools.take(Kind::Publisher, 16),
+            pools.take(Kind::Config, 16),
             None,
             "two slots and both are held"
         );
@@ -2236,7 +2213,7 @@ mod tests {
 
         assert!(pools.give_back(second));
         assert_eq!(
-            pools.take(Kind::Publisher, 16),
+            pools.take(Kind::Config, 16),
             Some(second),
             "the slot given back is taken again"
         );
@@ -2262,7 +2239,7 @@ mod tests {
     #[test]
     fn a_class_reports_the_bytes_of_slots_smaller_than_its_own() {
         let mut memory = Memory([0; 512]);
-        let plan = plan_of(&[(Kind::Sample, 2, 48), (Kind::Publisher, 1, 64)]);
+        let plan = plan_of(&[(Kind::Sample, 2, 48), (Kind::Config, 1, 64)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let pools = unsafe { Pools::over(base, &plan, Origin::Program) };
@@ -2301,7 +2278,7 @@ mod tests {
     #[test]
     fn a_pool_hands_out_untouched_slots_in_order_and_lays_none() {
         let mut memory = Memory([0xA5; 512]);
-        let plan = plan_of(&[(Kind::Publisher, 3, 16)]);
+        let plan = plan_of(&[(Kind::Config, 3, 16)]);
         let bytes = plan.bytes().expect("small");
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
@@ -2316,21 +2293,17 @@ mod tests {
             // SAFETY: the slots lie within the memory.
             NonNull::new(unsafe { base.as_ptr().add(index * 16) }).expect("in the array")
         };
-        let first = pools.take(Kind::Publisher, 16).expect("an untouched slot");
+        let first = pools.take(Kind::Config, 16).expect("an untouched slot");
         assert_eq!(first, slot(0), "the lowest untouched slot first");
-        assert_eq!(pools.take(Kind::Publisher, 16), Some(slot(1)));
+        assert_eq!(pools.take(Kind::Config, 16), Some(slot(1)));
         assert!(pools.give_back(first));
         assert_eq!(
-            pools.take(Kind::Publisher, 16),
+            pools.take(Kind::Config, 16),
             Some(first),
             "a slot given back is taken before an untouched one"
         );
-        assert_eq!(pools.take(Kind::Publisher, 16), Some(slot(2)));
-        assert_eq!(
-            pools.take(Kind::Publisher, 16),
-            None,
-            "three slots, all held"
-        );
+        assert_eq!(pools.take(Kind::Config, 16), Some(slot(2)));
+        assert_eq!(pools.take(Kind::Config, 16), None, "three slots, all held");
         assert_eq!(pools.report(0).refused, 1);
         for index in 0..3 {
             assert!(pools.give_back(slot(index)));
@@ -2393,11 +2366,6 @@ mod tests {
             "session",
             Kind::Session,
             core::mem::size_of::<crate::session::SessionPlace>(),
-        );
-        row(
-            "publisher",
-            Kind::Publisher,
-            core::mem::size_of::<crate::pubsub::PublisherState>(),
         );
         row(
             "sample",
@@ -2677,17 +2645,6 @@ mod tests {
             ]
         );
         assert_eq!(objects.encodings, caps::HELD_ENCODINGS);
-        let limits = session_limits();
-        let per_session = |value: Quota, build: usize| {
-            value
-                .lent_under(Quota::at_most(build))
-                .expect("the session's limits are within the build's")
-                * caps::HELD_SESSIONS
-        };
-        assert_eq!(
-            objects.publishers,
-            per_session(limits.max_publishers(), caps::MAX_PUBLISHERS)
-        );
     }
 
     /// Each pool of the build's plan takes as many objects as its count and refuses, counted, the
@@ -2720,8 +2677,6 @@ mod tests {
         };
         #[cfg(feature = "engine-tokio")]
         check(Kind::Session);
-        #[cfg(feature = "engine-tokio")]
-        check(Kind::Publisher);
         check(Kind::Sample);
         #[cfg(feature = "query")]
         check(Kind::Reply);

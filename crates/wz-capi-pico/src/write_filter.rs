@@ -95,6 +95,44 @@ impl<'a> PicoSession<'a> {
     }
 }
 
+/// Declare an entity's key `keyexpr` (`existing` when the caller's key is that declaration
+/// already), its id and its write filter on `plane`, by one request to the engine
+/// ([`wz_capi_port::SessionEngine::declare_filtered`]), the filter's record keeping `schema`, the
+/// schema of the entity's encoding: the filter, and what the engine answered of the entity (its id,
+/// its key as the record keeps it and as the wire names it). An engine whose record lends no key
+/// refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`; a refusal of the engine is
+/// answered by its cause ([`Door::WriteFilter`]). One body for the publisher and the querier.
+pub(crate) fn declare_filtered(
+    session: PicoSession<'_>,
+    plane: FilterPlane,
+    keyexpr: &str,
+    existing: Option<&DeclaredKeyexpr>,
+    count_local: bool,
+    schema: Option<&[u8]>,
+) -> Result<(WriteFilter, wz_capi_port::DeclaredFiltered), ZResult> {
+    let engine = session.engine;
+    let declared = engine
+        .declare_filtered(FilteredRequest {
+            keyexpr,
+            held: existing.and_then(|existing| existing.held_on(engine)),
+            plane,
+            interest: interest_rule(session.mode),
+            count_local,
+            schema,
+        })
+        .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
+    let filter = WriteFilter {
+        id: declared.filter,
+    };
+    // The key is lent from the filter's record, and an engine that keeps none refuses the
+    // entity, its filter undeclared.
+    if declared.key.is_absent() {
+        filter.retract(engine);
+        return Err(Z_ERR_GENERIC);
+    }
+    Ok((filter, declared))
+}
+
 /// A publisher's or querier's write filter, and the matching listeners declared on it.
 /// Retracting it retires its listeners and releases the Interest it took.
 ///
@@ -170,6 +208,41 @@ impl WriteFilter {
         opts: Option<&wz_session_core::publish_options::PublishOptions>,
     ) -> FilteredPut {
         engine.publish_filtered(self.id, payload, opts)
+    }
+
+    /// The words the ABI keeps the loan of the entity's key in, where the filter's record on
+    /// `engine` keeps them; `None` once the filter is gone or its session closed.
+    pub(crate) fn key_loan(
+        &self,
+        engine: &EngineHold,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        engine.filter_key_loan(self.id)
+    }
+
+    /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
+    /// keeps them; `None` as [`Self::key_loan`] answers none.
+    pub(crate) fn facts(
+        &self,
+        engine: &EngineHold,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        engine.filter_facts(self.id)
+    }
+
+    /// The schema the entity was declared with, where the filter's record on `engine` keeps it
+    /// while the filter stands; `None` for none.
+    pub(crate) fn schema(&self, engine: &EngineHold) -> Option<wz_capi_port::BytesView> {
+        engine.filter_schema(self.id)
+    }
+
+    /// The entity's key as the filter's record on `engine` lends it, with the declaration the
+    /// record holds that it begins with; absent once the filter is gone.
+    pub(crate) fn key(&self, engine: &EngineHold) -> KeyView {
+        match self.key_loan(engine) {
+            // SAFETY: the words are the standing filter's own, as the engine answered them.
+            Some(words) => unsafe { engine.key_of_loan(words) },
+            None => KeyView::ABSENT,
+        }
     }
 
     /// Retract the filter from `engine`, the session it was declared in: the engine retires its
@@ -269,26 +342,8 @@ impl FilteredKey {
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
     ) -> Result<(), ZResult> {
-        let engine = session.engine;
-        let declared = engine
-            .declare_filtered(FilteredRequest {
-                keyexpr,
-                held: existing.and_then(|existing| existing.held_on(engine)),
-                plane,
-                interest: interest_rule(session.mode),
-                count_local,
-                schema: None,
-            })
-            .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
-        let filter = WriteFilter {
-            id: declared.filter,
-        };
-        // The key is lent from the filter's record, and an engine that keeps none refuses the
-        // entity, its filter undeclared.
-        if declared.key.is_absent() {
-            filter.retract(engine);
-            return Err(Z_ERR_GENERIC);
-        }
+        let (filter, declared) =
+            declare_filtered(session, plane, keyexpr, existing, count_local, None)?;
         // SAFETY: the caller's: `at` is room for one, written field by field, once each.
         unsafe {
             core::ptr::addr_of_mut!((*at).filter).write(filter);
@@ -312,13 +367,6 @@ impl FilteredKey {
                 self.key.len,
             ))
         }
-    }
-
-    /// The declaration the key is lent with: what a key made of its loan holds, on the session the
-    /// entity is on.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn own_key(&self) -> Option<wz_capi_port::OwnKey> {
-        self.key.own
     }
 
     /// The loan of the entity's key: the record's text, and `record`, written here, naming

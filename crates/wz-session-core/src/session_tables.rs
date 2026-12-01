@@ -1085,7 +1085,7 @@ impl core::fmt::Debug for KeyLoan {
 
 /// How many words a write filter's row keeps of its entity's facts for the ABI that declared it
 /// ([`FilterFacts`]).
-pub const FILTER_FACTS_WORDS: usize = 2;
+pub const FILTER_FACTS_WORDS: usize = 3;
 
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, as plain
 /// words: what each write of the entity is sent with (a publisher's QoS and the encoding it was

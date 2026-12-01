@@ -432,16 +432,6 @@ pub(crate) struct AdvPubState {
     shared: EngineHold,
     publisher: crate::pubsub::PlainPublisher,
     block: Block,
-    /// R311y559 — the cached `{ start, len }` view of the publisher's key, so
-    /// `ze_advanced_publisher_keyexpr` has stable storage to borrow. Bound
-    /// after boxing, as everywhere else in this crate.
-    ///
-    /// It is the WRAPPED PUBLISHER'S own key, declaration and all, as pico's
-    /// `z_publisher_keyexpr(&pub->_publisher)` is: a put made on the loan
-    /// aliases.
-    loaned_keyexpr: crate::abi::z_loaned_keyexpr_t,
-    /// What the loan names besides the key's text, in the state with the session it names.
-    record: crate::keyexpr::RecordKey,
 }
 
 impl AdvPubState {
@@ -466,26 +456,6 @@ impl crate::object_slot::SessionEntity for AdvPubState {
     #[cfg(feature = "engine-tokio")]
     fn kept_engine(&self) -> &EngineHold {
         &self.shared
-    }
-}
-
-/// Point the cached loan of the advanced publisher at `state` at its publisher's own key, naming
-/// the engine where the state reaches it. Runs once the state sits at its final address.
-///
-/// # Safety
-/// `state` is a live state filled in a place
-/// [`Slot::take_entity`](crate::object_slot::Slot::take_entity) took, read through the pointer it
-/// was filled at, and its owner holds it.
-unsafe fn bind_advanced_publisher(state: *mut AdvPubState) {
-    // SAFETY: the caller's.
-    let engine = unsafe { crate::object_slot::entity_engine(state) };
-    // SAFETY: the caller's: the publisher, the record and the loan are fields of their own, apart
-    // from the engine's count.
-    unsafe {
-        let loan = (*state)
-            .publisher
-            .lend(engine, &mut *core::ptr::addr_of_mut!((*state).record));
-        core::ptr::addr_of_mut!((*state).loaned_keyexpr).write(loan);
     }
 }
 
@@ -618,8 +588,6 @@ pub(crate) unsafe fn declare_advanced_in(
                 shared: EngineHold::clone(session.engine),
                 publisher,
                 block,
-                loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-                record: crate::keyexpr::RecordKey::UNLENT,
             })
         }
     };
@@ -652,9 +620,6 @@ pub(crate) unsafe fn declare_advanced_in(
         unsafe { free_advanced_publisher(state) };
         return Err(code);
     }
-    // Bound where it lies: the place does not move until the undeclare gives it back.
-    // SAFETY: as above; its owner holds it.
-    unsafe { bind_advanced_publisher(state) };
     Ok(state)
 }
 
@@ -2222,20 +2187,30 @@ pub(crate) unsafe fn advanced_publisher_identity(
     // SAFETY: the caller's: a live loaned publisher names a live state in its place.
     let engine = unsafe { crate::object_slot::entity_engine(state) };
     // SAFETY: as above.
-    Some((engine.zid(), unsafe { &(*state).publisher }.entity_id()))
+    Some((
+        engine.zid(),
+        unsafe { &(*state).publisher }.entity_id(engine),
+    ))
 }
 
-/// The cached keyexpr borrow behind a loaned advanced publisher.
+/// The loan of the key of the publisher a loaned advanced publisher wraps, in the words of its
+/// filter's row ([`crate::pubsub::PlainPublisher::lend`]): the wrapped publisher's own key,
+/// declaration and all, as pico's `z_publisher_keyexpr(&pub->_publisher)` is, so a put made on
+/// the loan aliases.
 ///
 /// # Safety
 /// As [`advanced_publisher_identity`].
 pub(crate) unsafe fn advanced_publisher_keyexpr(
     pub_: *const ze_loaned_advanced_publisher_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    match crate::abi::handle_ref::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_) {
-        Some(state) => &state.loaned_keyexpr as *const crate::abi::z_loaned_keyexpr_t,
-        None => core::ptr::null(),
-    }
+    let Some(state) = crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
+    else {
+        return core::ptr::null();
+    };
+    // SAFETY: the caller's: a live loaned publisher names a live state in its place.
+    let engine = unsafe { crate::object_slot::entity_engine(state) };
+    // SAFETY: as above.
+    unsafe { &(*state).publisher }.lend(engine)
 }
 
 /// The `(zid, eid)` identity behind a loaned advanced subscriber, for
