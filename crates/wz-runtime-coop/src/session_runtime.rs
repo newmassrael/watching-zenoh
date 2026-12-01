@@ -207,18 +207,6 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     #[cfg(feature = "session-slot")]
     type EntropyDraw = SessionEntropy;
 
-    // Bound where the session core declares it, which its metadata says (`wz_wrap_actions`,
-    // `build.rs`): this crate's `session-slot` turns the core's on, which takes the item away,
-    // but another crate of the graph can turn the core's on without this crate's.
-    #[cfg(wz_wrap_actions)]
-    fn wrap_actions<T: TimeSource>(
-        actions: SessionLinkActions<Self, T>,
-    ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
-        crate::link_cells::CellRc::try_on_heap(actions)
-            .map(CoopActions::Cell)
-            .ok_or(HeapRefused)
-    }
-
     // The transmit half keeps a handle on the link of its owner's row, which resolves to nothing
     // once the row retired the link (on the fixed-memory profile, on the driver's slot, which
     // always resolves).
@@ -722,46 +710,16 @@ mod cookie_nonce_draw_tests {
         .expect("the heap has room")
     }
 
-    /// A heap with no room for a shared value's cell, or for the cell of a bundle's handle,
-    /// refuses it, and the value is let go of: the open that asked is refused and the program
-    /// goes on. Turned red by `ShareValues::share` or `wrap_actions` making their cells with a
-    /// maker that ends the program on a refused heap, or answering a handle past the refusal.
+    /// A heap with no room for a shared value's cell refuses it, and the value is let go of: the
+    /// open that asked is refused and the program goes on. Turned red by `ShareValues::share`
+    /// making its cell with a maker that ends the program on a refused heap, or answering a
+    /// handle past the refusal.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_value_the_heap_has_no_room_for_is_refused() {
         type Rt = CoopRuntime<StoppedClock>;
         let shared = crate::table_tests::refused(|| <Rt as ShareValues>::share(7u32).err());
         assert_eq!(shared, Some(HeapRefused));
-
-        let runtime = Rt::try_new(StoppedClock).expect("the heap has room");
-        let whole = CellRc::try_boxed(NullDriver).expect("the heap has room");
-        let Ok(owner) = crate::link_cells::CellOwner::of_only(whole) else {
-            panic!("a cell made just now has one handle");
-        };
-        // The link lies in a row of its own, as every link of a cooperative build does.
-        // SAFETY: the place's one reader is the actions, declared after the hold and so let go of
-        // before it.
-        let (place, _hold) = unsafe {
-            crate::owned_session::row_placed::<dyn BoxedLinkDriver, crate::sync::Shared>(
-                <NullDriver as DynSink>::owner_into_dyn_sink(owner),
-            )
-        }
-        .expect("the heap has room");
-        let actions = SessionLinkActions::<Rt, CoopTime<StoppedClock>>::build_placed(
-            place,
-            params(),
-            CoopTime::new(&runtime),
-            |halves| {
-                let (link, kernel) = halves.into_values();
-                Ok::<_, HeapRefused>((
-                    <Rt as ShareValues>::share(link)?,
-                    <Rt as ShareValues>::share(kernel)?,
-                ))
-            },
-        )
-        .expect("the heap has room");
-        let wrapped = crate::table_tests::refused(|| Rt::wrap_actions(actions).err());
-        assert_eq!(wrapped, Some(HeapRefused));
         assert!(
             <Rt as ShareValues>::share(7u32).is_ok(),
             "a heap with room makes the cell"
@@ -964,36 +922,6 @@ mod local_access_tests {
             Ok(1),
             "the refused access wrote nothing"
         );
-    }
-}
-
-// `wrap_actions` named through the trait for the heap profile, in every build whose session
-// core declares it.
-#[cfg(all(test, wz_wrap_actions))]
-mod wrap_actions_tests {
-    use super::*;
-
-    /// A frozen clock, so the runtime names a type without a board.
-    #[derive(Clone, Copy)]
-    struct StoppedClock;
-
-    impl ClockSource for StoppedClock {
-        fn now_us(&self) -> u64 {
-            0
-        }
-    }
-
-    type Runtime = CoopRuntime<StoppedClock>;
-    type Time = CoopTime<StoppedClock>;
-    type Handle = <Runtime as SessionRuntime>::ActionsHandle<Time>;
-
-    /// `wrap_actions` is the trait's in every build whose session core declares it. Turned red
-    /// (E0046, the build of this test fails) by binding it under a cfg narrower than
-    /// `wz_wrap_actions`.
-    #[test]
-    fn wrap_actions_is_bound_where_the_core_declares_it() {
-        let _wrap: fn(SessionLinkActions<Runtime, Time>) -> Result<Handle, HeapRefused> =
-            <Runtime as SessionRuntime>::wrap_actions::<Time>;
     }
 }
 

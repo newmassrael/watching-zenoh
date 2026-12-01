@@ -619,6 +619,15 @@ Each runtime form keeps its own sizing rule (ruling r1): a reserved runtime
 that bound; a growing one (`CoopRuntime::try_new`) grows its table in chunks that never move, as
 its task table grows with no bound; the slot profile's static runtime holds a fixed table.
 
+**The bundle a runtime wraps by value (ruling w1, main session, 2026-12-01).** `wrap_actions`, the
+seam `SessionLinkActions::new_generic` and `joined` make a session's handle through, has no runtime
+and no holder: a cooperative handle names a row somebody keeps and counts nothing, so there is no
+owner to make one of a bundle by value. It leaves `SessionRuntime` for a capability of its own,
+`WrapsActions` (wz-session-core `link`), which the tokio runtime and the core's test runtime
+implement and the cooperative runtime does not: the constructors that need it do not compile over
+a runtime that cannot answer them. Answering `HeapRefused` from the cooperative runtime, which
+names a refusal that is not one, was the choice not taken.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:
