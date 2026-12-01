@@ -15220,6 +15220,136 @@ mod face_reception_tests {
         );
     }
 
+    /// The key of a second subscription of the session, below [`KEY`].
+    #[cfg(feature = "shared-key-ids")]
+    const PROBE: &str = "wz/rx/face/probe";
+
+    /// The resources of a node of fixed key ids under `policy`: a dictionary naming [`KEY`] by id 1
+    /// and [`PROBE`] by id 2, and the `shared` form on its listener.
+    #[cfg(feature = "shared-key-ids")]
+    fn with_two_keys(policy: SessionPolicy) -> SessionResources {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        let at_open = KeyIdsAtOpen {
+            ids: Some(Arc::new(
+                KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary"),
+            )),
+            links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
+        };
+        let mut resources = SessionResources::under(policy);
+        resources.key_ids = KeyIdPlan::new(
+            &at_open,
+            policy.key_wire_form(),
+            &resources.session_limits,
+            &[],
+            &[LISTEN_AT.to_owned()],
+        )
+        .expect("the plan is admitted");
+        resources
+    }
+
+    /// The subscriber declarations the face of `pair` sent its peer after its `before`-th send:
+    /// each subscriber's id and the id its key is named by.
+    #[cfg(feature = "shared-key-ids")]
+    fn subscribers_told(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        before: usize,
+    ) -> Vec<(u64, wz_session_core::wire_id::ExprId)> {
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        use wz_session_core::inbound::InboundFrame;
+        use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+        use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
+        let mut told = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                let NetworkMessage::Declare(declare) = message else {
+                    continue;
+                };
+                if let DeclareOwnedVariant::CodecZenohDeclSubscriber(subscriber) = &declare.body {
+                    let key = match &subscriber.keyexpr.body {
+                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
+                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
+                    };
+                    told.push((subscriber.id, key));
+                }
+            }
+        }
+        told
+    }
+
+    /// A listening node of fixed key ids under `policy` that declared subscriptions on [`KEY`] and
+    /// on [`PROBE`] before a peer dialled it tells the face it accepted of both, each by its
+    /// dictionary id: what the face's peer sends on a key the node was not seen to subscribe to
+    /// is the peer's to drop, and a deployment's peer then sends the probe no one answers.
+    #[cfg(feature = "shared-key-ids")]
+    async fn both_subscriptions_are_told_under(policy: SessionPolicy) {
+        let pair = wz_runtime_tokio_test_support::establish_capability_pair_between(
+            0x05,
+            0x06,
+            false,
+            false,
+            |_| {},
+        )
+        .await;
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            with_two_keys(policy),
+        )
+        .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        for key in [KEY, PROBE] {
+            shared
+                .port_subscriber(key.to_owned(), Locality::Any, Arc::clone(&sink))
+                .expect("the id space has room");
+        }
+        let before = pair.resp_driver.snapshot().sends.len();
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let mut keys: Vec<_> = subscribers_told(&pair, before)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [1, 2],
+            "each subscription told once, by its dictionary id"
+        );
+    }
+
+    /// Under the build's policies.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn both_subscriptions_are_told_to_an_accepted_face() {
+        both_subscriptions_are_told_under(SessionPolicy::defaults()).await;
+    }
+
+    /// Under the policies of a deployment of fixed key ids, whose declarations are replayed paced.
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test(start_paused = true)]
+    async fn both_subscriptions_are_told_to_an_accepted_face_under_fixed_keys() {
+        use wz_session_core::policy::POLICIES;
+        use wz_session_core::policy_document::Profile;
+        let mut policy = SessionPolicy::defaults();
+        let Some(profile) = Profile::find("fixed-keys") else {
+            return;
+        };
+        for statement in profile.statements {
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.id() == statement.policy)
+                .expect("declared");
+            if entry.select(&mut policy, statement.value).is_err() {
+                return;
+            }
+        }
+        both_subscriptions_are_told_under(policy).await;
+    }
+
     /// A node that ends its push to a peer with the initial interest's Final, as the pico ABI's
     /// does, hears on an accepted face as well.
     #[tokio::test(start_paused = true)]
