@@ -602,6 +602,19 @@ the long-term basis; the step itself had landed on 2026-11-30:
   read. Keeping `Cell` for this profile, or a counted program handle (`SlotRef`'s form), were the
   choices not taken.
 
+**Where the program's handle reads its gate (ruling g2, main session, 2026-12-01).** A gate beside
+the actions in the owner's cell is freed with them, so a handle kept past the session could not
+read it. The gates of the sessions a drive loop spawns lie in a table its runtime owns (lent cells,
+as the engine's session tables are), one slot for each session, each with a generation; the
+program's handle is the slot and the generation, counts nothing, and reads the actions only while
+the slot holds that generation. That the table outlives every handle is a rule of the types: the
+handle borrows the table's owner, or the table is `'static` where its runtime is (an MCU's
+executor, so a fixed table falls out of the same model). The number of slots is the runtime's
+configured bound on its sessions, and an open past it is refused naming that bound. A program
+closure that outlives a call (an event sink) takes its handle from the runtime it lives under.
+A gate in its own counted cell, and a process-wide table of its own bound, were the choices not
+taken.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:
