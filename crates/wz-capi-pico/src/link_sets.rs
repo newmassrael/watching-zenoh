@@ -404,11 +404,12 @@ mod tests {
     }
 
     /// The doors over sessions of the cooperative engine, opened from configs that state the
-    /// session's `entity-link-restriction`.
+    /// session's `entity-link-restriction` and the entities the tests hold.
     #[cfg(all(
         not(feature = "engine-tokio"),
         feature = "peer",
-        feature = "config-policy"
+        feature = "config-policy",
+        feature = "config-limits"
     ))]
     mod sessions {
         use core::ffi::{c_void, CStr};
@@ -422,18 +423,20 @@ mod tests {
         use crate::{
             z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
             z_closure_reply, z_closure_reply_move, z_closure_sample, z_closure_sample_move,
-            z_config_default, z_config_drop, z_config_loan_mut, z_config_move,
-            z_declare_subscriber, z_open, z_owned_bytes_t, z_owned_closure_query_t,
-            z_owned_closure_reply_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
-            z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put,
-            z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
+            z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_open,
+            z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
+            z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t, z_publisher_drop,
+            z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
             z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
         };
 
         /// A session opened from a config that names `locator` under `key`, its
-        /// `entity-link-restriction` stated `value`; `None` where the build's domain has no
-        /// such value, which leaves the case to a build that has it.
-        unsafe fn open(key: u8, locator: &str, value: &CStr) -> Option<z_owned_session_t> {
+        /// `entity-link-restriction` stated `value`, which the test build's domain holds both
+        /// values of, and room for the entities a test holds at once: four subscribers, two
+        /// publishers and the keys they declare, past the one subscriber a session of this
+        /// ABI opens with (`[limit.pico_open]` of `MAX_SUBSCRIPTIONS`).
+        unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
             let locator = CString::new(locator).expect("a locator");
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
@@ -441,21 +444,29 @@ mod tests {
                 zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
                 Z_OK
             );
-            let stated = zext_config_policy(
-                z_config_loan_mut(&mut config),
-                c"entity-link-restriction".as_ptr(),
-                value.as_ptr(),
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                    c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
+                ),
+                Z_OK
             );
-            if stated != Z_OK {
-                z_config_drop(z_config_move(&mut config));
-                return None;
-            }
+            assert_eq!(
+                zext_config_policy(
+                    z_config_loan_mut(&mut config),
+                    c"entity-link-restriction".as_ptr(),
+                    value.as_ptr(),
+                ),
+                Z_OK,
+                "the test build's domain of entity-link-restriction holds {value:?}"
+            );
             let mut session: z_owned_session_t = core::mem::zeroed();
             assert_eq!(
                 z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
                 Z_OK
             );
-            Some(session)
+            session
         }
 
         unsafe fn close(mut session: z_owned_session_t) {
@@ -507,9 +518,7 @@ mod tests {
         fn every_door_refuses_a_set_while_the_policy_is_off() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts null.
             unsafe {
-                let Some(session) = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off") else {
-                    return;
-                };
+                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
                 let zs = z_session_loan(&session);
                 let one = zext_link_set_t { slots: 1 };
                 let key = key("demo/links/off");
@@ -714,13 +723,8 @@ mod tests {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let Some(listener) = open(Z_CONFIG_LISTEN_KEY, &locator, c"off") else {
-                    return;
-                };
-                let Some(dialler) = open(Z_CONFIG_CONNECT_KEY, &locator, c"on") else {
-                    close(listener);
-                    return;
-                };
+                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
                 let (dialled, other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let (to_dialled, to_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let counter = |count: &AtomicUsize| -> *mut c_void {
