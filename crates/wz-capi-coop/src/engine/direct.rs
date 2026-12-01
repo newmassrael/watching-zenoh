@@ -5504,10 +5504,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Ok(bound_us.min(core.ledger.next_due_us()))
     }
 
-    /// Step the pump with nothing of the session held: its own bookkeeping when it is due or owes
-    /// what was asked of it from outside, then the units of input its link holds, the Router lent
-    /// for them. A step that took nothing serves the pump, which tells its session of a link that
-    /// is gone. A pump that ended has its life looked at by the next look, at once. The link's send
+    /// Step the pump with nothing of the session held: the units of input its link holds, the
+    /// Router lent for them, with its own bookkeeping after the first of them when it is due or
+    /// owes what was asked of it from outside, so its lease is judged after what its peer sent
+    /// last. A step that took nothing serves the pump, which tells its session of a link that is
+    /// gone. A pump that ended has its life looked at by the next look, at once. The link's send
     /// part is not held for the step: a send a callback of a record makes inside it, or another
     /// thread makes meanwhile, holds that part itself.
     fn pump_turn(
