@@ -1135,13 +1135,29 @@ impl AppDatagramSocket {
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
-            DatagramRead::End => Err(AppLinkError::Closed),
+            // The end of the link, with the cause the program said of it when it said one.
+            DatagramRead::End => Err(self
+                .held
+                .transport
+                .with(|table| table.stated_cause(handle))
+                .map_or(AppLinkError::Closed, AppLinkError::Stated)),
         }
     }
 }
 
 impl DatagramSocket for AppDatagramSocket {
     type Error = AppLinkError;
+
+    /// A receive that found the link's end ends the link, as a stream's does: with the cause the
+    /// program said, else as the peer's close. A failed send ends nothing.
+    fn lost_cause_of(error: &AppLinkError) -> Option<wz_session_core::link::LostCause> {
+        use wz_session_core::link::LostCause;
+        match *error {
+            AppLinkError::Stated(cause) => Some(LostCause::Stated(cause)),
+            AppLinkError::Closed => Some(LostCause::PeerClosed),
+            _ => None,
+        }
+    }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
     // with the stack; no stack of the platform's sockets is made of it, which is what these are.
@@ -2288,6 +2304,46 @@ mod tests {
             Ok(Some((2, SocketAddr::from(([192, 0, 2, 10], 7000)))))
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
+    }
+
+    /// A datagram link the program ends reads what it queued, then ends: with the cause the
+    /// program said, else as the peer's close, which is what the link's loss is told as. Turned
+    /// red by an end read with no cause although one was said, or a send failure read as an end.
+    #[test]
+    fn a_datagram_link_the_program_ends_ends_with_the_cause_it_said() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        let (_script, transport) = transport();
+        let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
+        for stated in [Some(cause), None] {
+            let socket = AppDatagramSocket::dial(
+                &session(&transport, 64),
+                &AppWaits::new(Arc::clone(&transport)),
+                PEER,
+            )
+            .unwrap();
+            let handle = socket.held.handle;
+            transport.received(handle, b"in", None).unwrap();
+            if let Some(cause) = stated {
+                transport
+                    .with(|table| table.state_cause(handle, cause))
+                    .unwrap();
+            }
+            transport.event(handle, ProgramEvent::Closed).unwrap();
+            let mut buf = [0u8; 8];
+            assert_eq!(
+                socket.try_recv(&mut buf),
+                Ok(Some((2, PEER))),
+                "queued first"
+            );
+            let end = socket.try_recv(&mut buf).expect_err("the link's end");
+            let told = stated.map_or(LostCause::PeerClosed, LostCause::Stated);
+            assert_eq!(AppDatagramSocket::lost_cause_of(&end), Some(told));
+        }
+        assert_eq!(
+            AppDatagramSocket::lost_cause_of(&AppLinkError::WouldBlock),
+            None,
+            "a send that could not go ends nothing"
+        );
     }
 
     #[test]
