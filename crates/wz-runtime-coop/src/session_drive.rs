@@ -2104,6 +2104,12 @@ impl<
         K: LockKind,
     > SessionPump<C, L, D, R, K>
 {
+    /// The Router the pump's receive stages its fragments in, as the pump holds it: what a holder
+    /// that lends the receive a Router lends through, the very handle the receive reads.
+    pub fn router(&self) -> &R {
+        self.transport.rx().router()
+    }
+
     /// The pump `SessionPump::try_new` builds, over a reassembly Router its maker built: one whose
     /// chains stage into buffers the session's arena lent, so the session's fragments cost the
     /// heap nothing and are bounded by the buffers' length. Never inlined, for the reason `new`
