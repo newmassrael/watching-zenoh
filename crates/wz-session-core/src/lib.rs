@@ -870,6 +870,12 @@ pub mod round;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod query_plane;
 
+// The rows of the queries a session answers, one each from its Request's arrival until its Final
+// leaves, and the answers of those a program keeps. No allocator: a table of the policy the
+// engine names, so every engine holds its queries in the same rows. Gated as the stages are.
+#[cfg(feature = "storage-profile")]
+pub mod query_rows;
+
 // R3011 (open-debt item 850) — the receive-side storage profile: a decoded
 // message whose byte fields are ranges of the frame it was decoded from, built
 // on SCE's origin seam (`try_into_owned_in_origin`). AP-only for the reason

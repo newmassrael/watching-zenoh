@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The rows of the queries a session answers, lent by an arena: taken as each Request arrives,
+//! held by its calls and keeps, and let go of with the Final it owes.
+
+use super::*;
+use crate::bounded::{Arena, Lent, OnUse, ARENA_ALIGN};
+use core::ptr::NonNull;
+
+/// One block of an arena's memory, aligned as an arena's spans start.
+#[derive(Clone, Copy)]
+#[repr(C, align(16))]
+struct Block([u8; ARENA_ALIGN]);
+
+/// Room for `rows` queries, in rows lent from an arena over memory the test process leaks, so it
+/// outlives the rows.
+pub(crate) fn holds(rows: usize) -> FinalHolds<Lent> {
+    let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
+    let blocks = held.div_ceil(ARENA_ALIGN) + 2;
+    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
+    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds `blocks` whole
+    // blocks, and is leaked, so nothing else uses it and it outlives every lent table.
+    let mut arena =
+        unsafe { Arena::over(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
+    FinalHolds::over(arena.lend(rows).expect("the arena has the rows"))
+}
+
+/// A Request that arrives with every row taken is refused: no call of a queryable is admitted for
+/// it, and its row is free for the next once the query held lets go. The CONTROL is the first
+/// Request, whose Final its dispatch owes and hands back as it lets go. Turned red by an arrival
+/// that takes a row past the table, or an admission that holds a query with no row.
+#[test]
+fn a_request_that_finds_no_row_is_refused_and_admits_no_call() {
+    let mut holds = holds(1);
+    assert!(
+        holds.arrive(1, 7, 0),
+        "CONTROL: the one row holds the first"
+    );
+    assert!(!holds.arrive(1, 8, 0), "every row taken: refused");
+    assert_eq!(holds.refused(), 1, "and counted by the rows");
+    assert!(
+        !holds.admit(1, 8),
+        "no call of the refused query is admitted"
+    );
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(
+        holds.end_arrival(1, 7),
+        Some(QosLevel::DEFAULT),
+        "CONTROL: the dispatch, its last hold, hands back the Final owed"
+    );
+    assert!(holds.arrive(1, 8, 0), "the free row holds the next");
+}
+
+/// A Request that arrives again, as its owned projection is dispatched after its lent form was
+/// refused, holds the row it holds and nothing more: its dispatch lets go of it once, and the
+/// Final leaves then. Turned red by an arrival that counts a hold, which would keep the Final
+/// for good.
+#[test]
+fn a_request_that_arrives_again_holds_nothing_more() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7, 0));
+    assert!(holds.arrive(1, 7, 0), "the second arrival is taken");
+    assert_eq!(holds.len(), 1, "one row for the one query");
+    assert_eq!(
+        holds
+            .holds
+            .iter()
+            .map(|h| usize::from(h.holds))
+            .sum::<usize>(),
+        0,
+        "and no hold counted for the second arrival"
+    );
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 7), Some(QosLevel::DEFAULT));
+    assert!(holds.is_empty(), "the row went with the one dispatch");
+}
+
+/// A hold past the most a count holds is refused, and the holds already counted keep the Final
+/// held: a release lets go of one of them, not of the row.
+///
+/// # Control
+///
+/// An `admit` that wraps or saturates the count reds the refusal or the release.
+#[test]
+fn a_hold_past_the_counts_bound_is_refused_and_the_final_stays_held() {
+    let mut holds = holds(1);
+    assert!(holds.arrive(1, 7, 0), "CONTROL: the one row is taken");
+    for hold in holds.holds.iter_mut() {
+        hold.holds = u16::MAX;
+    }
+    assert!(!holds.admit(1, 7), "no count past the bound");
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert!(
+        holds.end_arrival(1, 7).is_none(),
+        "the Final waits for the holds counted"
+    );
+    assert!(
+        holds.release(1, 7).is_none(),
+        "one release lets go of one hold, not the row"
+    );
+    assert_eq!(holds.len(), 1, "the row is still held");
+}
+
+/// Room for `rows` queries ([`holds`]), and for the answers of `kept` of them a program keeps.
+fn keeping(rows: usize, kept: usize) -> FinalHolds<Lent, Kept<OnUse>> {
+    let mut lent = holds(rows);
+    FinalHolds::keeping(
+        core::mem::take(&mut lent.holds),
+        Kept::over(BoundedVec::counted(kept)),
+    )
+}
+
+/// A query a program keeps past its callback holds its Final until its last keep is let go of,
+/// and what its replies are built from is kept until then: a later keep answers the first keep's
+/// answer, not its own, and a keep given back after the last takes no hold of another's. The
+/// CONTROL is the release before the last, which lets go of a keep and nothing else. Turned red by
+/// a release that sends the Final before the last keep, a later keep that keeps its own answer,
+/// or a keep given back twice that lets go of the callback's hold.
+#[test]
+fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
+    let mut holds = keeping(1, 1);
+    let first = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+    let other = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
+    assert_eq!(holds.keep(1, 7, first), None, "no row holds the query");
+    assert!(holds.arrive(1, 7, 0));
+    assert!(holds.admit(1, 7), "the callback's hold");
+    assert_eq!(holds.keep_again(1, 7), None, "not kept yet");
+    assert_eq!(
+        holds.release_kept(1, 7),
+        None,
+        "a query not kept lets go of nothing"
+    );
+    assert_eq!(holds.keep(1, 7, first), Some(first), "the first keep");
+    assert_eq!(
+        holds.keep(1, 7, other),
+        Some(first),
+        "a keep of a kept query"
+    );
+    assert_eq!(holds.keep_again(1, 7), Some(first), "a reply's keep");
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert!(
+        holds.end_arrival(1, 7).is_none(),
+        "the call and the keeps hold the Final"
+    );
+    assert_eq!(holds.release_kept(1, 7), None);
+    assert_eq!(holds.release_kept(1, 7), None);
+    assert_eq!(
+        holds.release_kept(1, 7),
+        None,
+        "CONTROL: the call holds it still"
+    );
+    assert_eq!(
+        holds.keep_again(1, 7),
+        None,
+        "the answer went with the last keep"
+    );
+    assert_eq!(holds.release_kept(1, 7), None, "a keep given back twice");
+    assert_eq!(
+        holds.release(1, 7),
+        Some(QosLevel::DEFAULT),
+        "the call's hold was left for the call to give back"
+    );
+    assert!(holds.is_empty(), "the row went with the last hold");
+}
+
+/// A keep is refused, taking nothing, when no room is left for its answer or its row's holds are
+/// as many as a count holds; a table that keeps no answer refuses every keep. Turned red by a keep
+/// that takes a hold it has no answer for, or one past the count.
+#[test]
+fn a_keep_with_no_room_for_its_answer_takes_nothing() {
+    let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+    let mut holds = keeping(2, 1);
+    assert!(holds.arrive(1, 7, 0) && holds.arrive(1, 8, 0));
+    assert!(holds.admit(1, 7) && holds.admit(1, 8));
+    assert_eq!(holds.keep(1, 7, answer), Some(answer));
+    assert_eq!(
+        holds.keep(1, 8, answer),
+        None,
+        "no room for a second answer"
+    );
+    holds.owe(1, 8, QosLevel::DEFAULT);
+    assert!(holds.end_arrival(1, 8).is_none());
+    assert_eq!(
+        holds.release(1, 8),
+        Some(QosLevel::DEFAULT),
+        "the refused keep took no hold: the callback's was the last"
+    );
+    if let Some(hold) = holds.row(1, 7) {
+        hold.holds = u16::MAX;
+    }
+    assert_eq!(holds.keep_again(1, 7), None, "no count past the bound");
+    let mut none = holds_of_none();
+    assert!(none.arrive(1, 7, 0) && none.admit(1, 7));
+    assert_eq!(
+        none.keep(1, 7, answer),
+        None,
+        "a table that keeps no answer"
+    );
+}
+
+/// [`holds`] of one row, its engine keeping no answer.
+fn holds_of_none() -> FinalHolds<Lent> {
+    holds(1)
+}
+
+/// A row of the queries a session answers is sixteen bytes, whatever the target's word: a
+/// table of `MAX_PENDING_FINALS` of them is the session's one reservation for its queries.
+/// Turned red by a column that widens the row (a word-wide count or place, or the kept answer).
+#[test]
+fn a_row_of_the_queries_answered_is_sixteen_bytes() {
+    assert_eq!(core::mem::size_of::<FinalHold>(), 16);
+}
+
+/// A query its dispatch closes owes no Final: the call that still holds it lets go with nothing to
+/// send, and the row goes with it. Turned red by a close that leaves a Final owed.
+#[test]
+fn a_closed_query_owes_no_final() {
+    let mut holds = holds(1);
+    assert!(holds.arrive(1, 7, 0));
+    assert!(holds.admit(1, 7));
+    holds.close(1, 7);
+    assert_eq!(holds.len(), 1, "the call still holds the row");
+    assert_eq!(holds.release(1, 7), None, "nothing is owed");
+    assert!(holds.is_empty());
+}
