@@ -403,6 +403,68 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
     );
 }
 
+/// A listener's read task reads the faces' dues only for a wait it gathers under the session's
+/// lock: the passes of a run of puts waited for on the kept set read none, whose wait the faces'
+/// quiet deadlines bound. CONTROL: the run went on the kept set, one wait there for every two
+/// puts at least. Turned red by a pump that reads the faces' dues at each pass's end, whether the
+/// next pass gathers its wait or not (`CoopEngine::pump`), which a received message paid in a
+/// walk of the face table.
+#[test]
+fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc2);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let from = heard.load(Ordering::SeqCst);
+    let takes = &listener.takes;
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (kept, gathers, dues) = (
+        read(&takes.kept_waits),
+        read(&takes.pass_gathers),
+        read(&takes.pass_wait_dues),
+    );
+    for n in 1..=PUTS {
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let kept = read(&takes.kept_waits) - kept;
+    let gathers = read(&takes.pass_gathers) - gathers;
+    let dues = read(&takes.pass_wait_dues) - dues;
+    assert!(
+        kept * 2 >= PUTS,
+        "CONTROL: {kept} waits on the kept set for {PUTS} batches"
+    );
+    assert!(
+        dues <= gathers,
+        "{dues} readings of the faces' dues for {gathers} waits gathered and {kept} kept"
+    );
+}
+
 /// A connection that arrives while the listener reads its one face quietly ends that read at
 /// once: the port is in what the quiet read waits on, so the quiet read under way when the client
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the

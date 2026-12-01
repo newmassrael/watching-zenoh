@@ -2293,6 +2293,14 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
+    /// The waits a pass of the pump gathered under the session's lock (`direct`,
+    /// `CoopEngine::pump_wait`).
+    #[cfg(not(wz_round))]
+    pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,
+    /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
+    /// `CoopEngine::pass_wait_due`).
+    #[cfg(not(wz_round))]
+    pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
     /// The looks that found a face not quiet, by the first term of the judgment it failed
     /// (`direct::NotQuiet`, its place in `NotQuiet::ALL`).
     #[cfg(all(
