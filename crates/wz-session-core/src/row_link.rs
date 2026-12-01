@@ -426,7 +426,10 @@ impl<W: WordCell> RowGate<W> {
 /// a place on it is read, and a gate's word only moves forward, never written back to its first
 /// generation, so a gate taken again by the next link is placed at a generation no older place
 /// names. A gate in a record that is let go of and built again (a face's) would restart its
-/// generation at the rebuild, and an old place would then resolve the new link.
+/// generation at the rebuild, and an old place would then resolve the new link. The table is for
+/// gates whose holder can be rebuilt while places on them outlive it, and for no other: a gate in
+/// a row built once for the session that goes with it (the direct form's face row, `FaceGate`)
+/// has no place that outlives it, so a table's generation buys it nothing.
 pub struct GateTable<W: WordCell> {
     gates: NonNull<RowGate<W>>,
     len: usize,

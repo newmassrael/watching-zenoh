@@ -67,7 +67,7 @@ use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkPhase, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
-use wz_session_core::row_link::GateTable;
+use wz_session_core::row_link::{GateTable, RowGate};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
 /// values it lends the session and as sending through the type of its link's sink.
@@ -317,13 +317,13 @@ pub struct TransportState<T: TransportFaces> {
     /// they hold beside them (its own state and the session's kernel, [`ActionsCell`]), as its
     /// gates are.
     pub actions_cells: <CountOf<T> as CountKind>::Cells,
-    /// The gates every send of each link resolves its link through, one taken by each link while
-    /// it lives: the session's table, whose gates never move nor go back to their first
-    /// generation, so a place a send keeps past its link answers that it is gone (`GateTable`,
-    /// the per-session gate table of ruling g2). A gate is not kept beside the link's actions,
-    /// whose cell's drop takes its value by a unique borrow while the link's own drop still
-    /// resolves through its place, nor in the face's record, which is let go of and built again,
-    /// its gate's generation with it.
+    /// The gates every send of each link that runs as a task resolves its link through, one taken
+    /// by each such link while it lives: the session's table, whose gates never move nor go back
+    /// to their first generation, so a place a send keeps past its link answers that it is gone
+    /// ([`GateTable`], the per-session gate table of ruling g2). Empty where no link runs as a
+    /// task. A gate is not kept beside the link's actions, whose cell's drop takes its value by a
+    /// unique borrow while the link's own drop still resolves through its place, nor in the face's
+    /// record, which is let go of and built again, its gate's generation with it.
     pub row_gates: GateTable<DueWordOf<T>>,
     /// The key-wire form of each link the session opens: the session's, and the one stated for an
     /// endpoint apart from it (`shared-key-ids`).
@@ -396,6 +396,10 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     /// The word of the owner's row the link keeps its due in, where the owner reads its links'
     /// dues from its rows for its one wait (`wz_session_core::due_word`); `None`, the link's own.
     pub due: Option<DueLend<DueWordOf<T>>>,
+    /// The gate of the owner's row the link is placed in, which every send of the link's session
+    /// resolves through and which the owner retires before it lets the link's bytes go
+    /// ([`PlacedWire::held`]).
+    pub gate: &'p RowGate<DueWordOf<T>>,
     /// The place in the owner's row the link's actions are written in, with the two halves they
     /// hold ([`ActionsCell`]), holding nothing: every handle on the actions is a reference into
     /// it that counts nothing ([`CoopActions::Row`]), and the owner drops the value there once it
@@ -403,14 +407,15 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     pub actions: NonNull<ActionsCellOf<T>>,
 }
 
-/// Where a link's making places its actions ([`TransportState::place_actions`]); every link sends
-/// through a gate of the session's gate table ([`TransportState::row_gates`]).
-enum RowLend<T: TransportFaces> {
+/// Where a link's making places its actions and the gate its sends resolve the link through
+/// ([`TransportState::place_actions`]).
+enum RowLend<'g, T: TransportFaces> {
     /// A link its owner places in its row ([`PumpPlace`]): the word the link keeps its due in
-    /// (`None`, its own) and the place its actions are written in.
+    /// (`None`, its own), the place its actions are written in and the row's gate.
     Row {
         due: Option<DueLend<DueWordOf<T>>>,
         actions: NonNull<ActionsCellOf<T>>,
+        gate: &'g RowGate<DueWordOf<T>>,
     },
     /// A link that runs as a task ([`TransportState::make_wire`]): its due is its own, its actions
     /// lie in a cell of the session's table ([`ActionsCell`]) and it sends through a gate of the
@@ -507,7 +512,7 @@ pub struct PlacedWire<
     /// The pump, in its place.
     pub pump: &'p mut LinkPump<T, LinkOf<T>>,
     /// The cell the link lies in, where the link was placed in the owner's row
-    /// ([`PumpPlace`]): the owner keeps it until no send holds the link, and lets the link's
+    /// ([`PumpPlace::gate`]): the owner keeps it until no send holds the link, and lets the link's
     /// bytes go with it, its drop retiring the gate first. `None` where the actions keep the cell.
     pub held: Option<HeldOf<T>>,
 }
@@ -662,16 +667,15 @@ impl<T: TransportFaces> TransportState<T> {
         clock: LinkTime<T>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
-        row: RowLend<T>,
+        row: RowLend<'_, T>,
     ) -> Result<PlacedActions<T>, TransportRefusal> {
         let placed = match row {
-            RowLend::Row { due, actions } => {
-                // SAFETY: the table's gates lie where they lie for the session's life, longer than
-                // any link (`Self::row_gates`); the link lies in the cell the hold keeps, whose drop
-                // retires the gate before the bytes go, and which the owner lets go of only with
-                // every hold of the link let go of (`PlacedWire::held`).
-                let place = unsafe { self.row_gates.place(NonNull::from(&*sink)) }
-                    .ok_or_else(|| self.cells_exhausted(endpoint))?;
+            RowLend::Row { due, actions, gate } => {
+                // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
+                // any link it holds; the link lies in the cell the hold keeps, whose drop retires
+                // the gate before the bytes go, and which the owner lets go of only with every hold
+                // of the link let go of (`PlacedWire::held`).
+                let place = unsafe { gate.place(NonNull::from(&*sink)) };
                 let at = actions.as_ptr();
                 // SAFETY: the row's place is aligned for a whole cell's value and holds nothing
                 // (`PumpPlace::actions`), so the actions are written whole there; the handle is a
@@ -1074,8 +1078,9 @@ impl<T: TransportFaces> TransportState<T> {
             lend,
             due,
             actions,
+            gate,
         } = place;
-        let row = RowLend::Row { due, actions };
+        let row = RowLend::Row { due, actions, gate };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self
@@ -1106,7 +1111,7 @@ impl<T: TransportFaces> TransportState<T> {
         opened: OpenedOf<T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        row: RowLend<T>,
+        row: RowLend<'_, T>,
         written: &mut RowWritten<T>,
     ) -> Result<WireBuilt<T, K>, TransportRefusal> {
         let OpenedAs {

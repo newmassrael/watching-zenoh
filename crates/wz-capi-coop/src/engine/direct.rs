@@ -81,7 +81,7 @@ use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand, Walked
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_life::{look, LinkInput, Refused, SessionEnded};
-use wz_session_core::row_link::RowPlace;
+use wz_session_core::row_link::{RowGate, RowPlace};
 
 #[cfg(any(
     all(feature = "threads", any(feature = "listen", feature = "group")),
@@ -1406,9 +1406,23 @@ pub(super) const DECIDING: usize = usize::MAX - 4;
 const QUIET_RUN: usize = 8;
 
 /// The word a link's session keeps its due in, as the session's lock kind makes it; a group's
-/// session keeps its own due in its row's word of the same kind, and a gate of the session's gate
-/// table on a link the link's generation (`TransportState::row_gates`).
+/// session keeps its own due in its row's word of the same kind, and a face's gate on its link the
+/// link's generation (`FaceGate`).
 pub(super) type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Word;
+
+/// A face row's gate on its link (`DirectFace::gate`): every send of the link's session resolves
+/// the link through it, and the read retires it before the link goes (`DirectSlot::drop_pump`), so
+/// a send that holds the face's place across the link's loss finds no link and answers that its
+/// writer went. It lies in the face's row and not in the session's gate table
+/// (`TransportState::row_gates`): the row is built once for the session (`DirectFace::init_at`)
+/// and goes with it, so no place on the gate outlives it, and the table's generation would buy
+/// nothing for the code it costs.
+pub(super) struct FaceGate(RowGate<LinkWord>);
+
+// SAFETY: an atomic word is written and read from any thread. A cell word is the confined form's
+// (`UnderCoreLock`), whose links' values are reached under the session's lock alone: the gate is
+// placed and retired by the read under that lock, and a send resolves through it only under it.
+unsafe impl Sync for FaceGate {}
 
 /// The cell the face's link lies in, which the face's send part keeps until no send holds the
 /// link (`DirectParts::held`), its drop retiring the face's gate before the link goes.
@@ -2757,6 +2771,11 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// ends no wait.
     #[cfg(any(feature = "listen", feature = "group"))]
     due_word: RowWord,
+    /// The gate every send of the face's link resolves the link through (`FaceGate`): in the face,
+    /// which stays where it lies for the engine's life. Declared last, so it is dropped after
+    /// every part of the face whose drop may resolve a handle on it (the slot's, the send
+    /// place's).
+    gate: FaceGate,
 }
 
 /// A group's row as the group's replies reach its send place (`group::RowReplies`): the group's
@@ -2963,6 +2982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
                     }))
                 },
             );
+            addr_of_mut!((*at).gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).row).write(row);
             addr_of_mut!((*at).site).write(FaceSite::empty());
             addr_of_mut!((*at).end).write(EndFlags::default());
@@ -5912,6 +5932,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 due: None,
+                // Every send of the link's session resolves it through the face's gate, which the
+                // drop of the last link retired.
+                gate: &face.gate.0,
                 // The room holds no actions: the last link's went with its parts, dropped by the
                 // drop of the link above or, owed, before this placing was made.
                 actions: face.actions.place(),

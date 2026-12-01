@@ -1160,7 +1160,7 @@ struct SessionLent<Rec: 'static> {
     abi_value: AbiValue,
     /// The links the plan holds buffers for: the rows of the session's link admission, and the gates
     /// of its gate table where the tables take their memory on use.
-    #[cfg(any(feature = "link-admission", wz_on_use))]
+    #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
     links: usize,
     /// Whether the outbound slots the links share are fewer than the links.
     #[cfg(feature = "listen")]
@@ -1698,7 +1698,7 @@ fn lend_session<Rec: 'static>(
         addr_of_mut!((*at).handle_block).write(handle_block);
         addr_of_mut!((*at).places).write(places);
         addr_of_mut!((*at).abi_value).write(abi_value);
-        #[cfg(any(feature = "link-admission", wz_on_use))]
+        #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
         addr_of_mut!((*at).links).write(plan.links());
         #[cfg(feature = "listen")]
         addr_of_mut!((*at).tx_pool_short).write(plan.tx_pool_short());
@@ -1744,7 +1744,7 @@ fn lend_session<Rec: 'static>(
                 handle_block: _,
             places: _,
             abi_value: _,
-            #[cfg(any(feature = "link-admission", wz_on_use))]
+            #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
                 links: _,
             #[cfg(feature = "listen")]
                 tx_pool_short: _,
@@ -4409,7 +4409,7 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The gates of the session's gate table where the tables take their memory on use
     /// (`TransportState::row_gates`): a field after the transport's and the state's, so every
     /// link that holds a place on a gate goes before them.
-    #[cfg(wz_on_use)]
+    #[cfg(all(wz_round, wz_on_use))]
     _row_gates: wz_session_core::row_link::HeapGates<
         <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
     >,
@@ -10119,7 +10119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         links.lend_ports(ports).map_err(heap_refused)?;
         // The gates of the session's gate table where the tables take their memory on use, one
         // for each link the session may hold, taken now as the arena's are laid out at the open.
-        #[cfg(wz_on_use)]
+        #[cfg(all(wz_round, wz_on_use))]
         let row_gates =
             wz_session_core::row_link::HeapGates::try_new(lent.links).ok_or_else(|| {
                 heap_refused(
@@ -10277,12 +10277,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*transport).wire_zid).write(wire);
             addr_of_mut!((*transport).gate_cells).write(cells.gate);
             addr_of_mut!((*transport).actions_cells).write(cells.actions);
-            // The session's gate table: the arena's, or the heap's where the tables take their
-            // memory on use (`Core::_row_gates`, which outlives the transport).
-            #[cfg(not(wz_on_use))]
+            // The session's gate table: the arena's, the heap's where the tables take their memory
+            // on use (`Core::_row_gates`, which outlives the transport), none where no link runs as
+            // a task.
+            #[cfg(all(wz_round, not(wz_on_use)))]
             addr_of_mut!((*transport).row_gates).write(core::ptr::read(&lent.transport.row_gates));
-            #[cfg(wz_on_use)]
+            #[cfg(all(wz_round, wz_on_use))]
             addr_of_mut!((*transport).row_gates).write(row_gates.table());
+            #[cfg(not(wz_round))]
+            addr_of_mut!((*transport).row_gates).write(wz_session_core::row_link::GateTable::EMPTY);
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(wz_round)]
@@ -10394,7 +10397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at)._steps).write(core::ptr::read(&lent.steps));
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at)._admission).write(admission);
-            #[cfg(wz_on_use)]
+            #[cfg(all(wz_round, wz_on_use))]
             addr_of_mut!((*at)._row_gates).write(row_gates);
             #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
             addr_of_mut!((*at).face_chains).write(core::ptr::read(&lent.transport.reassembly));
@@ -10514,7 +10517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 _steps: _,
                 #[cfg(feature = "link-admission")]
                     _admission: _,
-                #[cfg(wz_on_use)]
+                #[cfg(all(wz_round, wz_on_use))]
                     _row_gates: _,
                 #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
                     face_chains: _,
@@ -10557,7 +10560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             groups: _,
                         #[cfg(not(wz_on_use))]
                             cells: _,
-                        #[cfg(not(wz_on_use))]
+                        #[cfg(all(wz_round, not(wz_on_use)))]
                             row_gates: _,
                         reassembly: _,
                         endpoints: _,
@@ -10584,7 +10587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     handle_block: _,
                 places: _,
                 abi_value: _,
-                #[cfg(any(feature = "link-admission", wz_on_use))]
+                #[cfg(any(feature = "link-admission", all(wz_round, wz_on_use)))]
                     links: _,
                 #[cfg(feature = "listen")]
                     tx_pool_short: _,
