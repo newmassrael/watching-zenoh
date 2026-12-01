@@ -136,11 +136,6 @@ transport-multicast = [
 # The held datagram's lane is read back off its head by the session core's receive decode, which
 # the storage profile carries.
 multicast-send-hold = ["wz-session-core/storage-profile"]
-# The group session holds its members' arrivals and departures for the watchers of its holder's
-# faces, a gone member's row kept until it is told (`MulticastSessionSeed::with_member_watch`), the
-# session core's `face-departures`: named by a holder that tells its members to watchers of its
-# faces, off otherwise, which leaves the admission the members that stand alone.
-face-departures = ["wz-session-core/face-departures"]
 # The group's batch window (`GroupTxStage::batch_start`): a message joins its conduit's open frame
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
 # session core's window over the group's conduits. The pump flushes it ahead of each beacon.

@@ -136,8 +136,7 @@ use crate::round::Round;
 pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
-/// members it admitted, read in the order they came. One table for both forms of the session, so a
-/// holder reads either alike. What the session's watchers of its faces are told of the members is
+/// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
 /// the face table's: each member is a peer row of the group's face there.
 #[cfg(any(feature = "query", all(test, not(wz_round))))]
 type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS>;
