@@ -5,7 +5,7 @@
 //! held by its calls and keeps, and let go of with the Final it owes.
 
 use super::*;
-use crate::bounded::{Arena, Lent, OnUse, ARENA_ALIGN};
+use crate::bounded::{Arena, BoundedVec, Lent, OnUse, Storage, ARENA_ALIGN};
 use core::ptr::NonNull;
 
 /// One block of an arena's memory, aligned as an arena's spans start.
@@ -265,4 +265,103 @@ fn a_request_its_dispatch_neither_owes_nor_closes_is_forgotten_and_owed_its_fina
         [(1, QosLevel::DEFAULT), (4, QosLevel::DEFAULT)],
         "the forgotten request is answered as the owed one is"
     );
+}
+
+/// Rows of the static policy are `const`: a session slot in a `static` holds them. Turned red by
+/// a table that cannot be made in a constant.
+#[test]
+fn the_static_rows_are_const_constructible() {
+    static ROWS: FinalHolds<crate::bounded::Static> = FinalHolds::new_static();
+    assert!(ROWS.is_empty());
+}
+
+/// Rows held to no quota until the session states its own admit no request, all zero bytes as a
+/// slot taken zeroed holds them; once the build's quota is stated they admit as rows made with
+/// it do. The CONTROL is the table made with the build's quota. Turned red by an unstated table
+/// that admits before its quota is stated, or by a stated one held to anything but the quota.
+#[test]
+fn unstated_rows_admit_nothing_until_their_quota_is_stated() {
+    use crate::limits::MaxPendingFinalsHeld;
+    let built = FinalHolds::new_static();
+    assert!(built.has_room(), "CONTROL: the build's quota admits");
+    let mut unstated = FinalHolds::unstated_static();
+    // SAFETY: the quota is a `Limited`, one word or none, of which zero is a value.
+    let zero = unsafe { core::mem::zeroed::<MaxPendingFinalsHeld>() };
+    assert_eq!(unstated.quota(), zero.get());
+    if core::mem::size_of::<MaxPendingFinalsHeld>() != 0 {
+        assert!(!unstated.has_room(), "a quota of nothing admits nothing");
+        assert!(!unstated.arrive(1, 7, 0));
+        assert_eq!(unstated.refused(), 1);
+    }
+    unstated.limit_to(MaxPendingFinalsHeld::build_default());
+    assert_eq!(unstated.quota(), built.quota());
+    assert!(unstated.arrive(1, 8, 0), "the stated quota admits");
+}
+
+/// Rows of each policy take `MAX_PENDING_FINALS` requests and refuse the next, counted; the
+/// Finals owed leave in the order their requests arrived, and letting them go keeps the count of
+/// refusals and the room the rows had, as clearing them does. The CONTROL is the last request the
+/// rows take. Turned red by rows that take one past their bound, refuse one under it, send the
+/// Finals out of order, or forget a refusal when they let go.
+fn rows_take_their_bound_and_keep_their_count<P: Storage>(mut rows: FinalHolds<P>) {
+    let bound = u32::try_from(caps::MAX_PENDING_FINALS).expect("a bound of request ids");
+    for rid in 0..bound {
+        assert!(rows.has_room());
+        assert!(rows.arrive(1, rid, 0), "request {rid} is under the bound");
+        rows.owe(1, rid, QosLevel::DEFAULT);
+    }
+    assert!(!rows.has_room());
+    assert!(
+        !rows.arrive(1, bound, 0),
+        "the one past the bound is refused"
+    );
+    assert_eq!(rows.refused(), 1);
+    let mut sent = std::vec::Vec::new();
+    rows.end_owed(1, |rid, _| sent.push(rid));
+    assert_eq!(sent, (0..bound).collect::<std::vec::Vec<_>>());
+    assert_eq!(rows.refused(), 1, "letting go keeps the count");
+    assert!(rows.arrive(1, bound, 0), "and the room the rows had");
+    rows.clear();
+    assert!(rows.is_empty());
+    assert_eq!(rows.refused(), 1, "clearing keeps the count");
+}
+
+#[test]
+fn static_rows_take_their_bound_and_keep_their_count() {
+    rows_take_their_bound_and_keep_their_count(FinalHolds::new_static());
+}
+
+#[test]
+fn lent_rows_take_their_bound_and_keep_their_count() {
+    rows_take_their_bound_and_keep_their_count(holds(caps::MAX_PENDING_FINALS));
+}
+
+#[test]
+fn on_use_rows_take_their_bound_and_keep_their_count() {
+    rows_take_their_bound_and_keep_their_count(FinalHolds::over(BoundedVec::<
+        _,
+        { caps::MAX_PENDING_FINALS },
+        OnUse,
+    >::counted(
+        caps::MAX_PENDING_FINALS
+    )));
+}
+
+/// Rows of the on-use policy made with their count take no memory until the first request
+/// arrives, which takes them before anything runs for it, and admit no request past their count
+/// though the build's bound is larger. Turned red by rows made with the build's bound rather than
+/// their count, or that take their memory before the first request.
+#[test]
+fn on_use_rows_take_their_memory_at_the_first_request_and_hold_their_count() {
+    if caps::MAX_PENDING_FINALS < 2 {
+        // A build of one row cannot tell a count of one from its bound.
+        return;
+    }
+    let mut rows =
+        FinalHolds::over(BoundedVec::<_, { caps::MAX_PENDING_FINALS }, OnUse>::counted(1));
+    assert!(!rows.holds.holds_rows());
+    assert!(rows.arrive(1, 1, 0));
+    assert!(rows.holds.holds_rows(), "the first request took the rows");
+    assert!(!rows.arrive(1, 2, 0), "no row past the count");
+    assert_eq!((rows.len(), rows.refused()), (1, 1));
 }

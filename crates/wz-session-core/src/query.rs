@@ -4318,7 +4318,6 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 ))]
 mod tests {
     use super::*;
-    use crate::reply_stage::FinalStage;
 
     /// A face that proved no requester reads none, also at all zero bytes of its requester; one
     /// proved reads it back, and a zid of zero bytes is none. Turned red by `QueryPeer::requester`
@@ -6607,13 +6606,13 @@ mod tests {
             NetworkMessage::Request(Box::new(request_query(12, 0, Some("garden/temp")))),
         ];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
 
         assert_eq!(replies.len(), 2, "two matched Queries produce two Replies");
@@ -6658,13 +6657,13 @@ mod tests {
             Some("garden/humid"),
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty(), "nothing matched, so nothing replied");
         assert_eq!(
@@ -6702,13 +6701,13 @@ mod tests {
             .expect("build AllComplete request"),
         ))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(
             replies.is_empty(),
@@ -6735,13 +6734,13 @@ mod tests {
             99, 99, None,
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty());
         assert!(
@@ -6788,13 +6787,13 @@ mod tests {
             };
             assert_eq!(peer.answers_unresolved_queries(), answers, "{}", value.id());
             let mut replies = ReplyStage::new();
-            let mut finals = FinalStage::new();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             peer.dispatch_messages(
                 &mut reg,
                 &messages,
                 &HashMap::new(),
                 &mut replies,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             );
             assert!(
                 replies.is_empty(),
@@ -6869,13 +6868,13 @@ mod tests {
             "home/temp",
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty(), "a MsgPut body fires no queryable");
         assert!(
@@ -6904,13 +6903,13 @@ mod tests {
             "home/temp",
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert_eq!(invocations.load(Ordering::SeqCst), 0);
         assert!(replies.is_empty());

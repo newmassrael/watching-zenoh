@@ -329,7 +329,6 @@ impl QueryPeer {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::reply_stage::FinalStage;
     use crate::wire_id::ExprId;
     use alloc::string::String;
     use hashbrown::HashMap;
@@ -368,13 +367,13 @@ mod tests {
     fn an_own_space_alias_pins_the_query_under_our_key() {
         let (request, peer, own) = fixture();
         let mut room = QueryRoom::default();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
         assert_eq!(query.hand(|view| String::from(view.keyexpr())), "demo/ours");
@@ -437,13 +436,13 @@ mod tests {
                 .is_ok());
         }
         let mut room = QueryRoom::default();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let mut query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
         let mut first = BoundedVec::<u32, 2, Static>::new_static();
@@ -477,12 +476,12 @@ mod tests {
     fn without_an_own_space_the_same_alias_pins_no_query() {
         let (request, peer, _) = fixture();
         let mut room = QueryRoom::default();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let pinned = QueryPeer::default().pin_request(
             &request,
             MappingSpaces::peer_only(&peer),
             &mut room,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(pinned.is_none());
     }

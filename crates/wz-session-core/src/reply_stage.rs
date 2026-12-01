@@ -25,7 +25,7 @@
 //!   in [`crate::reply_stage::ReplyRefusals`]. It is never truncated and never built on the heap in
 //!   place of the table;
 //! - a `Request` whose `Final` the finals table could not hold is refused BEFORE
-//!   its queryables run ([`crate::reply_stage::FinalStaging::refuse_request`]) and counted: a reply that
+//!   its queryables run ([`crate::query_rows::FinalHolds::arrive`]) and counted: a reply that
 //!   cannot be followed by its `Final` leaves the peer's `get` open until its own
 //!   timeout, and running the handler for it would spend the application's work on
 //!   an answer nobody can be told is complete.
@@ -268,10 +268,11 @@ pub trait ReplyStaging {
     fn drain_parts<F: FnMut(ReplyParts<'_>)>(&mut self, emit: F);
 }
 
-/// What a query's dispatch tells of the `Final` each Request owes, whoever keeps it: the staged
-/// `Final`s of a peer ([`FinalStage`]) or the rows of the queries a session answers
-/// (`crate::query_plane::FinalHolds`). Each Request that may owe one arrives once, before
-/// anything runs for it, and leaves owing it or closed.
+/// What a query's dispatch tells of the `Final` each Request owes to the rows of the queries a
+/// session answers ([`FinalHolds`](crate::query_rows::FinalHolds)), however its keeper reaches
+/// them: directly ([`LinkRows`](crate::query_rows::LinkRows)), behind an engine's lock of its
+/// plane, or with a release a runtime stages behind the handlers. Each Request that may owe one
+/// arrives once, before anything runs for it, and leaves owing it or closed ([`Arrival`]).
 pub trait RequestFinals {
     /// A request `rid` that may owe a `Final` arrives: whether it is taken, `false` with its
     /// refusal counted, before anything runs for it. One asked again (its owned projection
@@ -364,31 +365,6 @@ impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {
             self.rid
         );
     }
-}
-
-/// How the `ResponseFinal`s owed to a peer are staged, the same for every storage
-/// policy.
-pub trait FinalStaging {
-    /// Whether another `Final` can be owed. A `false` is the caller's cue to
-    /// refuse the request ([`Self::refuse_request`]) before running anything.
-    fn has_room(&self) -> bool;
-
-    /// [`Self::has_room`], the room made now where the table takes its memory at its first row,
-    /// so a `true` is a promise that the next [`Self::owe`] is taken: what a dispatch asks before
-    /// it runs anything for a request that will owe a `Final`.
-    fn make_room(&mut self) -> bool;
-
-    /// Owe a `Final` for `rid`, carrying the query's `qos`.
-    fn owe(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel);
-
-    /// A request refused because no `Final` could be owed for it. Counted.
-    fn refuse_request(&mut self);
-
-    /// How many `Final`s are owed.
-    fn owed(&self) -> usize;
-
-    /// Take every owed `Final`, in the order they were owed.
-    fn drain_owed(&mut self) -> impl Iterator<Item = (crate::wire_id::RequestId, QosLevel)>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1114,285 +1090,12 @@ impl<P: Storage> ReplyStaging for ReplyStage<P> {
     }
 }
 
-/// The `Final`s owed to one peer, as `(rid, the query's QoS)`: up to
-/// [`caps::MAX_PENDING_FINALS`] rows on a policy that enforces the capacity
-/// ([`Static`]), where a full table refuses the REQUEST that
-/// would have needed one ([`Self::refusals`] counts them) and does not grow; and as
-/// many as are owed on one that does not (`Heap`), whose
-/// storage refuses nothing. On both, a request that would leave more `Final`s owed than
-/// the quota its creator stated ([`Self::limit_to`]) is refused and counted as a full
-/// table's is.
-///
-/// One algorithm for both: the table is a [`BoundedVec`] of its storage policy,
-/// `has_room` asks it how many pushes are still guaranteed, and the heap policy
-/// answers `usize::MAX`. The policy defaults to this build's
-/// [`Profile`], so `FinalStage` alone is the build's table.
-pub struct FinalStage<P: Storage = Profile> {
-    rows: BoundedVec<(crate::wire_id::RequestId, QosLevel), { caps::MAX_PENDING_FINALS }, P>,
-    refused_requests: u32,
-    /// The most `Final`s the table owes (`MAX_PENDING_FINALS`): what the creator of the
-    /// session resolved ([`Self::limit_to`]), the build's value until it does. A growable
-    /// table refuses nothing by its storage, so this is what bounds it; where the build fixes
-    /// the bound to the storage's capacity it is held in no byte and the storage refuses alone.
-    quota: crate::limits::MaxPendingFinalsHeld,
-}
-
-impl FinalStage<Static> {
-    /// An empty table of the static policy. `const`, so a session slot that holds
-    /// one can be a `static` whatever the build's profile is.
-    pub const fn new_static() -> Self {
-        Self::static_held_to(crate::limits::MaxPendingFinalsHeld::build_default())
-    }
-
-    /// [`Self::new_static`] held to no quota until its creator states the session's
-    /// ([`Self::limit_to`]): all zero bytes, as [`ReplyStage::unstated_static`] is.
-    pub const fn unstated_static() -> Self {
-        Self::static_held_to(crate::limits::MaxPendingFinalsHeld::UNSTATED)
-    }
-
-    /// An empty table of the static policy held to `quota`.
-    const fn static_held_to(quota: crate::limits::MaxPendingFinalsHeld) -> Self {
-        Self {
-            rows: BoundedVec::new_static(),
-            refused_requests: 0,
-            quota,
-        }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl FinalStage<crate::bounded::OnUse> {
-    /// An empty table of at most `rows` rows, under the build's bound, that takes their memory at
-    /// the first `Final` it owes; held to the build's quota until its creator states the
-    /// session's ([`Self::limit_to`]).
-    pub const fn counted(rows: usize) -> Self {
-        Self {
-            rows: BoundedVec::counted(rows),
-            refused_requests: 0,
-            quota: crate::limits::MaxPendingFinalsHeld::build_default(),
-        }
-    }
-}
-
-impl FinalStage<Profile> {
-    /// An empty table of this build's profile. `const`, so a session slot that holds
-    /// one can be a `static`.
-    pub const fn new() -> Self {
-        Self {
-            rows: BoundedVec::new(),
-            refused_requests: 0,
-            quota: crate::limits::MaxPendingFinalsHeld::build_default(),
-        }
-    }
-}
-
-impl<P: Storage> FinalStage<P> {
-    /// Hold the table to the `MAX_PENDING_FINALS` its creator resolved: a request that would
-    /// leave more `Final`s owed than `quota` admits has no room ([`FinalStaging::has_room`])
-    /// and is refused and counted, and the `Final`s already owed are kept, as a lowered soft
-    /// limit keeps what it holds.
-    pub fn limit_to(&mut self, quota: crate::limits::MaxPendingFinalsHeld) {
-        self.quota = quota;
-    }
-
-    /// How many requests were refused because no `Final` could be owed for them.
-    pub fn refusals(&self) -> u32 {
-        self.refused_requests
-    }
-
-    /// The most `Final`s the table owes, as its creator stated it ([`Self::limit_to`]).
-    pub const fn quota(&self) -> crate::limit_binding::Quota {
-        self.quota.get()
-    }
-
-    /// Drop every owed `Final`; the count is kept.
-    pub fn clear(&mut self) {
-        self.rows.clear();
-    }
-
-    /// Take every owed `Final` out, in the order they were owed, as a table of its own. This
-    /// table is left empty, with its count of refused requests, its quota and its rows: the
-    /// count says what was asked of this table, the quota is the one its creator stated, and
-    /// the rows are the ones its maker lent it, which a table moved out would take with it. The
-    /// table taken out is a buffer of its own (`Storage::Scratch`), as a policy whose rows are
-    /// only lent makes none for itself.
-    pub fn take_owed(&mut self) -> FinalStage<P::Scratch> {
-        let mut owed = FinalStage {
-            rows: BoundedVec::default(),
-            refused_requests: 0,
-            quota: self.quota,
-        };
-        for row in self.rows.iter() {
-            let taken = owed.rows.push(*row);
-            debug_assert!(taken.is_ok(), "a table of the same capacity");
-        }
-        self.rows.clear();
-        owed
-    }
-}
-
-impl<P: Storage> RequestFinals for FinalStage<P> {
-    fn forget(&mut self, rid: crate::wire_id::RequestId) {
-        FinalStaging::owe(self, rid, QosLevel::DEFAULT);
-    }
-
-    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
-        if self.make_room() {
-            return true;
-        }
-        self.refuse_request();
-        false
-    }
-
-    fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
-        FinalStaging::owe(self, rid, qos);
-    }
-
-    // A request owes this table nothing until it is owed: there is nothing to let go of.
-    fn close(&mut self, _rid: crate::wire_id::RequestId) {}
-}
-
-impl<P: Storage> IntoIterator for FinalStage<P> {
-    type Item = (crate::wire_id::RequestId, QosLevel);
-    type IntoIter = <BoundedVec<
-        (crate::wire_id::RequestId, QosLevel),
-        { caps::MAX_PENDING_FINALS },
-        P,
-    > as IntoIterator>::IntoIter;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.rows.into_iter()
-    }
-}
-
-impl<P: Storage> Default for FinalStage<P> {
-    fn default() -> Self {
-        Self {
-            rows: BoundedVec::default(),
-            refused_requests: 0,
-            quota: crate::limits::MaxPendingFinalsHeld::build_default(),
-        }
-    }
-}
-
-// SAFETY: the rows are a sequence of a policy whose sequences are empty at all zero bytes
-// (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of
-// nothing until the session states it (`Self::limit_to`).
-unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for FinalStage<P> {}
-
-/// The rows of a [`FinalStage`] of a policy a description places, which a region lays out beside
-/// the stage: `MAX_PENDING_FINALS` of them, the build's bound.
-pub struct FinalStageRows {
-    rows: [core::mem::MaybeUninit<(crate::wire_id::RequestId, QosLevel)>; caps::MAX_PENDING_FINALS],
-}
-
-// SAFETY: the rows are `MaybeUninit`, valid as any bytes, and hold no value until placed.
-unsafe impl crate::bounded::ZeroEmpty for FinalStageRows {}
-
-impl<P: crate::bounded::LaidOut> FinalStage<P> {
-    /// The line of a description that places this stage's rows, the stage at `at` and, in a
-    /// region, its [`FinalStageRows`] at `rows`: a plan lends the Finals owed to a face's peer
-    /// (`RowCount::Finals`). A stage is written as [`Default`] makes it before it is placed or
-    /// lent, and held to the session's quota after ([`Self::limit_to`]).
-    pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        crate::bounded::SeqPlace::of_room::<
-            (crate::wire_id::RequestId, QosLevel),
-            { caps::MAX_PENDING_FINALS },
-        >(
-            at.wrapping_add(core::mem::offset_of!(Self, rows)),
-            rows.wrapping_add(core::mem::offset_of!(FinalStageRows, rows)),
-        )
-        .counted(crate::bounded::RowCount::Finals)
-    }
-}
-
-impl<P: Storage> core::ops::Deref for FinalStage<P> {
-    type Target = [(crate::wire_id::RequestId, QosLevel)];
-
-    fn deref(&self) -> &[(crate::wire_id::RequestId, QosLevel)] {
-        &self.rows
-    }
-}
-
-impl<P: Storage> FinalStaging for FinalStage<P> {
-    fn has_room(&self) -> bool {
-        self.rows.free_slots() > 0 && self.quota.admits(self.rows.len().saturating_add(1))
-    }
-
-    fn make_room(&mut self) -> bool {
-        // Only a policy that takes a table's memory at its first value has a room to make; on every
-        // other the rows counted by `has_room` are there already.
-        if matches!(P::TAKEN, crate::bounded::Taken::AtFirstUse) {
-            self.has_room() && self.rows.make_room()
-        } else {
-            self.has_room()
-        }
-    }
-
-    fn owe(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
-        // Room was asked for before the request ran; a table that has none by
-        // now is the caller's contract broken, and counted rather than dropped
-        // in silence.
-        if !self.quota.admits(self.rows.len().saturating_add(1))
-            || self.rows.push((rid, qos)).is_err()
-        {
-            self.refused_requests = self.refused_requests.saturating_add(1);
-        }
-    }
-
-    fn refuse_request(&mut self) {
-        self.refused_requests = self.refused_requests.saturating_add(1);
-    }
-
-    fn owed(&self) -> usize {
-        self.rows.len()
-    }
-
-    fn drain_owed(&mut self) -> impl Iterator<Item = (crate::wire_id::RequestId, QosLevel)> {
-        OwedDrain {
-            rows: &mut self.rows,
-            at: 0,
-        }
-    }
-}
-
-/// What [`FinalStaging::drain_owed`] hands out: the owed rows in order, with the table
-/// emptied when the iterator is dropped, consumed or not.
-///
-/// Not `mem::take(rows).into_iter()`: that moves the backing out, and a growable one
-/// then allocates again at the next row. The table keeps the capacity it grew to, which
-/// is what lets a frame of queries cost no allocation once the first one has run. A row
-/// is two words and `Copy`, so it is read in place and the backing never moves.
-struct OwedDrain<'a, P: Storage> {
-    rows:
-        &'a mut BoundedVec<(crate::wire_id::RequestId, QosLevel), { caps::MAX_PENDING_FINALS }, P>,
-    at: usize,
-}
-
-impl<P: Storage> Iterator for OwedDrain<'_, P> {
-    type Item = (crate::wire_id::RequestId, QosLevel);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let row = *self.rows.get(self.at)?;
-        self.at = self.at.saturating_add(1);
-        Some(row)
-    }
-}
-
-impl<P: Storage> Drop for OwedDrain<'_, P> {
-    fn drop(&mut self) {
-        self.rows.clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bounded::Static;
     #[cfg(feature = "alloc")]
     use alloc::vec::Vec;
-
-    const N: usize = caps::MAX_PENDING_FINALS;
 
     /// The stages a `static` session slot holds are zero bytes in their bounds until the slot's
     /// open states the session's, and are then held as the stages the build's bounds make.
@@ -1405,104 +1108,6 @@ mod tests {
         assert_eq!(replies.bounds, zero_bounds);
         replies.limit_to(ReplyBounds::BUILD);
         assert_eq!(replies.bounds, ReplyStage::new_static().bounds);
-
-        // SAFETY: as above, for the quota of the finals.
-        let zero_quota = unsafe { core::mem::zeroed::<crate::limits::MaxPendingFinalsHeld>() };
-        let mut finals = FinalStage::unstated_static();
-        assert_eq!(finals.quota, zero_quota);
-        finals.limit_to(crate::limits::MaxPendingFinalsHeld::build_default());
-        assert_eq!(finals.quota, FinalStage::new_static().quota);
-    }
-
-    /// The finals table, written once and run on every policy: fill it to its
-    /// declared capacity, then ask for one more. A policy that enforces the
-    /// capacity says there is no room and takes the refusal as counted, and so does
-    /// a table whose quota is the capacity: a fixed build states its capacity as
-    /// every table's quota, a table on the heap policy included. Otherwise there is
-    /// room and the entry is taken. The expectations are read from the policy's own
-    /// contract and the build's quota, never from a feature gate.
-    fn fill_to_n_then_refuse_at_n_plus_one<P: Storage>() {
-        let mut finals: FinalStage<P> = FinalStage::default();
-        for rid in 0..N as u32 {
-            assert!(finals.has_room(), "entry {rid} is within the capacity");
-            finals.owe(rid, QosLevel::DEFAULT);
-        }
-        assert_eq!(finals.owed(), N);
-        assert_eq!(finals.refusals(), 0, "nothing was refused up to N");
-
-        let held_to_n =
-            P::ENFORCES_CAPACITY || !crate::limits::MaxPendingFinalsHeld::default().admits(N + 1);
-        if held_to_n {
-            assert!(!finals.has_room(), "a full table has no room");
-            finals.refuse_request();
-            assert_eq!(finals.refusals(), 1, "the refused request is counted");
-            finals.owe(N as u32, QosLevel::DEFAULT);
-            assert_eq!(finals.owed(), N, "an entry past N is not taken");
-            assert_eq!(
-                finals.refusals(),
-                2,
-                "and is counted, not dropped in silence"
-            );
-        } else {
-            assert!(finals.has_room(), "an advisory capacity always has room");
-            finals.owe(N as u32, QosLevel::DEFAULT);
-            assert_eq!(finals.owed(), N + 1);
-            assert_eq!(finals.refusals(), 0, "the growable table refuses nothing");
-        }
-    }
-
-    /// What is owed is taken in the order it was owed, and taking it empties the
-    /// table without touching the count of what was refused.
-    fn drain_takes_in_order_and_keeps_the_count<P: Storage>() {
-        let mut finals: FinalStage<P> = FinalStage::default();
-        for rid in 10..13u32 {
-            finals.owe(rid, QosLevel::DEFAULT);
-        }
-        finals.refuse_request();
-        let mut taken: [crate::wire_id::RequestId; 3] = [0; 3];
-        for (slot, (rid, _)) in taken.iter_mut().zip(finals.drain_owed()) {
-            *slot = rid;
-        }
-        assert_eq!(taken, [10, 11, 12]);
-        assert_eq!(finals.owed(), 0);
-        assert!(finals.is_empty());
-        assert_eq!(finals.refusals(), 1, "draining does not clear the count");
-    }
-
-    /// Taking what is owed leaves the table the memory it grew to: the rows of the
-    /// next frame lie where the rows of this one did, so a growable table does not
-    /// allocate again for each frame (the in-place receive path's turn is measured to
-    /// cost the heap nothing for a query, and moving the backing out of the table in
-    /// the drain made it cost one allocation per frame).
-    fn drain_keeps_the_backing<P: Storage>() {
-        let mut finals: FinalStage<P> = FinalStage::default();
-        for rid in 0..6u32 {
-            finals.owe(rid, QosLevel::DEFAULT);
-        }
-        let first = finals.as_ptr();
-        assert_eq!(finals.drain_owed().count(), 6);
-        assert!(finals.is_empty());
-        for rid in 0..6u32 {
-            finals.owe(rid, QosLevel::DEFAULT);
-        }
-        assert_eq!(
-            finals.as_ptr(),
-            first,
-            "the second frame's rows lie where the first frame's did"
-        );
-        // An iterator dropped before its end empties the table all the same.
-        let _ = finals.drain_owed().next();
-        assert!(finals.is_empty());
-    }
-
-    /// `clear` drops what is owed and keeps the count, as `forget_peer` relies on.
-    fn clear_keeps_the_count<P: Storage>() {
-        let mut finals: FinalStage<P> = FinalStage::default();
-        finals.owe(1, QosLevel::DEFAULT);
-        finals.refuse_request();
-        finals.clear();
-        assert_eq!(finals.owed(), 0);
-        assert_eq!(finals.refusals(), 1);
     }
 
     // ---- The reply stage, the same bodies on every policy ----------------------
@@ -1946,34 +1551,6 @@ mod tests {
         assert_eq!(stage.refusals(), refused);
     }
 
-    /// A request arrives while the table has room for its Final and is refused, counted, once the
-    /// table is held to its count and full; a request it took and then closed owes nothing. Turned
-    /// red by an arrival that takes a request past the room, a refusal not counted, or a close that
-    /// owes a Final.
-    fn arrive_takes_a_request_until_full_and_close_owes_nothing<P: Storage>() {
-        let mut finals: FinalStage<P> = FinalStage::default();
-        assert!(finals.arrive(1), "an empty table takes the request");
-        finals.close(1);
-        assert_eq!(finals.owed(), 0, "a closed request owes no Final");
-        assert_eq!(finals.refusals(), 0);
-        for rid in 0..N as u32 {
-            assert!(finals.arrive(rid), "request {rid} is within the room");
-            finals.owe(rid, QosLevel::DEFAULT);
-        }
-        let held_to_n =
-            P::ENFORCES_CAPACITY || !crate::limits::MaxPendingFinalsHeld::default().admits(N + 1);
-        assert_eq!(
-            finals.arrive(N as u32),
-            !held_to_n,
-            "a request past N is refused where the table is held to N"
-        );
-        assert_eq!(
-            finals.refusals(),
-            u32::from(held_to_n),
-            "and its refusal is counted"
-        );
-    }
-
     macro_rules! on_every_policy {
         ($($case:ident),* $(,)?) => {
             mod on_static {
@@ -1994,10 +1571,6 @@ mod tests {
     }
 
     on_every_policy!(
-        fill_to_n_then_refuse_at_n_plus_one,
-        drain_takes_in_order_and_keeps_the_count,
-        drain_keeps_the_backing,
-        clear_keeps_the_count,
         rows_fill_to_n_then_refuse_at_n_plus_one,
         payload_past_the_bound,
         exchange_moves_the_replies_and_keeps_the_refusals,
@@ -2009,7 +1582,6 @@ mod tests {
         attachment_past_the_bound_is_refused_in_every_build,
         owned_drain_is_from_parts,
         clear_keeps_the_refusals,
-        arrive_takes_a_request_until_full_and_close_owes_nothing,
     );
 
     /// The growable policy addresses its arena with 32-bit offsets: a stage that holds
@@ -2113,54 +1685,5 @@ mod tests {
             "a refused reply takes nothing"
         );
         assert_eq!(stage.stage_parts(put_reply(2, "a", b"x")), Ok(()));
-    }
-
-    /// A table of `Final`s of the on-use policy made with its count takes no memory until the first
-    /// `Final` it owes, and has no room past its count though the build's bound is larger. Turned
-    /// red by a table made with the build's bound rather than its count.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn an_on_use_final_stage_takes_its_rows_at_its_first_final_and_holds_its_count() {
-        use crate::bounded::OnUse;
-        if N < 2 {
-            // A build of one `Final` cannot tell a count of one from its bound.
-            return;
-        }
-        let mut finals = FinalStage::<OnUse>::counted(1);
-        assert!(!finals.rows.holds_rows());
-        assert!(finals.has_room());
-        finals.owe(1, QosLevel::DEFAULT);
-        assert!(finals.rows.holds_rows());
-        assert!(!finals.has_room(), "one row of Finals");
-        finals.owe(2, QosLevel::DEFAULT);
-        assert_eq!((finals.owed(), finals.refusals()), (1, 1));
-    }
-
-    /// Making room for a `Final` on the on-use policy takes the table's rows before anything is
-    /// owed, so the dispatch that asks it before a query runs learns then whether the `Final` can
-    /// be owed; past the count there is no room to make, and a table whose rows are lent answers as
-    /// `has_room` does. Turned red by a `make_room` that answers `has_room` without taking the
-    /// rows.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn making_room_for_a_final_takes_the_on_use_rows_before_anything_is_owed() {
-        use crate::bounded::OnUse;
-        let mut finals = FinalStage::<OnUse>::counted(1);
-        assert!(!finals.rows.holds_rows());
-        assert!(finals.make_room());
-        assert!(finals.rows.holds_rows(), "the room is made, not counted");
-        assert_eq!(finals.owed(), 0, "nothing is owed by making room");
-        finals.owe(1, QosLevel::DEFAULT);
-        assert!(!finals.make_room(), "no room past the count");
-        assert_eq!(finals.refusals(), 0, "making room refuses nothing");
-        let mut fixed: FinalStage<Static> = FinalStage::default();
-        assert_eq!(fixed.make_room(), fixed.has_room());
-    }
-
-    /// The default `FinalStage` is the build's profile and can sit in a `static`.
-    #[test]
-    fn the_profile_table_is_const_constructible() {
-        static FINALS: FinalStage = FinalStage::new();
-        assert_eq!(FINALS.owed(), 0);
     }
 }

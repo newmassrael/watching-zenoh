@@ -571,7 +571,6 @@ mod tests {
     use crate::query::QueryReply;
     use crate::query_mode::QueryTarget;
     use crate::reply_stage::ReplyStaging as _;
-    use crate::reply_stage::{FinalStage, FinalStaging};
     use crate::request_build::RequestQueryBuilder;
     use crate::sample::{EncodingHint, QosLevel, SourceInfo};
     use alloc::string::String;
@@ -580,6 +579,16 @@ mod tests {
     use sce_forge_runtime::codec::SceCursor;
     use std::sync::{Arc, Mutex};
     use wz_codecs::request::RequestView;
+
+    /// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
+    /// rows lie, as a caller does once the replies are sent.
+    fn owed<P: crate::bounded::Storage>(
+        rows: &mut crate::query_rows::FinalHolds<P>,
+    ) -> Vec<(crate::wire_id::RequestId, crate::sample::QosLevel)> {
+        let mut owed = Vec::new();
+        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        owed
+    }
 
     /// Everything a queryable can read through the view, as owned values.
     #[derive(Debug, Clone, PartialEq)]
@@ -664,17 +673,23 @@ mod tests {
         let (mut owned, owned_log) = recording();
         let messages = parse_frame_payload(&wire).expect("the record decodes");
         assert!(matches!(messages.as_slice(), [NetworkMessage::Request(_)]));
-        let (mut owned_replies, mut owned_finals) = (ReplyStage::new(), FinalStage::new());
+        let (mut owned_replies, mut owned_finals) = (
+            ReplyStage::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
         QueryPeer::default().dispatch_messages(
             &mut owned,
             &messages,
             &peer,
             &mut owned_replies,
-            &mut owned_finals,
+            &mut owned_finals.of_link(1, 0),
         );
         let (mut lent, lent_log) = recording();
         let decoded = read_of(&wire);
-        let (mut lent_replies, mut lent_finals) = (ReplyStage::new(), FinalStage::new());
+        let (mut lent_replies, mut lent_finals) = (
+            ReplyStage::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
         QueryPeer::default().dispatch_record(
             &mut lent,
             &mut (),
@@ -686,7 +701,7 @@ mod tests {
             ),
             &peer,
             &mut lent_replies,
-            &mut lent_finals,
+            &mut lent_finals.of_link(1, 0),
         );
         let owned_seen = owned_log.lock().expect("not poisoned").clone();
         let lent_seen = lent_log.lock().expect("not poisoned").clone();
@@ -694,12 +709,12 @@ mod tests {
             (
                 owned_seen,
                 owned_replies.drain_staged().collect(),
-                owned_finals.drain_owed().collect(),
+                owed(&mut owned_finals),
             ),
             (
                 lent_seen,
                 lent_replies.drain_staged().collect(),
-                lent_finals.drain_owed().collect(),
+                owed(&mut lent_finals),
             ),
         )
     }
@@ -914,14 +929,17 @@ mod tests {
             );
             let record = record.lying_in(lent_with);
             let peer = peer();
-            let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+            let (mut replies, mut finals) = (
+                ReplyStage::new(),
+                crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+            );
             QueryPeer::default().dispatch_record(
                 &mut registry,
                 &mut (),
                 &record,
                 &peer,
                 &mut replies,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             );
             let shown = seen.lock().expect("not poisoned").take();
             shown.expect("the queryable ran")
@@ -1136,10 +1154,14 @@ mod tests {
                 crate::qos::Priority::DEFAULT,
             );
             let mut room = KeyexprBuf::new();
-            let mut finals = FinalStage::new();
-            let pinned =
-                QueryPeer::default().pin_request_in_place(&record, &peer, &mut room, &mut finals);
-            let staged: Vec<_> = finals.drain_owed().collect();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = QueryPeer::default().pin_request_in_place(
+                &record,
+                &peer,
+                &mut room,
+                &mut finals.of_link(1, 0),
+            );
+            let staged: Vec<_> = owed(&mut finals);
             match pinned {
                 Ok(Some(query)) => {
                     assert!(staged.is_empty(), "case {i}: the walk owes the Final");
@@ -1237,9 +1259,14 @@ mod tests {
         for (i, request) in cases.iter().enumerate() {
             let (owned, _) = both(request);
             let mut room = crate::query::pinned::QueryRoom::default();
-            let mut finals = FinalStage::new();
-            let query = QueryPeer::default().pin_request(request, &peer, &mut room, &mut finals);
-            let staged: Vec<_> = finals.drain_owed().collect();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let query = QueryPeer::default().pin_request(
+                request,
+                &peer,
+                &mut room,
+                &mut finals.of_link(1, 0),
+            );
+            let staged: Vec<_> = owed(&mut finals);
             match query {
                 Some(query) => {
                     assert!(staged.is_empty(), "case {i}: the walk owes the Final");
@@ -1408,9 +1435,13 @@ mod tests {
             .encode_to_vec();
         let decoded = read_of(&wire);
         let (mut reg, log) = recording();
-        let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+        let (mut replies, mut finals) = (
+            ReplyStage::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
         for rid in 0..crate::caps::MAX_PENDING_FINALS as u32 {
-            finals.owe(rid, QosLevel::DEFAULT);
+            assert!(finals.arrive(1, rid, 0));
+            finals.owe(1, rid, QosLevel::DEFAULT);
         }
         QueryPeer::default().dispatch_record(
             &mut reg,
@@ -1423,11 +1454,11 @@ mod tests {
             ),
             &peer(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         let ran = log.lock().expect("not poisoned").len();
         assert_eq!(
-            (ran, replies.staged(), finals.owed(), finals.refusals()),
+            (ran, replies.staged(), finals.len(), finals.refused()),
             (0, 0, crate::caps::MAX_PENDING_FINALS, 1),
             "(handler runs, replies staged, finals owed, requests refused)"
         );
@@ -1483,13 +1514,13 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut room = KeyexprBuf::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let query = QueryPeer::default()
             .pin_request_in_place(
                 &record,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("the lent form holds it")
             .expect("an M=0 alias resolves in our space");
@@ -1509,12 +1540,12 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut room = KeyexprBuf::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let pinned = QueryPeer::default().pin_request_in_place(
             &record,
             MappingSpaces::peer_only(&peer),
             &mut room,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(matches!(pinned, Ok(None)));
     }
