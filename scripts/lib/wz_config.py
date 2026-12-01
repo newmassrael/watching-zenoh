@@ -6507,7 +6507,8 @@ def cmd_selftest() -> int:
                for p in process_count_problems(process_open_count=False)))
     expect("no snapshot of the pico preset is generated: a session opens at the build's values",
            "PICO_PRESET" not in emit_rust_limit_snapshots(
-               decl_of({**sample, "limit": [preset_limit]})))
+               decl_of({**sample, "limit": [{**sample["limit"][0],
+                                             "pico_preset": {"value": 2, "reason": pico_bound}}]})))
     expect("a pico preset of a limit a pico value switch anchors to is refused",
            any("anchors to it" in p for p in validate_limit_presets({
                "limit": [{**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"}}],
