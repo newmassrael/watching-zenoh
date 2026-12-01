@@ -33,13 +33,15 @@ use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, ChildGuard, PicoHeaderArm,
 };
 
-/// The probe, one source for both libraries. `argv`: `pub|sub <mode> listen|connect <endpoint>`.
+/// The probe, one source for both libraries. `argv`: `pub|sub <mode> listen|connect <endpoint>
+/// [<endpoint>...]`; a session that connects dials every endpoint named.
 ///
 /// It answers one line per command on stdin, after printing `ready` once its entities are
-/// declared. Four streams, each with its own key and its own sequence numbers (the first eight
+/// declared. Six streams, each with its own key and its own sequence numbers (the first eight
 /// payload bytes, little endian): `drop` and `block` (half a unicast batch, reliable, the two
 /// congestion controls), `rel` (64 B, reliable, an advanced publisher with sample-miss detection,
-/// read by an advanced subscriber with a miss listener) and `be` (64 B, best effort).
+/// read by an advanced subscriber with a miss listener), `be` (64 B, best effort), and `drop64`
+/// and `block64` (64 B, reliable, the two congestion controls).
 ///
 /// No sample is fragmented. A zenoh-pico receiver drops a fragmented message longer than its
 /// reassembly buffer (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
@@ -50,8 +52,16 @@ use wz_integration_tests::common::{
 ///
 /// Publisher commands: `match <stream> <ms>`, `peer <ms>`, `put <stream> <count> <interval_us>`,
 /// `fill <ms>` (a thread puts `block` samples until one stays in the call for 300 ms),
-/// `drop <ms> <interval_us>` (`drop` samples for that long), `unfill <ms>` (stop the filler).
-/// Subscriber commands: `peer <ms>`, `report`. Both: `quit`.
+/// `drop <ms> <interval_us>` (`drop` samples for that long), `unfill <ms>` (stop the filler),
+/// `run <stream> <ms> <interval_us>` (a thread of the stream's own puts one sample every interval
+/// for that long, answered `running <stream> from=<first number>`; two streams run at once) and
+/// `join <stream> <timeout_ms>` (waits for that thread and answers `run <stream> sent= ok= err=
+/// codes=<code>:<count>,... p50_us= p90_us= p99_us= max_us= next= done=`, the waits of its puts).
+/// Subscriber commands: `peer <ms>`, `report` (per stream its `stream` line, then a `dup` line
+/// of the samples received twice and a `lost` line of the numbers missing below the highest
+/// received, then `first_after_mark`), `mark` (the next sample received is timed, answered
+/// `mark us=<now>`). Both: `peers` (`peers n=<count>`, and in client mode `routers n=<count>`),
+/// `stamp` (`stamp us=<now>`, the clock every probe of the host reads), `quit`.
 const PROBE_SRC: &str = r##"
 #define _GNU_SOURCE
 #include <errno.h>
@@ -71,11 +81,13 @@ const PROBE_SRC: &str = r##"
 #error "the link probe needs the unstable API, the advanced plane, matching and the multi-threaded arm"
 #endif
 
-#define STREAMS 4
+#define STREAMS 6
 #define DROP_S 0
 #define BLOCK_S 1
 #define REL_S 2
 #define BE_S 3
+#define DROP64_S 4
+#define BLOCK64_S 5
 /* Half a unicast batch: a congestion sample is never fragmented, so what it measures is the link
    and not the receiver's reassembly limit. */
 #define BIG_PAYLOAD (Z_BATCH_UNICAST_SIZE / 2)
@@ -91,9 +103,18 @@ const PROBE_SRC: &str = r##"
    header arms read it alike. */
 #define TX_FAILED (-100)
 
-static const char *const STREAM_KEY[STREAMS] = {"qos/cc/drop", "qos/cc/block", "qos/rel", "qos/be"};
-static const char *const STREAM_NAME[STREAMS] = {"drop", "block", "rel", "be"};
-static const size_t STREAM_PAYLOAD[STREAMS] = {BIG_PAYLOAD, BIG_PAYLOAD, SMALL_PAYLOAD, SMALL_PAYLOAD};
+static const char *const STREAM_KEY[STREAMS] = {"qos/cc/drop", "qos/cc/block", "qos/rel",
+                                                "qos/be",      "qos/cc/drop64", "qos/cc/block64"};
+static const char *const STREAM_NAME[STREAMS] = {"drop", "block", "rel", "be", "drop64", "block64"};
+static const size_t STREAM_PAYLOAD[STREAMS] = {BIG_PAYLOAD,   BIG_PAYLOAD,   SMALL_PAYLOAD,
+                                               SMALL_PAYLOAD, SMALL_PAYLOAD, SMALL_PAYLOAD};
+/* The sequence numbers a subscriber tells apart per stream; a higher one is counted as overflow. */
+#define SEEN_CAP (1ULL << 20)
+/* The missing ranges a report lists per stream before it counts the rest. */
+#define LOST_RANGES 32
+/* The puts of one run whose wait is kept, and the error codes it counts apart. */
+#define RUN_CAP 200000
+#define RUN_CODES 8
 
 static z_owned_session_t session;
 static const z_loaned_session_t *zs = NULL;
@@ -134,9 +155,34 @@ static pthread_mutex_t rx_lock = PTHREAD_MUTEX_INITIALIZER;
 static rx_t rx[STREAMS];
 static unsigned long long missed_total = 0;
 static unsigned long long miss_events = 0;
+/* Which numbers of each stream have been received, so a duplicate is told from a reordering. */
+static uint8_t seen[STREAMS][SEEN_CAP / 8];
+static long long seen_high[STREAMS];
+static unsigned long long duplicates[STREAMS];
+static unsigned long long overflow[STREAMS];
+/* The clock of the first sample after the last `mark`, 0 for none yet. */
+static int mark_armed = 0;
+static unsigned long long first_after_mark_us = 0;
 
 static void record(int stream, long long seq) {
     pthread_mutex_lock(&rx_lock);
+    if (mark_armed && first_after_mark_us == 0) {
+        first_after_mark_us = now_us();
+    }
+    if (seq >= 0 && (unsigned long long)seq < SEEN_CAP) {
+        uint8_t bit = (uint8_t)(1U << (seq & 7));
+        uint8_t *byte = &seen[stream][seq >> 3];
+        if (*byte & bit) {
+            duplicates[stream]++;
+        } else {
+            *byte |= bit;
+        }
+        if (seq > seen_high[stream]) {
+            seen_high[stream] = seq;
+        }
+    } else {
+        overflow[stream]++;
+    }
     rx_t *r = &rx[stream];
     r->received++;
     if (r->first < 0) {
@@ -218,19 +264,85 @@ static int declare_subscribers(void) {
     return 0;
 }
 
+typedef struct {
+    unsigned long long count;
+    unsigned long long duplicates;
+    unsigned long long overflow;
+    int ranges;
+    unsigned long long more;
+    unsigned long long lo[LOST_RANGES];
+    unsigned long long hi[LOST_RANGES];
+} lost_t;
+
+/* The numbers of `stream` missing from 0 to the highest received, as ranges; under rx_lock. */
+static void lost_of(int stream, lost_t *out) {
+    memset(out, 0, sizeof *out);
+    out->duplicates = duplicates[stream];
+    out->overflow = overflow[stream];
+    long long high = seen_high[stream];
+    long long from = -1;
+    for (long long seq = 0; seq <= high + 1; seq++) {
+        int missing = seq <= high && !(seen[stream][seq >> 3] & (1U << (seq & 7)));
+        if (missing) {
+            out->count++;
+            if (from < 0) {
+                from = seq;
+            }
+        } else if (from >= 0) {
+            if (out->ranges < LOST_RANGES) {
+                out->lo[out->ranges] = (unsigned long long)from;
+                out->hi[out->ranges] = (unsigned long long)(seq - 1);
+                out->ranges++;
+            } else {
+                out->more++;
+            }
+            from = -1;
+        }
+    }
+}
+
 static void report(void) {
     rx_t copy[STREAMS];
+    static lost_t lost[STREAMS];
     pthread_mutex_lock(&rx_lock);
     memcpy(copy, rx, sizeof copy);
     unsigned long long missed = missed_total;
     unsigned long long events = miss_events;
+    for (int i = 0; i < STREAMS; i++) {
+        lost_of(i, &lost[i]);
+    }
+    unsigned long long marked = first_after_mark_us;
     pthread_mutex_unlock(&rx_lock);
     for (int i = 0; i < STREAMS; i++) {
         printf("stream %s received=%llu first=%lld last=%lld disorder=%llu gaps=%llu last_gap_at=%lld\n", STREAM_NAME[i],
                copy[i].received, copy[i].first, copy[i].last, copy[i].disorder, copy[i].gaps, copy[i].last_gap_at);
     }
     printf("missed total=%llu events=%llu\n", missed, events);
+    for (int i = 0; i < STREAMS; i++) {
+        printf("dup %s duplicates=%llu\n", STREAM_NAME[i], lost[i].duplicates);
+        printf("lost %s count=%llu overflow=%llu ranges=", STREAM_NAME[i], lost[i].count, lost[i].overflow);
+        if (lost[i].ranges == 0) {
+            printf("none");
+        }
+        for (int k = 0; k < lost[i].ranges; k++) {
+            printf("%s%llu-%llu", k == 0 ? "" : ",", lost[i].lo[k], lost[i].hi[k]);
+        }
+        if (lost[i].more > 0) {
+            printf(" +%llu more", lost[i].more);
+        }
+        printf("\n");
+    }
+    printf("first_after_mark us=%llu\n", marked);
     printf("end\n");
+}
+
+static void mark(void) {
+    pthread_mutex_lock(&rx_lock);
+    mark_armed = 1;
+    first_after_mark_us = 0;
+    unsigned long long at = now_us();
+    pthread_mutex_unlock(&rx_lock);
+    printf("mark us=%llu\n", at);
 }
 
 /* ---- the sending side ---- */
@@ -261,7 +373,8 @@ static int declare_publishers(void) {
         } else {
             z_publisher_options_t opts;
             z_publisher_options_default(&opts);
-            opts.congestion_control = i == BLOCK_S ? Z_CONGESTION_CONTROL_BLOCK : Z_CONGESTION_CONTROL_DROP;
+            opts.congestion_control =
+                (i == BLOCK_S || i == BLOCK64_S) ? Z_CONGESTION_CONTROL_BLOCK : Z_CONGESTION_CONTROL_DROP;
             opts.reliability = i == BE_S ? Z_RELIABILITY_BEST_EFFORT : Z_RELIABILITY_RELIABLE;
             if (z_declare_publisher(zs, &pubs[i], z_view_keyexpr_loan(&ke), &opts) != Z_OK) {
                 return -1;
@@ -488,6 +601,192 @@ static void unfill(unsigned long long timeout_ms) {
            done ? next_seq[BLOCK_S] : 0ULL);
 }
 
+/* ---- runs: one thread per stream that puts at a pace and keeps the wait of every put ---- */
+
+typedef struct {
+    pthread_t thread;
+    /* A thread was started and has not been joined. */
+    atomic_int running;
+    atomic_int done;
+    unsigned long long duration_ms;
+    unsigned long long interval_us;
+    unsigned long long from;
+    atomic_ullong sent;
+    atomic_ullong ok;
+    atomic_ullong max;
+    /* Written by the run's thread before `sent` counts the put, so a reader of `sent` reads them. */
+    uint32_t took[RUN_CAP];
+    int code[RUN_CODES];
+    unsigned long long code_count[RUN_CODES];
+    int codes;
+    unsigned long long code_other;
+} run_t;
+
+static run_t runs[STREAMS];
+static pthread_mutex_t runs_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int run_active(int stream) { return stream >= 0 && atomic_load(&runs[stream].running); }
+
+static void count_code(run_t *r, int rc) {
+    pthread_mutex_lock(&runs_lock);
+    int k = 0;
+    while (k < r->codes && r->code[k] != rc) {
+        k++;
+    }
+    if (k < r->codes) {
+        r->code_count[k]++;
+    } else if (r->codes < RUN_CODES) {
+        r->code[r->codes] = rc;
+        r->code_count[r->codes] = 1;
+        r->codes++;
+    } else {
+        r->code_other++;
+    }
+    pthread_mutex_unlock(&runs_lock);
+}
+
+static void *run_main(void *arg) {
+    int stream = (int)(intptr_t)arg;
+    run_t *r = &runs[stream];
+    unsigned long long start = now_us();
+    unsigned long long end = start + r->duration_ms * 1000ULL;
+    unsigned long long due = start;
+    while (now_us() < end) {
+        unsigned long long before = now_us();
+        z_result_t rc = put_one(stream, next_seq[stream]++);
+        unsigned long long took = now_us() - before;
+        unsigned long long i = atomic_load(&r->sent);
+        if (i < RUN_CAP) {
+            r->took[i] = took > UINT32_MAX ? UINT32_MAX : (uint32_t)took;
+        }
+        if (rc == Z_OK) {
+            atomic_fetch_add(&r->ok, 1ULL);
+        } else {
+            count_code(r, (int)rc);
+        }
+        if (took > atomic_load(&r->max)) {
+            atomic_store(&r->max, took);
+        }
+        atomic_store(&r->sent, i + 1);
+        /* A put that waited past its slot is not made up for: the pace stays one put an interval. */
+        due += r->interval_us;
+        unsigned long long now = now_us();
+        if (due > now) {
+            sleep_us(due - now);
+        } else {
+            due = now;
+        }
+    }
+    atomic_store(&r->done, 1);
+    return NULL;
+}
+
+static void run_start(int stream, unsigned long long duration_ms, unsigned long long interval_us) {
+    int declared = stream == REL_S ? rel_pub_declared : pub_declared[stream];
+    if (!declared || run_active(stream) || (stream == BLOCK_S && atomic_load(&filler_running))) {
+        printf("error run %s cannot start\n", STREAM_NAME[stream]);
+        return;
+    }
+    run_t *r = &runs[stream];
+    atomic_store(&r->done, 0);
+    atomic_store(&r->sent, 0ULL);
+    atomic_store(&r->ok, 0ULL);
+    atomic_store(&r->max, 0ULL);
+    pthread_mutex_lock(&runs_lock);
+    r->codes = 0;
+    r->code_other = 0;
+    pthread_mutex_unlock(&runs_lock);
+    r->duration_ms = duration_ms;
+    r->interval_us = interval_us;
+    r->from = next_seq[stream];
+    if (pthread_create(&r->thread, NULL, run_main, (void *)(intptr_t)stream) != 0) {
+        printf("error run %s thread\n", STREAM_NAME[stream]);
+        return;
+    }
+    atomic_store(&r->running, 1);
+    printf("running %s from=%llu\n", STREAM_NAME[stream], r->from);
+}
+
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a;
+    uint32_t y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* The nearest-rank percentile `p` of the `n` sorted waits. */
+static unsigned long long percentile(const uint32_t *sorted, unsigned long long n, unsigned long long p) {
+    if (n == 0) {
+        return 0;
+    }
+    unsigned long long rank = (p * n + 99ULL) / 100ULL;
+    return sorted[rank == 0 ? 0 : rank - 1];
+}
+
+static void run_join(int stream, unsigned long long timeout_ms) {
+    run_t *r = &runs[stream];
+    if (!atomic_load(&r->running)) {
+        printf("error join %s idle\n", STREAM_NAME[stream]);
+        return;
+    }
+    unsigned long long deadline = now_us() + timeout_ms * 1000ULL;
+    while (!atomic_load(&r->done) && now_us() < deadline) {
+        sleep_us(1000);
+    }
+    int done = atomic_load(&r->done);
+    if (done) {
+        pthread_join(r->thread, NULL);
+        atomic_store(&r->running, 0);
+    }
+    unsigned long long sent = atomic_load(&r->sent);
+    unsigned long long ok = atomic_load(&r->ok);
+    unsigned long long kept = sent < RUN_CAP ? sent : RUN_CAP;
+    uint32_t *sorted = malloc((size_t)(kept > 0 ? kept : 1) * sizeof *sorted);
+    if (sorted == NULL) {
+        printf("error join %s memory\n", STREAM_NAME[stream]);
+        return;
+    }
+    memcpy(sorted, r->took, (size_t)kept * sizeof *sorted);
+    qsort(sorted, (size_t)kept, sizeof *sorted, cmp_u32);
+    char codes[256];
+    size_t used = 0;
+    codes[0] = '\0';
+    pthread_mutex_lock(&runs_lock);
+    for (int k = 0; k < r->codes && used < sizeof codes; k++) {
+        int w = snprintf(codes + used, sizeof codes - used, "%s%d:%llu", k == 0 ? "" : ",", r->code[k],
+                         r->code_count[k]);
+        used += w > 0 ? (size_t)w : 0;
+    }
+    if (r->code_other > 0 && used < sizeof codes) {
+        snprintf(codes + used, sizeof codes - used, "%sother:%llu", used == 0 ? "" : ",", r->code_other);
+    }
+    pthread_mutex_unlock(&runs_lock);
+    printf("run %s sent=%llu ok=%llu err=%llu codes=%s p50_us=%llu p90_us=%llu p99_us=%llu max_us=%llu next=%llu "
+           "done=%d\n",
+           STREAM_NAME[stream], sent, ok, sent - ok, codes[0] == '\0' ? "none" : codes, percentile(sorted, kept, 50),
+           percentile(sorted, kept, 90), percentile(sorted, kept, 99), (unsigned long long)atomic_load(&r->max),
+           r->from + sent, done);
+    free(sorted);
+}
+
+/* ---- what both sides answer about themselves ---- */
+
+static int is_client = 0;
+
+static void peers(void) {
+    int count = 0;
+    z_owned_closure_zid_t closure;
+    z_closure_zid(&closure, count_peer, NULL, &count);
+    z_info_peers_zid(zs, z_closure_zid_move(&closure));
+    printf("peers n=%d\n", count);
+    if (is_client) {
+        int routers = 0;
+        z_owned_closure_zid_t each;
+        z_closure_zid(&each, count_peer, NULL, &routers);
+        z_info_routers_zid(zs, z_closure_zid_move(&each));
+        printf("routers n=%d\n", routers);
+    }
+}
+
 /* ---- the command loop ---- */
 
 static void serve(int is_pub) {
@@ -508,17 +807,33 @@ static void serve(int is_pub) {
             printf("peer %d\n", wait_peer(first));
         } else if (!is_pub && strcmp(cmd, "report") == 0) {
             report();
+        } else if (!is_pub && strcmp(cmd, "mark") == 0) {
+            mark();
+        } else if (strcmp(cmd, "peers") == 0) {
+            peers();
+        } else if (strcmp(cmd, "stamp") == 0) {
+            printf("stamp us=%llu\n", now_us());
+        } else if (is_pub && strcmp(cmd, "run") == 0 && n >= 4 && stream_of(word) >= 0) {
+            run_start(stream_of(word), a, b);
+        } else if (is_pub && strcmp(cmd, "join") == 0 && n >= 3 && stream_of(word) >= 0) {
+            run_join(stream_of(word), a);
         } else if (is_pub && strcmp(cmd, "match") == 0 && n >= 3) {
             printf("match %s %d\n", word, wait_match(stream_of(word), a));
         } else if (is_pub && strcmp(cmd, "put") == 0 && n >= 4 && stream_of(word) >= 0) {
             int stream = stream_of(word);
             if (stream == BLOCK_S && atomic_load(&filler_running)) {
                 printf("error put block while the filler runs\n");
+            } else if (run_active(stream)) {
+                printf("error put %s while it runs\n", word);
             } else {
                 put_many(stream, a, b);
             }
+        } else if (is_pub && strcmp(cmd, "fill") == 0 && n >= 2 && run_active(BLOCK_S)) {
+            printf("error fill while block runs\n");
         } else if (is_pub && strcmp(cmd, "fill") == 0 && n >= 2) {
             fill(first);
+        } else if (is_pub && strcmp(cmd, "drop") == 0 && n >= 3 && run_active(DROP_S)) {
+            printf("error drop while it runs\n");
         } else if (is_pub && strcmp(cmd, "drop") == 0 && n >= 3) {
             drop_for(first, a);
         } else if (is_pub && strcmp(cmd, "unfill") == 0 && n >= 2) {
@@ -531,21 +846,26 @@ static void serve(int is_pub) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc != 5 || (strcmp(argv[1], "pub") != 0 && strcmp(argv[1], "sub") != 0)) {
-        fprintf(stderr, "usage: %s pub|sub <mode> listen|connect <endpoint>\n", argv[0]);
+    int listens = argc >= 4 && strcmp(argv[3], "listen") == 0;
+    if (argc < 5 || (listens && argc != 5) || (strcmp(argv[1], "pub") != 0 && strcmp(argv[1], "sub") != 0)) {
+        fprintf(stderr, "usage: %s pub|sub <mode> listen <endpoint> | connect <endpoint> [<endpoint>...]\n",
+                argv[0]);
         return 2;
     }
     int is_pub = strcmp(argv[1], "pub") == 0;
+    is_client = strcmp(argv[2], "client") == 0;
     for (int i = 0; i < STREAMS; i++) {
         rx[i].first = -1;
         rx[i].last = -1;
         rx[i].last_gap_at = -1;
+        seen_high[i] = -1;
     }
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, argv[2]);
-    zp_config_insert(z_config_loan_mut(&config),
-                     strcmp(argv[3], "listen") == 0 ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, argv[4]);
+    for (int i = 4; i < argc; i++) {
+        zp_config_insert(z_config_loan_mut(&config), listens ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, argv[i]);
+    }
     z_result_t opened = z_open(&session, z_config_move(&config), NULL);
     if (opened != Z_OK) {
         printf("error open %d\n", (int)opened);
@@ -566,6 +886,16 @@ int main(int argc, char **argv) {
     }
     if (atomic_load(&filler_running)) {
         pthread_join(filler, NULL);
+    }
+    for (int i = 0; i < STREAMS; i++) {
+        if (atomic_load(&runs[i].running) && !atomic_load(&runs[i].done)) {
+            printf("bye unclean\n");
+            fflush(stdout);
+            _exit(3);
+        }
+        if (atomic_load(&runs[i].running)) {
+            pthread_join(runs[i].thread, NULL);
+        }
     }
     for (int i = 0; i < STREAMS; i++) {
         if (pub_declared[i]) {
@@ -868,6 +1198,8 @@ impl Report {
                 Some("block") => report.block = rx,
                 Some("rel") => report.rel = rx,
                 Some("be") => report.be = rx,
+                // The 64-byte streams are read by the measurement that runs them.
+                Some("drop64" | "block64") => {}
                 _ => return Err(format!("a report line of no stream: `{line}`")),
             }
         }
