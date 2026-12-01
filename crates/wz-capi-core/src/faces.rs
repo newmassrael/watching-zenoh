@@ -1404,6 +1404,42 @@ mod receiving_from_tests {
     }
 }
 
+/// The port's refusal of a queryable whose row the node's half refused: its table's cause, or a
+/// build without the queryable plane, which is the registration's only other refusal.
+#[cfg(feature = "queryable")]
+fn queryable_row_refusal(
+    refused: wz_runtime_tokio::session::QueryableAliasError,
+) -> wz_capi_port::Refusal {
+    match refused {
+        wz_runtime_tokio::session::QueryableAliasError::Refused(cause) => cause.into(),
+        _ => wz_capi_port::Refusal::NotBuilt,
+    }
+}
+
+/// The port's refusal of a liveliness token whose row the node's half refused, as
+/// [`queryable_row_refusal`] answers a queryable's.
+#[cfg(feature = "liveliness")]
+fn token_row_refusal(
+    refused: wz_runtime_tokio::session::LivelinessAliasError,
+) -> wz_capi_port::Refusal {
+    match refused {
+        wz_runtime_tokio::session::LivelinessAliasError::Refused(cause) => cause.into(),
+        _ => wz_capi_port::Refusal::NotBuilt,
+    }
+}
+
+/// The port's refusal of a liveliness subscriber whose row the node's half refused, as
+/// [`queryable_row_refusal`] answers a queryable's.
+#[cfg(feature = "liveliness")]
+fn liveliness_subscriber_row_refusal(
+    refused: wz_runtime_tokio::session::LivelinessSubscriberAliasError,
+) -> wz_capi_port::Refusal {
+    match refused {
+        wz_runtime_tokio::session::LivelinessSubscriberAliasError::Refused(cause) => cause.into(),
+        _ => wz_capi_port::Refusal::NotBuilt,
+    }
+}
+
 /// What `session`'s link is told of `row`, a subscription the registry's entry holds in the
 /// node's half, in `wire`'s form.
 fn announce_subscriber_on(
@@ -6037,16 +6073,23 @@ impl SharedSession {
         // plane, because the plane had no `tokens` slot to reach.
         // The entry's row, registered once under the id the session issued, as a subscription's
         // is: the half answers a token interest from any face with that id.
-        let row = guard.local_face.as_ref().and_then(|plane| {
-            plane
-                .session
-                .register_token_row(
-                    id,
-                    keyexpr.as_str(),
-                    options.with_links(RowLinks::of(links)),
-                )
-                .ok()
-        });
+        let row = match guard.local_face.as_ref().map(|plane| {
+            plane.session.register_token_row(
+                id,
+                keyexpr.as_str(),
+                options.with_links(RowLinks::of(links)),
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(token_row_refusal(refused));
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(tok) = announce_token_on(&face.session, row, &keyexpr, &wire) {
@@ -6172,17 +6215,24 @@ impl SharedSession {
         // session declared, however many peers it has or has not.
         // The entry's row, registered once under the id the session issued, as a subscription's
         // is; each link the restriction names is asked for the tokens it holds.
-        let row = guard.local_face.as_ref().and_then(|plane| {
-            plane
-                .session
-                .register_liveliness_subscriber_row(
-                    id,
-                    keyexpr.as_str(),
-                    options.clone().with_links(RowLinks::of(links)),
-                    sink(),
-                )
-                .ok()
-        });
+        let row = match guard.local_face.as_ref().map(|plane| {
+            plane.session.register_liveliness_subscriber_row(
+                id,
+                keyexpr.as_str(),
+                options.clone().with_links(RowLinks::of(links)),
+                sink(),
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(liveliness_subscriber_row_refusal(refused));
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(sub) =
@@ -7167,8 +7217,8 @@ impl SharedSession {
     /// reference library does (`None` retracts by id alone): the registry's half of the port's
     /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
     ///
-    /// The SSOT entry is the LOCAL registration and is recorded
-    /// unconditionally, mirroring pico: `_z_register_subscriber` records the
+    /// The SSOT entry is the LOCAL registration and is recorded whenever the
+    /// node's half takes its row, mirroring pico: `_z_register_subscriber` records the
     /// subscription in the session tables first and its wire announce to peers
     /// is best-effort after (`~/zenoh-pico/src/net/primitives.c:209-248`). So a
     /// per-face wire declare that fails (a face mid-teardown) is ignored exactly
@@ -7183,8 +7233,9 @@ impl SharedSession {
     /// is declared to only if its slot is named. The local plane is not a link and always
     /// holds it. A multicast group is a link no slot names, so a limited subscriber does not
     /// join one. Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no
-    /// entity id left, or a declaration its key names with no room for one more holder; every
-    /// `_on_links` declaration of this registry answers so.
+    /// entity id left, or a declaration its key names with no room for one more holder; or by the
+    /// node's half, whose subscriber table has no room for its row (the session's
+    /// `MAX_SUBSCRIPTIONS`). Every `_on_links` declaration of this registry answers so.
     pub(crate) fn declare_subscriber_on_links(
         &self,
         keyexpr: String,
@@ -7229,17 +7280,24 @@ impl SharedSession {
         // opened over that half, so the row hears each link its restriction admits. Each link the
         // restriction names is then told of it, the plane's as a face's; a link that refuses the
         // announcement goes untold and the row stays, for the links that took it.
-        let row = guard.local_face.as_ref().and_then(|plane| {
-            plane
-                .session
-                .register_subscriber_row_watched(
-                    &keyexpr,
-                    options,
-                    sink(),
-                    reception_watch(self.zid),
-                )
-                .ok()
-        });
+        let row = match guard.local_face.as_ref().map(|plane| {
+            plane.session.register_subscriber_row_watched(
+                &keyexpr,
+                options,
+                sink(),
+                reception_watch(self.zid),
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(refused.into());
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {
@@ -8366,17 +8424,24 @@ impl SharedSession {
         // The entry's row, registered once as a subscription's is. Its handler is minted over the
         // plane's session, and a query a face delivers is answered on that face's link and held
         // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
-        let row = guard.local_face.as_ref().and_then(|plane| {
+        let row = match guard.local_face.as_ref().map(|plane| {
             let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
-            plane
-                .session
-                .register_queryable_row(
-                    keyexpr.as_str(),
-                    options().with_links(RowLinks::of(links)),
-                    callback,
-                )
-                .ok()
-        });
+            plane.session.register_queryable_row(
+                keyexpr.as_str(),
+                options().with_links(RowLinks::of(links)),
+                callback,
+            )
+        }) {
+            // The row is the declaration: every face reaches it in the node's half and holds none
+            // of its own, so a declaration the half has no room for is refused by its cause, and
+            // not kept where nothing delivers to it or announces it.
+            Some(Err(refused)) => {
+                drop(guard);
+                self.release_named(held);
+                return Err(queryable_row_refusal(refused));
+            }
+            row => row.and_then(Result::ok),
+        };
         if let Some(row) = &row {
             for face in guard.declaration_targets_on(links) {
                 if let Some(qbl) = announce_queryable_on(&face.session, row, &keyexpr, &wire) {
