@@ -373,6 +373,14 @@ impl<Router> UnicastRx<Router> {
     pub fn resumes_datagram(&self) -> bool {
         self.reader.resumes()
     }
+
+    /// Whether that stop was at a reliable fragment that waits for a chain buffer
+    /// ([`DatagramReader::waits_for_buffer`]): the datagram is kept, and is input to read again
+    /// once the Router's staging has a buffer to give, not at once.
+    #[cfg(feature = "rx-in-place")]
+    pub fn waits_for_chain_buffer(&self) -> bool {
+        self.reader.waits_for_buffer()
+    }
 }
 
 impl<Router: RxReassembly> UnicastRx<Router> {

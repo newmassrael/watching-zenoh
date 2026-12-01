@@ -333,13 +333,12 @@ fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
 /// one chain buffer: every message reaches the subscriber whole, each face's in the order it was
 /// sent, and no chain is refused a buffer. A reliable fragment that finds the pool empty is left
 /// unread where its link keeps it, and read once the other face's chain gives the buffer back.
-/// The CONTROL is a read held for that: the pool of one is contended. Turned red by a reliable
+/// The CONTROL is a fragment held for that (`RxPathCounts::fragment_held`): the pool of one is
+/// contended. Turned red by a reliable
 /// start that is refused rather than left unread (`reliable_start_waits` of the drive), which
 /// loses a message and counts the refusal.
 #[test]
 fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
-    use std::sync::atomic::Ordering;
-
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (first, second, engine, rejoined) = two_faces(
@@ -353,7 +352,6 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
             Some(1),
             "CONTROL: a pool of one"
         );
-        let held_before = engine.takes.held_input_reads.load(Ordering::SeqCst);
         first.send(Command::Push("demo/in", &FIRST_ONE));
         second.send(Command::Push("demo/in", &SECOND_ONE));
         first.send(Command::Push("demo/in", &FIRST_TWO));
@@ -375,8 +373,13 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
         assert_eq!(of(1), [0x11, 0x12], "the first face's, whole and in order");
         assert_eq!(of(2), [0x21, 0x22], "the second face's, whole and in order");
         assert_eq!(refused(&engine), (Some(0), Some(0)), "no chain was refused");
+        let held = |row| {
+            engine
+                .face_rx_paths(row)
+                .map_or(0, |paths| paths.fragment_held)
+        };
         assert!(
-            engine.takes.held_input_reads.load(Ordering::SeqCst) > held_before,
+            held(0) + held(1) > 0,
             "CONTROL: a face was held for the pool's buffer"
         );
     });

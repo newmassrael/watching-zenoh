@@ -1390,6 +1390,22 @@ impl DatagramReader {
             false
         }
     }
+
+    /// Whether the dispatch of the datagram last lent stopped at a reliable fragment that waits
+    /// for a chain buffer (`DatagramPath::FragmentHeld`): its link keeps the datagram, and the
+    /// input is for reading again once a chain gives its buffer back, not at once. Never, with no
+    /// allocator.
+    #[inline]
+    pub fn waits_for_buffer(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            self.resume.at.is_some() && self.resume.for_buffer
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(feature = "codec-frame")]
@@ -1410,6 +1426,10 @@ struct DatagramResume {
     /// read, and is not admitted again.
     #[cfg(feature = "alloc")]
     at: Option<(usize, Option<usize>)>,
+    /// Whether the dispatch stopped there for a reliable fragment that waits for a chain buffer
+    /// (`DatagramPath::FragmentHeld`), and not because the host took no further record.
+    #[cfg(feature = "alloc")]
+    for_buffer: bool,
 }
 
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
@@ -1669,6 +1689,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     // once after the walk: the host asked for no more before a unit, or a `Frame` stopped before
     // a record.
     let mut stop = None;
+    let mut for_buffer = false;
     // A lent datagram is read from its first unit, an empty one too; a kept one that a step read
     // to its end has nothing left. The host is asked before each unit after the first, so the
     // question closes the loop and the walk has one call of `unit_at`.
@@ -1678,6 +1699,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
             path.get_or_insert(read_by);
             if stopped {
                 stop = Some((at, Some(used)));
+                for_buffer = read_by == DatagramPath::FragmentHeld;
                 break;
             }
             if used == 0 {
@@ -1694,11 +1716,14 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
         }
     }
     #[cfg(feature = "alloc")]
-    if stop.is_some() {
-        resume.at = stop;
+    {
+        resume.for_buffer = for_buffer && stop.is_some();
+        if stop.is_some() {
+            resume.at = stop;
+        }
     }
     #[cfg(not(feature = "alloc"))]
-    let _ = (stop, resume);
+    let _ = (stop, for_buffer, resume);
     path.unwrap_or(DatagramPath::InPlace)
 }
 
