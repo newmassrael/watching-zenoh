@@ -18,6 +18,8 @@
 
 #[cfg(wz_on_use)]
 use core::alloc::Layout;
+#[cfg(not(wz_round))]
+use core::marker::PhantomData;
 #[cfg(wz_on_use)]
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
@@ -96,11 +98,15 @@ impl PlacedTables {
 }
 
 /// The places of a session's region its state's own values are written in: see the module
-/// documentation.
-pub(crate) struct StatePlaces {
+/// documentation. `Rec` is the engine's record of each face, which the registry lent to a link
+/// that runs as a task holds in its table of faces.
+pub(crate) struct StatePlaces<Rec: 'static> {
     /// Where the registry is lent to the dispatch of a link that runs as a task.
     #[cfg(wz_round)]
-    registry_lend: MaybeUninit<LendCell<Registered>>,
+    registry_lend: MaybeUninit<LendCell<Registered<Rec>>>,
+    /// A form that lends no link the registry keeps nothing of the record.
+    #[cfg(not(wz_round))]
+    record: PhantomData<fn() -> Rec>,
     /// Where the reassembly Router is lent to the links' receives.
     router_lend: MaybeUninit<LendCell<SessionReassembly>>,
     /// The session's round of deliveries, none in a build that puts nothing in it (`wz_round`).
@@ -129,7 +135,7 @@ pub(crate) struct StatePlaces {
 
 // SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
 // the round's rows, which are `ZeroEmpty`.
-unsafe impl ZeroEmpty for StatePlaces {}
+unsafe impl<Rec: 'static> ZeroEmpty for StatePlaces<Rec> {}
 
 /// Where the value of the field at `field` is to lie.
 ///
@@ -141,14 +147,14 @@ unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
     unsafe { NonNull::new_unchecked(field.cast::<T>()) }
 }
 
-impl StatePlaces {
+impl<Rec: 'static> StatePlaces<Rec> {
     /// The cells the session lends its registry and its Router in for a step, nothing lent in
     /// either, written in their fields of the places at `at`.
     ///
     /// # Safety
     /// `at` points at the places of a region that nothing else reaches the cells' fields of, called
     /// once for them; the region neither moves nor is given back while the owners handed back live.
-    pub(super) unsafe fn steps(at: NonNull<Self>) -> StepPlaces {
+    pub(super) unsafe fn steps(at: NonNull<Self>) -> StepPlaces<Rec> {
         let at = at.as_ptr();
         StepPlaces {
             #[cfg(wz_round)]
@@ -164,6 +170,8 @@ impl StatePlaces {
                     cell.write(core::cell::Cell::new(None))
                 })
             },
+            #[cfg(not(wz_round))]
+            record: PhantomData,
         }
     }
 
@@ -278,8 +286,8 @@ impl StatePlaces {
 /// every place holding no value until its owner writes it, and it is reached through a pointer,
 /// each field projected from it, as a region is.
 #[cfg(wz_on_use)]
-pub(crate) struct OwnState {
-    places: StatePlaces,
+pub(crate) struct OwnState<Rec: 'static> {
+    places: StatePlaces<Rec>,
     /// The budget the session's keys are counted against, written by the open ([`Self::place`]):
     /// a key is an allocation of its own, which points at its budget, so the budget lies where it
     /// never moves while a key of it lives.
@@ -294,7 +302,7 @@ pub(crate) struct OwnState {
 // SAFETY: the places are `ZeroEmpty`, the key budget is a `MaybeUninit`, valid as any bytes, and
 // a flag of the slots' count is free at zero (`CellFlag: ZeroEmpty`).
 #[cfg(wz_on_use)]
-unsafe impl ZeroEmpty for OwnState {}
+unsafe impl<Rec: 'static> ZeroEmpty for OwnState<Rec> {}
 
 // The budget lies in a `MaybeUninit`, which the state's drop leaves alone: a budget whose drop did
 // anything would not have it done.
@@ -305,7 +313,7 @@ const _: () = assert!(
 );
 
 #[cfg(wz_on_use)]
-impl OwnState {
+impl<Rec: 'static> OwnState<Rec> {
     /// Write the budget the session's keys are counted against in the zeroed state at `state`:
     /// its keys at most `limits`' `MAX_KEYEXPR_BYTES` long and together at most its
     /// `KEY_ARENA_BYTES`, counted as the key arena would count them; and hand back the handle the
@@ -345,7 +353,7 @@ impl OwnState {
     ///
     /// # Safety
     /// `state` points at an `OwnState`.
-    pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces> {
+    pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces<Rec>> {
         // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
         // is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*state.as_ptr()).places)) }
@@ -548,14 +556,14 @@ mod tests {
             sets <= FACE_SETS,
             "the region holds every set the plan counts"
         );
-        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces>::uninit());
-        let at = NonNull::from(&mut *places).cast::<StatePlaces>();
+        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
+        let at = NonNull::from(&mut *places).cast::<StatePlaces<()>>();
         let start = at.as_ptr() as usize;
         // SAFETY: the places are this test's box, holding no value and reached by the table alone,
         // which is dropped before the next one is placed and before the box.
         let rooms = unsafe { StatePlaces::rooms(at, sets) };
         assert_eq!(rooms.free_slots(), sets);
-        assert!((start..=start + core::mem::size_of::<StatePlaces>())
+        assert!((start..=start + core::mem::size_of::<StatePlaces<()>>())
             .contains(&(rooms.as_ptr() as usize)));
         drop(rooms);
         // SAFETY: as above; the table before is gone.
@@ -609,10 +617,10 @@ mod tests {
             PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.session();
-        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces>::uninit());
-        let at = NonNull::from(&mut *places).cast::<StatePlaces>();
+        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
+        let at = NonNull::from(&mut *places).cast::<StatePlaces<()>>();
         let start = at.as_ptr() as usize;
-        let within = start..=start + core::mem::size_of::<StatePlaces>();
+        let within = start..=start + core::mem::size_of::<StatePlaces<()>>();
         // SAFETY: the places are this test's box, holding no value and reached by the tables alone,
         // which are dropped before it.
         let tables = unsafe { StatePlaces::tables(at, rows) };
@@ -667,7 +675,7 @@ mod tests {
         use wz_session_core::bounded::KeyMaker;
         use wz_session_core::key_arena::block_bytes;
         use wz_session_core::row_pool::PeerSlot;
-        let state = OwnBlock::<OwnState>::take(&crate::arena::AllocatorMemory)
+        let state = OwnBlock::<OwnState<()>>::take(&crate::arena::AllocatorMemory)
             .expect("the test allocator answers");
         let limits = SessionLimits::BUILD;
         // SAFETY: the state is zeroed, aligned and this test's alone, and is given back after the
@@ -699,7 +707,7 @@ mod tests {
         // SAFETY: the state is the one taken above.
         let places = unsafe { OwnState::places_at(state.as_ptr()) }.as_ptr() as usize;
         assert!(
-            (start..start + core::mem::size_of::<OwnState>()).contains(&places),
+            (start..start + core::mem::size_of::<OwnState<()>>()).contains(&places),
             "the places lie in the state"
         );
         drop(state);

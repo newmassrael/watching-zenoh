@@ -19,6 +19,10 @@ use crate::arena::{
 use crate::region::{RegionBlock, StateRegion};
 use crate::CoopConfig;
 
+/// A region of an engine that keeps no record of a face beside the face's row: what a test of the
+/// reservation alone opens, whose shape no engine's record changes.
+type Region = StateRegion<()>;
+
 /// The allocator, counting its reservations and what it is given back, and keeping the bytes it
 /// was last asked for.
 struct Counted {
@@ -96,12 +100,12 @@ fn a_state_opens_at_the_head_of_one_reservation_given_back_once() {
     let region = region_of(&config);
     let plan = plan_of(&region, &config).expect("the region admits its own");
     let (arena, at) =
-        SessionArena::reserve_after::<StateRegion>(&plan, &OPENED).expect("the host has it");
+        SessionArena::reserve_after::<Region>(&plan, &OPENED).expect("the host has it");
     // SAFETY: the head is a zeroed `StateRegion` this test alone reaches, held before the arena
     // and dropped first.
     let state = unsafe { RegionBlock::within(at) };
     // SAFETY: as above; no key or table of the region outlives the block.
-    let _keys = unsafe { StateRegion::place(state.as_ptr(), region.limits()) };
+    let _keys = unsafe { Region::place(state.as_ptr(), region.limits()) };
     assert_eq!(
         OPENED.counts(),
         (1, 0),
@@ -170,9 +174,9 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
     assert_eq!(REFUSED.counts(), (0, 0));
     let plan = plan_of(&region, &config).expect("the region admits its own");
     let bytes = plan.reserved_bytes().expect("within the address space");
-    let head = Arena::span(core::mem::size_of::<StateRegion>()).expect("a region in the space");
+    let head = Arena::span(core::mem::size_of::<Region>()).expect("a region in the space");
     assert_eq!(
-        SessionArena::reserve_after::<StateRegion>(&plan, &NoMemory).err(),
+        SessionArena::reserve_after::<Region>(&plan, &NoMemory).err(),
         Some(ArenaRefused::NoMemory {
             bytes: head + bytes,
         })
@@ -216,7 +220,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
         (1, 0),
         "one block for the region and its arena"
     );
-    let head = Arena::span(core::mem::size_of::<StateRegion>()).expect("a region in the space");
+    let head = Arena::span(Engine::STATE_BYTES).expect("a region in the space");
     assert_eq!(
         BLOCK.last.load(Ordering::SeqCst),
         head + engine.arena_bytes().max(ARENA_ALIGN),
@@ -248,5 +252,5 @@ fn the_states_own_values_lie_in_its_region_and_not_in_its_arena() {
         assert!(plan.rows().all(|row| row.part() != part), "{part}");
     }
     #[cfg(wz_round)]
-    assert!(core::mem::size_of::<StateRegion>() >= core::mem::size_of::<crate::round::Round>());
+    assert!(core::mem::size_of::<Region>() >= core::mem::size_of::<crate::round::Round>());
 }

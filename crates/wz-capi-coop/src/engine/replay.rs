@@ -51,7 +51,6 @@
 //! a client that only dials, owes no face the Final, whatever its config says.
 
 use super::CoopLinks;
-use super::FaceTable;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
 #[cfg(wz_round)]
@@ -76,6 +75,7 @@ use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::{EntityId, ExprId};
 
 use super::{Core, Face};
+use crate::LinkCount;
 
 /// The order the session's tables of declarations are told in. A declaration names what it depends
 /// on by a mapping id, and the peer's tables are empty, so what a kind depends on comes before it:
@@ -312,7 +312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// link took it, a place with nothing to send counting as taken. `None` while the face holds
     /// no link, or `tx` no wire.
     fn emit(&self, at: usize, place: usize, tx: super::LinkTxOf<'_, C, L>) -> Option<bool> {
-        let wire = self.transport.links.face(at)?.link.wire()?;
+        let wire = self.session.faces.face(at)?.link.wire()?;
         let tables = super::tables(&self.session.app);
         let declared = declared_at(tables, place);
         super::send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
@@ -345,13 +345,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// runs is the lap's to tell, not the operation's.
     pub(super) fn start_replay(&mut self, at: usize, now_ms: u64) {
         if !ReplayPacing::REACHABLE {
-            if let Some(face) = self.transport.links.face_mut(at) {
+            if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
                 face.replay.lap_owed = true;
             }
             return;
         }
         let owed = self.sequence_len();
-        if let Some(face) = self.transport.links.face_mut(at) {
+        if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
             face.replay.begin(owed, now_ms);
         }
     }
@@ -366,7 +366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The lap is ended by the `DeclareFinal` of the initial interest when its link owes one
     /// ([`Self::end_initial_interest`]).
     pub(super) fn tell_in_one_lap(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
-        if let Some(face) = self.transport.links.face_mut(at) {
+        if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
             face.replay.lap_owed = false;
         }
         let end = self.tell_lap(at, tx);
@@ -394,7 +394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     pub(super) fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
         let owed = self.config.initial_interest && peer_hat == Some(true);
-        if let Some(face) = self.transport.links.face_mut(at) {
+        if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
             face.replay.owe_initial_final(owed);
         }
     }
@@ -416,14 +416,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let due = self
             .transport
             .links
-            .face_mut(at)
+            .face_mut(&mut self.session.faces, at)
             .is_some_and(|face| face.replay.take_initial_final(end));
         if !due {
             return end;
         }
         let sent = self
-            .transport
-            .links
+            .session
+            .faces
             .face(at)
             .and_then(|face| face.link.wire())
             .and_then(|wire| {
@@ -433,7 +433,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 })
             });
         if sent.is_none() {
-            if let Some(face) = self.transport.links.face_mut(at) {
+            if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
                 face.replay.owe_initial_final(true);
             }
         }
@@ -471,7 +471,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// [`Self::replay_turn`] without the Final: the declarations of one turn.
     fn tell_turn(&mut self, at: usize, now_ms: u64, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         // A place with no face has no replay to send.
-        let Some(Face { replay, .. }) = self.transport.links.face(at) else {
+        let Some(Face { replay, .. }) = self.session.faces.face(at) else {
             return TurnEnd::Kept;
         };
         if replay.cursor.finished() || now_ms < replay.next_turn_ms {
@@ -500,7 +500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         self.transport
             .links
-            .face_mut(at)
+            .face_mut(&mut self.session.faces, at)
             .map_or(TurnEnd::Kept, |face| {
                 face.replay.settle(cursor, told, refused, now_ms, pacing)
             })
@@ -527,8 +527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let place = self.place_of(declared);
         let app = &self.session.app;
         let taken = announce_on(
-            self.transport.links.places_mut(),
-            &self.session.faces,
+            self.transport.links.places_mut(&mut self.session.faces),
             place,
             on_refusal,
             &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(app), actions, declared),
@@ -607,16 +606,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
         }
-        let rows = &self.session.faces;
-        for (at, face) in self.transport.links.places_mut().placed_mut() {
-            // The wire and the replay are fields apart: the replay's cursor moves while the wire
-            // is held.
-            if rows
-                .get(at)
-                .is_none_or(|place| place.row.life.phase() != LinkPhase::Up)
-            {
+        let faces = self.transport.links.places_mut(&mut self.session.faces);
+        for (_, held) in faces.placed_mut() {
+            if held.row.life.phase() != LinkPhase::Up {
                 continue;
             }
+            // The wire and the replay are fields apart: the replay's cursor moves while the wire
+            // is held.
+            let face = held.face;
             let Some(wire) = face.link.wire() else {
                 continue;
             };
@@ -980,8 +977,7 @@ fn tell_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// kept to put back.
 #[inline(never)]
 fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
-    faces: &mut impl FacePlaces<Face<C, L>>,
-    rows: &FaceTable<crate::engine::FaceRec>,
+    faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
     place: usize,
     on_refusal: OnRefusal,
     send: &dyn SendTo<C, SinkOf<L>>,
@@ -998,8 +994,9 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         cursor.inserted(place) == Insertion::EmitNow
     };
     let mut refused_at = None;
-    for (at, face) in faces.placed() {
-        let Some(wire) = face.up(rows, at) else {
+    for (at, held) in faces.placed() {
+        let face = held.face;
+        let Some(wire) = face.up(held.row) else {
             continue;
         };
         if emits_now(face)
@@ -1011,8 +1008,9 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         }
     }
     if let Some(refused) = refused_at {
-        for (at, face) in faces.placed().take_while(|(at, _)| *at < refused) {
-            if let (Some(wire), Some(undo)) = (face.up(rows, at), undo) {
+        for (_, held) in faces.placed().take_while(|(at, _)| *at < refused) {
+            let face = held.face;
+            if let (Some(wire), Some(undo)) = (face.up(held.row), undo) {
                 if emits_now(face) {
                     tell_on(wire, tx, undo);
                 }
@@ -1021,10 +1019,10 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         return false;
     }
     if ReplayPacing::REACHABLE {
-        for (at, face) in faces.placed_mut() {
-            if face.up(rows, at).is_some() {
+        for (_, held) in faces.placed_mut() {
+            if held.face.up(held.row).is_some() {
                 // The face was told it above, or its replay tells it in its turn.
-                let _ = face.replay.cursor.inserted(place);
+                let _ = held.face.replay.cursor.inserted(place);
             }
         }
     }

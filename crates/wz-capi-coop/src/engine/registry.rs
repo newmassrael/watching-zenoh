@@ -3117,7 +3117,7 @@ pub(super) mod test_faces {
         faces: FaceTable<()>,
         keys: super::super::KeyStore,
         gets: super::super::GetsStore,
-    ) -> super::super::SessionState {
+    ) -> super::super::SessionState<()> {
         // SAFETY: the leaked owner is never dropped, so the state's is the round's one owner.
         #[cfg(wz_round)]
         let lane = unsafe { core::ptr::read(crate::round::leaked_placed(4)) };
@@ -3203,7 +3203,7 @@ pub(super) mod test_faces {
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
     /// as the engine makes a face's: the key it is found by.
     pub(in crate::engine) fn put_in(
-        state: &mut super::super::SessionState,
+        state: &mut super::super::SessionState<()>,
         at: usize,
         id: FaceId,
     ) -> HeldFace {
@@ -3233,7 +3233,7 @@ pub(super) mod test_faces {
     /// Face `id` at the first free place of `state`'s table of faces: `None` past every place.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(in crate::engine) fn add_in(
-        state: &mut super::super::SessionState,
+        state: &mut super::super::SessionState<()>,
         id: FaceId,
     ) -> Option<HeldFace> {
         let at = (0..state.faces.places()).find(|at| state.faces.kind(*at).is_none())?;
@@ -3243,7 +3243,7 @@ pub(super) mod test_faces {
     /// The face `face` names goes from `state`'s table of faces, as the engine takes a face out:
     /// what it still owes kept in `state`'s departed part first, then its place with its row.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState, face: HeldFace) {
+    pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
         // The legs of a test's gets are its own, held apart from what its faces hold.
         state.departed.remove_face(
             #[cfg(feature = "query")]
@@ -3770,7 +3770,7 @@ mod tests {
     /// arena lent from it, and that arena: the state first, so its tables go before the memory they
     /// lie in.
     struct Held {
-        state: super::super::SessionState,
+        state: super::super::SessionState<()>,
         arena: SessionArena,
     }
 

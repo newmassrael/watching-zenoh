@@ -12,32 +12,6 @@ use super::*;
 /// receives are handed, over this engine's faces and groups.
 pub(super) type TransportState<L, C> = wz_runtime_coop::transport::TransportState<Face<C, L>>;
 
-/// Where the places of the session's table of faces lie: in the read's rows of the faces where
-/// the read steps each face itself and its rows are lent at the open (`super::direct::RowPlaces`),
-/// in rows of the table's own where the links are tasks of the session, whose record of a face is
-/// the only row the face has (`FacePlaceRow`), the one place inline where the build takes no
-/// face beside its dial role's.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
-type FacePlaceRows<F, D> =
-    wz_runtime_coop::faces::LentRows<wz_runtime_coop::faces::OwnRows<F, D, crate::StatePolicy>>;
-
-/// A row of the face table's own where the links are tasks of the session: the place of one face,
-/// a row the open lends from the session's arena for each place of the table
-/// (`crate::arena::ArenaPlan::lay_face_places`), or takes of the allocator where the tables take
-/// their memory on use.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
-pub(super) type FacePlaceRow<L, C> =
-    wz_runtime_coop::faces::OwnRow<Face<C, L>, <L as SessionLinks<LinkCount>>::Dial>;
-
-#[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// The bytes of the place of one face, a row of the table the open lays out where the links
-    /// are tasks of the session (`crate::arena::ArenaPlan::lay_face_places`).
-    pub(crate) const FACE_PLACE_BYTES: usize = core::mem::size_of::<FacePlaceRow<L, C>>();
-}
-#[cfg(not(any(feature = "listen", feature = "group")))]
-type FacePlaceRows<F, D> = wz_runtime_coop::faces::OneRow<F, D>;
-
 /// A face of this engine names the transport's types: its clock, its network, its link's session
 /// and the group a session joins (`group`).
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C, L> {
@@ -47,16 +21,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     type Session = LinkSession<C, SinkOf<L>>;
     type Wire = FaceLink<C, L>;
     type Face = Self;
-    // One table of the faces in every build, its places where the build keeps them: one place
-    // inline where the build takes no face beside its dial role's, so its walks over the faces
-    // are one face and every place a constant (`crate::arena::TAKES_FACES`).
-    #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
-    type Places = wz_runtime_coop::faces::FaceRows<FacePlaceRows<Self, L::Dial>>;
-    // The record of each face is a column of the read's row of the face: one table of the faces.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
-    type Places = wz_runtime_coop::faces::FaceRows<
-        wz_runtime_coop::faces::LentRows<super::direct::RowPlaces<L, C>>,
-    >;
+    // The session's one table of its faces, each place holding the face's record beside its
+    // row: the table the session's state owns (`SessionParts::Faces`).
+    type Places = registry::FaceTable<FaceRec<C, L>>;
     #[cfg(feature = "group")]
     type Groups = group::GroupTable<SinkOf<L>, C, GroupOf<L>>;
     type Peers = RouterPeers;
@@ -68,4 +35,20 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     #[cfg(not(wz_round))]
     type Router = ();
     type Policy = crate::StatePolicy;
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+    /// The bytes of one place of the session's table of faces: the face's row, its told column and
+    /// this engine's record of the face beside them, as the open lays the places out where the
+    /// arena lends them (`crate::arena::ArenaPlan::lay_face_rows`).
+    #[cfg(wz_lent)]
+    pub(crate) const FACE_ROW_BYTES: usize =
+        core::mem::size_of::<registry::FacePlace<FaceRec<C, L>>>();
+
+    /// The bytes of the state the places of the session's own values and its keys lie in where the
+    /// open lends neither from its arena: the region, which holds this engine's record of each
+    /// face beside the face's row, or the session's own state where the tables take their memory
+    /// on use.
+    #[cfg(all(test, not(wz_lent)))]
+    pub(crate) const STATE_BYTES: usize = core::mem::size_of::<StateLayout<FaceRec<C, L>>>();
 }
