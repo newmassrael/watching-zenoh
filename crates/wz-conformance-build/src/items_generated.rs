@@ -54,6 +54,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("router-node", &["core", "c"]),
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
+    ("link-event-cause", &["core", "pico"]),
     ("admin-space", &["core", "pico"]),
     ("local-subscriber", &["core", "pico"]),
     ("local-queryable", &["core", "pico"]),

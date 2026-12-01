@@ -262,6 +262,14 @@ config WZ_CAP_CONNECTIVITY
 	  zenoh-pico's switch for it: Z_FEATURE_CONNECTIVITY.
 	  Exported by: pico.
 
+config WZ_CAP_LINK_EVENT_CAUSE
+	bool "link-event-cause"
+	default n
+	select WZ_CAP_CONNECTIVITY
+	help
+	  A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_ADMIN_SPACE
 	bool "admin-space"
 	default n
