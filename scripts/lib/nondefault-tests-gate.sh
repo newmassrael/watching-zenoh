@@ -1305,6 +1305,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
+        held-sessions,\
         host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
@@ -1343,6 +1344,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
+        held-sessions,\
         host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\

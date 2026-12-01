@@ -52,6 +52,8 @@ heap-base = [
     "wz/platform-zephyr",
     "wz-session-core/alloc",
     "wz-session-mcu/alloc",
+    # The growable nodes hold their sessions and read them by key, over either backend.
+    "wz-session-mcu/held-sessions",
     # The lwIP session crate's heap forms, when the lwIP backend is on (`net-lwip-mac`
     # names the crate; a weak forward leaves it out of a build of the sockets backend).
     "wz-session-lwip?/alloc",

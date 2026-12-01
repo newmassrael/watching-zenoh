@@ -105,11 +105,7 @@ pub struct CoopTime<C: ClockSource> {
 
 impl<C: ClockSource> CoopTime<C> {
     /// The table of the gates of the runtime's held sessions (`crate::held_gates`).
-    #[cfg(all(
-        feature = "session-unicast",
-        feature = "alloc",
-        not(feature = "session-slot")
-    ))]
+    #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
     pub(crate) fn gates(&self) -> &crate::held_gates::HeldGates {
         &self.inner.gates
     }

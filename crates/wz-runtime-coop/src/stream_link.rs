@@ -4375,7 +4375,7 @@ mod tests {
     /// of this crate that brings the session core's Push codec into its build.
     #[cfg(all(
         feature = "switchboard",
-        feature = "alloc",
+        feature = "held-sessions",
         not(feature = "session-slot")
     ))]
     mod session_room {

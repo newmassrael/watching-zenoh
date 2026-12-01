@@ -3435,12 +3435,7 @@ where
         .map_err(SessionSpawnRefused::Task)
 }
 
-#[cfg(all(
-    test,
-    feature = "session-unicast",
-    feature = "alloc",
-    not(feature = "session-slot")
-))]
+#[cfg(all(test, feature = "held-sessions", not(feature = "session-slot")))]
 mod wake_budget_tests {
     use super::*;
     use alloc::vec;

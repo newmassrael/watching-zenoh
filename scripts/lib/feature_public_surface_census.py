@@ -971,12 +971,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
         # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
         # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
-        # which the second clause reads off the sites.
+        # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
+        # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
+        # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
+        # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
         frozenset(
             {
                 "alloc",
                 "app-link",
                 "group",
+                "held-sessions",
                 "host-lock",
                 "listen",
                 "query",
@@ -1145,6 +1149,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "client-core",
                 "client-node",
                 "dial",
+                # The sessions the heap shell holds over a link one owner holds and reads by key:
+                # `dial`'s heap dialler (`UdpDialer`) and `admin_node` behind
+                # `all(held-sessions, not(session-slot))`, a compound the second clause reads.
+                "held-sessions",
                 "liveliness-token",
                 # A node that ASKS: `SlotDispatch::get`, its request and its error, in
                 # `app_layer` behind `all(session-slot, query-get)`, and the sweep of
@@ -1654,6 +1662,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "alloc",
             "app-link",
             "group",
+            "held-sessions",
             "host-lock",
             "listen",
             "query",
@@ -1715,6 +1724,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "codec-response",
             "codec-response-final",
             "dial",
+            "held-sessions",
             "lifecycle-reset",
             "lifecycle-status",
             "lifecycle-verbs",

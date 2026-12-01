@@ -58,7 +58,7 @@ use crate::connect_manager::{DialFailed, DialRefused};
 // growable profile's (`Rc` handles, a boxed sink per dial, links opened through
 // `SessionLinks`); the slot profile's is `wz_session_lwip::slot_node::SlotDialer`,
 // over the session host, whose tables the image declared (fixed-memory step S9c).
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
 pub use heap::*;
 
 /// The action bundle of one MCU session, sending through its link as `D`: the stack's own type
@@ -87,7 +87,7 @@ pub fn bundle_refused(_: HeapRefused) -> DialFailed {
     DialFailed::Exhausted
 }
 
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
 mod heap {
     use alloc::boxed::Box;
     use alloc::rc::Rc;
@@ -410,7 +410,7 @@ mod parse_tests {
 
 // What these tests build is the heap dialler over the in-memory network, which the
 // slot profile does not have.
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "held-sessions", not(feature = "session-slot")))]
 mod tests {
     use super::*;
     use alloc::boxed::Box;

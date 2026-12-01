@@ -14,31 +14,40 @@
 //! is counted. A holder that reads the link otherwise, or sends through it alone, takes the actions
 //! and the hold alone (`held_actions`).
 
-use core::mem::MaybeUninit;
-use core::ptr::{addr_of_mut, NonNull};
+use core::ptr::NonNull;
 
-use wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent};
-use wz_session_core::link::{BoxedLinkDriver, HeapRefused, ShareValues};
-use wz_session_core::placed::PlacedRef;
+use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::row_link::{RowGate, RowPlace};
-use wz_session_core::session_actions::SessionLinkActions;
-use wz_session_core::session_init_params::SessionInitParams;
 
-use crate::held_gates::{ClaimRefused, GatesFull, Owed, SessionKey};
-use crate::ip_link::OwnedLink;
-use crate::link_cells::{release_owned, CellOwner, CellRc, CellRef, HeapCells, HeapHalves};
-use crate::session_drive::{
-    DefaultRouter, DynSink, HeldLink, OpenedLink, RxPathCounts, SessionDatagramLink,
-    SessionDriveConfig, SessionLinks, SessionPump, SharedPump,
-};
-use crate::session_runtime::{CoopActions, EntropyOf, GatedHold, RowCell, SessionHandle};
+use crate::link_cells::{CellOwner, CellRc, CellRef};
+use crate::session_drive::{DynSink, HeldLink, SessionDatagramLink, SessionLinks, SharedPump};
+use crate::session_runtime::{GatedHold, RowCell};
 use crate::sync::LockKind;
-use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+
+#[cfg(feature = "held-sessions")]
+use {
+    crate::held_gates::{ClaimRefused, GatesFull, Owed, SessionKey},
+    crate::ip_link::OwnedLink,
+    crate::link_cells::{release_owned, HeapCells, HeapHalves},
+    crate::session_drive::{
+        DefaultRouter, OpenedLink, RxPathCounts, SessionDriveConfig, SessionPump,
+    },
+    crate::session_runtime::{CoopActions, EntropyOf, SessionHandle},
+    crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime},
+    core::mem::MaybeUninit,
+    core::ptr::addr_of_mut,
+    wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent},
+    wz_session_core::link::{HeapRefused, ShareValues},
+    wz_session_core::placed::PlacedRef,
+    wz_session_core::session_actions::SessionLinkActions,
+    wz_session_core::session_init_params::SessionInitParams,
+};
 
 /// A session's actions and the gate every send of them resolves the session's link through, in
 /// one cell ([`owned_actions`]): the gate lies as long as the last handle on the actions, so a
 /// send made after the link's owner let it go finds the gate retired. Dropped in the order
 /// declared, the actions first, then the gate, which nothing reads after.
+#[cfg(feature = "held-sessions")]
 pub struct GatedActions<C: ClockSource + 'static, D: ?Sized + DynSink, K: LockKind> {
     actions: SessionLinkActions<CoopRuntime<C, D, K>, CoopTime<C>>,
     gate: RowGate<K::Word>,
@@ -50,15 +59,18 @@ pub struct GatedActions<C: ClockSource + 'static, D: ?Sized + DynSink, K: LockKi
 pub type OwnedLinkHold<D, K> = GatedHold<D, <K as LockKind>::LinkCount, <K as LockKind>::Word>;
 
 /// The actions of a session whose link one owner holds, as their type.
+#[cfg(feature = "held-sessions")]
 pub type HeldActionsOf<C, D, K> = SessionLinkActions<CoopRuntime<C, D, K>, CoopTime<C>>;
 
 /// The key a program reads a session whose link one owner holds through
 /// ([`CoopRuntime::held`]): the session's slot in its runtime's table of gates.
+#[cfg(feature = "held-sessions")]
 pub type HeldKey<C, D, K> = SessionKey<HeldActionsOf<C, D, K>>;
 
 /// Why a session whose link one owner holds was not made: the heap had no room for its parts, or
 /// its runtime holds the gates of as many sessions as it may, its configured tasks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(feature = "held-sessions")]
 pub enum HeldRefused {
     /// The heap had no room for the session's parts.
     Heap,
@@ -66,6 +78,7 @@ pub enum HeldRefused {
     Gates(GatesFull),
 }
 
+#[cfg(feature = "held-sessions")]
 impl From<HeapRefused> for HeldRefused {
     fn from(_: HeapRefused) -> Self {
         Self::Heap
@@ -76,6 +89,7 @@ impl From<HeapRefused> for HeldRefused {
 /// table of gates: the last part of the link's hold ([`SessionLinkHold`]), dropped after the link
 /// went. Its drop retires the slot, so a program's key reads nothing from here, and lets the actions
 /// go, or leaves their drop to a read under way, which runs it as it leaves.
+#[cfg(feature = "held-sessions")]
 pub struct ActionsOwner<C: ClockSource, D: ?Sized + DynSink, K: LockKind> {
     /// The cell of the actions and their gate, as its owner's head ([`CellOwner::into_head`]).
     head: *mut (),
@@ -84,6 +98,7 @@ pub struct ActionsOwner<C: ClockSource, D: ?Sized + DynSink, K: LockKind> {
     time: CoopTime<C>,
 }
 
+#[cfg(feature = "held-sessions")]
 impl<C: ClockSource, D: ?Sized + DynSink, K: LockKind> Drop for ActionsOwner<C, D, K> {
     fn drop(&mut self) {
         let owed = Owed {
@@ -104,11 +119,12 @@ impl<C: ClockSource, D: ?Sized + DynSink, K: LockKind> Drop for ActionsOwner<C, 
 /// The hold of a session's link its owner keeps (`spawn_owned_session`): the link's one owner,
 /// with the place of the actions' gate on it, whose drop retires the gate before the link goes,
 /// then the owner of the actions and that gate ([`ActionsOwner`]).
+#[cfg(feature = "held-sessions")]
 pub type SessionLinkHold<C, D, K> =
     GatedHold<D, <K as LockKind>::LinkCount, <K as LockKind>::Word, ActionsOwner<C, D, K>>;
 
 /// A stack whose links one owner holds, each sent through as the stack's own type: the closed sets
-/// a session made with [`owned_actions`] and spawned with [`spawn_owned_session`] opens over.
+/// a session made with `owned_actions` and spawned with `spawn_owned_session` opens over.
 /// What a node written once for every stack opens its links through.
 pub trait OwnedSetLinks:
     SessionLinks<Pump: SharedPump<Sink: Sized + SessionDatagramLink + BoxedLinkDriver + 'static>>
@@ -132,6 +148,7 @@ pub type OwnedPumpOf<L> = <L as SessionLinks>::Pump;
 /// What a session's task keeps of its link ([`spawn_owned_session`]): the pump that reads the
 /// link, the reference [`owned_actions`] made or what [`Self::wrap_pump`] put around it, and
 /// the link's hold, which lets the link go after the pump.
+#[cfg(feature = "held-sessions")]
 pub struct OwnedLinkParts<
     C: ClockSource,
     D: ?Sized + DynSink,
@@ -144,6 +161,7 @@ pub struct OwnedLinkParts<
     held: SessionLinkHold<C, D, K>,
 }
 
+#[cfg(feature = "held-sessions")]
 impl<C: ClockSource, D: ?Sized + DynSink, K: LockKind, L> OwnedLinkParts<C, D, K, L> {
     /// The parts with the pump read through what `wrap` makes of it (a gate that holds its
     /// input back): made of the pump by value, so the session reads the link its hold owns
@@ -175,6 +193,7 @@ impl<C: ClockSource, D: ?Sized + DynSink, K: LockKind, L> OwnedLinkParts<C, D, K
 
 /// A session whose link one owner holds, as [`owned_actions`] makes it: its actions, and what its
 /// task keeps of the link.
+#[cfg(feature = "held-sessions")]
 pub type OwnedSession<C, D, K, P> = (HeldKey<C, D, K>, OwnedLinkParts<C, D, K, P>);
 
 /// A link placed in a row of its own, as [`row_placed`] places it: the place a transmit half keeps
@@ -184,7 +203,7 @@ pub type PlacedLink<D, K> = (RowPlace<D, <K as LockKind>::Word>, OwnedLinkHold<D
 /// `owner`'s link placed in a row of its own: the place a transmit half keeps on it, and the hold
 /// that owns the link and retires the row's gate before it lets the link go, the gate in a cell of
 /// the heap the hold keeps. What a holder that makes a transmit half of its own over a link (a
-/// group's) places the link with, as [`held_actions`] places a session's. `None`, the link let
+/// group's) places the link with, as `held_actions` places a session's. `None`, the link let
 /// go of, when the heap has no room for the gate's cell.
 ///
 /// # Safety
@@ -277,6 +296,7 @@ where
 /// A session whose link one owner holds, as [`held_actions`] makes it: the handle its own parts
 /// read its actions by, the link's hold, which owns the link and the actions, and the key a
 /// program reads the session through.
+#[cfg(feature = "held-sessions")]
 pub type HeldParts<C, D, K> = (
     SessionHandle<C, D, K>,
     SessionLinkHold<C, D, K>,
@@ -291,6 +311,7 @@ pub type HeldParts<C, D, K> = (
 /// the program's ([`HeldKey`]). [`HeldRefused::Heap`] when the heap has no room for the cell or
 /// the actions' halves, [`HeldRefused::Gates`] when the runtime's table is full, the link let go
 /// of either way.
+#[cfg(feature = "held-sessions")]
 pub fn held_actions<C, D, K>(
     sink: CellOwner<D, K::LinkCount>,
     params: SessionInitParams,
@@ -364,6 +385,7 @@ where
 /// heap with the gate they send through ([`held_actions`]): the key a program reads the session
 /// through, and what the session's task keeps of the link and the actions
 /// ([`OwnedLinkParts`]). Refused as [`held_actions`] is, the link let go of.
+#[cfg(feature = "held-sessions")]
 pub fn owned_actions<C, D, K, P>(
     opened: OpenedLink<P, K::LinkCount>,
     params: SessionInitParams,
@@ -403,6 +425,7 @@ where
 /// another link. Dropped in the order declared, the pump first, then the hold, whether the session
 /// ended or its caller let it go before. A debug build checks it besides: each read through the
 /// pump's reference asserts the owner it was made from still lives (`CellRef`).
+#[cfg(feature = "held-sessions")]
 pub struct OwnedPump<C, D, K, L = OwnedLink<D, <K as LockKind>::LinkCount>>
 where
     C: ClockSource,
@@ -414,6 +437,7 @@ where
     held: SessionLinkHold<C, D, K>,
 }
 
+#[cfg(feature = "held-sessions")]
 impl<C, D, K, L> OwnedPump<C, D, K, L>
 where
     C: ClockSource,
@@ -468,6 +492,7 @@ where
 /// The steps of the session over `link`, as `session_drive::session_task` makes them, for a
 /// session of any driver and lock kind. The pump is built here, in the task, so a dialling
 /// session speaks only once the task that steps it exists.
+#[cfg(feature = "held-sessions")]
 async fn owned_session_steps<C, D, K, L, F>(
     runtime: CoopRuntime<C, D, K>,
     link: OwnedLinkParts<C, D, K, L>,
@@ -497,6 +522,7 @@ where
 /// Spawn the session over `link`, the parts of a link and its actions [`owned_actions`] made, onto
 /// `local`: the task holds the link's hold and lets the link and the actions go as it ends, after
 /// the session's pump. A key the program keeps past the session reads nothing.
+#[cfg(feature = "held-sessions")]
 pub fn spawn_owned_session<C, D, K, L, F>(
     local: &CoopLocalSet<C>,
     link: OwnedLinkParts<C, D, K, L>,
@@ -522,16 +548,23 @@ where
 mod tests {
     use super::*;
     use alloc::rc::Rc;
-    use alloc::vec;
     use core::cell::Cell;
     use wz_session_core::link::{LinkSendOutcome, LostCause, RxFrame};
     use wz_session_core::reliability::Reliability;
-    use wz_session_core::signing_key::SigningKey;
 
-    use crate::link_cells::{CellRef, OneTask};
+    use crate::link_cells::OneTask;
+    use crate::session_drive::OpenedLink;
+    #[cfg(feature = "held-sessions")]
+    use {
+        crate::link_cells::CellRef, alloc::vec,
+        wz_session_core::session_init_params::SessionInitParams,
+        wz_session_core::signing_key::SigningKey,
+    };
 
+    #[cfg(feature = "held-sessions")]
     #[derive(Clone, Copy)]
     struct Stopped;
+    #[cfg(feature = "held-sessions")]
     impl ClockSource for Stopped {
         fn now_us(&self) -> u64 {
             1_000_000
@@ -572,6 +605,7 @@ mod tests {
         fn close_blocking(&self) {}
     }
 
+    #[cfg(feature = "held-sessions")]
     fn params() -> SessionInitParams {
         SessionInitParams {
             whatami: wz_session_core::WhatAmI::Peer,
@@ -602,6 +636,7 @@ mod tests {
     /// (the pump's reference first), and the actions, which outlive it, send through it no more.
     /// Turned red by a hold that leaves the gate live or the link kept, by actions that reach the
     /// link by a handle of their own, or by a reference that lets the link go.
+    #[cfg(feature = "held-sessions")]
     #[test]
     fn an_owned_link_goes_once_with_its_hold_and_its_actions_reach_it_no_more() {
         let drops = Rc::new(Cell::new(0));
@@ -674,8 +709,10 @@ mod tests {
 
     /// A source that answers sevens: the session draws its nonce from it and nothing here reads
     /// the value.
+    #[cfg(feature = "held-sessions")]
     struct Sevens;
 
+    #[cfg(feature = "held-sessions")]
     impl wz_session_core::entropy::EntropySource for Sevens {
         fn try_fill_bytes(
             &mut self,
@@ -690,6 +727,7 @@ mod tests {
     /// it is dropped; the actions kept past it reach the link no more. CONTROL: the actions reach
     /// the link while the pump stands. Turned red by a pump that lets the link go before it is
     /// dropped, or keeps it after.
+    #[cfg(feature = "held-sessions")]
     #[test]
     fn an_owned_pump_steps_its_session_and_lets_its_link_go_once_as_it_is_dropped() {
         let drops = Rc::new(Cell::new(0));
@@ -744,6 +782,7 @@ mod tests {
     /// gave the cell back first would retire a gate in a cell given back here, which a run under a
     /// memory checker reports; turned red as it runs by a hold that lets the link go before it is
     /// dropped, or twice, or keeps the actions after.
+    #[cfg(feature = "held-sessions")]
     #[test]
     fn a_hold_that_outlives_the_actions_retires_their_gate_and_lets_the_link_go_once() {
         let drops = Rc::new(Cell::new(0));
@@ -798,6 +837,7 @@ mod tests {
     /// Actions over a sink one owner holds reach the link while its hold stands, and the hold lets
     /// the link go once, the actions reaching it no more after: the actions keep no link of their
     /// own. Turned red by actions that keep the link past the hold, or a hold that lets it go twice.
+    #[cfg(feature = "held-sessions")]
     #[test]
     fn actions_over_a_held_sink_reach_it_until_the_hold_lets_it_go() {
         let drops = Rc::new(Cell::new(0));
@@ -838,6 +878,7 @@ mod tests {
     /// one task refuses a second session, naming that bound, the link let go of, and takes one
     /// again once the first went. Turned red by a table that holds past its bound, a refusal that
     /// names another, or a refused link kept.
+    #[cfg(feature = "held-sessions")]
     #[test]
     fn a_reserved_runtime_refuses_a_held_session_past_its_tasks_naming_them() {
         let runtime = CoopRuntime::try_reserved(

@@ -523,6 +523,7 @@ where
     feature = "query-queryable",
     feature = "codec-response",
     feature = "pubsub-put",
+    feature = "held-sessions",
     not(feature = "session-slot")
 ))]
 mod tests {

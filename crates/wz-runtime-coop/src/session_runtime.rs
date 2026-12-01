@@ -621,7 +621,7 @@ fn _lwip_session_runtime_link_sink_is_clone<C: ClockSource>() {
     _assert_clone::<<CoopRuntime<C> as SessionRuntime>::LinkSink>();
 }
 
-#[cfg(all(test, feature = "session-unicast", not(feature = "session-slot")))]
+#[cfg(all(test, feature = "held-sessions", not(feature = "session-slot")))]
 mod cookie_nonce_draw_tests {
     use super::*;
     use alloc::vec;

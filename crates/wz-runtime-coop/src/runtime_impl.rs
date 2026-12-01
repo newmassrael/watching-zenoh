@@ -167,11 +167,7 @@ pub(crate) struct RuntimeInner<C: ClockSource> {
     pub(crate) clock: C,
     /// The gates of the sessions held over links one owner holds, which a program reads them
     /// through (`crate::held_gates`).
-    #[cfg(all(
-        feature = "session-unicast",
-        feature = "alloc",
-        not(feature = "session-slot")
-    ))]
+    #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
     pub(crate) gates: crate::held_gates::HeldGates,
 }
 
@@ -348,27 +344,15 @@ impl<C: ClockSource> CoopRuntime<C> {
         timers: TimerQueue,
         sessions: usize,
     ) -> Option<Self> {
-        #[cfg(all(
-            feature = "session-unicast",
-            feature = "alloc",
-            not(feature = "session-slot")
-        ))]
+        #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
         let gates = crate::held_gates::HeldGates::new(sessions);
-        #[cfg(not(all(
-            feature = "session-unicast",
-            feature = "alloc",
-            not(feature = "session-slot")
-        )))]
+        #[cfg(not(all(feature = "held-sessions", not(feature = "session-slot"))))]
         let _ = sessions;
         let inner = kept::Shared::try_boxed(RuntimeInner {
             executor,
             timers,
             clock,
-            #[cfg(all(
-                feature = "session-unicast",
-                feature = "alloc",
-                not(feature = "session-slot")
-            ))]
+            #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
             gates,
         })
         .ok()?;
@@ -573,11 +557,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             ptr::addr_of_mut!((*state).executor).write(executor);
             ptr::addr_of_mut!((*state).timers).write(timers);
             ptr::addr_of_mut!((*state).clock).write(clock);
-            #[cfg(all(
-                feature = "session-unicast",
-                feature = "alloc",
-                not(feature = "session-slot")
-            ))]
+            #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
             ptr::addr_of_mut!((*state).gates).write(crate::held_gates::HeldGates::new(
                 match form {
                     RuntimeForm::Opening { added } => rows.tasks.saturating_add(added),
@@ -636,11 +616,7 @@ impl RuntimeRows {
     }
 }
 
-#[cfg(all(
-    feature = "session-unicast",
-    feature = "alloc",
-    not(feature = "session-slot")
-))]
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
 impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// The held session `key` names, read through this runtime's table of gates: the borrow of the
     /// runtime outlives every read, so a key kept past its session reads nothing
