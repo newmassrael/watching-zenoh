@@ -2046,16 +2046,19 @@ fn word_stamp(word: u64) -> Option<u64> {
 
 /// Where a link's session stands against its establishment, as the session machine moves it: the
 /// state questions about the establishment read this, and the stamp of its time
-/// (`LinkStamps::established_at`) only answers when.
+/// (`LinkStamps::established_at`) only answers when. Each value is two bits, whether the transport
+/// reached a session and whether the machine is in `Established`, so each question reads one
+/// load and one compare, and the exit of `Established` is the clearing of the second bit, which
+/// leaves a transport that never reached one where it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum EstablishPhase {
     /// No session yet on this transport: the handshake, or a reopen's re-dial and re-handshake.
     Before = 0,
-    /// The machine is in `Established`: entered on its entry, left on its exit.
-    Established = 1,
     /// The machine has left `Established` (closing or closed), until a reopen starts over.
-    Ended = 2,
+    Ended = 0b10,
+    /// The machine is in `Established`: entered on its entry, left on its exit.
+    Established = 0b11,
 }
 
 /// A link's three stamps ([`LinkStamps`]), each a word of the runtime's (`SessionRuntime::Word`:
@@ -2281,37 +2284,41 @@ impl<R: SessionRuntime> LinkState<R> {
         self.due_ms.hold(due_ms);
     }
 
-    /// Where the link's session stands against its establishment ([`EstablishPhase`]).
+    /// The link's [`EstablishPhase`], as its value.
     #[inline]
-    pub fn establish_phase(&self) -> EstablishPhase {
-        match self
-            .establish_phase
-            .load(core::sync::atomic::Ordering::SeqCst)
-        {
-            1 => EstablishPhase::Established,
-            2 => EstablishPhase::Ended,
-            _ => EstablishPhase::Before,
-        }
+    fn establish_bits(&self) -> u8 {
+        self.establish_phase
+            .load(core::sync::atomic::Ordering::Acquire)
     }
 
-    /// Move the link's session to `phase`: by the machine's `Established` entry and exit, and by
-    /// a reopen that starts the transport over.
+    /// Whether the machine is in `Established` ([`EstablishPhase::Established`]).
+    #[inline]
+    pub(crate) fn in_established(&self) -> bool {
+        self.establish_bits() == EstablishPhase::Established as u8
+    }
+
+    /// Whether the transport reached a session: in `Established` or past it, until a reopen.
+    #[inline]
+    pub(crate) fn reached_session(&self) -> bool {
+        self.establish_bits() != EstablishPhase::Before as u8
+    }
+
+    /// Move the link's session to `phase`: by the machine's `Established` entry, and by a reopen
+    /// that starts the transport over. Written by the session's step alone.
     #[inline]
     pub(crate) fn set_establish_phase(&self, phase: EstablishPhase) {
         self.establish_phase
-            .store(phase as u8, core::sync::atomic::Ordering::SeqCst);
+            .store(phase as u8, core::sync::atomic::Ordering::Release);
     }
 
     /// The session leaves `Established`: [`EstablishPhase::Ended`] for a session that was in it,
-    /// and nothing for one that was not (a phase is left only from where it is).
+    /// and [`EstablishPhase::Before`] still for one that never was. Written by the session's step
+    /// alone, so the read and the write need not be one.
     #[inline]
     pub(crate) fn leave_established(&self) {
-        let _ = self.establish_phase.compare_exchange(
-            EstablishPhase::Established as u8,
-            EstablishPhase::Ended as u8,
-            core::sync::atomic::Ordering::SeqCst,
-            core::sync::atomic::Ordering::SeqCst,
-        );
+        let left = self.establish_bits() & EstablishPhase::Ended as u8;
+        self.establish_phase
+            .store(left, core::sync::atomic::Ordering::Release);
     }
 
     /// Whether this link's lease monitor runs: what gives it a lease deadline.
@@ -14260,7 +14267,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// is a protocol bug, not a runtime condition the peer can
     /// recover from.
     pub fn is_established(&self) -> bool {
-        self.link.establish_phase() == EstablishPhase::Established
+        self.link.in_established()
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until
@@ -14270,7 +14277,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// completed, not as a handshake that failed. Whether the session is established now is
     /// [`Self::is_established`].
     pub fn handshake_completed(&self) -> bool {
-        self.link.establish_phase() != EstablishPhase::Before
+        self.link.reached_session()
     }
 
     /// R311kx — the governing lease window in milliseconds:
@@ -17474,9 +17481,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     fn stop_lease_monitor(&mut self) {
         self.inner
             .note_action(|t| t.stop_lease_monitor = t.stop_lease_monitor.saturating_add(1));
-        self.link().set_lease_armed(false);
+        let link = self.link();
+        link.set_lease_armed(false);
         // `Established`'s exit, which this duty is one of: the session is no longer established.
-        self.link().leave_established();
+        link.leave_established();
     }
 
     #[inline]
