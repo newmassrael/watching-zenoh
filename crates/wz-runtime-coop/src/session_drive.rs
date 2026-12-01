@@ -3439,10 +3439,27 @@ where
     D: BoxedLinkDriver + ?Sized + 'static,
     F: EventSink + 'static,
 {
-    // Made in the cell: the task holds the observer, whose registries are kilobytes, and a
-    // future passed by value through the spawn is that size on the stack several times over.
+    spawn_pump_with(local, pump, move || on_event)
+}
+
+/// [`spawn_pump`] for an observer `make` builds once a task cell is taken, as the task's
+/// future is built: an observer made by the caller is a value in the caller's frame and
+/// again in the task's future, two copies of its registries (kilobytes) on one path, and a
+/// task table that refuses has made one for nothing. A refusal drops `make` unrun.
+#[cfg(feature = "session-slot")]
+pub fn spawn_pump_with<C, L, D, F>(
+    local: &CoopLocalSet<C>,
+    pump: PumpRef<C, L, D>,
+    make: impl FnOnce() -> F,
+) -> Result<CoopLocalJoinHandle<DriverOutcome>, SessionSpawnRefused>
+where
+    C: ClockSource + 'static,
+    L: SessionDatagramLink + 'static,
+    D: BoxedLinkDriver + ?Sized + 'static,
+    F: EventSink + 'static,
+{
     local
-        .spawn_local_with(move || pump_task(pump, on_event))
+        .spawn_local_with(move || pump_task(pump, make()))
         .map_err(SessionSpawnRefused::Task)
 }
 
