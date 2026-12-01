@@ -3720,6 +3720,10 @@ layer_c0_test_discipline() {
     # The reader of scripts/kit-size-delta.sh, which builds a kit image in a base tree and this one
     # in one run: the ceiling gate's cells and the symbol diff, held here by its selftest.
     _runci_leg kit_size_delta.selftest -- python3 scripts/lib/kit_size_delta.py --selftest
+    # The table of scripts/measure-link-policies.sh (docs/link-policy-effects.md): the median and
+    # range of the repeats, a run that carries no value and one that recorded an error, held here
+    # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
+    _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # The runner of zenoh-pico's own programs on a built library (the Platform workflow's
     # `pico-upstream-windows`, scripts/pico-upstream-programs.sh on Linux): its program table held to
