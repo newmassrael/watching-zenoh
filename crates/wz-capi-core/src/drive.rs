@@ -6996,6 +6996,273 @@ mod tests {
         );
     }
 
+    /// The in-memory groups the program's stacks of [`two_groups_over_the_programs_stack`] share:
+    /// a datagram sent on a member's group link is handed to every other member joined to the same
+    /// group, and to no member of another, as a host that reports where a datagram was sent hands
+    /// it in.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "app-transport"
+    ))]
+    mod program_groups {
+        use std::sync::{Arc, Mutex, Weak};
+
+        use wz_runtime_tokio::app_link::{AppPort, AppTransport, LockedCall, TableLock};
+        use wz_session_core::app_link_table::{
+            AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+        };
+
+        /// One group link a member's stack opened: the member, its group, the locator it was
+        /// opened with, the link and the member's transport.
+        type Joined = (u8, String, String, LinkHandle, Weak<AppTransport>);
+
+        #[derive(Default)]
+        pub(super) struct Groups(Mutex<Vec<Joined>>);
+
+        impl Groups {
+            /// The locators `member`'s stack was asked to join, in order.
+            pub(super) fn opened_by(&self, member: u8) -> Vec<String> {
+                let joined = self.0.lock().unwrap();
+                joined
+                    .iter()
+                    .filter(|j| j.0 == member)
+                    .map(|j| j.2.clone())
+                    .collect()
+            }
+        }
+
+        struct Stack {
+            groups: Arc<Groups>,
+            member: u8,
+            own: Arc<Mutex<Weak<AppTransport>>>,
+        }
+
+        impl AppPort for Stack {
+            fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+                if kind != AppLinkKind::Group {
+                    return ProgramOpen::Refused;
+                }
+                let group = locator.split('#').next().unwrap_or(locator).to_owned();
+                let own = self.own.lock().unwrap().clone();
+                let mut joined = self.groups.0.lock().unwrap();
+                joined.push((self.member, group, locator.to_owned(), link, own));
+                ProgramOpen::Up
+            }
+
+            fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+                let others: Vec<(LinkHandle, Arc<AppTransport>)> = {
+                    let joined = self.groups.0.lock().unwrap();
+                    let Some(group) = joined
+                        .iter()
+                        .find(|j| j.0 == self.member && j.3 == link)
+                        .map(|j| j.1.clone())
+                    else {
+                        return ProgramSend::Closed;
+                    };
+                    joined
+                        .iter()
+                        .filter(|j| j.0 != self.member && j.1 == group)
+                        .filter_map(|j| Some((j.3, j.4.upgrade()?)))
+                        .collect()
+                };
+                let from = format!("udp/192.0.2.{}:7447", self.member);
+                for (link, transport) in others {
+                    // A member that cannot take it now drops it, as a group socket does.
+                    let _ = transport.received(link, bytes, Some(from.as_str()));
+                }
+                ProgramSend::Wrote(bytes.len())
+            }
+
+            fn close(&self, link: LinkHandle) {
+                let mut joined = self.groups.0.lock().unwrap();
+                joined.retain(|j| !(j.0 == self.member && j.3 == link));
+            }
+        }
+
+        struct Table(Mutex<AppLinkTable>);
+
+        impl TableLock for Table {
+            fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
+                f(&mut self.0.lock().unwrap())
+            }
+        }
+
+        /// `member`'s transport over a stack of `groups`.
+        pub(super) fn transport(groups: &Arc<Groups>, member: u8) -> Arc<AppTransport> {
+            let own = Arc::new(Mutex::new(Weak::new()));
+            let transport = Arc::new(AppTransport::new(
+                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                Box::new(Stack {
+                    groups: Arc::clone(groups),
+                    member,
+                    own: Arc::clone(&own),
+                }),
+            ));
+            *own.lock().unwrap() = Arc::downgrade(&transport);
+            transport
+        }
+    }
+
+    /// The tokio engine's form of one session in two groups, over the program's transport: each
+    /// group is a link of its own opened with its own locator; the session lists the member of
+    /// each, its put reaches both and each member's put reaches it; the members of one group never
+    /// see the other's traffic, the session forwarding nothing between its groups. A group whose
+    /// profile admits one member turns a second away. Red when a session joins only its first
+    /// group, dispatches one group's datagrams to another, or reads a group's cap off another.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "app-transport"
+    ))]
+    #[test]
+    fn two_groups_over_the_programs_stack() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+        use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleView;
+
+        const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
+        const SECOND: &str = "udp/239.7.7.2:7452#iface=lan7";
+        let join = |endpoint: &str, index: usize, cap: Option<usize>| GroupJoin {
+            endpoint: endpoint.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: cap,
+                seq_num_res: SnResolution::default(),
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(index),
+            loopback: None,
+        };
+        let groups = Arc::new(program_groups::Groups::default());
+        let open = |member: u8, joins: Vec<GroupJoin>| {
+            open_blocking(
+                Vec::new(),
+                Vec::new(),
+                CapiTlsConfig::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                OpenStance {
+                    zid: ConfiguredZid::from_wire(&[member; 4]),
+                    groups: joins,
+                    app_transport: Some(program_groups::transport(&groups, member)),
+                    ..peer_stance()
+                },
+            )
+            .expect("the member joins its groups over the program's stack")
+        };
+        let eventually = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let members = |state: &SessionState| {
+            let mut zids = state.shared.group_member_zids();
+            zids.sort();
+            zids
+        };
+        let zid = |member: u8| vec![member; 4];
+        let subscribe = |state: &SessionState| {
+            let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            let into = Arc::clone(&heard);
+            state
+                .shared
+                .declare_entity_on_wire(
+                    "demo/two/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                            into.lock().unwrap().push(sample.payload().to_vec());
+                        }),
+                    },
+                )
+                .expect("a session with ids left declares");
+            heard
+        };
+        let put = |state: &SessionState, key: &str, payload: &[u8]| {
+            state
+                .shared
+                .publish_all(
+                    key,
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the groups carry");
+        };
+        let holds = |heard: &Arc<Mutex<Vec<Vec<u8>>>>, payload: &[u8]| {
+            heard.lock().unwrap().iter().any(|p| p == payload)
+        };
+
+        // The first group admits one member of the session's in both; the second states no cap.
+        let both = open(1, vec![join(FIRST, 0, Some(1)), join(SECOND, 1, None)]);
+        assert_eq!(
+            groups.opened_by(1),
+            [FIRST.to_owned(), SECOND.to_owned()],
+            "one group link a group, each opened with its own locator"
+        );
+        let first = open(2, vec![join(FIRST, 0, None)]);
+        let second = open(3, vec![join(SECOND, 0, None)]);
+        eventually(
+            "each session to list the members of its groups",
+            &mut || {
+                members(&both) == [zid(2), zid(3)]
+                    && members(&first) == [zid(1)]
+                    && members(&second) == [zid(1)]
+            },
+        );
+        let at_both = subscribe(&both);
+        let at_first = subscribe(&first);
+        let at_second = subscribe(&second);
+        put(&both, "demo/two/both", b"from-both");
+        put(&first, "demo/two/first", b"from-first");
+        put(&second, "demo/two/second", b"from-second");
+        eventually("each put to reach the members of its group", &mut || {
+            holds(&at_first, b"from-both")
+                && holds(&at_second, b"from-both")
+                && holds(&at_both, b"from-first")
+                && holds(&at_both, b"from-second")
+        });
+        assert!(
+            !holds(&at_first, b"from-second"),
+            "the first heard the second group"
+        );
+        assert!(
+            !holds(&at_second, b"from-first"),
+            "the second heard the first group"
+        );
+
+        // A second member of the capped group is turned away; the other group's cap is its own.
+        let capped_out = open(4, vec![join(FIRST, 0, None)]);
+        let other = open(5, vec![join(SECOND, 0, None)]);
+        eventually("the newcomers to list the session in both", &mut || {
+            members(&capped_out).contains(&zid(1)) && members(&other).contains(&zid(1))
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            members(&both),
+            [zid(2), zid(3), zid(5)],
+            "the capped group keeps its one member; the other admits both of its own"
+        );
+        for state in [&other, &capped_out, &second, &first, &both] {
+            state.close();
+        }
+    }
+
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
     /// snapshot: no reference is reported for it, so it withholds the stamp of data exactly when
     /// the value is `trusted-only`.
