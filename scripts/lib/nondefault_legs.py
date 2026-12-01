@@ -48,6 +48,16 @@ own `cargo test` through `artifact_reap.py run-tests`, as before this module, so
 builds is judged as it was. A leg is judged as the gate judged it: a non-zero exit, or a run that
 reports no passed test, is a FAIL; a leg that never ran because the run stopped is a FAIL too.
 
+## Two drivers
+
+`WZ_LEGS_DRIVER` names how a leg runs once its key is built: `cargo` (the default) runs the leg's
+own `cargo test`; `exec` runs the test executables the build recorded for the key
+(`read_manifest`), those the leg selects (`selected`), each with the arguments (`exec_argv`),
+the working directory and the environment cargo gives a test (`exec_env`), and the library's doc
+tests through `cargo test --doc` when the leg selects the library, since rustdoc compiles a doc test
+when it runs it; `both` runs the two and FAILs a leg whose two counts differ, which is the reading
+that has to come back equal for every leg before `exec` becomes the default.
+
 ## The RocksDB engine
 
 Two keys of the table hold `librocksdb-sys` in their build (the legs that name
@@ -71,10 +81,12 @@ from __future__ import annotations
 import argparse
 import fcntl
 import io
+import json
 import os
 import queue
 import re
 import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -88,6 +100,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
 
@@ -104,7 +117,9 @@ SLOT_LOCK = ".wz-ndt-slot"
 SLOTS = 64
 #: The line of libtest that counts what a test binary ran.
 RAN = re.compile(r"^test result: ok\. (\d+) passed", re.M)
-DRIVERS = ("cargo",)
+DRIVERS = ("cargo", "exec", "both")
+#: The crate types of a library cargo runs doc tests for (cargo's `Target::doctestable`).
+DOCTESTABLE = ("lib", "rlib", "proc-macro")
 #: What `scripts/build-rocksdb-engine.sh` prints for a build to link the engine.
 ENGINE_VARS = ("ROCKSDB_LIB_DIR", "LD_LIBRARY_PATH")
 
@@ -329,6 +344,120 @@ def planned(records: Path, weights_file: Path, shards: int,
     return legs, keys, weights, deal(keys, weights, shards)
 
 
+@dataclass(frozen=True)
+class TestExe:
+    name: str
+    kind: str
+    path: str
+    package_id: str
+
+
+def read_manifest(lines) -> tuple[list[TestExe], dict[str, str], list[str]]:
+    """From a key's build messages: its test executables, each package's `OUT_DIR`, and the native
+    library directories its build scripts linked."""
+    exes: dict[str, TestExe] = {}
+    out_dirs: dict[str, str] = {}
+    linked: list[str] = []
+    for msg in artifact_filenames.messages_of(lines):
+        reason = msg.get("reason")
+        if (reason == "compiler-artifact" and (msg.get("profile") or {}).get("test") is True
+                and msg.get("executable")):
+            target = msg.get("target") or {}
+            kinds = target.get("kind") or [""]
+            exes[msg["executable"]] = TestExe(target.get("name", ""), kinds[0], msg["executable"],
+                                              msg.get("package_id", ""))
+        elif reason == "build-script-executed":
+            if msg.get("out_dir"):
+                out_dirs[msg.get("package_id", "")] = msg["out_dir"]
+            for path in msg.get("linked_paths") or []:
+                linked.append(path.split("=", 1)[1] if "=" in path else path)
+    return list(exes.values()), out_dirs, linked
+
+
+def kind_rank(kind: str) -> int:
+    """cargo's order of a package's test binaries: the library, then bins, then test targets."""
+    return {"bin": 1, "test": 2, "example": 3, "bench": 4}.get(kind, 0)
+
+
+def selected(leg: Leg, exes: list[TestExe], package_id: str) -> list[TestExe]:
+    target = leg_target(leg)
+    mine = [e for e in exes if e.package_id == package_id]
+    if target is not None:
+        mine = [e for e in mine if e.kind == "test" and e.name == target]
+    return sorted(mine, key=lambda e: (kind_rank(e.kind), e.name))
+
+
+def run_filter(leg: Leg) -> tuple[str, ...]:
+    """The leg's filter without the target it names: what a test binary is given."""
+    return leg.filter[2:] if leg_target(leg) is not None else leg.filter
+
+
+def exec_argv(leg: Leg, exe: TestExe) -> list[str]:
+    return [exe.path, *run_filter(leg), "--quiet", *leg.skips]
+
+
+def doc_argv(leg: Leg) -> list[str]:
+    argv = ["test", "-p", leg.pkg, *leg.features, "--doc", *run_filter(leg), "--quiet"]
+    if leg.skips:
+        argv += ["--", *leg.skips]
+    return argv
+
+
+def has_doctests(pkg: dict) -> bool:
+    return any(t.get("doctest") and set(t.get("kind") or ()) & set(DOCTESTABLE)
+               for t in pkg.get("targets") or ())
+
+
+def exec_env(base: dict[str, str], pkg: dict, exe: TestExe, out_dir: str | None,
+             dylib: list[str], cargo: str) -> dict[str, str]:
+    """The environment cargo gives a test it runs: the package's `CARGO_*` variables, `OUT_DIR`
+    when the package has a build script, and the library path with the target's directories."""
+    env = dict(base)
+    manifest = Path(pkg["manifest_path"])
+    version = pkg["version"]
+    core, _, pre = version.partition("-")
+    major, minor, patch = (core.split(".") + ["0", "0", "0"])[:3]
+    env.update({
+        "CARGO": cargo,
+        "CARGO_MANIFEST_DIR": str(manifest.parent),
+        "CARGO_MANIFEST_PATH": str(manifest),
+        "CARGO_PKG_NAME": pkg["name"],
+        "CARGO_PKG_VERSION": version,
+        "CARGO_PKG_VERSION_MAJOR": major,
+        "CARGO_PKG_VERSION_MINOR": minor,
+        "CARGO_PKG_VERSION_PATCH": patch,
+        "CARGO_PKG_VERSION_PRE": pre,
+        "CARGO_PKG_AUTHORS": ":".join(pkg.get("authors") or ()),
+        "CARGO_PKG_DESCRIPTION": pkg.get("description") or "",
+        "CARGO_PKG_HOMEPAGE": pkg.get("homepage") or "",
+        "CARGO_PKG_REPOSITORY": pkg.get("repository") or "",
+        "CARGO_PKG_LICENSE": pkg.get("license") or "",
+        "CARGO_PKG_LICENSE_FILE": pkg.get("license_file") or "",
+        "CARGO_PKG_RUST_VERSION": pkg.get("rust_version") or "",
+        "CARGO_PKG_README": pkg.get("readme") or "",
+        "CARGO_CRATE_NAME": exe.name.replace("-", "_"),
+        "CARGO_PRIMARY_PACKAGE": "1",
+    })
+    if out_dir:
+        env["OUT_DIR"] = out_dir
+    if exe.kind == "bin":
+        env["CARGO_BIN_NAME"] = exe.name
+    path = list(dylib)
+    if base.get("LD_LIBRARY_PATH"):
+        path.append(base["LD_LIBRARY_PATH"])
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(path)
+    return env
+
+
+def disagreement(c_status: int, c_output: str, x_status: int, x_output: str) -> str | None:
+    """Why the two drivers' readings of one leg differ, or None when they agree."""
+    def reading(status: int, output: str) -> str:
+        return f"ran {ran_count(output)}" if status == 0 else f"failed (exit {status})"
+
+    cargo, exe = reading(c_status, c_output), reading(x_status, x_output)
+    return None if cargo == exe else f"the drivers disagree: cargo {cargo}, exec {exe}"
+
+
 def engine_env(printed: str) -> dict[str, str]:
     """The variables the engine script printed, one `NAME=value` a line; others are ignored."""
     out = {}
@@ -391,6 +520,30 @@ def exit_status(code: int) -> int:
     return 128 - code if code < 0 else code
 
 
+@dataclass
+class Facts:
+    """What the exec driver needs of the workspace and the toolchain."""
+
+    packages: dict[str, dict]
+    sysroot_libs: list[str]
+    cargo: str
+
+
+def gather_facts(crates: Path) -> Facts:
+    def out(*argv: str) -> str:
+        return subprocess.run(argv, cwd=crates, capture_output=True, text=True, check=True).stdout
+
+    meta = json.loads(out("cargo", "metadata", "--no-deps", "--format-version", "1"))
+    host = next((ln.split(":", 1)[1].strip() for ln in out("rustc", "-vV").splitlines()
+                 if ln.startswith("host:")), None)
+    if host is None:
+        raise RuntimeError("rustc -vV names no host")
+    sysroot = Path(out("rustc", "--print", "sysroot").strip())
+    return Facts({p["name"]: p for p in meta["packages"]},
+                 [str(sysroot / "lib" / "rustlib" / host / "lib")],
+                 os.environ.get("CARGO") or shutil.which("cargo") or "cargo")
+
+
 def take_slot(base: Path, root: Path) -> tuple[int, Path, int]:
     """The first target directory no other process holds, and the descriptor that holds it."""
     for n in range(SLOTS):
@@ -417,7 +570,8 @@ class Built:
 class Slot:
     """One process's builds and runs in its target slot (the docstring's run)."""
 
-    def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool):
+    def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
+                 driver: str, facts: Facts | None):
         self.here = repo / "scripts" / "lib"
         self.crates = repo / "crates"
         self.target = target
@@ -425,6 +579,8 @@ class Slot:
         self.order = order
         self.ahead = queue.Queue(maxsize=ahead)
         self.keep = keep
+        self.driver = driver
+        self.facts = facts
         self.done = {k.id: threading.Event() for k in order}
         self.pending: list[Path] = []
         self.ran: set[int] = set()
@@ -518,11 +674,52 @@ class Slot:
                               errors="replace", check=False)
         return exit_status(done.returncode), done.stdout
 
-    def leg(self, leg: Leg, built: Built) -> None:
+    def exec_leg(self, leg: Leg, manifest) -> tuple[int, str]:
+        exes, out_dirs, linked = manifest
+        pkg = self.facts.packages.get(leg.pkg) if self.facts else None
+        if pkg is None:
+            return 1, f"cargo metadata names no package {leg.pkg}\n"
+        inside = str(self.target) + os.sep
+        dylib = [p for p in linked if p.startswith(inside)]
+        dylib += [str(self.profile / "deps"), str(self.profile), *self.facts.sysroot_libs]
+        outputs = []
+        base = self.env_with(leg.env)
+        for exe in selected(leg, exes, pkg["id"]):
+            done = subprocess.run(exec_argv(leg, exe), cwd=Path(pkg["manifest_path"]).parent,
+                                  env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
+                                               self.facts.cargo),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                  errors="replace", check=False)
+            outputs.append(done.stdout)
+            if done.returncode != 0:
+                return exit_status(done.returncode), "".join(outputs)
+        if leg_target(leg) is None and has_doctests(pkg):
+            done = subprocess.run(["cargo", *doc_argv(leg)], cwd=self.crates, env=base,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                  errors="replace", check=False)
+            outputs.append(done.stdout)
+            if done.returncode != 0:
+                return exit_status(done.returncode), "".join(outputs)
+        return 0, "".join(outputs)
+
+    def leg(self, leg: Leg, built: Built, manifest) -> None:
         self.ran.add(leg.idx)
         started = time.monotonic()
-        status, output = self.cargo_leg(leg, built)
+        if built.status != 0 or self.driver == "cargo":
+            status, output = self.cargo_leg(leg, built)
+            why = None
+        elif self.driver == "exec":
+            status, output = self.exec_leg(leg, manifest)
+            why = None
+        else:
+            status, output = self.cargo_leg(leg, built)
+            x_status, x_output = self.exec_leg(leg, manifest)
+            why = disagreement(status, output, x_status, x_output)
         passed, out, err = judge(leg, status, output, round(time.monotonic() - started))
+        if why is not None:
+            passed = False
+            err += (f"nondefault-tests: FAIL -- {leg.label}: {why}\n"
+                    + x_output.rstrip("\n") + "\n")
         self.say(out, err)
         if not passed:
             self.fail()
@@ -536,8 +733,12 @@ class Slot:
                 if item is None:
                     break
                 key, built = item
+                manifest = None
+                if built.status == 0 and self.driver != "cargo":
+                    with built.messages.open(encoding="utf-8", errors="replace") as fh:
+                        manifest = read_manifest(fh)
                 for leg in key.legs:
-                    self.leg(leg, built)
+                    self.leg(leg, built, manifest)
                 with self.lock:
                     self.pending.append(built.messages)
                 self.done[key.id].set()
@@ -586,9 +787,17 @@ def run(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
             print(f"  rocksdb: the shared engine, {got['ROCKSDB_LIB_DIR']}", flush=True)
     if not order:
         return 1 if failed else 0
+    facts = None
+    if driver != "cargo":
+        try:
+            facts = gather_facts(repo / "crates")
+        except (subprocess.SubprocessError, ValueError, KeyError) as err:
+            raise RuntimeError(f"the exec driver could not read the workspace: {err}") from err
     n, where, _held = take_slot(target, slots)
-    print(f"  legs: target slot {n} ({where}), {len(order)} build key(s)", flush=True)
-    slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1")
+    print(f"  legs: target slot {n} ({where}), {len(order)} build key(s), driver {driver}",
+          flush=True)
+    slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1",
+                driver, facts)
     return 1 if slot.drive() != 0 or failed else 0
 
 
@@ -667,6 +876,41 @@ def selftest() -> int:
     passed, out, err = judge(legs[0], 101, two, 1)
     assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 (exit 101)\n"), err
     assert exit_status(-9) == 137 and exit_status(3) == 3
+    # The exec driver runs what the build recorded, as cargo would.
+    msgs = [json.dumps(m) for m in (
+        {"reason": "compiler-artifact", "package_id": "P", "profile": {"test": True},
+         "target": {"name": "it", "kind": ["test"]}, "executable": "/t/debug/deps/it-1"},
+        {"reason": "compiler-artifact", "package_id": "P", "profile": {"test": True},
+         "target": {"name": "a", "kind": ["lib"]}, "executable": "/t/debug/deps/a-2"},
+        {"reason": "compiler-artifact", "package_id": "P", "profile": {"test": False},
+         "target": {"name": "a", "kind": ["lib"]}, "executable": None},
+        {"reason": "compiler-artifact", "package_id": "P", "profile": {"test": True},
+         "target": {"name": "f", "kind": ["test"]}, "executable": "/t/debug/deps/f-3"},
+        {"reason": "build-script-executed", "package_id": "P", "out_dir": "/t/debug/build/a-4/out",
+         "linked_paths": ["native=/t/debug/build/a-4/out/lib", "/usr/lib"]},
+    )]
+    exes, out_dirs, linked = read_manifest(msgs)
+    assert [e.name for e in selected(legs[0], exes, "P")] == ["a", "f", "it"], exes
+    assert [e.name for e in selected(legs[3], exes, "P")] == ["it"]
+    assert selected(legs[0], exes, "Q") == []
+    assert out_dirs == {"P": "/t/debug/build/a-4/out"}
+    assert linked == ["/t/debug/build/a-4/out/lib", "/usr/lib"]
+    assert exec_argv(legs[3], exes[0]) == ["/t/debug/deps/it-1", "files::g::", "--quiet"]
+    assert exec_argv(legs[1], exes[1]) == ["/t/debug/deps/a-2", "m::", "--quiet", "--skip", "t"]
+    assert doc_argv(legs[1]) == ["test", "-p", "a", "--features", "y,x", "--doc", "m::", "--quiet",
+                                 "--", "--skip", "t"]
+    pkg = {"name": "a", "version": "1.2.3-rc.1", "manifest_path": "/w/a/Cargo.toml",
+           "targets": [{"kind": ["staticlib", "rlib"], "doctest": True}]}
+    env = exec_env({"LD_LIBRARY_PATH": "/old", "KEEP": "1"}, pkg, exes[1], "/o", ["/t/debug/deps"],
+                   "/bin/cargo")
+    assert (env["CARGO_MANIFEST_DIR"], env["CARGO_PKG_VERSION_MINOR"], env["CARGO_PKG_VERSION_PRE"],
+            env["OUT_DIR"], env["LD_LIBRARY_PATH"], env["KEEP"], env["CARGO_CRATE_NAME"]) == (
+        "/w/a", "2", "rc.1", "/o", "/t/debug/deps:/old", "1", "a"), env
+    assert has_doctests(pkg) and not has_doctests({"targets": [{"kind": ["cdylib"], "doctest": True}]})
+    assert disagreement(0, two, 0, two) is None
+    assert disagreement(0, two, 0, "test result: ok. 1 passed") == \
+        "the drivers disagree: cargo ran 2, exec ran 1"
+    assert disagreement(0, two, 101, "") == "the drivers disagree: cargo ran 2, exec failed (exit 101)"
     # The engine's variables are read from what the script prints, and nothing else.
     assert engine_env("ROCKSDB_LIB_DIR=/e/lib\nLD_LIBRARY_PATH=/e/lib:/x\nOTHER=1\nnoise\n") == {
         "ROCKSDB_LIB_DIR": "/e/lib", "LD_LIBRARY_PATH": "/e/lib:/x"}
