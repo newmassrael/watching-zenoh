@@ -583,6 +583,25 @@ the long-term basis; the step itself had landed on 2026-11-30:
   layout (`orw-s3-1130`: `DirectFace`, `LinkRx`, the pump's `PumpRows`) in the commit after this
   note.
 
+**Retiring `CoopActions::Cell`, as ruled (main session, 2026-12-01).** Each holder that still makes
+`Cell` moves onto an owner's place, one commit for each, and the arm goes with the last:
+
+- *The task form's links* (`TransportState::make_wire`, `wz_round`, ruling b1): the link's end
+  (`RoundEnd`'s owners, which the face's `OwedSlot` keeps until the task's pass is over) owns the
+  actions' cell uncounted, and every handle on the actions is `Row`. The wire drops its session
+  before its end, and the task's handles go with the task before the owners. The snapshot's
+  `KernelCount`, which keeps a reading past the wire, holds a gate handle that resolves to nothing
+  once the owner retires the gate, as the direct form's does.
+- *The sessions the drive loop spawns* (`owned_session::held_actions`, wz-session-mcu's nodes,
+  wz-session-lwip, a group's driver, `SessionRuntime::wrap_actions`; ruling a2): the session's own
+  holders (its pump, its binding, its records) hold `Row` into the owner's cell, and the program is
+  handed a generational handle on the gate beside the actions, whose reads can fail. The open set's
+  promise that a send through a handle kept past the session finds no link and answers that its
+  writer went is then a type the program handles, not a count that keeps the actions alive. The
+  callers in wz-session-mcu and wz-session-lwip and the app layer's event sinks take the fallible
+  read. Keeping `Cell` for this profile, or a counted program handle (`SlotRef`'s form), were the
+  choices not taken.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:
