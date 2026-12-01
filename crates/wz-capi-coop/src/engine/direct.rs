@@ -1698,6 +1698,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
     /// none. Such input is not for reading at once: the face is looked at again at each pass, as a
     /// link that waits for a receive buffer is, and read once a chain of any face gives its buffer
     /// back. Read with the pump written and the Router in its place, outside a step.
+    // Out of line: asked from the walk's loop and from the facts the read tells, and true only
+    // where a pool is contended, it is one body for both.
+    #[inline(never)]
     fn waits_for_chain_buffer(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.waits_for_chain_buffer()
