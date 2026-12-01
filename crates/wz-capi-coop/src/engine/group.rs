@@ -1896,7 +1896,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
     /// `query` states. The key is named as a put on the group names it: by the declaration the
     /// group was told when it is told the session's keyexprs, and in full otherwise
-    /// (`GroupDeclarations::key`). Written straight into the group's stage by the writer a link's
+    /// (`GroupDeclarations::names`). Written straight into the group's stage by the writer a link's
     /// query is written by, and sent reliably on the group, as zenoh-pico sends one on its
     /// multicast transport, its timestamp stack included. One asked from inside another push's wait is kept by the
     /// stage and framed after it. `false` when nothing was queued: the key names none, or the
@@ -1910,7 +1910,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         wire: &WireKey,
         query: QueryParts<'_>,
     ) -> bool {
-        let key = self.declarations.key(keyexpr, wire);
+        let key = self.declarations.names(keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
             return false;
@@ -2129,7 +2129,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return;
         };
         let wire = entity.key.wire();
-        let key = told.names(entity.key.text(), wire.id(), wire.suffix());
+        let key = told.names(entity.key.text(), (wire.id(), wire.suffix()));
         let _ = multicast_tx_group_announcement(what, id, key, |message| push.push(message));
     }
 
@@ -2160,10 +2160,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         };
         let keyexpr = entity.key.text();
         let key = match names {
-            Some((mapping_id, rest)) => told.names(keyexpr, mapping_id, Some(rest)),
+            Some((mapping_id, rest)) => told.names(keyexpr, (mapping_id, Some(rest))),
             None => {
                 let wire = entity.key.wire();
-                told.names(keyexpr, wire.id(), wire.suffix())
+                told.names(keyexpr, (wire.id(), wire.suffix()))
             }
         };
         let _ = multicast_tx_group_retraction(what, id, key, |message| push.push(message));
@@ -2187,7 +2187,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if self.has_ended() || !told.asks_for_liveliness() {
             return;
         }
-        let key = told.key(keyexpr, wire);
+        let key = told.names(keyexpr, wire.names_in(keyexpr));
         if let Ok(interest) = interest_exact(
             u64::from(id),
             InterestKinds::TOKENS,
@@ -2325,7 +2325,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
             FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
         };
-        let key = told.key(keyexpr, wire);
+        let key = told.names(keyexpr, wire.names_in(keyexpr));
         if let Ok(interest) = interest_exact(
             interest_id,
             kinds,
@@ -2403,7 +2403,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
         // engine's group is; any other by its literal.
-        let key = self.declarations.key(put.keyexpr, put.wire);
+        let key = self
+            .declarations
+            .names(put.keyexpr, put.wire.names_in(put.keyexpr));
         // Written from its parts, the bytes of the owned Push the builders would make; a key, a
         // payload or a field past its bound is refused as the builders refuse it.
         let suffix = match key.mapping_id {

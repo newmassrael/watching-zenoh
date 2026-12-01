@@ -231,7 +231,7 @@ struct Told<'a> {
 }
 
 /// Tell the group `session` reaches of `entity` as `declarations` says, by the port's rules
-/// (`GroupDeclarations::announced_id`, `key`), which the cooperative engine's groups follow too.
+/// (`GroupDeclarations::announced_id`, `names`), which the cooperative engine's groups follow too.
 /// Best effort, as the group's put is: a key past the codec's bound is announced nowhere, and the
 /// entity still serves the group.
 fn announce_on(session: &TokioMulticastSession, declarations: GroupDeclarations, entity: &Told) {
@@ -254,7 +254,7 @@ fn announce_on(session: &TokioMulticastSession, declarations: GroupDeclarations,
                 return;
             }
         }
-        let key = declarations.key(entity.keyexpr, entity.wire);
+        let key = declarations.names(entity.keyexpr, entity.wire.names_in(entity.keyexpr));
         let _ = session.announce(entity.what, announced, key);
     }
 }
@@ -265,10 +265,11 @@ fn announce_on(session: &TokioMulticastSession, declarations: GroupDeclarations,
 /// (`GroupDeclarations::names`). What a link and a group are told of one retraction is so one
 /// key, which the cooperative engine's group reads off its row in the same way.
 fn retraction_key<'a>(declarations: GroupDeclarations, entity: &Told<'a>) -> GroupKey<'a> {
-    match entity.retraction.map(|own| own.names(entity.keyexpr)) {
-        Some((mapping_id, rest)) => declarations.names(entity.keyexpr, mapping_id, Some(rest)),
-        None => declarations.key(entity.keyexpr, entity.wire),
-    }
+    let told = match entity.retraction.map(|own| own.names(entity.keyexpr)) {
+        Some((mapping_id, rest)) => (mapping_id, Some(rest)),
+        None => entity.wire.names_in(entity.keyexpr),
+    };
+    declarations.names(entity.keyexpr, told)
 }
 
 /// Retract from the group the entity [`announce_on`] told it of. zenoh retracts nothing on a
@@ -420,7 +421,7 @@ fn listen_on(
             InterestKinds::TOKENS,
             history,
             /*future=*/ true,
-            Some(declarations.key(keyexpr, wire)),
+            Some(declarations.names(keyexpr, wire.names_in(keyexpr))),
         );
     }
     Some(subscriber)
@@ -941,7 +942,7 @@ impl SharedSession {
                     kinds,
                     /*current=*/ true,
                     /*future=*/ false,
-                    Some(face.declarations.key(keyexpr, wire)),
+                    Some(face.declarations.names(keyexpr, wire.names_in(keyexpr))),
                 );
                 face.filters.insert(filter, interest_id);
             }
