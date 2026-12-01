@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey};
+use wz_session_core::limit_binding::Quota;
 use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyView};
 
 use super::get::settle;
 use super::sim::{each_seed, Sim};
 use super::{open, until, CatchAll, Command, Engine, Router};
-use crate::{CoopEngine, CoopLinks};
+use crate::{CoopConfig, CoopEngine, CoopLinks};
 use wz_runtime_coop::ClockSource;
 
 /// What a leg's callback saw: each reply as its kind, key and payload, and whether the callback
@@ -79,12 +80,11 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             view.payload().to_vec(),
         ));
     });
-    let issued = engine.liveliness_get_on_wire(
-        wz_capi_port::LivelinessGetAsk {
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            timeout_ms,
-            told,
+            of: wz_capi_port::GetOf::Tokens { timeout_ms, told },
         },
         fan,
         callback,
@@ -155,12 +155,13 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
     );
 }
 
-/// A snapshot of the link's peer alone holds the session once to find it open, once to hold its
-/// leg and once to find no face left, and its asker's own leg ends in that last hold: none is
-/// taken after the walk only to end it. The CONTROL is the snapshot's end, which says it was
-/// asked. Turned red by the asker's leg ended in a hold of its own once the issue returned.
+/// A snapshot of the link's peer alone is issued by the walk a query's get is: it holds its leg,
+/// finds that no other link is up and ends its asker's own leg in one hold of the session, the leg
+/// being its last. The CONTROL is the snapshot's end, which says it was asked. Turned red by a
+/// snapshot that holds the session of its own to find it open before the walk, or that ends its
+/// asker's leg in a hold taken after its last leg (`CoopEngine::ask_legs`).
 #[test]
-fn a_snapshot_of_one_peer_ends_its_askers_leg_in_the_walks_last_hold() {
+fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let takes = || engine.takes.core.load(Ordering::SeqCst);
@@ -169,11 +170,64 @@ fn a_snapshot_of_one_peer_ends_its_askers_leg_in_the_walks_last_hold() {
     let held = takes() - before;
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     assert_eq!(
-        held, 3,
-        "the open session, the face's leg and the walk's end"
+        held, 1,
+        "one hold for the leg, the walk's end and the asker's own leg"
     );
     until(&engine, "CONTROL: the snapshot to end", || {
         leg.lock().unwrap().ended
+    });
+}
+
+/// The session's table of snapshots holds `MAX_PENDING_LIVELINESS_GETS` of them: a snapshot past
+/// it is refused whole as a table that is full, its callback dropped in the call and no Interest
+/// sent, as zenoh-pico refuses a liveliness get it cannot register. The CONTROL is the first
+/// snapshot, held and sent. Turned red by a snapshot whose row is begun at its first leg with no
+/// look at the table before the walk, which answers `Ok(0)`, a snapshot that reached nobody.
+#[test]
+fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_liveliness_gets(Quota::at_most(1))
+        });
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            limits,
+            ..sim.config()
+        });
+        settle(&sim, &router, &engine, Command::MuteInterests);
+        let before = router.seen(|s| s.interests);
+        let (issued, _first) =
+            ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None, None);
+        assert_eq!(
+            issued,
+            Ok(1),
+            "CONTROL: the one row holds the first snapshot"
+        );
+        sim.reads_until(&engine, "the first Interest to reach the router", || {
+            router.seen(|s| s.interests) == before + 1
+        });
+
+        let (refused, second) =
+            ask_told(&engine, "demo/snap/b", 300, DeadlineTold::Reply, None, None);
+        assert_eq!(
+            refused,
+            Err(Refusal::TableFull),
+            "refused whole, not answered as a snapshot that reached nobody"
+        );
+        {
+            let seen = second.lock().unwrap();
+            assert!(
+                seen.ended && seen.replies.is_empty(),
+                "its callback was dropped in the call, with no reply"
+            );
+        }
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interests),
+            before + 1,
+            "no Interest was sent for it"
+        );
     });
 }
 

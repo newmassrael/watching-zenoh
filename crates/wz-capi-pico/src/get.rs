@@ -19,7 +19,7 @@
 //! a get lies in a place of its session's (`GetPlace`, the program's kind of the
 //! row's record, `crate::get_row::GetRecord`), the C closure in it, and
 //! the engine is handed one callback over the place, which it drops once, when the
-//! get is over (`SessionEngine::get_on_wire`): once its last leg ended and its
+//! get is over (`SessionEngine::get`): once its last leg ended and its
 //! issue returned, or within the call for a get that reached nobody or was
 //! refused. That drop gives the place back, which drops the closure → the C
 //! `drop(context)`.
@@ -1640,13 +1640,23 @@ pub(crate) fn issue_get(
         keyexpr,
         gate,
         token,
-        &mut |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
+        &mut |asked, fan, leg| {
+            engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: asked,
+                    wire: &wire,
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                fan,
+                leg,
+            )
+        },
     )
 }
 
 /// Ask one C get of the engine across every connected face and, where its destination admits
 /// session-local traffic, of the session's own queryables, returning `Z_OK`. The legs are the
-/// engine's ([`wz_capi_port::SessionEngine::get_on_wire`]): the tokio engine's registry fan,
+/// engine's one get ([`wz_capi_port::SessionEngine::get`]): the tokio engine's registry fan,
 /// shared with the zenoh-c ABI, or the cooperative engine's links, groups and own queryables.
 ///
 /// The get lies in a place of its session's ([`GetPlace`], of `kind`): its C closure, the
@@ -1669,8 +1679,8 @@ pub(crate) fn issue_get(
 ///
 /// `issue` is the engine's call, handed `keyexpr`, the key the get asks under, which the engine
 /// keeps in the get's rows, the fan the engine tags the legs with, which lies in the place, and
-/// the get's callback: `get_on_wire` for a query, `liveliness_get_on_wire` for a liveliness
-/// snapshot. Both are asked in the one way, so the place, the cancellation, the callback's
+/// the get's callback: the engine's one get, of a query or of a liveliness snapshot.
+/// Both are asked in the one way, so the place, the cancellation, the callback's
 /// ownership and the order they are dropped in are stated once.
 /// It is compiled once: `issue` is a trait object, the edge where the two kinds part, so a
 /// build with both links one body of the fan and not a copy for each.

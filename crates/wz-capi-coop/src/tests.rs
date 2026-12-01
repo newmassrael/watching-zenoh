@@ -2043,6 +2043,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             &WireKey::literal(),
             ask,
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2483,6 +2484,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2493,13 +2495,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         .plain_put_params()
         .expect("a plain put");
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
@@ -2517,13 +2513,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         !engine.write_filter_active(filter)
     });
     assert_eq!(
-        engine.put_plain_filtered(
-            filter,
-            "demo/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0)),
     );
     until(&engine, "the router to receive the put", || {
@@ -2554,6 +2544,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2561,14 +2552,13 @@ fn a_filtered_publish_is_held_back_then_sent() {
         router.seen(|s| s.interests) > 0
     });
     let opts = PublishOptions::put();
-    let literal = WireKey::literal();
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", Some(&opts)),
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Suppressed,
         "a bare put is held back the same"
     );
@@ -2586,14 +2576,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", Some(&opts)),
+        engine.publish_filtered(filter, b"v", Some(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::NotPlain,
         "a row that keeps no plain form sends nothing itself"
     );
@@ -2606,7 +2596,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )),
     );
     assert!(matches!(
-        engine.publish_filtered(filter, "demo/x", &literal, b"v", None),
+        engine.publish_filtered(filter, b"v", None),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
@@ -2644,6 +2634,7 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2711,6 +2702,7 @@ fn a_build_without_the_queryables_plane_refuses_their_listener_and_filter() {
                 aggregate: false,
             }),
             false,
+            None,
         ),
         Err(wz_capi_port::Refusal::NotBuilt)
     );
@@ -2768,7 +2760,14 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
         .declare_matching_listener(complete_plane, "demo/q", sink, false)
         .expect("a session with rows left declares");
     let complete_filter = engine
-        .declare_write_filter(complete_plane, "demo/q", &WireKey::literal(), ask(), false)
+        .declare_write_filter(
+            complete_plane,
+            "demo/q",
+            &WireKey::literal(),
+            ask(),
+            false,
+            None,
+        )
         .expect("a session with ids left declares")
         .id;
     let subscriber_filter = engine
@@ -2778,6 +2777,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             &WireKey::literal(),
             ask(),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2858,6 +2858,7 @@ fn a_listener_declared_on_a_match_is_told_once() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2927,6 +2928,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -3594,7 +3596,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use wz_session_core::policy::SessionPolicy;
 
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Subscriber, layout);
+    let held = HeldPlaces::NONE.with_entity(EntityKind::Querier, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
             host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3615,46 +3617,41 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::Subscriber);
-    assert!(rows > 0, "the session keeps subscribers");
-    assert_eq!(one.place_counts(EntityKind::Subscriber), (0, rows));
+        .of_kind(EntityKind::Querier);
+    assert!(rows > 0, "the session keeps queriers");
+    assert_eq!(one.place_counts(EntityKind::Querier), (0, rows));
     assert_eq!(
-        one.place_counts(EntityKind::Publisher),
+        one.place_counts(EntityKind::Subscriber),
         (0, 0),
         "a kind the open was asked for no place of has none"
     );
-    assert_eq!(one.claim_place(EntityKind::Publisher), None);
+    assert_eq!(one.claim_place(EntityKind::Subscriber), None);
 
     let mut lent: Vec<_> = (0..rows)
         .map(|_| {
-            one.claim_place(EntityKind::Subscriber)
+            one.claim_place(EntityKind::Querier)
                 .expect("a place for each row")
         })
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::Subscriber
-            && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == EntityKind::Querier && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
-    assert_eq!(
-        one.claim_place(EntityKind::Subscriber),
-        None,
-        "none past them"
-    );
+    assert_eq!(one.claim_place(EntityKind::Querier), None, "none past them");
     let theirs = other
-        .claim_place(EntityKind::Subscriber)
+        .claim_place(EntityKind::Querier)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::Subscriber), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::Querier), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::Subscriber), (1, rows));
+    assert_eq!(other.place_counts(EntityKind::Querier), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::Subscriber)
+        .claim_place(EntityKind::Querier)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -3665,8 +3662,8 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::Subscriber), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::Subscriber), (0, rows));
+    assert_eq!(one.place_counts(EntityKind::Querier), (0, rows));
+    assert_eq!(other.place_counts(EntityKind::Querier), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a
@@ -3683,8 +3680,14 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     use wz_capi_port::PlaceLender;
     use wz_session_core::policy::SessionPolicy;
 
+    // The lock is the session's whatever the kind: any kind the build lays a place of its own for.
+    let kind = EntityKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
+        .expect("every build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Subscriber, layout);
+    let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
@@ -3699,9 +3702,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
         },
     )
     .expect("the session opens");
-    let place = engine
-        .claim_place(EntityKind::Subscriber)
-        .expect("a place for a subscriber");
+    let place = engine.claim_place(kind).expect("a place of the kind");
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
@@ -4879,6 +4880,9 @@ mod listen_host;
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
 mod local;
+// A subscriber's machine held as a column of its row, and the life of its place.
+#[cfg(feature = "advanced")]
+mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;
 // A session whose tables take their memory at their first row.

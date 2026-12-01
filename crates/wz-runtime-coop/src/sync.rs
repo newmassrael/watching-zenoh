@@ -165,6 +165,11 @@ pub trait LockKind: 'static {
     #[cfg(feature = "session-unicast")]
     type Word: wz_session_core::runtime_cell::WordCell + Send;
 
+    /// A count the session's holders write without a lock (`SessionRuntime::Count`), in the form
+    /// [`Self::Flag`] is, at 32 bits whatever the kind.
+    #[cfg(feature = "session-unicast")]
+    type Count: wz_session_core::runtime_cell::CountCell + Send;
+
     /// A value the session's holders reach one at a time (`SessionRuntime::Local`): a
     /// `RefCell` where one task holds them, a lock of its own where threads do.
     #[cfg(feature = "session-unicast")]
@@ -198,6 +203,7 @@ macro_rules! one_task_holders {
         type SharedCount = crate::link_cells::OneTask;
         type Flag = core::cell::Cell<bool>;
         type Word = core::cell::Cell<u64>;
+        type Count = core::cell::Cell<u32>;
         type Local<T>
             = core::cell::RefCell<T>
         where
@@ -429,6 +435,8 @@ impl LockKind for ManyThreads {
     #[cfg(feature = "session-unicast")]
     type Word = core::sync::atomic::AtomicU64;
     #[cfg(feature = "session-unicast")]
+    type Count = core::sync::atomic::AtomicU32;
+    #[cfg(feature = "session-unicast")]
     type Local<T>
         = crate::cs::HostMutex<T>
     where
@@ -515,6 +523,7 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
+    type Count = K::Count;
     type Local<T>
         = K::Local<T>
     where
@@ -599,6 +608,7 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
+    type Count = K::Count;
     type Local<T>
         = K::Local<T>
     where
@@ -799,17 +809,20 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
 
     /// Put `transport` in the place, as the face's link comes up, and answer the one it held.
     pub fn hold(&self, transport: X) -> Option<X> {
+        let _rank = place_waited::<K>();
         K::with(&self.place, |place| place.replace(transport))
     }
 
     /// Take the transport out of the place, as the face goes; `None` when it held none.
     pub fn take(&self) -> Option<X> {
+        let _rank = place_waited::<K>();
         K::with(&self.place, Option::take)
     }
 
     /// `f` on the place itself, waiting for whatever holds it now: a change of the transport
     /// made together with what lies beside the place, with no holder of the transport between.
     pub fn with_place<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> U {
+        let _rank = place_waited::<K>();
         K::with(&self.place, f)
     }
 
@@ -817,10 +830,7 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// inside `f` (by a value the place holds, as it drops there) finds the place held, on every
     /// kind, as a try made inside a lend does ([`Self::try_lend`]), and never reaches it twice.
     pub fn with_place_lent<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> U {
-        debug_assert!(
-            !(K::WAITS && NoFaceWait::any_here()),
-            "a face's place is waited on under a lock that bars it"
-        );
+        let _rank = place_waited::<K>();
         K::with(&self.place, |place| {
             let _lent = LentMark::enter::<K>(&self.lent);
             f(place)
@@ -839,6 +849,7 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
             return Lend::Held;
         }
         let lent = K::try_with(&self.place, |place| {
+            let _rank = place_tried::<K>();
             let _lent = LentMark::enter::<K>(&self.lent);
             place.as_mut().map(f)
         });
@@ -859,21 +870,19 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
             return None;
         }
         K::try_with(&self.place, |place| {
+            let _rank = place_tried::<K>();
             let _lent = LentMark::enter::<K>(&self.lent);
             f(place)
         })
     }
 
     /// Lend the transport to `f`, waiting for whatever holds the face now; `None`, with `f` not
-    /// run, while the place holds none. A debug build fails a wait made under a lock that bars
-    /// one ([`NoFaceWait`]): the session's lock is waited on inside a face's lend, so its holder
+    /// run, while the place holds none. A debug build fails a wait made under a lock of a later
+    /// rank ([`HoldRank`]): the session's lock is waited on inside a face's lend, so its holder
     /// only tries a face. A kind whose lend never waits ([`LockKind::WAITS`]) is lent anywhere.
     #[inline]
     pub fn lend<U>(&self, f: impl FnOnce(&mut X) -> U) -> Option<U> {
-        debug_assert!(
-            !(K::WAITS && NoFaceWait::any_here()),
-            "a face's place is waited on under a lock that bars it"
-        );
+        let _rank = place_waited::<K>();
         K::with(&self.place, |place| {
             let _lent = LentMark::enter::<K>(&self.lent);
             place.as_mut().map(f)
@@ -930,6 +939,8 @@ impl Drop for LentMark<'_> {
 pub struct PlaceHold<'a, K: HoldKind, X: Send + 'static> {
     _lent: LentMark<'a>,
     hold: K::Hold<'a, Option<X>>,
+    /// Dropped last, once the hold is let go of.
+    _rank: RankHeld,
 }
 
 #[cfg(all(
@@ -966,10 +977,7 @@ impl<K: HoldKind, X: Send + 'static> FacePlace<K, X> {
     /// debug build fails a wait made under a lock that bars one, as [`Self::lend`] does.
     #[inline]
     pub fn hold_lent(&self) -> Option<PlaceHold<'_, K, X>> {
-        debug_assert!(
-            !(K::WAITS && NoFaceWait::any_here()),
-            "a face's place is waited on under a lock that bars it"
-        );
+        let rank = place_waited::<K>();
         let hold = K::hold(&self.place);
         if hold.is_none() {
             return None;
@@ -977,6 +985,7 @@ impl<K: HoldKind, X: Send + 'static> FacePlace<K, X> {
         Some(PlaceHold {
             _lent: LentMark::enter::<K>(&self.lent),
             hold,
+            _rank: rank,
         })
     }
 }
@@ -998,43 +1007,208 @@ impl<K: LockKind, X: Send + 'static> wz_session_core::transport_place::Transport
     }
 }
 
-/// The mark of a lock held on the calling thread under which no face's place is waited on, from
-/// [`Self::enter`] to drop, on return and on unwind alike: the session's state lock, whose holder
-/// lends a face by [`FacePlace::try_lend`] alone. A read waits for that lock inside its face's
-/// lend, so the one wait between the two runs from a face to the session's lock and no cycle can
-/// close; a wait on a face under the lock is the edge that would close one, which
-/// [`FacePlace::lend`] fails a debug build on. Kept in a debug build whose critical sections count
-/// on `std`'s thread-locals (`host-lock` without `host-lock-sys`); every other build keeps
-/// nothing and reads that none is held.
+/// The locks a session whose faces are read beside its calls takes, by the one order a thread takes
+/// them in: a face's read slot, then the face's send place, then the session's lock. A read holds
+/// its face's slot, lends the face's place to step its link and waits for the session's lock
+/// inside, so a wait the other way (on a slot under a place or the session's lock, on a place under
+/// the session's lock) is the edge that would close a cycle, and a debug build fails it at once
+/// ([`RankHeld::waited`]). A try waits for nothing, so it closes no cycle and is made under any.
+/// Locks of one rank are taken in an order of their own (the face table's), which is not checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HoldRank {
+    /// A face's read slot: what the read holds across its step of the face.
+    ReadSlot,
+    /// A face's send place (`FacePlace`): what a send holds, and the read lends in its step.
+    SendPlace,
+    /// The session's state lock.
+    Session,
+}
+
+/// How many ranks [`HoldRank`] has.
+#[cfg(all(
+    debug_assertions,
+    feature = "host-lock",
+    not(feature = "host-lock-sys")
+))]
+const RANKS: usize = 3;
+
+/// The mark of a hold of a lock of a [`HoldRank`] on the calling thread, from its making to its
+/// drop, on return and on unwind alike. Kept in a debug build whose critical sections count on
+/// `std`'s thread-locals (`host-lock` without `host-lock-sys`); every other build keeps nothing,
+/// checks nothing and reads that none is held.
+#[must_use = "the mark records the hold only while it is kept"]
+pub struct RankHeld {
+    #[cfg(all(
+        debug_assertions,
+        feature = "host-lock",
+        not(feature = "host-lock-sys")
+    ))]
+    rank: Option<HoldRank>,
+}
+
+/// How many holds of each rank the calling thread is inside, by the rank's place in
+/// [`HoldRank`]: one inside another is two.
+#[cfg(all(
+    debug_assertions,
+    feature = "host-lock",
+    not(feature = "host-lock-sys")
+))]
+mod ranks_held {
+    extern crate std;
+
+    std::thread_local! {
+        pub(super) static HELD: core::cell::Cell<[usize; super::RANKS]> =
+            const { core::cell::Cell::new([0; super::RANKS]) };
+    }
+}
+
+impl RankHeld {
+    /// The mark of a take of a lock of `rank` that waits for its holder, made before the take: a
+    /// debug build fails at once, before the wait, when the calling thread holds a lock of a later
+    /// rank, whose holder may be the one this take would wait for.
+    #[inline]
+    pub fn waited(rank: HoldRank) -> Self {
+        debug_assert!(
+            !Self::later_held(rank),
+            "a lock is waited on under a lock of a later rank: {rank:?}"
+        );
+        Self::tried(rank)
+    }
+
+    /// The mark of a take of a lock of `rank` that waited for nothing, made once the try found it
+    /// free: checked against nothing, as a try closes no cycle, and counted for the waits made
+    /// under it.
+    #[inline]
+    pub fn tried(rank: HoldRank) -> Self {
+        #[cfg(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys")
+        ))]
+        {
+            ranks_held::HELD.with(|held| {
+                let mut counts = held.get();
+                if let Some(count) = counts.get_mut(rank as usize) {
+                    *count = count.saturating_add(1);
+                }
+                held.set(counts);
+            });
+            Self { rank: Some(rank) }
+        }
+        #[cfg(not(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys")
+        )))]
+        {
+            let _ = rank;
+            Self {}
+        }
+    }
+
+    /// The mark of a hold that marks nothing: a take of a lock whose take never waits, which no
+    /// cycle of waits can pass through.
+    #[inline]
+    pub const fn none() -> Self {
+        Self {
+            #[cfg(all(
+                debug_assertions,
+                feature = "host-lock",
+                not(feature = "host-lock-sys")
+            ))]
+            rank: None,
+        }
+    }
+
+    /// Whether the calling thread holds a lock of a rank later than `rank`, as far as the marks
+    /// say: never in a build that keeps none.
+    #[inline]
+    pub fn later_held(rank: HoldRank) -> bool {
+        #[cfg(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys")
+        ))]
+        {
+            ranks_held::HELD.with(|held| {
+                held.get()
+                    .iter()
+                    .skip((rank as usize).saturating_add(1))
+                    .any(|&count| count != 0)
+            })
+        }
+        #[cfg(not(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys")
+        )))]
+        {
+            let _ = rank;
+            false
+        }
+    }
+}
+
+#[cfg(all(
+    debug_assertions,
+    feature = "host-lock",
+    not(feature = "host-lock-sys")
+))]
+impl Drop for RankHeld {
+    fn drop(&mut self) {
+        let Some(rank) = self.rank else {
+            return;
+        };
+        ranks_held::HELD.with(|held| {
+            let mut counts = held.get();
+            if let Some(count) = counts.get_mut(rank as usize) {
+                *count = count.saturating_sub(1);
+            }
+            held.set(counts);
+        });
+    }
+}
+
+/// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a kind
+/// whose lend never waits ([`LockKind::WAITS`]).
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+#[inline(always)]
+fn place_waited<K: LockKind>() -> RankHeld {
+    if K::WAITS {
+        RankHeld::waited(HoldRank::SendPlace)
+    } else {
+        RankHeld::none()
+    }
+}
+
+/// The mark of a try of a face's place of kind `K` that found it free, as [`place_waited`].
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+#[inline(always)]
+fn place_tried<K: LockKind>() -> RankHeld {
+    if K::WAITS {
+        RankHeld::tried(HoldRank::SendPlace)
+    } else {
+        RankHeld::none()
+    }
+}
+
+/// The mark of a hold on the calling thread under which no face's place is waited on, from
+/// [`Self::enter`] to drop, on return and on unwind alike: a mark of the session's rank
+/// ([`HoldRank::Session`]) for a hold that is not the session's lock, such as a test's own hold
+/// of a face's place, under which a wait on that place would wait on itself.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
 #[must_use = "the mark bars a wait on a face only while it is held"]
 pub struct NoFaceWait {
-    #[cfg(all(
-        debug_assertions,
-        feature = "host-lock",
-        not(feature = "host-lock-sys")
-    ))]
-    _marked: (),
-}
-
-/// How many holds that bar a wait on a face the calling thread is inside: one inside another is
-/// two.
-#[cfg(all(
-    debug_assertions,
-    feature = "host-lock",
-    not(feature = "host-lock-sys"),
-    feature = "session-unicast",
-    any(feature = "alloc", feature = "session-slot")
-))]
-mod no_face_wait {
-    extern crate std;
-
-    std::thread_local! {
-        pub(super) static DEPTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    }
+    _held: RankHeld,
 }
 
 #[cfg(all(
@@ -1045,57 +1219,9 @@ impl NoFaceWait {
     /// Mark the calling thread as holding a lock under which no face is waited on.
     #[inline]
     pub fn enter() -> Self {
-        #[cfg(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        ))]
-        {
-            no_face_wait::DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
-            Self { _marked: () }
+        Self {
+            _held: RankHeld::tried(HoldRank::Session),
         }
-        #[cfg(not(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        )))]
-        {
-            Self {}
-        }
-    }
-
-    /// Whether the calling thread holds such a lock, as far as the marks say.
-    #[inline]
-    fn any_here() -> bool {
-        #[cfg(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        ))]
-        {
-            no_face_wait::DEPTH.with(|depth| depth.get() != 0)
-        }
-        #[cfg(not(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        )))]
-        {
-            false
-        }
-    }
-}
-
-#[cfg(all(
-    debug_assertions,
-    feature = "host-lock",
-    not(feature = "host-lock-sys"),
-    feature = "session-unicast",
-    any(feature = "alloc", feature = "session-slot")
-))]
-impl Drop for NoFaceWait {
-    fn drop(&mut self) {
-        no_face_wait::DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
 }
 
@@ -1440,6 +1566,105 @@ mod face_place_tests {
             waits.lend(|transport| *transport),
             Some(1),
             "a mark that unwound bars nothing"
+        );
+    }
+
+    /// Each rank is waited on under its own rank and the ones before it and not under a later one,
+    /// where a try is made under any, and a mark dropped bars nothing after. Turned red by a check
+    /// that reads the ranks the other way round, one that fails a try, or a mark left counted once
+    /// it is gone.
+    #[test]
+    fn a_lock_is_waited_on_under_its_own_rank_and_earlier_ones_alone() {
+        extern crate std;
+        use super::{HoldRank, RankHeld};
+        use std::panic::catch_unwind;
+        let marked = cfg!(all(
+            debug_assertions,
+            feature = "host-lock",
+            not(feature = "host-lock-sys")
+        ));
+        let ranks = [HoldRank::ReadSlot, HoldRank::SendPlace, HoldRank::Session];
+        for (at, &held) in ranks.iter().enumerate() {
+            let _held = RankHeld::waited(held);
+            assert_eq!(RankHeld::later_held(HoldRank::ReadSlot), marked && at > 0);
+            for (other_at, &other) in ranks.iter().enumerate() {
+                let waited = catch_unwind(|| drop(RankHeld::waited(other)));
+                assert_eq!(
+                    waited.is_err(),
+                    marked && other_at < at,
+                    "{other:?} waited on under {held:?}"
+                );
+                drop(RankHeld::tried(other));
+            }
+        }
+        for rank in ranks {
+            assert!(
+                catch_unwind(|| drop(RankHeld::waited(rank))).is_ok(),
+                "{rank:?} waited on with every mark dropped"
+            );
+        }
+    }
+
+    /// The send place's column across two threads: a read lends a face's place and waits inside
+    /// for the session's lock, which a call holds; the call tries the place and finds it held, and
+    /// its wait on the place fails at once rather than closing the cycle, after which the read
+    /// takes the lock and its lend ends. Turned red by a wait on a place that is not checked
+    /// against the session's rank, which leaves the two threads waiting on each other, or by a
+    /// try under that rank that fails.
+    #[cfg(all(
+        feature = "host-lock",
+        debug_assertions,
+        not(feature = "host-lock-sys")
+    ))]
+    #[test]
+    fn a_call_holding_the_session_fails_its_wait_on_a_place_a_read_lends() {
+        extern crate std;
+        use super::{HoldRank, RankHeld};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::{mpsc, Mutex};
+        let place = FacePlace::<super::Shared, u32>::empty();
+        place.hold(3);
+        let session = Mutex::new(0_u32);
+        let (session_held, call_holds) = mpsc::channel();
+        let (place_lent, read_lends) = mpsc::channel();
+        let (place_ref, session_ref) = (&place, &session);
+        std::thread::scope(|scope| {
+            let read = scope.spawn(move || {
+                call_holds.recv().expect("the call holds the session");
+                place_ref.lend(|value| {
+                    place_lent.send(()).expect("the call waits for the lend");
+                    let _rank = RankHeld::waited(HoldRank::Session);
+                    *session_ref.lock().expect("the call let go of the session") = *value;
+                    *value
+                })
+            });
+            let rank = RankHeld::waited(HoldRank::Session);
+            let state = session.lock().expect("nothing holds the session yet");
+            session_held.send(()).expect("the read waits for the call");
+            read_lends.recv().expect("the read lends the place");
+            assert_eq!(
+                place.try_lend(|value| *value),
+                Lend::Held,
+                "the read holds the place"
+            );
+            let waited = catch_unwind(AssertUnwindSafe(|| place.lend(|value| *value)));
+            assert!(
+                waited.is_err(),
+                "a wait on the place under the session fails before it waits"
+            );
+            drop(state);
+            drop(rank);
+            assert_eq!(read.join().expect("the read ends"), Some(3));
+        });
+        assert_eq!(
+            *session.lock().expect("nothing holds the session"),
+            3,
+            "the read took the session inside its lend"
+        );
+        assert_eq!(
+            place.lend(|value| *value),
+            Some(3),
+            "a wait with nothing held"
         );
     }
 

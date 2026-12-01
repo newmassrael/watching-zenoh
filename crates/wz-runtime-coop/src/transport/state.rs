@@ -218,6 +218,7 @@ pub trait TransportFaces {
     /// dial under way of its face.
     type Places: FacePlaces<
         Self::Face,
+        <Self::Lock as LockKind>::LinkCount,
         Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
     >;
     /// The session's table of the groups it joins, each held in a row the open made for it.
@@ -277,6 +278,9 @@ pub type GroupOf<T> = <<T as TransportFaces>::Groups as GroupRows>::Group;
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+/// The session's table of its faces, each place holding the face's record beside its row, which
+/// the supervisor and the transport are handed to read a face by its place.
+pub type FaceRowsOf<T> = <T as TransportFaces>::Places;
 /// The transport of a group the network of `T` joins (`SessionLinks::Group`).
 #[cfg(feature = "group")]
 pub type GroupTransportOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Group;
@@ -305,7 +309,7 @@ pub struct TransportState<T: TransportFaces> {
     /// under way, the ports listened on and a read's waits are the driver's
     /// (`wz_runtime_coop::faces`). What is declared is declared over each face, and a get is
     /// asked of each.
-    pub links: LinkSupervisor<T::Links, T::Face, T::Places, CountOf<T>>,
+    pub links: LinkSupervisor<T::Links, T::Face, CountOf<T>>,
     /// The texts of the endpoints the session dials and listens on, written once when it opened
     /// into rows of the transport's storage (`TransportFaces::Policy`): a dial and a port name
     /// their endpoint by its row, and the config's copies went with the open.
@@ -572,8 +576,8 @@ pub type TaskWireOf<T, K> = WireOver<
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
     /// placed by the open, so `None` is a session no open made.
-    pub fn dial(&self) -> Option<&T::Face> {
-        self.links.face(0)
+    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a T::Face> {
+        faces.face(0)
     }
 
     /// The face of the least id past `after` (any, for none) whose link is up, when `remote`:
@@ -581,14 +585,18 @@ impl<T: TransportFaces> TransportState<T> {
     /// keeping no list of them. A face that comes up during the walk with a greater id is asked
     /// too, and one that goes is not.
     #[cfg(feature = "query")]
-    pub fn next_up_face(&self, remote: bool, after: Option<FaceId>) -> Option<FaceId> {
+    pub fn next_up_face(
+        &self,
+        rows: &FaceRowsOf<T>,
+        remote: bool,
+        after: Option<FaceId>,
+    ) -> Option<FaceId> {
         if !remote {
             return None;
         }
-        self.links
-            .faces()
-            .filter(|face| face.up().is_some())
-            .map(FaceRecord::id)
+        rows.placed()
+            .filter(|(_, place)| place.face.up(place.row).is_some())
+            .filter_map(|(_, place)| place.face.id(place.row))
             .filter(|id| match after {
                 Some(after) => *id > after,
                 None => true,
@@ -872,10 +880,10 @@ impl<T: TransportFaces> TransportState<T> {
     /// free from then (`group`): what the close does once each group's session left its group.
     /// The rows of the table of groups stay, holding none.
     #[cfg(feature = "group")]
-    pub fn drop_groups(&mut self) {
+    pub fn drop_groups(&mut self, rows: &mut FaceRowsOf<T>) {
         let links = &mut self.links;
         self.groups.let_go(&mut |at| {
-            links.drop_face(at);
+            links.drop_face(rows, at);
         });
     }
 
@@ -890,7 +898,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
     /// peer comes), or a group it joined. A client whose router went away holds none until a dial
     /// of it succeeds again.
-    pub fn holds_transport(&self) -> bool {
+    pub fn holds_transport(&self, rows: &FaceRowsOf<T>) -> bool {
         #[cfg(feature = "group")]
         if self.joins_groups() {
             return true;
@@ -899,7 +907,8 @@ impl<T: TransportFaces> TransportState<T> {
         if self.listens() {
             return true;
         }
-        self.links.faces().any(|face| face.up().is_some())
+        rows.placed()
+            .any(|(_, place)| place.face.up(place.row).is_some())
     }
 
     /// Whether the session listens on any port.
@@ -941,19 +950,23 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Whether a link of the session holds input it has already taken from its stack, or a group
     /// took a datagram its next step reads: what makes a read's wait none ([`Self::idle_wait`]).
-    pub fn holds_input(&self) -> bool {
+    pub fn holds_input(&self, faces: &FaceRowsOf<T>) -> bool {
         #[cfg(feature = "group")]
         if self.group_took_input() {
             return true;
         }
-        self.links.holds_input()
+        self.links.holds_input(faces)
     }
 
     /// Whether the dial role's face has what an open waits for: its link is up, or it stands by
     /// for the node it reached, which another face holds (with `listen`).
-    pub fn dial_settled(&self) -> bool {
-        self.dial()
-            .is_some_and(|face| matches!(face.life().phase(), LinkPhase::Up | LinkPhase::Held))
+    pub fn dial_settled(&self, rows: &FaceRowsOf<T>) -> bool {
+        rows.place(0).is_some_and(|place| {
+            place
+                .face
+                .life(place.row)
+                .is_some_and(|life| matches!(life.phase(), LinkPhase::Up | LinkPhase::Held))
+        })
     }
 
     /// What became of the link of the face at `at`, numbered `id`, read off it at `now_us` with
@@ -965,6 +978,7 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(always)]
     pub fn face_step(
         &mut self,
+        rows: &mut FaceRowsOf<T>,
         at: usize,
         id: FaceId,
         now_us: u64,
@@ -980,26 +994,28 @@ impl<T: TransportFaces> TransportState<T> {
                 effects: Effects::default(),
             };
         }
-        let FaceRead { role, input } = self.links.read_face(at, id, now_us, answer, dialled);
+        let FaceRead { role, input } = self.links.read_face(rows, at, id, now_us, answer, dialled);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
-        let role = if self.links.takes_faces() {
+        let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
             role
         } else {
             LinkRole::Dial
         };
-        let effects = self.links.face_mut(at).map_or(Effects::default(), |face| {
-            face.life_mut().input(input, now_us)
-        });
+        let effects = self
+            .links
+            .place_mut(rows, at)
+            .and_then(|place| place.face.life_mut(place.row))
+            .map_or(Effects::default(), |life| life.input(input, now_us));
         FaceStep { role, effects }
     }
 
     /// End the handshake of the face at `at` that is over, and say why: the Close its peer sent,
     /// its task's end, or its deadline. Its task is told to stop, and ends in the session's next
     /// pass of its tasks; the link is let go of then by the caller.
-    pub fn end_handshake(&self, at: usize) -> Refusal {
-        let why = Refusal::from(self.links.handshake_end(at));
-        self.links.abort_link(at);
+    pub fn end_handshake(&self, faces: &FaceRowsOf<T>, at: usize) -> Refusal {
+        let why = Refusal::from(self.links.handshake_end(faces, at));
+        self.links.abort_link(faces, at);
         why
     }
 
@@ -1208,9 +1224,14 @@ impl<T: TransportFaces> TransportState<T> {
     /// with why when the endpoint does not parse or the network refuses the dial at once.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn dial_row(&mut self, at: usize, row: usize) -> Result<AnswerOf<T>, Refusal> {
+    pub fn dial_row(
+        &mut self,
+        faces: &mut FaceRowsOf<T>,
+        at: usize,
+        row: usize,
+    ) -> Result<AnswerOf<T>, Refusal> {
         let begun = self.begin_dial(self.endpoints.dial_text(row))?;
-        Ok(self.links.ask_dial(at, begun))
+        Ok(self.links.ask_dial(faces, at, begun))
     }
 
     /// The link a dial of `endpoint` answered with, or why it is none: the endpoint and the
@@ -1284,6 +1305,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// session's clock, once, and only for a face with a time to be looked at again.
     pub fn idle_wait(
         &mut self,
+        rows: &FaceRowsOf<T>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         beside: Option<LinkWait>,
@@ -1295,7 +1317,7 @@ impl<T: TransportFaces> TransportState<T> {
             .filter_map(|(_, group)| GroupRecord::input(group));
         #[cfg(not(feature = "group"))]
         let others = core::iter::empty();
-        self.links.idle_wait(most, now_us, others, beside)
+        self.links.idle_wait(rows, most, now_us, others, beside)
     }
 
     /// Ask each group's session to stop, so that its next step tells the group it leaves and lets

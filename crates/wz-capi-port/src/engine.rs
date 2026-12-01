@@ -135,19 +135,34 @@ pub trait Tickers: Send + Sync {
     }
 }
 
-/// What a liveliness get is asked with ([`SessionEngine::liveliness_get_on_wire`]), built by the
-/// door that asks it and carried whole by every engine's issue of the get.
+/// What one get asks of the faces it reaches, whichever its kind ([`SessionEngine::get`]): the key
+/// it asks on, how the wire names it, and the get's kind as data. Built by the door that asks it
+/// and carried whole by every engine's one issue of a get.
 #[derive(Clone, Copy)]
-pub struct LivelinessGetAsk<'a> {
-    /// The key expression the alive tokens are asked on.
+pub struct GetAsk<'a, 'o> {
+    /// The key expression asked on.
     pub keyexpr: &'a str,
     /// How the wire names `keyexpr`.
     pub wire: &'a WireKey,
-    /// How long the get stands, in milliseconds: `0` is the platform default, never none.
-    pub timeout_ms: u32,
-    /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by its end
-    /// alone.
-    pub told: DeadlineTold,
+    /// What kind of get it is, and what that kind is asked with.
+    pub of: GetOf<'a, 'o>,
+}
+
+/// The kind of a get ([`GetAsk`]), with what it is asked with.
+#[derive(Clone, Copy)]
+pub enum GetOf<'a, 'o> {
+    /// A query, by its options: the selector's parameters, the target, the consolidation, the
+    /// destination and the timeout.
+    Query(&'a QueryOptionsOf<'o>),
+    /// The liveliness tokens alive on the key, each reply a token's declaration under the token's
+    /// key.
+    Tokens {
+        /// How long the get stands, in milliseconds: `0` is the platform default, never none.
+        timeout_ms: u32,
+        /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
+        /// its end alone.
+        told: DeadlineTold,
+    },
 }
 
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
@@ -530,6 +545,41 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         self.undeclare_entity(row);
     }
 
+    /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
+    /// where the engine's record of the entity keeps it, with the declaration the record holds
+    /// that the key begins with, read where the record holds both, valid while the entity stands.
+    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for an entity retracted and one of a closed
+    /// session; an engine whose records of a token keep no key answers it for a token, whose key
+    /// no door lends.
+    fn entity_key(&self, row: EntityRow) -> crate::KeyView;
+
+    /// The key of the entity whose record keeps the ABI's words at `words`
+    /// ([`Self::entity_key_loan`], [`Self::filter_key_loan`]), as its declaration lent it
+    /// ([`Self::entity_key`]): the record found again from the words' address, so a loan handed
+    /// out apart from the entity's handle reads its key and its declaration where the record holds
+    /// them and names no record itself. [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of
+    /// no standing record.
+    ///
+    /// # Safety
+    /// `words` are what [`Self::entity_key_loan`] or [`Self::filter_key_loan`] answered of an
+    /// entity of this engine that still stands: an engine that keeps its records apart from a table
+    /// of rows reads whose record they lie beside ([`IdentifiedLoan::owner_of`]).
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> crate::KeyView;
+
+    /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
+    /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
+    /// engine's record of the entity: zero until the ABI writes them, and at one address while the
+    /// entity stands, as a record holds them in place. `None` for an entity retracted and one of a
+    /// closed session; an engine whose records of a token keep no key may answer none for a token,
+    /// whose key no door lends.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
+
     /// The id the wire names the entity `row` names by, read off the engine's record of it: what
     /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
     /// identity. `None` for an entity retracted, and for one of a closed session, which zenoh-pico
@@ -567,6 +617,31 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
     /// none, whose caches keep their samples on the heap.
     fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
+        None
+    }
+
+    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
+    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
+    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
+    /// borrow the value. One holder and no count: every reach of the value borrows it within the
+    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
+    /// value, and when the engine keeps one already or has no place as large or as aligned.
+    ///
+    /// # Safety
+    /// A place answered holds a valid value of `layout` before anything can let the engine go,
+    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        let _ = (layout, drop);
+        None
+    }
+
+    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
+    /// does; `None` before it was kept, and from an engine that keeps none.
+    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
         None
     }
 
@@ -661,6 +736,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
     /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
     /// full count for it; a refused filter leaves the hold with the caller.
+    ///
+    /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
+    /// with, as given and for as long as the filter stands ([`Self::filter_schema`]); a schema
+    /// the engine has no room for refuses the filter as its key would be refused.
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
@@ -668,7 +747,33 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Refusal>;
+
+    /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
+    /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
+    /// filter's record: zero until the ABI writes them, and at one address while the filter
+    /// stands. A loan written there is read back by [`Self::key_of_loan`] as an entity's is.
+    /// `None` for a filter undeclared and one of a closed session.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
+
+    /// The words the ABI keeps of the entity holding write filter `id`
+    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
+    /// filter's record: zero until the ABI writes them, and at one address while the filter
+    /// stands. `None` as [`Self::filter_key_loan`] answers none.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
+
+    /// The schema the entity holding write filter `id` was declared with
+    /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
+    /// filter stands. `None` for an entity declared with none, a filter undeclared and one of a
+    /// closed session.
+    fn filter_schema(&self, id: FilterId) -> Option<crate::BytesView>;
 
     /// Whether filter `id` says nothing matches, so a write is not sent (zenoh-pico's
     /// `_z_write_filter_active`).
@@ -681,14 +786,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Drop write filter `id`.
     fn undeclare_write_filter(&self, id: FilterId);
 
-    /// Send a plain Put through write filter `filter` on the key the declaration `declared` names
-    /// (or the literal `keyexpr` when its id is `0`), sent from `params`. The declaration is read
-    /// at the row it names while that row holds its id.
+    /// Send a plain Put through write filter `filter` on its entity's key, as the filter's record
+    /// keeps it and names it on the wire, sent from `params`.
     fn put_plain_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        declared: KeyexprRef,
         payload: &[u8],
         params: &PlainPutParams,
     ) -> FilteredPut;
@@ -705,16 +807,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     );
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
-    /// entity's put and delete go through. Nothing is sent when the filter holds the write back
-    /// (`Suppressed`, answered as a success as zenoh-pico answers it). A write with `opts` goes
-    /// the general way ([`Self::publish_on_wire_all`]). One with none brings nothing of its own:
-    /// it goes the plain way its filter's row keeps ([`Self::keep_write_filter_plain`]), or is
-    /// answered `NotPlain`, nothing sent, for the caller to send it the general way.
+    /// entity's put and delete go through. The filter's record keeps the entity's key and how the
+    /// wire names it, as the entity was declared with them ([`Self::declare_filtered`]), so the
+    /// caller keeps neither. Nothing is sent when the filter holds the write back
+    /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
+    /// engine holds no more (`Suppressed` too: its entity is gone). A write with `opts` goes the
+    /// general way. One with none brings nothing of its own: it goes the plain way its filter's
+    /// row keeps ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent,
+    /// for the caller to send it again with the options it is sent with the general way.
     fn publish_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut;
@@ -749,17 +852,34 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     fn release_held(&self, id: HeldQueryId) {
         let _ = id;
     }
-    /// Ask which liveliness tokens are alive on the key `ask` names (on the wire as its `wire`):
-    /// one leg per peer the engine reaches, each ended by its peer's DeclFinal, its `timeout_ms`
-    /// or the loss of its link. Its replies are token declarations, with the token's key as the
-    /// reply's; a get its timeout ended is told so as its `told` says. `callback` and `fan` are
-    /// as [`Self::get_on_wire`]'s: the get's one callback, dropped once when the get is over, and
-    /// the fan its legs are tagged with. The number of legs issued, `0` for a get that reached
-    /// nobody; refused as [`Self::get_on_wire`] is, and with [`Refusal::NotBuilt`] by an engine
-    /// with no liveliness get in this build, which is the provided answer.
-    fn liveliness_get_on_wire(
+    /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
+    /// for a query, one to the session's own queryables where its options admit them; for the
+    /// liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the loss of its
+    /// link, and its replies token declarations under the token's key, a get its timeout ended told
+    /// as it says. `callback` is the get's one [`ReplyCallback`], which every leg hands its replies
+    /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
+    /// issue returned, or within this call for a get that reached nobody or was refused; a get is
+    /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
+    /// asked of each face apart) counts its legs itself, as what holds the one. `fan`, when the get
+    /// can be cancelled, has the engine attached as what ends the get it names
+    /// ([`CancellableFan::attach`]), and a fan cancelled while the legs are issued stops the
+    /// issuing. The engine reads `fan` only while it holds `callback`, so the caller may keep the
+    /// fan where the callback's drop lets it go.
+    ///
+    /// The number of legs issued, `0` for a get that reached nobody (its destination admits
+    /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
+    /// nothing, and answers why: the session is closed; a peer or queryable it had to ask found no
+    /// room in the table that holds the session's pending gets ([`Refusal::TableFull`]; where some
+    /// found room, the legs that found it are issued); a query states what this engine does not
+    /// carry out ([`Refusal::NotHonoured`]: a set of links, or the one node it is addressed to,
+    /// which asked of every link would widen it); or the engine has no requesting end of the get's
+    /// kind in this build ([`Refusal::NotBuilt`], the provided answer). A get whose request no link
+    /// took, where a link was up to send it on, issued no leg either: its legs were ended at once,
+    /// and it answers [`Refusal::Unavailable`], or [`Refusal::ExceedsCapacity`] for a request
+    /// larger than the session sends.
+    fn get(
         &self,
-        ask: LivelinessGetAsk<'_>,
+        ask: GetAsk<'_, '_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -767,42 +887,64 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Err(Refusal::NotBuilt)
     }
 
-    /// Ask a query on `keyexpr` (named on the wire as `wire`) with `opts`: one leg per peer the
-    /// engine reaches, and one to the session's own queryables where `opts` admits them.
-    /// `callback` is the get's one [`ReplyCallback`], which every leg hands its replies to: the
-    /// engine drops it once, when the get is over, which is once its last leg ended and its issue
-    /// returned, or within this call for a get that reached nobody or was refused; a get is over
-    /// exactly when its callback is dropped. An engine that holds a callback per leg (a query
-    /// asked of each face apart) counts its legs itself, as what holds the one. `fan`, when the
-    /// get can be cancelled, has the engine attached as what ends the legs it tags with the fan's
-    /// key ([`CancellableFan::attach`]), and a fan cancelled while the legs are issued stops the
-    /// issuing. The engine reads `fan` only while it holds `callback`, so the caller may keep the
-    /// fan where the callback's drop lets it go.
+    /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
+    /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
+    /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
+    /// undeclaration does; without, a call that runs ends them as it ends, for an owner that
+    /// cancels from inside one of its own calls, which holds what another call of them waits for.
+    /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
+    /// provided answer ends none: an engine that finds no get by its owner lets each run to its
+    /// end, which its owner reads closing.
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        let _ = (owner, wait);
+    }
+
+    /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
+    /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
+    /// their owner) and its jobs is walked through it under the lock the engine serializes the
+    /// row's deliveries by, and what a walk stages is made after that lock in the order staged
+    /// ([`crate::column`]). The column stands until the row is retracted.
     ///
-    /// The number of legs issued, `0` for a get that reached nobody (its destination admits
-    /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
-    /// nothing, and answers why: the session is closed; a peer or queryable it
-    /// had to ask found no room in the table that holds the session's pending gets
-    /// ([`Refusal::TableFull`]; where some found room, the legs that found it are issued); the
-    /// query states what this engine does not carry out ([`Refusal::NotHonoured`]: a set of links,
-    /// or the one node it is addressed to, which asked of every link would widen it); or the engine
-    /// has no requesting end in this build ([`Refusal::NotBuilt`], the provided answer). A get
-    /// whose request no link took, where a link was up to send it on, issued no leg either: its
-    /// legs were ended at once, and it answers [`Refusal::Unavailable`], or
-    /// [`Refusal::ExceedsCapacity`] for a request larger than the session sends.
-    fn get_on_wire(
+    /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
+    /// `life` for each of its own reaches of the place (the row, each row tied to it by
+    /// [`Self::tie_to_column`], each get and each job the column owns, by owner, as
+    /// [`ReplyCallback::owner`] and [`crate::Tick::owner`] name it), each hold let go of where the
+    /// engine lets that reach go, and the last runs the let-go once, with no lock of the engine
+    /// held: at once, or once no delivery of the engine in flight can reach the place where the
+    /// engine keeps that list ([`Self::defer_let_go`]). A refusal takes no hold: the place stays its
+    /// caller's. The provided answer holds none: an engine without columns refuses it as not built.
+    ///
+    /// # Safety
+    /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
+    /// handed to one attachment once, with no hold of it taken before.
+    unsafe fn attach_column(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        let _ = (keyexpr, wire, opts, fan, callback);
+        row: EntityRow,
+        column: crate::column::Column,
+        life: core::ptr::NonNull<crate::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let _ = (row, column, life);
         Err(Refusal::NotBuilt)
     }
 
-    /// [`Self::get_on_wire`] for a query whose VALUE is a buffer of shared memory some owner of a
+    /// Tie the side subscription `row` (a subscriber's or a liveliness subscriber's) to the column
+    /// of `column_row`: the column's place is let go of only after `row` is retracted too and no
+    /// call of its callback can still run, so a callback that reaches the place stands while it
+    /// does. Refused for a row that stands no more, for a column row with no column, and by an
+    /// engine without columns, the provided answer.
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let _ = (row, column_row);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// Walk the column of the subscriber `row` names with `entry`, one the engine does not
+    /// dispatch through the row itself, as [`Self::attach_column`] walks those it does. Nothing
+    /// for a row with no column, the provided answer's.
+    fn walk_column(&self, row: EntityRow, entry: crate::column::Entry<'_>) {
+        let _ = (row, entry);
+    }
+
+    /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
     /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
     /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this
     /// session is handed the buffer. The value is `value` under the encoding `opts` name, and not
@@ -819,7 +961,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let opts = opts.clone().with_payload_lent(value.bytes());
-        self.get_on_wire(keyexpr, wire, &opts, fan, callback)
+        let of = GetOf::Query(&opts);
+        self.get(GetAsk { keyexpr, wire, of }, fan, callback)
     }
 
     // The operations below state a set of links (policy `entity-link-restriction`), which each
@@ -844,18 +987,108 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
     }
-    /// [`Self::liveliness_get_on_wire`] limited to the links of `links`: asked of the nodes behind
-    /// those links only. A set the engine cannot honour is refused as that statement
-    /// ([`Refusal::NotHonoured`]), no leg is issued and `callback` is dropped.
-    fn liveliness_get_on_link_set(
+    /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
+    /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
+    /// is issued and `callback` is dropped.
+    fn get_on_link_set(
         &self,
-        ask: LivelinessGetAsk<'_>,
+        ask: GetAsk<'_, '_>,
         links: LinkRestriction,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.liveliness_get_on_wire(ask, fan, callback)
+        self.get(ask, fan, callback)
+    }
+}
+
+/// The words an engine that keeps its entities' records apart from a table of rows (in lists or
+/// maps of records, which move) keeps for one entity's key loan, beside the entity's id, in a
+/// place of their own that does not move while the record stands: the words first, so their
+/// address is the place's, and the id after them, read back from the words' address
+/// ([`Self::id_of`]), so the record is found by its id as the engine finds it for every other
+/// question, with no walk of the records by their words.
+#[repr(C)]
+pub struct IdentifiedLoan {
+    loan: wz_session_core::session_tables::KeyLoan,
+    owner: LoanOwner,
+}
+
+/// Whose record a key loan's words lie beside ([`IdentifiedLoan`]): an entity's, by its id, or a
+/// write filter's, the publisher's or the querier's whose key the loan lends, by the filter's id.
+/// Two names, as the engine keeps the two records apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoanOwner {
+    /// The entity of this id.
+    Entity(EntityId),
+    /// The write filter of this id.
+    Filter(FilterId),
+}
+
+impl IdentifiedLoan {
+    /// The zero words of the entity `id`, which its ABI writes once it is declared.
+    pub const fn new(id: EntityId) -> Self {
+        Self::owned_by(LoanOwner::Entity(id))
+    }
+
+    /// The zero words of the record `owner` names, which its ABI writes once it is declared.
+    pub const fn owned_by(owner: LoanOwner) -> Self {
+        Self {
+            loan: wz_session_core::session_tables::KeyLoan::zero(),
+            owner,
+        }
+    }
+
+    /// The words, where they lie: at this value's own address.
+    pub fn words(
+        &self,
+    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// Whose record the words at `words` lie beside.
+    ///
+    /// # Safety
+    /// `words` are what [`Self::words`] answered of a value that still stands where it was.
+    pub unsafe fn owner_of(
+        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> LoanOwner {
+        // SAFETY: the caller's: the words lie first in a standing value, at its own address.
+        unsafe { (*words.as_ptr().cast::<Self>()).owner }
+    }
+}
+
+/// The words an engine that keeps its write filters' records apart from a table of rows keeps for
+/// one filter's entity, in a place of their own that does not move while the record stands: the
+/// loan of the entity's key, owned by the filter ([`IdentifiedLoan`]), then the facts its ABI
+/// keeps of the entity ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
+#[repr(C)]
+pub struct FilterWords {
+    loan: IdentifiedLoan,
+    facts: wz_session_core::session_tables::FilterFacts,
+}
+
+impl FilterWords {
+    /// The zero words of the write filter `id`.
+    pub const fn new(id: FilterId) -> Self {
+        Self {
+            loan: IdentifiedLoan::owned_by(LoanOwner::Filter(id)),
+            facts: wz_session_core::session_tables::FilterFacts::zero(),
+        }
+    }
+
+    /// The words of the loan, where they lie: at this value's own address.
+    pub fn loan(
+        &self,
+    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+
+    /// The words of the facts, where they lie.
+    pub fn facts(
+        &self,
+    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
+        self.facts.words()
     }
 }
 
@@ -883,10 +1116,36 @@ pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEng
 
     /// Whether the two hold the same engine.
     fn ptr_eq(this: &Self, other: &Self) -> bool;
+
+    /// Where the engine `this` holds lies, fixed while the engine stands: what a record that lies
+    /// where no holder does names its session by (the key loan an entity's row keeps, which a
+    /// door hands out a pointer to), read back by [`Self::hold_at`].
+    fn address(this: &Self) -> core::ptr::NonNull<Self::Target>;
+
+    /// A holder of the engine at `engine`, taken while one of its holders is left and its session
+    /// is not closing: `None` once the session closed, so a record that names a session closed
+    /// takes nothing of it.
+    ///
+    /// # Safety
+    /// `engine` is what [`Self::address`] answered of a holder of this type, and a holder of that
+    /// engine stands for the length of the call.
+    unsafe fn hold_at(engine: core::ptr::NonNull<Self::Target>) -> Option<Self>;
 }
 
 impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
     type Handle = Weak<E>;
+
+    fn address(this: &Self) -> core::ptr::NonNull<E> {
+        core::ptr::NonNull::from(&**this)
+    }
+
+    unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
+        // SAFETY: the caller's: the address is the value of an `Arc` a holder of which stands, so
+        // the one read back here is let go of without its count being given back.
+        let borrowed = core::mem::ManuallyDrop::new(unsafe { Arc::from_raw(engine.as_ptr()) });
+        let held = Arc::clone(&borrowed);
+        (!SessionEngine::is_closed(&*held)).then_some(held)
+    }
 
     fn downgrade(this: &Self) -> Weak<E> {
         Arc::downgrade(this)
@@ -898,5 +1157,53 @@ impl<E: SessionEngine + ?Sized> EngineHolder for Arc<E> {
 
     fn ptr_eq(this: &Self, other: &Self) -> bool {
         Arc::ptr_eq(this, other)
+    }
+}
+
+#[cfg(test)]
+mod identified_loan_tests {
+    use super::{FilterWords, IdentifiedLoan, LoanOwner};
+
+    /// An entity's words lie at the address of the place that keeps them with its id, and the id
+    /// is read back from that address alone, each place its own. Turned red by words laid after the
+    /// id, or an id read at another offset.
+    #[test]
+    fn an_entitys_id_is_read_back_from_its_words_address() {
+        let first = alloc::boxed::Box::new(IdentifiedLoan::new(7));
+        let second = alloc::boxed::Box::new(IdentifiedLoan::new(9));
+        assert_eq!(
+            first.words().as_ptr().cast::<u8>().cast_const(),
+            core::ptr::from_ref(&*first).cast::<u8>(),
+            "the words lie first"
+        );
+        // SAFETY: each box stands for the reads.
+        unsafe {
+            assert_eq!(
+                IdentifiedLoan::owner_of(first.words()),
+                LoanOwner::Entity(7)
+            );
+            assert_eq!(
+                IdentifiedLoan::owner_of(second.words()),
+                LoanOwner::Entity(9)
+            );
+        }
+    }
+
+    /// A filter's words keep its loan first, read back as the filter's and not as an entity's of
+    /// the same number, and its facts apart from the loan's words. Turned red by a filter's loan
+    /// read back as an entity's (`owner`), or facts that overlap the loan (`apart`).
+    #[test]
+    fn a_filters_loan_is_read_back_as_the_filters() {
+        let words = alloc::boxed::Box::new(FilterWords::new(7));
+        assert_eq!(
+            words.loan().as_ptr().cast::<u8>().cast_const(),
+            core::ptr::from_ref(&*words).cast::<u8>(),
+            "the loan lies first"
+        );
+        // SAFETY: the box stands for the read.
+        let owner = unsafe { IdentifiedLoan::owner_of(words.loan()) };
+        assert_eq!(owner, LoanOwner::Filter(7), "owner");
+        let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
+        assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
     }
 }

@@ -1327,13 +1327,12 @@ impl Engine {
                         &wire,
                         ask.as_ref().map(|form| form.as_ask()),
                         destination != Locality::Remote,
+                        None,
                     )
                     .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?
                     .id;
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the engine numbered a publisher {id}, which is more than an id holds")
-                        .into()
-                })
+                // A filter's id is the 32 bits an `Id` holds.
+                Ok(id)
             }
         }
     }
@@ -1346,10 +1345,7 @@ impl Engine {
                 .node
                 .forwarder()
                 .undeclare_local_interest(u64::from(id), false),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_write_filter(u64::from(id)),
+            Engine::Tokio(state) => state.shared.as_engine().undeclare_write_filter(id),
         }
     }
 
@@ -1549,13 +1545,12 @@ impl Engine {
                         &wire,
                         ask.as_ref().map(|form| form.as_ask()),
                         destination != Locality::Remote,
+                        None,
                     )
                     .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?
                     .id;
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the engine numbered a querier {id}, which is more than an id holds")
-                        .into()
-                })
+                // A filter's id is the 32 bits an `Id` holds.
+                Ok(id)
             }
         }
     }
@@ -1568,10 +1563,7 @@ impl Engine {
                 .node
                 .forwarder()
                 .undeclare_local_interest(u64::from(id), true),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_write_filter(u64::from(id)),
+            Engine::Tokio(state) => state.shared.as_engine().undeclare_write_filter(id),
         }
     }
 
@@ -1775,12 +1767,14 @@ impl Engine {
                 tokio_engine::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, fan, reply| {
-                        node.liveliness_get_on_wire(
-                            wz_capi_port::LivelinessGetAsk {
+                        node.get(
+                            wz_capi_port::GetAsk {
                                 keyexpr: key,
                                 wire,
-                                timeout_ms,
-                                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                                of: wz_capi_port::GetOf::Tokens {
+                                    timeout_ms,
+                                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                                },
                             },
                             fan,
                             reply,
@@ -3366,10 +3360,26 @@ mod tokio_engine {
             Some(value) => {
                 engine.get_shm_on_wire(key, &wire, &options, value, fan.as_deref(), reply)
             }
-            None => engine.get_on_wire(key, &wire, &options, fan.as_deref(), reply),
+            None => engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &wire,
+                    of: wz_capi_port::GetOf::Query(&options),
+                },
+                fan.as_deref(),
+                reply,
+            ),
         };
         #[cfg(not(feature = "shared-memory"))]
-        let issued = engine.get_on_wire(key, &wire, &options, fan.as_deref(), reply);
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: key,
+                wire: &wire,
+                of: wz_capi_port::GetOf::Query(&options),
+            },
+            fan.as_deref(),
+            reply,
+        );
         issued
             .map(|_| ())
             .map_err(|refused| zerror!("the engine refused the query: {refused}").into())
@@ -10766,10 +10776,12 @@ mod tests {
                 let _ = &guard;
                 into.lock().unwrap().push(line(view));
             });
-            let issued = state.shared.as_engine().get_on_wire(
-                key,
-                &WireKey::literal(),
-                &options,
+            let issued = state.shared.as_engine().get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&options),
+                },
                 None,
                 callback,
             );
@@ -11661,7 +11673,7 @@ mod tests {
         /// when no queryable does, and one it does not hold says nothing.
         fn held(session: &Session, id: Id) -> bool {
             match &*session.0.engine {
-                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(u64::from(id)),
+                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
                 Engine::Router(_) => unreachable!("these tests open peers"),
             }
         }
@@ -14912,7 +14924,7 @@ mod tests {
         /// matches when no subscriber does, and one it does not hold says nothing.
         fn held(session: &Session, id: Id) -> bool {
             match &*session.0.engine {
-                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(u64::from(id)),
+                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
                 Engine::Router(_) => unreachable!("these tests open peers"),
             }
         }

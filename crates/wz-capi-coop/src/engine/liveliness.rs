@@ -35,7 +35,7 @@ use crate::prelude::*;
 /// of it, its callback. The subscriber is that one row (`docs/c-abi-architecture.md`, P1), and so
 /// is its callback's life (P11): a call is begun on the row's latch with the session held and made
 /// after it, and an undeclared row is let go of by whoever sees its last call end.
-pub(crate) type LivelinessRow = super::LatchedRow<LivelinessSink>;
+pub(crate) type LivelinessRow = super::LatchedRow<LivelinessSink, super::LivelinessShown>;
 
 impl LivelinessRow {
     /// Hand `sample` to the callback, unless the subscriber was undeclared since the call was
@@ -70,12 +70,12 @@ pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// else. Each is ended once ([`Self::end`]), or its row would keep its slot for good.
 #[must_use = "a call is ended, or its row is never let go of"]
 pub(crate) struct LivelinessCall {
-    call: super::RowCall<LivelinessSink>,
+    call: super::RowCall<LivelinessSink, super::LivelinessShown>,
 }
 
 impl LivelinessCall {
     /// `call`, begun on a liveliness subscriber's row.
-    pub(crate) fn new(call: super::RowCall<LivelinessSink>) -> Self {
+    pub(crate) fn new(call: super::RowCall<LivelinessSink, super::LivelinessShown>) -> Self {
         Self { call }
     }
 

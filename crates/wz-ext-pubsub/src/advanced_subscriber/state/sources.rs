@@ -81,10 +81,76 @@ impl SourceTag {
         }
     }
 
-    /// The slot of the row.
+    /// The slot of the row, which a test compares two tags by.
+    #[cfg(test)]
     pub(super) fn slot(self) -> usize {
         self.slot
     }
+
+    /// The bits a tag's word takes at most: its slot's and a generation's, which leaves the word's
+    /// top two to a holder of it.
+    #[cfg(any(test, feature = "engine-host"))]
+    pub(crate) const WORD_BITS: u32 = SLOT_BITS + u32::BITS;
+
+    /// The tag as one word of at most [`Self::WORD_BITS`] bits, which a get's row keeps and its end
+    /// hands back: the slot in the low `SLOT_BITS`, the generation above them.
+    #[cfg(any(test, feature = "engine-host"))]
+    pub(crate) fn word(self) -> u64 {
+        // A slot is below the table's rows, which fit the slot's bits (asserted below).
+        self.slot as u64 | (generation_word(self.generation) << SLOT_BITS)
+    }
+
+    /// The tag [`Self::word`] made `word` of.
+    #[cfg(any(test, feature = "engine-host"))]
+    pub(crate) fn of_word(word: u64) -> Self {
+        Self {
+            slot: (word & ((1 << SLOT_BITS) - 1)) as usize,
+            generation: generation_of_word(word >> SLOT_BITS),
+        }
+    }
+}
+
+/// The bits of a tag's word its slot takes.
+#[cfg(all(feature = "advanced-recovery", any(test, feature = "engine-host")))]
+const SLOT_BITS: u32 = 30;
+
+#[cfg(all(feature = "advanced-recovery", any(test, feature = "engine-host")))]
+const _: () = assert!(
+    caps::MAX_ADVANCED_SOURCES <= 1 << SLOT_BITS,
+    "a slot fits the bits of a tag's word"
+);
+
+/// A generation as the bits of a tag's word above the slot.
+#[cfg(all(feature = "advanced-retention", any(test, feature = "engine-host")))]
+fn generation_word(generation: Generation) -> u64 {
+    u64::from(generation)
+}
+
+/// The generation the bits of a tag's word above the slot carry: a word made of a tag carries
+/// no more than a generation's bits.
+#[cfg(all(feature = "advanced-retention", any(test, feature = "engine-host")))]
+fn generation_of_word(word: u64) -> Generation {
+    Generation::try_from(word).unwrap_or_default()
+}
+
+/// Where no sweep runs a generation is nothing, and takes no bit of the word.
+#[cfg(all(
+    feature = "advanced-recovery",
+    not(feature = "advanced-retention"),
+    any(test, feature = "engine-host")
+))]
+fn generation_word(_generation: Generation) -> u64 {
+    0
+}
+
+/// [`generation_word`]'s inverse where no sweep runs: nothing.
+#[cfg(all(
+    feature = "advanced-recovery",
+    not(feature = "advanced-retention"),
+    any(test, feature = "engine-host")
+))]
+fn generation_of_word(_word: u64) -> Generation {
+    Generation
 }
 
 /// A source's row: its key, its state, and when it was last met, in its table's own count.
@@ -410,6 +476,34 @@ mod tests {
         );
         let walked: Vec<SourceTag> = table.iter_mut().map(|(tag, _, _)| tag).collect();
         assert_eq!(walked, [table.tag(0), table.tag(1), table.tag(2)]);
+    }
+
+    /// A tag read back from its word is the tag, for each slot of the table and a generation moved
+    /// on, so a get's end reaches the row its issue named. Turned red by a word that drops the
+    /// slot's or the generation's bits, or reads them back at another place.
+    #[cfg(feature = "advanced-recovery")]
+    #[test]
+    fn a_tag_read_back_from_its_word_is_the_tag() {
+        let mut table: Sources<usize, usize> = Sources::new();
+        for key in 0..caps::MAX_ADVANCED_SOURCES {
+            meet(&mut table, key);
+        }
+        #[cfg(feature = "advanced-retention")]
+        {
+            assert_eq!(table.retain(|slot, _| slot != 1), 1);
+            meet(&mut table, 99);
+        }
+        for slot in 0..caps::MAX_ADVANCED_SOURCES {
+            let tag = table.tag(slot);
+            assert!(tag.word() < 1 << SourceTag::WORD_BITS);
+            assert_eq!(SourceTag::of_word(tag.word()), tag);
+        }
+        #[cfg(feature = "advanced-retention")]
+        assert_ne!(
+            table.tag(1).word(),
+            table.tag(1).slot() as u64,
+            "a generation moved on is in the word"
+        );
     }
 
     /// A tag made for a source the sweep let go of reaches nothing, not even the source that took

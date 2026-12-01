@@ -45,7 +45,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         #[cfg(all(test, feature = "std"))]
-        let lookups = held.0.session.registry.lookups();
+        let lookups = held.0.session.delivery.counts.lookups();
         let mut hand = held.0.hand();
         let push = hand.lend_push(face, record, &mut room);
         #[cfg(test)]
@@ -73,15 +73,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         #[cfg(all(test, feature = "std"))]
-        held.0.session.registry.counted_push(lookups);
+        held.0.session.delivery.counts.counted_push(lookups);
         let Some(sample) = sample else {
             return;
         };
-        let class = held
-            .0
-            .session
-            .registry
-            .peer_class(&held.0.transport.links, face);
+        let class = super::registry::peer_class(&held.0.session.faces, face);
         let mut fan = PinnedFanOut::new(sample.keyexpr, class);
         let reached = self.hand_row_by_row(held, &sample, &mut fan);
         #[cfg(test)]
@@ -129,9 +125,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         while {
             let mut guard = self.core.lock();
             let core = &mut guard.0;
-            core.session
-                .registry
-                .take_lost_token(&mut core.transport.links, &mut news)
+            core.session.departed.take_lost_token(
+                &core.session.matching,
+                &mut core.session.faces,
+                &mut news,
+            )
         } {
             self.hand_peer_token(&news, true);
         }
@@ -206,6 +204,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
                             if let (true, Handed::Sample(sample)) = (open, handed) {
+                                // A row whose callbacks share a machine is walked through it.
+                                #[cfg(all(feature = "advanced", not(wz_round)))]
+                                if call.row().column().is_some() {
+                                    self.walk_kept(
+                                        call.row(),
+                                        wz_capi_port::column::Entry::Sample(sample),
+                                        Some(sample),
+                                    );
+                                } else {
+                                    call.hand_pinned(sample);
+                                }
+                                #[cfg(not(all(feature = "advanced", not(wz_round))))]
                                 call.hand_pinned(sample);
                                 reached = reached.saturating_add(1);
                             }

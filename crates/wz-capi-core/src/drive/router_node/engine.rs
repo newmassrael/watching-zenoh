@@ -15,7 +15,7 @@
 //! none.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,7 @@ use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapsho
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::{next_u32_id, u32_id_taken, EntityId};
 
@@ -103,6 +104,11 @@ enum Held {
 struct Subscribed {
     held: Held,
     key: Box<str>,
+    /// The words the ABI keeps beside the subscription
+    /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), with its id, in a box of their own
+    /// so they stay where they are while the map's entries move, and the entry is found by the id
+    /// read back from their address ([`wz_capi_port::IdentifiedLoan`]).
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// A queryable of the program's: the id the node's data plane holds it under, and the key it was
@@ -111,6 +117,8 @@ struct Subscribed {
 struct Hosted {
     host: u64,
     key: Box<str>,
+    /// See [`Subscribed::loan`].
+    loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
 /// What the node keeps to be an engine: the clock, the ids, the subscriptions and the periodic
@@ -120,16 +128,16 @@ pub(super) struct EngineState {
     /// The entity ids the program's declarations take, from 1: `u32`, upstream's `EntityId`, and
     /// refused once spent rather than wrapped ([`Self::entity_id`]).
     next_entity_id: AtomicU64,
-    /// The ids of what the node holds for the program and never names to a peer: its write
-    /// filters and its periodic jobs. A space of their own, so they are not refused when the
-    /// entity ids are spent.
+    /// The ids of what the node holds for the program and never names to a peer: its periodic
+    /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     next_local_id: AtomicU64,
+    /// The ids of the program's write filters, which the node names to no peer: a space of their
+    /// own, of the 32 bits a [`FilterId`] holds, an id still held passed over as it comes round.
+    next_filter_id: AtomicU32,
     subscriptions: Mutex<HashMap<SubId, Subscribed>>,
-    /// The key each write filter of the program's was declared on, the node's record of the
-    /// filter, which a publisher or a querier is lent its key from
-    /// ([`SessionEngine::declare_write_filter`]). Each key is a buffer of its own, so it stays where it
-    /// is when the map moves the entry.
-    filters: Mutex<HashMap<FilterId, Box<str>>>,
+    /// The node's record of each write filter of the program's ([`FilterRecord`]), which a
+    /// publisher or a querier is lent its key from ([`SessionEngine::declare_write_filter`]).
+    filters: Mutex<HashMap<FilterId, FilterRecord>>,
     /// The program's queryables, each with the id the node's data plane holds it under. That id is
     /// the data plane's key for its own face's declaration, which no peer reads; the program is
     /// given an entity id, as every other declaration of its session.
@@ -139,7 +147,7 @@ pub(super) struct EngineState {
     tokens: Mutex<HashMap<TokenId, u64>>,
     /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
     /// which a stop waits on ([`wz_capi_port::HeldTick`]).
-    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<wz_capi_port::HeldTick>)>>,
+    jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<crate::held_job::HeldJob>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
@@ -151,12 +159,31 @@ pub(super) struct EngineState {
     deliveries: Deliveries,
 }
 
+/// A write filter of the program's as the node keeps it: the key it was declared on, which its
+/// publisher or querier is lent (a buffer of its own, so it stays where it is when the map moves
+/// the record), what it counts, and the matching listeners declared on it, which go with it.
+struct FilterRecord {
+    key: Box<str>,
+    /// The declaration a write of the filter's entity names the whole key by, `0` for the
+    /// literal, as the declaring ABI made it.
+    mapping_id: wz_session_core::wire_id::ExprId,
+    plane: FilterPlane,
+    count_local: bool,
+    listeners: Vec<MatchId>,
+    /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
+    /// that stays where it is while the record moves.
+    words: Box<wz_capi_port::FilterWords>,
+    /// The schema the filter's entity was declared with, as given.
+    schema: Option<Box<[u8]>>,
+}
+
 impl EngineState {
     pub(super) fn new() -> Self {
         Self {
             epoch: Instant::now(),
             next_entity_id: AtomicU64::new(1),
             next_local_id: AtomicU64::new(1),
+            next_filter_id: AtomicU32::new(1),
             subscriptions: Mutex::new(HashMap::new()),
             filters: Mutex::new(HashMap::new()),
             queryables: Mutex::new(HashMap::new()),
@@ -187,29 +214,99 @@ impl EngineState {
         self.next_local_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A write filter on `keyexpr`: its id, the key kept as the filter's record. The node holds
-    /// no write back, so the record is all there is of the filter.
-    fn filter_declared(&self, keyexpr: &str) -> wz_capi_port::Declared<FilterId> {
-        let id = self.local_id();
+    /// A write filter on `keyexpr` counting what `plane` names, the session's own too with
+    /// `count_local`: its id, and the record kept of it. The node holds no write back, so the
+    /// record is all there is of the filter.
+    fn filter_declared(
+        &self,
+        keyexpr: &str,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        plane: FilterPlane,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> wz_capi_port::Declared<FilterId> {
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key: Box<str> = keyexpr.into();
         let lent = wz_capi_port::KeyView::literal(&key);
-        self.filters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, key);
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        // The next id no record holds, `0` passed over: the 32 bits come round only after as many
+        // filters, and the records held are fewer than the ids.
+        let id = loop {
+            let id = self.next_filter_id.fetch_add(1, Ordering::Relaxed);
+            if id != 0 && !filters.contains_key(&id) {
+                break id;
+            }
+        };
+        filters.insert(
+            id,
+            FilterRecord {
+                key,
+                mapping_id,
+                plane,
+                count_local,
+                listeners: Vec::new(),
+                words: Box::new(wz_capi_port::FilterWords::new(id)),
+                schema: schema.map(Box::from),
+            },
+        );
         wz_capi_port::Declared { id, key: lent }
     }
 
-    /// Filter `id` undeclared: its record goes, the key with it.
-    fn filter_retracted(&self, id: FilterId) {
-        let gone = self
-            .filters
+    /// The key a write of filter `id`'s entity is published on and how the wire names it, as the
+    /// record keeps them; `None` when no filter is `id`.
+    fn filter_wire(&self, id: FilterId) -> Option<(String, WireKey)> {
+        let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = filters.get(&id)?;
+        let wire = if record.mapping_id == 0 {
+            WireKey::literal()
+        } else {
+            WireKey::aliased_tail(record.mapping_id, 0)
+        };
+        Some((record.key.to_string(), wire))
+    }
+
+    /// What filter `id` counts, on which key and whether the session's own count; `None` when
+    /// no filter is `id`.
+    fn filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, bool)> {
+        let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = filters.get(&id)?;
+        Some((record.plane, record.key.to_string(), record.count_local))
+    }
+
+    /// Put the matching listener `listener` on filter `id`'s record, which retires it with the
+    /// filter: `false`, holding nothing, when no filter is `id` any more.
+    fn filter_holds_listener(&self, id: FilterId, listener: MatchId) -> bool {
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(record) = filters.get_mut(&id) else {
+            return false;
+        };
+        record.listeners.push(listener);
+        true
+    }
+
+    /// Take the matching listener `listener` off the record of the filter it is on, if any.
+    fn listener_retracted(&self, listener: MatchId) {
+        let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        for record in filters.values_mut() {
+            record.listeners.retain(|&on| on != listener);
+        }
+    }
+
+    /// Filter `id` undeclared: its record goes, the key with it, and is answered with the
+    /// listeners on it, for the caller to retire with no lock held.
+    /// What `read` reads off filter `id`'s record, under the records' lock; `None` when no filter
+    /// is `id`.
+    fn filter_record<T>(&self, id: FilterId, read: impl FnOnce(&FilterRecord) -> T) -> Option<T> {
+        let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
+        filters.get(&id).map(read)
+    }
+
+    fn filter_retracted(&self, id: FilterId) -> Option<FilterRecord> {
+        self.filters
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        drop(gone);
+            .remove(&id)
     }
 }
 
@@ -259,7 +356,7 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let held = wz_capi_port::HeldTick::in_arc(tick);
+        let held = crate::held_job::HeldJob::of(tick);
         let runs = Arc::clone(&held);
         let job = PeriodicJob::start(
             Duration::from_millis(period_ms.max(1)),
@@ -290,6 +387,16 @@ impl wz_capi_port::Tickers for RouterState {
             ));
             drop(job);
         }
+    }
+}
+
+impl RouterState {
+    /// End the matching watch `id`, returning once its handler is let go of, unless this thread
+    /// delivers for the node now, where the handler may be the caller's own frame and is let go
+    /// of once that call returns.
+    fn end_matching_watch(&self, id: MatchId) {
+        let wait = !wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries);
+        self.unwatch_matching_then(id, wait);
     }
 }
 
@@ -454,6 +561,71 @@ impl SessionEngine for RouterState {
         }
     }
 
+    // A subscription's and a queryable's key is the text their entry keeps, which the node lends
+    // whole; no door lends a token's key.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        let Some(id) = row.as_id() else {
+            return wz_capi_port::KeyView::ABSENT;
+        };
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return wz_capi_port::KeyView::literal(&found.key);
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map_or(wz_capi_port::KeyView::ABSENT, |found| {
+                wz_capi_port::KeyView::literal(&found.key)
+            })
+    }
+
+    // The entry is the one the id its box keeps names, found by it as every other look does: an
+    // entity's, or a filter's, whose key its record keeps whole.
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's: the words are a standing entry's box's.
+        match unsafe { wz_capi_port::IdentifiedLoan::owner_of(words) } {
+            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
+            wz_capi_port::LoanOwner::Filter(id) => self
+                .engine
+                .filter_record(id, |record| wz_capi_port::KeyView::literal(&record.key))
+                .unwrap_or(wz_capi_port::KeyView::ABSENT),
+        }
+    }
+
+    // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
+    // token's key, so a token keeps none.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let id = row.as_id()?;
+        if let Some(found) = self
+            .engine
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return Some(found.loan.words());
+        }
+        self.engine
+            .queryables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .map(|found| found.loan.words())
+    }
+
     // Returns once a subscriber's callback has been let go of after its last call, unless this
     // thread delivers for the node now (`SinkRelease::wait`).
     fn undeclare_entity(&self, row: EntityRow) {
@@ -462,12 +634,17 @@ impl SessionEngine for RouterState {
             // The key the program was lent goes once the subscription is let go of.
             drop(key);
         }
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     // Returns at once: the callback goes with the last call in flight that holds it, and the key
     // the program was lent with the retraction, which ends what the port lent it for.
     fn undeclare_entity_detached(&self, row: EntityRow) {
         let _retracted = self.retract_entity(row);
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -528,29 +705,65 @@ impl SessionEngine for RouterState {
 
     fn declare_filter_matching_listener(
         &self,
-        _filter: FilterId,
-        _sink: MatchingSink,
+        filter: FilterId,
+        sink: MatchingSink,
     ) -> Result<MatchId, Refusal> {
-        // A node keeps no write filter (`declare_write_filter`), so there is none to read; its
-        // listeners are declared on their key.
-        Err(Refusal::NotBuilt)
+        // What the filter's record counts, on its key, as a listener of the key would; the record
+        // then holds it, and retires it with the filter, as zenoh-pico's filter takes its
+        // callbacks with it.
+        let (plane, key, count_local) = self.engine.filter_facts(filter).ok_or(Refusal::Closed)?;
+        let id = SessionEngine::declare_matching_listener(self, plane, &key, sink, count_local)?;
+        if !self.engine.filter_holds_listener(filter, id) {
+            // The filter went meanwhile: the listener goes too.
+            self.end_matching_watch(id);
+            return Err(Refusal::Closed);
+        }
+        Ok(id)
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
-        self.unwatch_matching(id);
+        self.engine.listener_retracted(id);
+        self.end_matching_watch(id);
     }
 
     fn declare_write_filter(
         &self,
-        _plane: FilterPlane,
+        plane: FilterPlane,
         keyexpr: &str,
-        _wire: &WireKey,
+        wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
-        _count_local: bool,
+        count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A node holds no write back: the router forwards by what the faces declared, and asks
-        // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent.
-        Ok(self.engine.filter_declared(keyexpr))
+        // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
+        // what it counts, which its matching listeners read, and its entity's schema.
+        Ok(self
+            .engine
+            .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
+    }
+
+    // The record's box holds the words, which stay where they are while the record moves.
+    fn filter_key_loan(&self, id: FilterId) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        self.engine.filter_record(id, |record| record.words.loan())
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        self.engine.filter_record(id, |record| record.words.facts())
+    }
+
+    // The record's boxed bytes stay where they are while the record moves.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        self.engine
+            .filter_record(id, |record| {
+                record.schema.as_deref().map(wz_capi_port::BytesView::of)
+            })
+            .flatten()
     }
 
     fn write_filter_active(&self, _id: FilterId) -> bool {
@@ -562,14 +775,16 @@ impl SessionEngine for RouterState {
     }
 
     fn undeclare_write_filter(&self, id: FilterId) {
-        self.engine.filter_retracted(id);
+        if let Some(record) = self.engine.filter_retracted(id) {
+            for listener in record.listeners {
+                self.end_matching_watch(listener);
+            }
+        }
     }
 
     fn put_plain_filtered(
         &self,
         _filter: FilterId,
-        _keyexpr: &str,
-        _declared: wz_session_core::session_tables::KeyexprRef,
         _payload: &[u8],
         _params: &PlainPutParams,
     ) -> FilteredPut {
@@ -587,17 +802,21 @@ impl SessionEngine for RouterState {
 
     fn publish_filtered(
         &self,
-        _filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
+        filter: FilterId,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut {
         // The node's filters hold nothing back; a bare write is answered for the caller to send
-        // the general way.
-        match opts {
-            Some(opts) => FilteredPut::Sent(self.publish_on_wire_all(keyexpr, wire, payload, opts)),
-            None => FilteredPut::NotPlain,
+        // the general way. A write goes on the key its filter's record keeps, as it names it; a
+        // filter gone has no entity to write for.
+        let Some(opts) = opts else {
+            return FilteredPut::NotPlain;
+        };
+        match self.engine.filter_wire(filter) {
+            Some((keyexpr, wire)) => {
+                FilteredPut::Sent(self.publish_on_wire_all(&keyexpr, &wire, payload, opts))
+            }
+            None => FilteredPut::Suppressed,
         }
     }
 
@@ -626,10 +845,147 @@ impl SessionEngine for RouterState {
         self.engine.kept.release(id);
     }
 
-    fn get_on_wire(
+    // A query by one leg of the node's own face, the liveliness tokens by another.
+    fn get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        fan: Option<&CancellableFan>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        match ask.of {
+            wz_capi_port::GetOf::Query(opts) => {
+                // An owner's get is given a fan of its own, which its owner's undeclaration
+                // cancels.
+                let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+                self.query_get(ask.keyexpr, opts, fan.or(own.as_deref()), callback)
+            }
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { .. } => self.tokens_get(ask.keyexpr, fan, callback),
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
+        }
+    }
+
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscription's callback ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                life,
+                |held| {
+                    self.engine
+                        .subscriptions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&id)
+                        .is_some_and(|subscribed| match &subscribed.held {
+                            Held::Plain(_, release) => release.keep_until_let_go(held),
+                            Held::Liveliness(..) => false,
+                        })
+                },
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side subscription's callback too, of either kind, let go of with it
+    // after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            self.engine
+                .subscriptions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .is_some_and(|subscribed| match &subscribed.held {
+                    Held::Plain(_, release) | Held::Liveliness(_, release) => {
+                        release.keep_until_let_go(held)
+                    }
+                })
+        });
+        if tied {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SessionEngine::now_ms(self)
+        });
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait);
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn get_shm_on_wire(
         &self,
         keyexpr: &str,
         _wire: &WireKey,
+        opts: &QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        fan: Option<&CancellableFan>,
+        callback: ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        // Refused when it states what the router does not read, as a query's `get` is.
+        StatementNotHonoured::of_query(opts)?;
+        // The node keeps the query's options past the call: the slots the caller lent are copied.
+        let opts = &opts.to_owned_options();
+        // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
+        // node's own face asks, with the chunk as the value, and the router sends its descriptor
+        // to a face that negotiated shared memory and its bytes to any other
+        // (`RouterState::get_numbered_shm`).
+        let callback = Arc::new(callback);
+        let leg = Arc::clone(&callback);
+        let deliveries = self.engine.deliveries;
+        let id = self
+            .get_numbered_shm(
+                keyexpr,
+                opts,
+                value,
+                None,
+                Box::new(move |view| deliveries.within(|| leg.call(view))),
+                Box::new(|| {}),
+            )
+            // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
+            .map_err(|_| Refusal::ExceedsCapacity)?;
+        if let Some(fan) = fan {
+            let face = Arc::clone(&self.liveliness);
+            crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
+        }
+        Ok(1)
+    }
+}
+
+/// The two kinds of get of the node, which the port's one get ([`SessionEngine::get`]) picks by
+/// the kind its ask names.
+impl RouterState {
+    /// A query of the node ([`SessionEngine::get`]): one leg, the node's own face asking.
+    fn query_get(
+        &self,
+        keyexpr: &str,
         opts: &QueryOptionsOf<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
@@ -663,49 +1019,11 @@ impl SessionEngine for RouterState {
         Ok(1)
     }
 
-    #[cfg(feature = "transport-shm")]
-    fn get_shm_on_wire(
+    /// The liveliness tokens alive on `keyexpr` ([`SessionEngine::get`]).
+    #[cfg(feature = "liveliness-get")]
+    fn tokens_get(
         &self,
         keyexpr: &str,
-        _wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
-        value: wz_session_core::extshm::ShmSendHandle,
-        fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        // Refused when it states what the router does not read, as `get_on_wire` is.
-        StatementNotHonoured::of_query(opts)?;
-        // The node keeps the query's options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
-        // One leg, as `get_on_wire`'s, holding a count of the get's callback as it does: the
-        // node's own face asks, with the chunk as the value, and the router sends its descriptor
-        // to a face that negotiated shared memory and its bytes to any other
-        // (`RouterState::get_numbered_shm`).
-        let callback = Arc::new(callback);
-        let leg = Arc::clone(&callback);
-        let deliveries = self.engine.deliveries;
-        let id = self
-            .get_numbered_shm(
-                keyexpr,
-                opts,
-                value,
-                None,
-                Box::new(move |view| deliveries.within(|| leg.call(view))),
-                Box::new(|| {}),
-            )
-            // The node fails to ask a query its codec cannot build, or a chunk it cannot send.
-            .map_err(|_| Refusal::ExceedsCapacity)?;
-        if let Some(fan) = fan {
-            let face = Arc::clone(&self.liveliness);
-            crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
-        }
-        Ok(1)
-    }
-
-    #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_wire(
-        &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -719,7 +1037,6 @@ impl SessionEngine for RouterState {
         // what it was told. The key is asked literally, so the ask's wire form, timeout and
         // `told` are not read.
         use super::{FinalHandler, KeyHandler};
-        let keyexpr = ask.keyexpr;
         let held: Arc<Mutex<Option<ReplyCallback>>> = Arc::new(Mutex::new(None));
         let told = Arc::clone(&held);
         let ended = Arc::clone(&held);
@@ -799,6 +1116,7 @@ impl RouterState {
                 Subscribed {
                     held: Held::Plain(host, release),
                     key,
+                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
@@ -836,7 +1154,14 @@ impl RouterState {
             .queryables
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Hosted { host, key });
+            .insert(
+                id,
+                Hosted {
+                    host,
+                    key,
+                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+                },
+            );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
     }
 
@@ -872,7 +1197,7 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(Subscribed { held, key }) = gone {
+        if let Some(Subscribed { held, key, .. }) = gone {
             let release = match held {
                 Held::Plain(host, release) => {
                     self.forwarder.unhost_subscriber(host);
@@ -891,7 +1216,7 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(Hosted { host, key }) = hosted {
+        if let Some(Hosted { host, key, .. }) = hosted {
             self.forwarder.unhost_queryable(host);
             // The key the program was lent goes once the queryable is let go of.
             drop(key);
@@ -942,6 +1267,7 @@ impl RouterState {
                 Subscribed {
                     held: Held::Liveliness(face, release),
                     key,
+                    loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
                 },
             );
         Ok(wz_capi_port::Declared { id, key: lent }.by_id())
@@ -992,7 +1318,7 @@ mod tests {
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
-        } = state.filter_declared(key);
+        } = state.filter_declared(key, 0, FilterPlane::Subscribers, false, None);
         assert_eq!(lent.own, None, "a node names every key whole");
         assert_ne!(
             lent.start,
@@ -1000,7 +1326,17 @@ mod tests {
             "the record's own text, not the caller's"
         );
         let others: Vec<FilterId> = (0..64)
-            .map(|at| state.filter_declared(&format!("demo/node/other/{at}")).id)
+            .map(|at| {
+                state
+                    .filter_declared(
+                        &format!("demo/node/other/{at}"),
+                        0,
+                        FilterPlane::Subscribers,
+                        false,
+                        None,
+                    )
+                    .id
+            })
             .collect();
         let record = |id: FilterId| {
             state
@@ -1008,7 +1344,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&id)
-                .map(|kept| (kept.as_ptr(), kept.len()))
+                .map(|kept| (kept.key.as_ptr(), kept.key.len()))
         };
         assert_eq!(
             record(filter),
@@ -1018,7 +1354,7 @@ mod tests {
         // SAFETY: the record keeps the text where it lent it until the filter is undeclared below.
         let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
         assert_eq!(text, key.as_bytes());
-        state.filter_retracted(filter);
+        assert!(state.filter_retracted(filter).is_some());
         assert_eq!(record(filter), None, "gone with the filter");
         assert!(
             others.iter().all(|&other| record(other).is_some()),

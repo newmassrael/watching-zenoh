@@ -245,6 +245,7 @@ fn counts_a_subscriber_declared_by_id(
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares")
             .id
@@ -325,10 +326,12 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
         }
         let end = End(ended.clone());
         let into = replies.clone();
-        let issued = listener.get_on_wire(
-            "lab/q/x",
-            &WireKey::aliased(43, Some("/x".to_owned())),
-            &remote_get(),
+        let issued = listener.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "lab/q/x",
+                wire: &WireKey::aliased(43, Some("/x".to_owned())),
+                of: wz_capi_port::GetOf::Query(&remote_get()),
+            },
             None,
             ReplyCallback::shared(move |view: &dyn ReplyView| {
                 let _held = &end;
@@ -381,12 +384,13 @@ fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
         let opts = remote_get();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = listener.get_on_wire(
-                "lab/q/x",
-                &WireKey::literal(),
-                &opts,
-                None,
-                // SAFETY: the counter is a static, which outlives every get.
+            issued = listener.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "lab/q/x",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None, // SAFETY: the counter is a static, which outlives every get.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
         });
@@ -542,6 +546,7 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares")
             .id;
@@ -823,6 +828,7 @@ fn filter_by(engine: &IpEngine, declared: ExprId) {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares");
 }
@@ -893,12 +899,14 @@ fn a_liveliness_subscribers_interest_follows_the_links_form() {
 /// A liveliness get on [`ASKED`], asked by the declaration `declared`.
 #[cfg(feature = "liveliness-get")]
 fn alive_by(engine: &IpEngine, declared: ExprId) {
-    let issued = engine.liveliness_get_on_wire(
-        wz_capi_port::LivelinessGetAsk {
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
             keyexpr: ASKED,
             wire: &WireKey::aliased(declared, None),
-            timeout_ms: 5_000,
-            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+            of: wz_capi_port::GetOf::Tokens {
+                timeout_ms: 5_000,
+                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+            },
         },
         None,
         ReplyCallback::shared(|_: &dyn ReplyView| {}),
@@ -956,6 +964,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id;

@@ -5,10 +5,7 @@
 //! session reserves its memory at its open lays a place out for each entity its limits admit, so the
 //! ABI's object for an entity lies in that session's memory and no other's ([`PlaceLender`]).
 
-use core::alloc::Layout;
 use core::ptr::NonNull;
-
-use crate::lodge::LentBytes;
 
 /// How many kinds of entity an ABI may hold places of its own for ([`EntityKind`]).
 pub const ENTITY_KINDS: usize = 14;
@@ -68,6 +65,23 @@ impl EntityKind {
         Self::AdvancedSubscriber,
         Self::LinkEventsListener,
     ];
+
+    /// Whether an ABI keeps a place of its own beside the kind's rows. A subscriber, a queryable, a
+    /// token, a liveliness subscriber and a matching listener keep none: their C handle is their
+    /// engine and their row, the row holds their callback, and what an ABI lends of them (a key's
+    /// loan) lies in the row's own words. Nor does a publisher, whose handle is its engine and its
+    /// write filter, whose row keeps its key, its loan, its facts and its schema.
+    pub const fn keeps_place(self) -> bool {
+        !matches!(
+            self,
+            Self::Publisher
+                | Self::Subscriber
+                | Self::Queryable
+                | Self::Token
+                | Self::LivelinessSubscriber
+                | Self::MatchingListener
+        )
+    }
 }
 
 /// One place a session lent the ABI for an entity of a kind ([`PlaceLender::claim_place`]), held by
@@ -120,13 +134,6 @@ pub trait PlaceLender {
     /// Give back `place`, closed or not, or hand it back untouched when it is no place this
     /// session lent. What the ABI kept at the place it lets go of first.
     fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace>;
-
-    /// A place of at least `layout` for a value the ABI lodges by counts that may outlive the
-    /// session ([`crate::lodge::Lent::of_bytes`]), closed or not: `None` when every place the
-    /// open laid out for such values is lent, or the open laid out none as large or as aligned.
-    /// The place goes back with the last count of what is lodged there, from whatever thread lets
-    /// it go, and the session's memory stands until it has.
-    fn lend_lodging(&self, layout: Layout) -> Option<LentBytes>;
 }
 
 /// An engine that keeps, in memory its session reserved at its open, the ring its advanced

@@ -190,6 +190,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
                     aggregate: false,
                 }),
                 count_local,
+                None,
             )
             .expect("a session with ids left declares")
             .id
@@ -224,13 +225,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
         "CONTROL: a filter that does not count it still suppresses"
     );
     assert_eq!(
-        engine.put_plain_filtered(
-            counting_filter,
-            "demo/l/x",
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-            b"v",
-            &params
-        ),
+        engine.put_plain_filtered(counting_filter, b"v", &params),
         FilteredPut::NotPlain,
         "a put the session's own subscriber wants is the general publish's"
     );
@@ -477,6 +472,69 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
         "the put reached the subscriber once"
     );
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
+}
+
+/// An undeclaration waiting on another thread for a running call is woken by the call's let-go of
+/// its row, not by a turn of a clock: it returns as soon as the released call's delivery has let
+/// the row go. Turned red, as a wait that never returns, by a let-go of a drained row that tells
+/// no waiter (`let_go_of_drained` without its telling), now that the wait asks again only when
+/// told.
+#[cfg(feature = "threads")]
+#[test]
+fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open(&router);
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let id = engine
+        .declare_entity_on_wire(
+            "demo/woken/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released.lock().unwrap().recv();
+                }),
+            },
+        )
+        .expect("declared")
+        .id;
+    let putting = {
+        let engine = engine.clone();
+        std::thread::spawn(move || put_own(&engine, "demo/woken/a", b"v"))
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the put calls the callback");
+    let (returned, undeclared) = channel::<()>();
+    let undeclaring = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.undeclare_entity(id);
+            let _ = returned.send(());
+        })
+    };
+    assert_eq!(
+        undeclared.recv_timeout(Duration::from_millis(100)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "CONTROL: the undeclaration waits while the call runs"
+    );
+    release
+        .send(())
+        .expect("the callback waits for its release");
+    assert_eq!(
+        undeclared.recv_timeout(Duration::from_secs(5)),
+        Ok(()),
+        "the let-go of the row woke the undeclaration"
+    );
+    undeclaring.join().expect("the undeclaration returns");
+    assert_eq!(putting.join().expect("the put returns"), Ok(1));
 }
 
 /// A callback that undeclares its own subscriber from inside a put's call of it does not wait for

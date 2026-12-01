@@ -107,7 +107,7 @@ fn has(machine: &State, key: &EntityGlobalId) -> bool {
 }
 
 /// The state of the sequenced source `key`, which has a row.
-#[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "advanced-retention", feature = "advanced-history"))]
 fn seq<'a>(machine: &'a State, key: &EntityGlobalId) -> &'a SourceState {
     match &machine.sources[&SourceKey::Sequenced(*key)] {
         SourceRow::Sequenced(state) => state,
@@ -256,6 +256,8 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
 fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
+    // Declared before the state's place, so it stands until the state is dropped.
+    let mut span = Box::new(PendingSpan::empty());
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the place is the box's, valid for writes of a `State`, and holds no state yet.
     unsafe {
@@ -264,16 +266,21 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
             .cast::<u8>()
             .write_bytes(0xFF, core::mem::size_of::<State>());
     }
-    let state = State::write_in(
-        &mut place,
-        OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
-            d.lock().unwrap().push(s.payload[0])
-        }))),
-        MissHandlers::default(),
-        true,
-        1,
-        usize::MAX,
-    );
+    // SAFETY: the span is the test's box, reached by nothing but the state, and stands while it
+    // does.
+    let state = unsafe {
+        State::write_in(
+            &mut place,
+            NonNull::from(&mut *span),
+            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+                d.lock().unwrap().push(s.payload[0])
+            }))),
+            MissHandlers::default(),
+            true,
+            1,
+            usize::MAX,
+        )
+    };
     assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
     assert!(
         delivered.lock().unwrap().is_empty(),
@@ -900,16 +907,25 @@ fn recovery_completing_mid_history_defers_flush() {
     let mut source = SourceState::new(NOW);
     source.pending_queries = 1;
     put(&mut state, src(&key.0, key.1), source);
-    let (slot, _) = state
+    let (slot, row) = state
         .sources
         .get_mut(&SourceKey::Sequenced(src(&key.0, key.1)))
         .unwrap();
-    let tag = state.sources.tag(slot);
-    let ring = state.pending.ring();
+    let SourceRow::Sequenced(row) = row else {
+        panic!("a sequenced source's row");
+    };
+    // SAFETY: the state's own span, and no other ring over it stands meanwhile.
+    let ring = unsafe { RecordRing::over_raw(state.pending) };
     assert!(
-        ring.is_some_and(|mut ring| ring.place(owner(slot), &sequenced(1, 0xA1))),
+        ring.is_some_and(|mut ring| ring.hold_in(
+            &mut row.held,
+            owner(slot),
+            Order::Sn,
+            &sequenced(1, 0xA1)
+        )),
         "the ring holds sn 1"
     );
+    let tag = state.sources.tag(slot);
 
     // The recovery GET completes mid-history -> must NOT flush.
     state.finish_recovery(tag);
@@ -1347,5 +1363,57 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
             .handle_late_timestamped_publisher(&[0x0E], NOW)
             .is_none(),
         "every row is busy, whatever its kind: a new timestamped source has none"
+    );
+}
+
+/// The one drain of a source's held records goes least key first, hands on each record its
+/// callback admits and lets the others go unseen, and leaves none of the source's held and another
+/// source's untouched. Turned red by a drain that skips the least key, hands on a record its
+/// callback refused, or leaves one held.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
+    let mut span = PendingSpan::empty();
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+        d.lock().unwrap().push(s.view().payload()[0]);
+    }));
+    let mut miss_handlers = MissHandlers::default();
+    // The outlet borrows the callback for this block alone, which then reads what it was handed.
+    {
+        // SAFETY: the test's span, over which no other ring stands while the outlet does.
+        let ring = unsafe { RecordRing::over_raw(PendingSpan::at(NonNull::from(&mut span))) };
+        let mut out = Outlet {
+            ring,
+            on_sample: &mut on_sample,
+            miss_handlers: &mut miss_handlers,
+            #[cfg(feature = "engine-host")]
+            stage: None,
+        };
+        let (mut drained, mut other) = (Chain::default(), Chain::default());
+        for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
+            let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
+            sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+            let chain = if in_drained { &mut drained } else { &mut other };
+            assert!(
+                out.hold(chain, owner(0), Order::Sn, &Delivery::Lent(&sample)),
+                "the ring has room"
+            );
+        }
+        let mut seen = Vec::new();
+        out.drain(&mut drained, Order::Sn, &mut |key, _, _| {
+            seen.push(key);
+            key != 5
+        });
+        assert_eq!(seen, [3, 5, 7], "least key first, each once");
+        assert_eq!(drained.held(), 0, "nothing of the source is left held");
+        assert_eq!(other.held(), 1, "another source's record stays");
+        assert!(out.first(&other, Order::Sn).is_some());
+    }
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [3, 7],
+        "the refused one went unseen"
     );
 }

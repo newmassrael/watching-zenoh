@@ -60,6 +60,26 @@ fn a_faces_router_is_lent_where_its_own_pump_alone_looks() {
     );
 }
 
+/// Each face of the table answers the row it lies at, the row the open made it for, read with
+/// nothing of the face held: the dial role's first, then each row beside it. Turned red by a face
+/// that keeps no row of its own (`DirectFace::init_at` writing one row for every face).
+#[test]
+fn each_face_answers_the_row_it_lies_at() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = peer(&sim);
+    let rows = engine.direct_faces().0;
+    assert!(
+        rows >= 2,
+        "CONTROL: the face table holds a row beside the dial role's"
+    );
+    assert_eq!(
+        engine.face_rows(),
+        (0..rows).map(Some).collect::<Vec<_>>(),
+        "each face answers its own row"
+    );
+}
+
 /// Each face's Router holds that face's chains alone, keyed by their channel: a fragment that
 /// names another peer continues the chain open on its channel in the face's Router, while the chain
 /// of the same channel in another face's Router stands apart; and a face's lost link ends every

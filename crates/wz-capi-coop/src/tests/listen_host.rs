@@ -150,6 +150,7 @@ fn until_known_on(peer: &Engine, key: &str) {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("the peer declares a write filter")
         .id;
@@ -593,7 +594,7 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
 /// its quiet read: a get's leg held in the session's legs is no write of what the face's peer
 /// declared, so neither the leg nor its answer owes the session's bookkeeping, which would end the
 /// quiet read and turn the face once a get. The CONTROL is the gets, each answered. Turned red by a
-/// leg held as a write of the face's tables (`Registry::asks`).
+/// leg held as a write of the face's tables (`registry::asks`).
 #[test]
 fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     const GETS: usize = 40;

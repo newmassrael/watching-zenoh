@@ -132,12 +132,16 @@ pub fn has_param(params: &str, key: &str) -> bool {
 /// future reader inherits, and it is what makes [`has_param`] expressible.
 /// First occurrence wins, as upstream's `find` does.
 pub fn param_value<'a>(params: &'a str, key: &str) -> Option<&'a str> {
+    each_param(params).find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+/// Every `(key, value)` of the list `params`, in order, each split as [`param_value`] splits it:
+/// the one walk a reader of several keys makes, as zenoh-pico's `_z_query_params_next` loop is.
+pub fn each_param(params: &str) -> impl Iterator<Item = (&str, &str)> {
     trim_trailing(params)
         .split(PARAM_LIST_SEPARATOR)
         .filter(|p| !p.is_empty())
         .map(split_kv)
-        .find(|(k, _)| *k == key)
-        .map(|(_, v)| v)
 }
 
 /// zenoh's `split_once`: everything before the first `=` is the key, everything
@@ -329,6 +333,21 @@ mod tests {
         let suffix = anyke_suffix(&joined);
         joined.extend_from_slice(suffix);
         assert_eq!(joined, anyke_params(&["_sn=7..".to_string()]).into_bytes());
+    }
+
+    /// The walk hands every pair in order, a flag with an empty value, and skips the empty segments
+    /// and the trailing separators zenoh strips. Turned red by a walk that keeps an empty segment
+    /// or reads `_max=5|` as the value `5|`.
+    #[test]
+    fn each_param_walks_every_pair_in_order() {
+        let mut pairs = [("", ""); 4];
+        let mut n = 0;
+        for pair in each_param("_sn=1..2;;_anyke;_max=5|") {
+            pairs[n] = pair;
+            n += 1;
+        }
+        assert_eq!(n, 3);
+        assert_eq!(pairs[..n], [("_sn", "1..2"), ("_anyke", ""), ("_max", "5")]);
     }
 
     /// Round-trip: what a querier BUILDS is what a responder READS. The two sides

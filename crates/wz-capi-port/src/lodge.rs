@@ -9,6 +9,9 @@
 //! every count of the value holds once together and each weak count once more; the place is given
 //! back with the last of them, by the function its maker named. A weak count reads the value only
 //! by upgrading, which fails once the value is gone.
+//!
+//! Who keeps the two counts is the lodging's type ([`Counts`]): the lodging itself, two atomics
+//! beside the value and no call ([`OwnCounts`]).
 
 use core::alloc::Layout;
 use core::cell::UnsafeCell;
@@ -20,20 +23,202 @@ use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-/// Where a value lies and its two counts. Written once, when the value is lodged, and read through
-/// the counts until the place is given back.
-pub struct Lodging<T> {
+/// Where a value lies and its counts. Written once, when the value is lodged, and read through
+/// the counts until the place is given back. Who keeps the counts is the type's `C` ([`Counts`]):
+/// the lodging itself, two atomics beside the value ([`OwnCounts`]).
+pub struct Lodging<T, C: Counts = OwnCounts> {
+    counts: C,
+    value: UnsafeCell<MaybeUninit<T>>,
+}
+
+/// How a lodged value and its place are counted: the textbook pair, a value's counts and its
+/// place's keeps. The value is dropped with its last count, and its place goes back with the last
+/// of its keeps and of the counts of the value together.
+pub trait Counts {
+    /// One more count of the value, made from one held.
+    ///
+    /// # Safety
+    /// The caller holds a count of the value.
+    unsafe fn hold(&self);
+    /// One more count of the value while one is still held: `false`, counting nothing, once the
+    /// value is gone or its counts are as many as a count can say.
+    ///
+    /// # Safety
+    /// The caller holds a keep of the place.
+    unsafe fn hold_if_standing(&self) -> bool;
+    /// One count of the value let go of: `true` when it was the last, so the caller drops the
+    /// value and then calls [`Self::value_gone`], and the place stands until it does.
+    ///
+    /// # Safety
+    /// The caller lets go of a count it holds, once.
+    unsafe fn let_go(&self) -> bool;
+    /// The value was dropped after its last count: the place's keep every count held together is
+    /// let go of, which gives the place back when no keep is left.
+    ///
+    /// # Safety
+    /// Called once, after the value its last count let go of was dropped; nothing reads the
+    /// lodging after.
+    unsafe fn value_gone(&self);
+    /// One more keep of the place, made from a count or a keep held.
+    ///
+    /// # Safety
+    /// The caller holds a count or a keep.
+    unsafe fn keep(&self);
+    /// One keep of the place let go of; the last of them gives the place back.
+    ///
+    /// # Safety
+    /// The caller lets go of a keep it holds, once; nothing reads the lodging after.
+    unsafe fn let_go_keep(&self);
+
+    /// How many counts of the value these counts hold.
+    fn counted_now(&self) -> usize;
+}
+
+/// A lodging's own two counts and how its place goes back, inline in its head: two atomics, as
+/// `Arc`'s, with no call to make.
+pub struct OwnCounts {
     /// The counts of the value.
     strong: AtomicUsize,
     /// The counts of the place: each weak count, and one for every count of the value together.
     weak: AtomicUsize,
-    value: UnsafeCell<MaybeUninit<T>>,
     /// What gives the place back, and what it is called with.
     give_back: unsafe fn(*mut c_void),
     context: *mut c_void,
 }
 
-impl<T> Lodging<T> {
+impl OwnCounts {
+    /// One count of the value and the keep every count holds together, the place given back by
+    /// `give_back(context)`.
+    fn first(give_back: unsafe fn(*mut c_void), context: *mut c_void) -> Self {
+        Self {
+            strong: AtomicUsize::new(1),
+            weak: AtomicUsize::new(1),
+            give_back,
+            context,
+        }
+    }
+
+    /// These counts as the counting functions are handed them.
+    fn word(&self) -> *mut c_void {
+        core::ptr::from_ref(self).cast_mut().cast::<c_void>()
+    }
+}
+
+impl Counts for OwnCounts {
+    #[inline]
+    unsafe fn hold(&self) {
+        // SAFETY: the caller's.
+        unsafe { own_hold(self.word()) }
+    }
+
+    #[inline]
+    unsafe fn hold_if_standing(&self) -> bool {
+        // SAFETY: the caller's.
+        unsafe { own_hold_if_standing(self.word()) }
+    }
+
+    #[inline]
+    unsafe fn let_go(&self) -> bool {
+        // SAFETY: the caller's.
+        unsafe { own_let_go(self.word()) }
+    }
+
+    #[inline]
+    unsafe fn value_gone(&self) {
+        // SAFETY: the caller's.
+        unsafe { own_release_place(self.word()) }
+    }
+
+    #[inline]
+    unsafe fn keep(&self) {
+        // SAFETY: the caller's.
+        unsafe { own_keep(self.word()) }
+    }
+
+    #[inline]
+    unsafe fn let_go_keep(&self) {
+        // SAFETY: the caller's.
+        unsafe { own_release_place(self.word()) }
+    }
+
+    fn counted_now(&self) -> usize {
+        self.strong.load(Ordering::Acquire)
+    }
+}
+
+/// The own counts at `counted`.
+///
+/// # Safety
+/// `counted` is a lodging's own counts, held by the caller's count or keep.
+unsafe fn own_counts<'a>(counted: *mut c_void) -> &'a OwnCounts {
+    // SAFETY: the caller's.
+    unsafe { &*counted.cast::<OwnCounts>() }
+}
+
+unsafe fn own_hold(counted: *mut c_void) {
+    // SAFETY: the caller holds a count. Relaxed, as `Arc`'s: a new count is made from one held.
+    unsafe { own_counts(counted) }
+        .strong
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe fn own_hold_if_standing(counted: *mut c_void) -> bool {
+    // SAFETY: the caller holds a keep, so the counts stand.
+    let strong = unsafe { &own_counts(counted).strong };
+    let mut seen = strong.load(Ordering::Relaxed);
+    loop {
+        if seen == 0 {
+            return false;
+        }
+        // A count past the most would wrap to none held, and the next let go of would drop the
+        // value under the counts still held: refused, as a value gone is.
+        let Some(next) = seen.checked_add(1) else {
+            return false;
+        };
+        match strong.compare_exchange_weak(seen, next, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(now) => seen = now,
+        }
+    }
+}
+
+unsafe fn own_let_go(counted: *mut c_void) -> bool {
+    // SAFETY: the caller's count holds the counts.
+    if unsafe { own_counts(counted) }
+        .strong
+        .fetch_sub(1, Ordering::Release)
+        != 1
+    {
+        return false;
+    }
+    fence(Ordering::Acquire);
+    true
+}
+
+unsafe fn own_keep(counted: *mut c_void) {
+    // SAFETY: the caller holds a count or a keep.
+    unsafe { own_counts(counted) }
+        .weak
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+/// Let go of one keep of the place; the last gives it back.
+///
+/// # Safety
+/// The caller holds a keep of the place and lets go of it once, here.
+unsafe fn own_release_place(counted: *mut c_void) {
+    // SAFETY: the caller's keep holds the place.
+    let own = unsafe { own_counts(counted) };
+    if own.weak.fetch_sub(1, Ordering::Release) != 1 {
+        return;
+    }
+    fence(Ordering::Acquire);
+    let (give_back, context) = (own.give_back, own.context);
+    // SAFETY: no keep is left, so nothing reads the place; its maker named how it goes back.
+    unsafe { give_back(context) };
+}
+
+impl<T, C: Counts> Lodging<T, C> {
     /// A place for one value, holding none.
     pub const fn vacant() -> MaybeUninit<Self> {
         MaybeUninit::uninit()
@@ -48,16 +233,16 @@ pub struct NoPlace;
 /// A place a holder lent for one lodged value, with what gives it back: what a session's region,
 /// a table of slots or a static table ([`StaticPlaces`]) hands a maker, which lodges its value
 /// there ([`Strong::lodge_at`]). Dropped unused, the place goes back at once.
-pub struct Lent<T> {
-    place: NonNull<MaybeUninit<Lodging<T>>>,
+pub struct Lent<T, C: Counts = OwnCounts> {
+    place: NonNull<MaybeUninit<Lodging<T, C>>>,
     give_back: unsafe fn(*mut c_void),
     context: *mut c_void,
 }
 
-impl<T> Lent<T> {
+impl<T, C: Counts> Lent<T, C> {
     /// The layout of a place a `T` is lodged in: what a holder that lends places for values it
     /// does not name lays each of them out by ([`Self::of_bytes`]).
-    pub const LAYOUT: Layout = Layout::new::<MaybeUninit<Lodging<T>>>();
+    pub const LAYOUT: Layout = Layout::new::<MaybeUninit<Lodging<T, C>>>();
 
     /// The place `bytes` names, for a `T`: [`NoPlace`], the place given back at once, when it
     /// is smaller or less aligned than a `T`'s lodging ([`Self::LAYOUT`]).
@@ -79,11 +264,11 @@ impl<T> Lent<T> {
         // SAFETY: a lodging has bytes: its counts.
         let place = NonNull::new(unsafe { alloc::alloc::alloc(layout) })
             .ok_or(NoPlace)?
-            .cast::<MaybeUninit<Lodging<T>>>();
+            .cast::<MaybeUninit<Lodging<T, C>>>();
         // SAFETY: the block is this place's alone, of a lodging's layout from the global
         // allocator, valid for writes of one and holding none; `free_box` gives it back once,
         // with a value lodged there or none.
-        Ok(unsafe { Self::new(place, free_box::<T>, place.as_ptr().cast::<c_void>()) })
+        Ok(unsafe { Self::new(place, free_box::<T, C>, place.as_ptr().cast::<c_void>()) })
     }
 
     /// The place at `place`, which `give_back(context)` gives back once.
@@ -92,7 +277,7 @@ impl<T> Lent<T> {
     /// As [`Strong::lodge`]'s `place`, `give_back` and `context`; and `give_back(context)` may
     /// also run with no value lodged, when the lent place is dropped unused.
     pub unsafe fn new(
-        place: NonNull<MaybeUninit<Lodging<T>>>,
+        place: NonNull<MaybeUninit<Lodging<T, C>>>,
         give_back: unsafe fn(*mut c_void),
         context: *mut c_void,
     ) -> Self {
@@ -104,7 +289,7 @@ impl<T> Lent<T> {
     }
 }
 
-impl<T> Drop for Lent<T> {
+impl<T, C: Counts> Drop for Lent<T, C> {
     fn drop(&mut self) {
         // SAFETY: `new`'s: nothing was lodged, so the place goes back now, once.
         unsafe { (self.give_back)(self.context) };
@@ -234,24 +419,25 @@ unsafe fn free_mark(context: *mut c_void) {
     unsafe { &*context.cast::<AtomicBool>() }.store(false, Ordering::Release);
 }
 
-/// A count of a lodged value; dropped, it lets go of it.
-pub struct Strong<T> {
-    at: NonNull<Lodging<T>>,
+/// A count of a lodged value; dropped, it lets go of it. `C` is who keeps the counts
+/// ([`Counts`]): the lodging itself unless the type names another.
+pub struct Strong<T, C: Counts = OwnCounts> {
+    at: NonNull<Lodging<T, C>>,
 }
 
 /// A count of a lodged value's place, which reads the value only by upgrading ([`Self::upgrade`]).
-pub struct WeakRef<T> {
-    at: NonNull<Lodging<T>>,
+pub struct WeakRef<T, C: Counts = OwnCounts> {
+    at: NonNull<Lodging<T, C>>,
 }
 
 // SAFETY: as `Arc<T>`'s: the counts are atomic, and the value is shared and sent with them.
-unsafe impl<T: Send + Sync> Send for Strong<T> {}
+unsafe impl<T: Send + Sync, C: Counts> Send for Strong<T, C> {}
 // SAFETY: as `Send`.
-unsafe impl<T: Send + Sync> Sync for Strong<T> {}
+unsafe impl<T: Send + Sync, C: Counts> Sync for Strong<T, C> {}
 // SAFETY: as `Strong`'s.
-unsafe impl<T: Send + Sync> Send for WeakRef<T> {}
+unsafe impl<T: Send + Sync, C: Counts> Send for WeakRef<T, C> {}
 // SAFETY: as `Send`.
-unsafe impl<T: Send + Sync> Sync for WeakRef<T> {}
+unsafe impl<T: Send + Sync, C: Counts> Sync for WeakRef<T, C> {}
 
 impl<T> Strong<T> {
     /// The value `make` writes in a box of its own ([`Lent::try_boxed`]), where it stays: what a
@@ -326,32 +512,49 @@ impl<T> Strong<T> {
         give_back: unsafe fn(*mut c_void),
         context: *mut c_void,
     ) -> Self {
-        let at = place.cast::<Lodging<T>>().as_ptr();
-        // SAFETY: the caller's: the place is free and valid for writes of a `Lodging<T>`, and each
-        // field is written once through a pointer to it, the value by `make` in its cell
-        // (`UnsafeCell<MaybeUninit<T>>` has the layout of `T`), not null as it is inside the place.
+        // SAFETY: the caller's.
+        unsafe { Self::lodge_counts(place, OwnCounts::first(give_back, context), make) }
+    }
+}
+
+impl<T, C: Counts> Strong<T, C> {
+    /// `counts`, the value's first count taken, and the value `make` writes, in the place.
+    ///
+    /// # Safety
+    /// The place is valid for writes of a `Lodging<T, C>`, holds none and stands as `counts` say;
+    /// `make` leaves a valid `T` in the place it is handed.
+    unsafe fn lodge_counts(
+        place: NonNull<MaybeUninit<Lodging<T, C>>>,
+        counts: C,
+        make: impl FnOnce(NonNull<T>),
+    ) -> Self {
+        let at = place.cast::<Lodging<T, C>>().as_ptr();
+        // SAFETY: the caller's: each field is written once through a pointer to it, the value by
+        // `make` in its cell (`UnsafeCell<MaybeUninit<T>>` has the layout of `T`), not null as it
+        // is inside the place.
         unsafe {
-            addr_of_mut!((*at).strong).write(AtomicUsize::new(1));
-            addr_of_mut!((*at).weak).write(AtomicUsize::new(1));
-            addr_of_mut!((*at).give_back).write(give_back);
-            addr_of_mut!((*at).context).write(context);
+            addr_of_mut!((*at).counts).write(counts);
             make(NonNull::new_unchecked(
                 addr_of_mut!((*at).value).cast::<T>(),
             ));
         }
-        Self {
-            at: place.cast::<Lodging<T>>(),
-        }
+        Self { at: place.cast() }
     }
 
-    fn lodging(&self) -> &Lodging<T> {
+    fn lodging(&self) -> &Lodging<T, C> {
         // SAFETY: a count of the value holds its place.
         unsafe { self.at.as_ref() }
     }
 
+    /// How many counts of the value are held.
+    pub fn strong_count(this: &Self) -> usize {
+        this.lodging().counts.counted_now()
+    }
+
     /// A weak count of the place.
-    pub fn downgrade(this: &Self) -> WeakRef<T> {
-        this.lodging().weak.fetch_add(1, Ordering::Relaxed);
+    pub fn downgrade(this: &Self) -> WeakRef<T, C> {
+        // SAFETY: this count holds the place, so the lodging's counts stand.
+        unsafe { this.lodging().counts.keep() };
         WeakRef { at: this.at }
     }
 
@@ -371,11 +574,11 @@ impl<T> Strong<T> {
     /// The count [`Self::into_raw`] gave up.
     ///
     /// # Safety
-    /// `raw` is a count given up by [`Self::into_raw`] for a `T`, taken back once.
+    /// `raw` is a count given up by [`Self::into_raw`] for a `T` counted by `C`, taken back once.
     pub unsafe fn from_raw(raw: *mut c_void) -> Self {
         // SAFETY: the caller's: the pointer is a lodging's, never null.
         Self {
-            at: unsafe { NonNull::new_unchecked(raw.cast::<Lodging<T>>()) },
+            at: unsafe { NonNull::new_unchecked(raw.cast::<Lodging<T, C>>()) },
         }
     }
 
@@ -385,24 +588,19 @@ impl<T> Strong<T> {
     /// `raw` is such a count, not yet taken back, held for `'a`.
     pub unsafe fn value_of<'a>(raw: *const c_void) -> &'a T {
         // SAFETY: the caller's: the count holds the value.
-        unsafe { (*(*raw.cast::<Lodging<T>>()).value.get()).assume_init_ref() }
-    }
-
-    /// How many counts of the value are held.
-    pub fn strong_count(this: &Self) -> usize {
-        this.lodging().strong.load(Ordering::Acquire)
+        unsafe { (*(*raw.cast::<Lodging<T, C>>()).value.get()).assume_init_ref() }
     }
 }
 
-impl<T> Clone for Strong<T> {
+impl<T, C: Counts> Clone for Strong<T, C> {
     fn clone(&self) -> Self {
-        // Relaxed, as `Arc`'s: a new count is made from one held, which keeps the value.
-        self.lodging().strong.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: a new count is made from this one held, which keeps the value.
+        unsafe { self.lodging().counts.hold() };
         Self { at: self.at }
     }
 }
 
-impl<T> core::ops::Deref for Strong<T> {
+impl<T, C: Counts> core::ops::Deref for Strong<T, C> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -411,40 +609,29 @@ impl<T> core::ops::Deref for Strong<T> {
     }
 }
 
-impl<T> Drop for Strong<T> {
+impl<T, C: Counts> Drop for Strong<T, C> {
     fn drop(&mut self) {
-        if self.lodging().strong.fetch_sub(1, Ordering::Release) != 1 {
+        // SAFETY: this count is let go of once, here.
+        if !unsafe { self.lodging().counts.let_go() } {
             return;
         }
-        fence(Ordering::Acquire);
-        // SAFETY: the last count of the value drops it, once; the place stands on the weak count
-        // every count of the value held together, let go of after.
+        // SAFETY: the last count of the value drops it, once; the place stands on the keep every
+        // count of the value held together, let go of after, and nothing reads it after that.
         unsafe {
             (*self.lodging().value.get()).assume_init_drop();
-            release_place(self.at);
+            self.lodging().counts.value_gone();
         }
     }
 }
 
-impl<T> WeakRef<T> {
+impl<T, C: Counts> WeakRef<T, C> {
     /// A count of the value, while one is still held and the counts have room for one more: none
     /// when the value is gone, or when its counts are as many as a count can say.
-    pub fn upgrade(&self) -> Option<Strong<T>> {
-        // SAFETY: a weak count holds the place, so its counts stand.
-        let strong = unsafe { &self.at.as_ref().strong };
-        let mut seen = strong.load(Ordering::Relaxed);
-        loop {
-            if seen == 0 {
-                return None;
-            }
-            // A count past the most would wrap to none held, and the next let go of would drop the
-            // value under the counts still held: refused, as a value gone is.
-            let next = seen.checked_add(1)?;
-            match strong.compare_exchange_weak(seen, next, Ordering::Acquire, Ordering::Relaxed) {
-                Ok(_) => return Some(Strong { at: self.at }),
-                Err(now) => seen = now,
-            }
-        }
+    pub fn upgrade(&self) -> Option<Strong<T, C>> {
+        // SAFETY: a weak count holds the place, so its counts stand. The count is made only once
+        // the counts took it: a `Strong` made and dropped on a refusal would let go of a count
+        // never taken.
+        unsafe { self.at.as_ref().counts.hold_if_standing() }.then(|| Strong { at: self.at })
     }
 
     /// Give this count up as a pointer, let go of later by [`Self::from_raw`].
@@ -457,36 +644,21 @@ impl<T> WeakRef<T> {
     /// The count [`Self::into_raw`] gave up.
     ///
     /// # Safety
-    /// `raw` is a count given up by [`Self::into_raw`] for a `T`, taken back once.
+    /// `raw` is a count given up by [`Self::into_raw`] for a `T` counted by `C`, taken back once.
     pub unsafe fn from_raw(raw: *mut c_void) -> Self {
         // SAFETY: the caller's: the pointer is a lodging's, never null.
         Self {
-            at: unsafe { NonNull::new_unchecked(raw.cast::<Lodging<T>>()) },
+            at: unsafe { NonNull::new_unchecked(raw.cast::<Lodging<T, C>>()) },
         }
     }
 }
 
-impl<T> Drop for WeakRef<T> {
+impl<T, C: Counts> Drop for WeakRef<T, C> {
     fn drop(&mut self) {
-        // SAFETY: this count holds the place and is let go of once, here.
-        unsafe { release_place(self.at) };
+        // SAFETY: this keep holds the place and is let go of once, here; nothing reads the place
+        // after it.
+        unsafe { self.at.as_ref().counts.let_go_keep() };
     }
-}
-
-/// Let go of one count of the place at `at`; the last gives it back.
-///
-/// # Safety
-/// The caller holds a count of the place and lets go of it once, here.
-unsafe fn release_place<T>(at: NonNull<Lodging<T>>) {
-    // SAFETY: the caller's count holds the place.
-    let lodging = unsafe { at.as_ref() };
-    if lodging.weak.fetch_sub(1, Ordering::Release) != 1 {
-        return;
-    }
-    fence(Ordering::Acquire);
-    let (give_back, context) = (lodging.give_back, lodging.context);
-    // SAFETY: no count is left, so nothing reads the place; its maker named how it goes back.
-    unsafe { give_back(context) };
 }
 
 /// A count of a value its holder neither names nor reads, held for what the value keeps alive: a
@@ -576,10 +748,8 @@ impl Drop for LodgedCount {
 /// # Safety
 /// `raw` names a lodging of a `T` of which the caller holds a count.
 pub(crate) unsafe fn retain_raw<T>(raw: *const c_void) {
-    // SAFETY: the caller's count holds the lodging; Relaxed, as `Strong::clone`'s.
-    unsafe { &*raw.cast::<Lodging<T>>() }
-        .strong
-        .fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the caller's count holds the lodging; one more is made from it, as `Strong::clone`'s.
+    unsafe { (*raw.cast::<Lodging<T>>()).counts.hold() };
 }
 
 /// Let go of one count of the value lodged at `raw`.
@@ -595,9 +765,9 @@ pub(crate) unsafe fn release_raw<T>(raw: *mut c_void) {
 ///
 /// # Safety
 /// `context` is that box, whose value was dropped or never written, given back once.
-unsafe fn free_box<T>(context: *mut c_void) {
+unsafe fn free_box<T, C: Counts>(context: *mut c_void) {
     // SAFETY: the caller's; a vacant lodging drops nothing of the value.
-    drop(unsafe { Box::from_raw(context.cast::<MaybeUninit<Lodging<T>>>()) });
+    drop(unsafe { Box::from_raw(context.cast::<MaybeUninit<Lodging<T, C>>>()) });
 }
 
 #[cfg(test)]
@@ -795,7 +965,11 @@ mod tests {
         let upgraded = weak.upgrade().expect("CONTROL: the value is held");
         assert_eq!(Strong::strong_count(&count), 2, "the upgrade is a count");
         drop(upgraded);
-        count.lodging().strong.store(usize::MAX, Ordering::Relaxed);
+        count
+            .lodging()
+            .counts
+            .strong
+            .store(usize::MAX, Ordering::Relaxed);
         assert!(weak.upgrade().is_none(), "no room for one more count");
         assert_eq!(
             Strong::strong_count(&count),
@@ -803,7 +977,7 @@ mod tests {
             "a refused upgrade leaves the counts as they were"
         );
         // Back to the one count held, so the drops below give the box back as it was made.
-        count.lodging().strong.store(1, Ordering::Relaxed);
+        count.lodging().counts.strong.store(1, Ordering::Relaxed);
         drop(weak);
         drop(count);
     }

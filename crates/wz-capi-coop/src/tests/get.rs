@@ -124,7 +124,15 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             view.payload().to_vec(),
         ));
     });
-    let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, fan, callback);
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(opts),
+        },
+        fan,
+        callback,
+    );
     (issued, leg)
 }
 
@@ -209,12 +217,13 @@ fn a_get_is_answered_and_ends_with_its_final() {
         let context = core::ptr::from_ref(inside)
             .cast_mut()
             .cast::<core::ffi::c_void>();
-        let issued = engine.get_on_wire(
-            "demo/g/a",
-            &WireKey::literal(),
-            &remote_get(),
-            None,
-            // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/g/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&remote_get()),
+            },
+            None, // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
             unsafe { ReplyCallback::raw(read_inside, context, Some(inside_ended)) },
         );
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
@@ -570,7 +579,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// bookkeeping at none of them: a leg held in the session's legs is the session's own ask, no
 /// write of what the face's peer declared, and its deadline is far off on a clock that stands
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
-/// left owed. Turned red by a leg held as a write of the face's tables (`Registry::asks`),
+/// left owed. Turned red by a leg held as a write of the face's tables (`registry::asks`),
 /// which owes the bookkeeping at the face's next look, once a get.
 #[cfg(not(wz_round))]
 #[test]
@@ -707,6 +716,123 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
             "the later get is handed its own answer alone"
         );
         assert_eq!(token.active(), 0);
+    });
+}
+
+/// One token cancels each get registered on it, each fan naming its own get's row, and no get of
+/// another token: two gets under one token both end with its cancel, and a third under another
+/// token stands until that token's. The CONTROL is the third get, open after the first cancel.
+/// Turned red by a fan that names a row other than its own get's
+/// (`CoopEngine::attach_after_issue`), which leaves one of the token's gets open or ends the other
+/// token's.
+#[test]
+fn a_token_ends_each_get_its_fans_name_and_no_other() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let other = CancellationToken::new().expect("a token place is free");
+        let mut asked = Vec::new();
+        for (key, on) in [
+            ("demo/g/a", &token),
+            ("demo/g/b", &token),
+            ("demo/g/c", &other),
+        ] {
+            let fan = register_fan(on)
+                .expect("the test's heap")
+                .expect("a fresh token registers");
+            let (issued, leg) = ask(&engine, key, &remote_get(), Some(&fan), Some(fan.clone()));
+            drop(fan);
+            assert_eq!(issued, Ok(1));
+            asked.push(leg);
+        }
+        token.cancel();
+        assert!(
+            ended(&asked[0]) && ended(&asked[1]),
+            "both gets of the token ended with its cancel"
+        );
+        assert!(!ended(&asked[2]), "CONTROL: the other token's get stands");
+        assert_eq!(token.active(), 0);
+        other.cancel();
+        assert!(ended(&asked[2]), "its own token ends it");
+    });
+}
+
+/// The gets one owner asked ([`ReplyCallback::of_owner`]): the tag each handed back at its end.
+#[derive(Default)]
+struct Owner {
+    ended: Mutex<Vec<u64>>,
+}
+
+/// An owner's get's call: the test reads no reply of it.
+unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+
+/// An owner's get's end: its tag kept on the owner.
+unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
+    // SAFETY: the owner is an `Owner` the test leaked.
+    unsafe { &*owner.cast::<Owner>() }
+        .ended
+        .lock()
+        .unwrap()
+        .push(tag);
+}
+
+/// Ask a get on `keyexpr` of `owner`'s, tagged `tag`.
+fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+) -> Result<usize, Refusal> {
+    let owner = core::ptr::from_ref(owner)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
+    engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&remote_get()),
+        },
+        None,
+        callback,
+    )
+}
+
+/// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
+/// of another owner: two gets of one owner both end with the walk, and a third of another owner
+/// stands until its own owner's. The CONTROL is the third get, open after the first walk. Turned
+/// red by a walk that picks no row by its owner (`ReplyRow::owned_by`), which ends the other
+/// owner's get or leaves this one's open, or by an end that hands back another tag.
+#[test]
+fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let first: &'static Owner = Box::leak(Box::default());
+        let second: &'static Owner = Box::leak(Box::default());
+        for (key, owner, tag) in [
+            ("demo/g/a", first, 1),
+            ("demo/g/b", first, 2),
+            ("demo/g/c", second, 3),
+        ] {
+            assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
+        }
+        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(first).cast(), true);
+        let mut ended = first.ended.lock().unwrap().clone();
+        ended.sort_unstable();
+        assert_eq!(ended, [1, 2], "each of the owner's gets ended once");
+        assert!(
+            second.ended.lock().unwrap().is_empty(),
+            "CONTROL: the other owner's get stands"
+        );
+        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(second).cast(), true);
+        assert_eq!(
+            *second.ended.lock().unwrap(),
+            [3],
+            "its own owner's walk ends it"
+        );
     });
 }
 
@@ -872,12 +998,13 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         let opts = remote_get();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = engine.get_on_wire(
-                "demo/g/a",
-                &WireKey::literal(),
-                &opts,
-                Some(&fan),
-                // SAFETY: the counter outlives the get: the test reads its end below.
+            issued = engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/g/a",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                Some(&fan), // SAFETY: the counter outlives the get: the test reads its end below.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
         });
@@ -922,12 +1049,13 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
             .cast::<core::ffi::c_void>();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = engine.get_on_wire(
-                "demo/g/a",
-                &WireKey::literal(),
-                &opts,
-                None,
-                // SAFETY: the counter is a static, which outlives every get.
+            issued = engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/g/a",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None, // SAFETY: the counter is a static, which outlives every get.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
         });
@@ -1127,5 +1255,44 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             "no write reached the stand-in"
         );
         assert!(!ended(&first), "the first get is still open");
+    });
+}
+
+/// A get of either kind enters by the session's one get, its kind read as data: a build with no
+/// liveliness get refuses the tokens' kind as not built, its callback dropped once in the call,
+/// and asks no query in its place. Turned red by a get of the tokens issued as a query, or one
+/// whose callback outlives the refusal.
+#[cfg(not(feature = "liveliness-get"))]
+#[test]
+fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let leg = Arc::new(Mutex::new(Leg::default()));
+        let ends = Ends::mint(&leg);
+        let callback = ReplyCallback::shared(move |_: &dyn ReplyView| {
+            let _held = &ends;
+        });
+        let refused = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/g/**",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                },
+            },
+            None,
+            callback,
+        );
+        assert_eq!(refused, Err(Refusal::NotBuilt));
+        assert!(ended(&leg), "its callback was dropped in the call");
+        assert_eq!(leg.lock().unwrap().minted, 1, "one callback, dropped once");
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.queries),
+            0,
+            "no query was asked in its place"
+        );
     });
 }

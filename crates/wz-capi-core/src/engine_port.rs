@@ -213,9 +213,98 @@ impl wz_capi_port::face_record::FaceFeed for SharedSession {
     }
 }
 
+/// The one value of a C ABI's the session keeps for its life ([`SessionEngine::keep_abi_value`]):
+/// a block of the heap of the value's layout, and the drop the ABI handed with it, run once as the
+/// session goes, after its other fields, the record of its faces' watchers among them.
+pub(crate) struct AbiValue(std::sync::Mutex<Option<KeptValue>>);
+
+/// A value an ABI kept: its block, its layout and its drop.
+struct KeptValue {
+    place: core::ptr::NonNull<u8>,
+    layout: core::alloc::Layout,
+    drop: unsafe fn(core::ptr::NonNull<u8>),
+}
+
+// SAFETY: the block is the session's, reached from any thread under the lock and by the ABI that
+// kept it, whose value `keep_abi_value`'s contract says any thread reaches.
+unsafe impl Send for KeptValue {}
+
+impl AbiValue {
+    /// None kept yet.
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// The value kept, under its lock.
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<KeptValue>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep a value of `layout` dropped by `drop`: a block of the heap for it, once; none for a
+    /// value of no bytes, a second value, or a heap that refuses the block.
+    fn keep(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        let mut held = self.held();
+        if held.is_some() || layout.size() == 0 {
+            return None;
+        }
+        // SAFETY: the layout's size is not zero.
+        let place = core::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })?;
+        *held = Some(KeptValue {
+            place,
+            layout,
+            drop,
+        });
+        Some(place)
+    }
+
+    /// Where the value kept lies, none before it was kept.
+    fn kept(&self) -> Option<core::ptr::NonNull<u8>> {
+        self.held().as_ref().map(|kept| kept.place)
+    }
+}
+
+impl Drop for AbiValue {
+    fn drop(&mut self) {
+        let Some(KeptValue {
+            place,
+            layout,
+            drop,
+        }) = self.held().take()
+        else {
+            return;
+        };
+        // SAFETY: the ABI wrote a value in the block when it kept it, which this drop is the one
+        // of, and the block is given back once, after it; nothing reaches the value once the
+        // session went.
+        unsafe {
+            drop(place);
+            std::alloc::dealloc(place.as_ptr(), layout);
+        }
+    }
+}
+
 impl SessionEngine for SharedSession {
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
+    }
+
+    // A block of the heap the session keeps for its life (`AbiValue`).
+    unsafe fn keep_abi_value(
+        &self,
+        layout: core::alloc::Layout,
+        drop: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Option<core::ptr::NonNull<u8>> {
+        self.abi_value.keep(layout, drop)
+    }
+
+    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
+        self.abi_value.kept()
     }
 
     fn session_zid(&self) -> SessionZid {
@@ -411,17 +500,46 @@ impl SessionEngine for SharedSession {
         )
     }
 
+    // Read off the entry the id names, whose text stays where it is while the entry does.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
+            SharedSession::entity_key(self, id)
+        })
+    }
+
+    // The entry is the one the id its box keeps names.
+    unsafe fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+    ) -> wz_capi_port::KeyView {
+        // SAFETY: the caller's.
+        unsafe { SharedSession::key_of_loan(self, words) }
+    }
+
+    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::entity_key_loan(self, row.as_id()?)
+    }
+
     // The registry names its entities by their ids, which the rows it answers are.
     fn undeclare_entity(&self, row: EntityRow) {
         if let Some(id) = row.as_id() {
             SharedSession::undeclare_entity(self, id);
         }
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     fn undeclare_entity_detached(&self, row: EntityRow) {
         if let Some(id) = row.as_id() {
             SharedSession::undeclare_entity_detached(self, id);
         }
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -476,15 +594,7 @@ impl SessionEngine for SharedSession {
         filter: FilterId,
         sink: MatchingSink,
     ) -> Result<MatchId, Refusal> {
-        let (plane, keyexpr, count_local) =
-            SharedSession::write_filter_facts(self, filter).ok_or(Refusal::Closed)?;
-        Ok(SharedSession::declare_plane_matching_listener(
-            self,
-            plane,
-            keyexpr,
-            sink,
-            count_local,
-        ))
+        SharedSession::declare_filter_matching_listener(self, filter, sink)
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
@@ -498,12 +608,45 @@ impl SessionEngine for SharedSession {
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A closed session declares nothing: a filter on it would hold every write back for good.
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
-        SharedSession::declare_write_filter(self, plane, keyexpr.to_owned(), wire, ask, count_local)
+        let declared = SharedSession::declare_write_filter(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            wire,
+            ask,
+            count_local,
+        )?;
+        // Stated before the filter's id is handed out, so nothing reads the entry without it.
+        SharedSession::keep_write_filter_schema(self, declared.id, schema);
+        Ok(declared)
+    }
+
+    // The entry's box holds the words, which stay where they are while the entries move.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::filter_key_loan(self, id)
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        SharedSession::filter_facts(self, id)
+    }
+
+    // The entry's boxed bytes stay where they are while the entries move.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        SharedSession::filter_schema(self, id)
     }
 
     fn write_filter_active(&self, id: FilterId) -> bool {
@@ -521,15 +664,13 @@ impl SessionEngine for SharedSession {
     fn put_plain_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        declared: KeyexprRef,
         payload: &[u8],
         params: &PlainPutParams,
     ) -> FilteredPut {
         // This engine names a plain put's key on each face from that face's own record of the
-        // session's declarations, which it keys by id: a row of the session's tables is no row of
-        // a face's, so the id is what it reads.
-        SharedSession::put_plain_filtered(self, filter, keyexpr, declared.id, payload, params)
+        // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
+        // writes name the whole key by.
+        SharedSession::put_plain_filtered(self, filter, payload, params)
     }
 
     fn keep_write_filter_plain(
@@ -547,8 +688,6 @@ impl SessionEngine for SharedSession {
     fn publish_filtered(
         &self,
         filter: FilterId,
-        keyexpr: &str,
-        wire: &WireKey,
         payload: &[u8],
         opts: Option<&PublishOptions>,
     ) -> FilteredPut {
@@ -562,13 +701,18 @@ impl SessionEngine for SharedSession {
                     FilteredPut::NotPlain
                 }
             }
-            None => SharedSession::put_kept_plain(self, filter, keyexpr, payload),
+            None => SharedSession::put_kept_plain(self, filter, payload),
             Some(opts) => {
                 if SharedSession::write_filter_holds_back(self, filter) {
                     return FilteredPut::Suppressed;
                 }
+                // On the key the filter's entry keeps, named as it names it; a filter gone has no
+                // entity to write for.
+                let Some((keyexpr, wire)) = SharedSession::filter_wire(self, filter) else {
+                    return FilteredPut::Suppressed;
+                };
                 FilteredPut::Sent(SharedSession::publish_on_wire_all(
-                    self, keyexpr, wire, payload, opts,
+                    self, &keyexpr, &wire, payload, opts,
                 ))
             }
         }
@@ -608,31 +752,39 @@ impl SessionEngine for SharedSession {
     fn release_held(&self, id: wz_capi_port::HeldQueryId) {
         self.kept_queries.release(id);
     }
-    // One leg per connected face, as the snapshot get always fanned; it asks by the literal key,
-    // which the runtime's liveliness get has no other form of, so `ask`'s `wire` is not read.
-    #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_wire(
-        &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
-        fan: Option<&crate::cancellation::CancellableFan>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(ask, LinkRestriction::Any, fan, callback)
-    }
-
+    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
+    // snapshot get always fanned, asked by the literal key, which the runtime's liveliness get has
+    // no other form of, so the ask's `wire` is not read for them.
     #[cfg(feature = "query")]
-    fn get_on_wire(
+    fn get(
         &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
+        let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
+        let opts = match of {
+            wz_capi_port::GetOf::Query(opts) => opts,
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                return self.liveliness_get_on_port(
+                    keyexpr,
+                    (timeout_ms, told),
+                    LinkRestriction::Any,
+                    fan,
+                    callback,
+                );
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => return Err(Refusal::NotBuilt),
+        };
         // A closed session asks nothing; one that is open but reaches nobody issues no leg.
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
+        // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let fan = fan.or(own.as_deref());
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
@@ -659,6 +811,60 @@ impl SessionEngine for SharedSession {
         Ok(issued)
     }
 
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscriber's callback ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                row,
+                machine,
+                life,
+                |held| SharedSession::keep_until_let_go(self, id, held),
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    // The column held by the side row's callback too, let go of with it after its last call.
+    #[cfg(feature = "advanced")]
+    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
+            SharedSession::keep_until_let_go(self, id, held)
+        });
+        if tied {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SharedSession::now_ms(self)
+        });
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    #[cfg(feature = "query")]
+    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait);
+    }
+
     #[cfg(all(feature = "transport-shm", feature = "query"))]
     fn get_shm_on_wire(
         &self,
@@ -674,9 +880,9 @@ impl SessionEngine for SharedSession {
         }
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
-        // Each leg holds a count of the get's one callback, as `get_on_wire`'s does.
+        // Each leg holds a count of the get's one callback, as `get`'s does.
         let callback = Arc::new(callback);
-        // `get_on_wire`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
+        // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
         // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
         // whose value is a chunk names its key literally, as the registry's own getter does, so
         // `wire` is not used.
@@ -790,15 +996,25 @@ impl SessionEngine for SharedSession {
         }
     }
 
+    // The liveliness tokens on the links of `links`; a query states its links in its options, so
+    // one asked with a set here is refused as the provided answer refuses it.
     #[cfg(feature = "liveliness-get")]
-    fn liveliness_get_on_link_set(
+    fn get_on_link_set(
         &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
+        ask: wz_capi_port::GetAsk<'_, '_>,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(ask, links, fan, callback)
+        match ask.of {
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                self.liveliness_get_on_port(ask.keyexpr, (timeout_ms, told), links, fan, callback)
+            }
+            wz_capi_port::GetOf::Query(_) => {
+                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
+                SessionEngine::get(self, ask, fan, callback)
+            }
+        }
     }
 }
 
@@ -835,7 +1051,8 @@ impl SharedSession {
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_port(
         &self,
-        ask: wz_capi_port::LivelinessGetAsk<'_>,
+        keyexpr: &str,
+        (timeout_ms, told): (u32, wz_session_core::reply_sink::DeadlineTold),
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         callback: wz_capi_port::ReplyCallback,
@@ -845,14 +1062,7 @@ impl SharedSession {
         }
         let callback = Arc::new(callback);
         let mut leg = || self.face_leg(&callback);
-        Ok(self.liveliness_get_on_links(
-            ask.keyexpr,
-            ask.timeout_ms,
-            ask.told,
-            links,
-            fan,
-            &mut leg,
-        ))
+        Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
     }
 }
 

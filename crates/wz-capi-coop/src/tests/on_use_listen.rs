@@ -17,7 +17,7 @@ use super::Engine;
 /// another face the second is too. The bound is the face table's count, which
 /// `Core::takes_a_face` asks before a link is given a face (`Core::faces_full`), and behind it
 /// the index of the held faces, counted at the open to the sets the plan counts
-/// (`Registry::add_face`). Turned red by a take of a face that asks neither, which gives the
+/// (`Sets::face_places`). Turned red by a take of a face that asks neither, which gives the
 /// second connection a face and keeps it open.
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]

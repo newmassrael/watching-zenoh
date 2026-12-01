@@ -4288,12 +4288,9 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
     publisher: *const crate::pubsub::z_loaned_publisher_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
-        match crate::abi::handle_ref::<
-            crate::pubsub::z_loaned_publisher_t,
-            crate::pubsub::PublisherState,
-        >(publisher)
-        {
-            Some(state) => state.loaned_keyexpr(),
+        // SAFETY: the caller's: a null or live loaned publisher.
+        match unsafe { crate::pubsub::publisher_at(publisher.cast()) } {
+            Some(handle) => handle.loaned_keyexpr(),
             None => core::ptr::null(),
         }
     })
@@ -4308,13 +4305,9 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
 pub unsafe extern "C" fn z_publisher_id(
     publisher: *const crate::pubsub::z_loaned_publisher_t,
 ) -> crate::entity::z_entity_global_id_t {
+    // SAFETY: the caller's: a null or live loaned publisher.
     entity_id_of(
-        crate::abi::handle_at::<_, crate::pubsub::PublisherState>(publisher).map(|state| {
-            // SAFETY: the caller's: a live loaned publisher names a live state in its place.
-            let engine = unsafe { crate::object_slot::entity_engine(state) };
-            // SAFETY: as above.
-            (engine.zid(), unsafe { (*state).entity_id() })
-        }),
+        unsafe { crate::pubsub::publisher_at(publisher.cast()) }.map(|handle| handle.global_id()),
     )
 }
 
@@ -4366,16 +4359,13 @@ pub unsafe extern "C" fn z_querier_id(
 pub unsafe extern "C" fn z_subscriber_keyexpr(
     subscriber: *const crate::pubsub::z_loaned_subscriber_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    crate::ffi::guard_val(|| {
-        match crate::abi::handle_ref::<
-            crate::pubsub::z_loaned_subscriber_t,
-            crate::pubsub::SubscriberState,
-        >(subscriber)
-        {
-            Some(state) => &state.loaned_keyexpr as *const crate::abi::z_loaned_keyexpr_t,
+    // The loan lies in the subscription's row, where its declaration wrote it.
+    crate::ffi::guard_val(
+        || match crate::entity_handle::entity_of(subscriber.cast()) {
+            Some(handle) => handle.key_loan(),
             None => core::ptr::null(),
-        }
-    })
+        },
+    )
 }
 
 /// A subscriber's global entity id (pico `z_subscriber_id`).
@@ -4392,13 +4382,25 @@ pub unsafe extern "C" fn z_subscriber_keyexpr(
 pub unsafe extern "C" fn z_subscriber_id(
     subscriber: *const crate::pubsub::z_loaned_subscriber_t,
 ) -> crate::entity::z_entity_global_id_t {
+    row_entity_id(subscriber.cast())
+}
+
+/// The global id of an entity whose block holds its handle, its session's engine and its row
+/// ([`crate::entity_handle::EntityHandle`]): a subscriber's, a liveliness subscriber's and a
+/// queryable's. One body for every such door, the eid read off the session's record of the row and
+/// the zid off the session, never a copy the handle keeps; a closed session holds no record, and
+/// the null id is answered, as zenoh-pico answers an entity of a closed session.
+///
+/// # Safety
+/// `loaned` is null or a live loaned subscriber or queryable.
+#[cfg(feature = "unstable-api")]
+#[inline(never)]
+unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global_id_t {
     entity_id_of(
-        crate::abi::handle_at::<_, crate::pubsub::SubscriberState>(subscriber).and_then(|state| {
-            // SAFETY: the caller's: a live loaned subscriber names a live state.
-            let engine = unsafe { crate::object_slot::entity_engine(state) };
-            // SAFETY: as above.
-            let row = unsafe { (*state).row() }?;
-            let eid = wz_capi_port::SessionEngine::entity_id_of(&**engine, row)?;
+        // SAFETY: the caller's.
+        unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
+            let engine = handle.engine();
+            let eid = wz_capi_port::SessionEngine::entity_id_of(&**engine, handle.row())?;
             Some((engine.zid(), eid))
         }),
     )
@@ -4413,7 +4415,7 @@ pub unsafe extern "C" fn z_subscriber_id(
 pub unsafe extern "C" fn z_queryable_id(
     queryable: *const crate::query::z_loaned_queryable_t,
 ) -> crate::entity::z_entity_global_id_t {
-    entity_id_of(crate::query::queryable_identity(queryable))
+    row_entity_id(queryable.cast())
 }
 
 /// An advanced publisher's global entity id (pico `ze_advanced_publisher_id`).
@@ -5275,6 +5277,103 @@ pub(crate) fn listening_on_loopback_with(
             Z_OK
         );
         session
+    }
+}
+
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    feature = "peer",
+    feature = "queryable",
+    feature = "unstable-api"
+))]
+mod row_entity_id_tests {
+    use super::*;
+    use crate::abi::z_loaned_keyexpr_t;
+    use crate::pubsub::{
+        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_owned_closure_sample_t,
+        z_owned_subscriber_t, z_subscriber_drop, z_subscriber_loan, z_subscriber_move,
+    };
+    use crate::query::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+        z_owned_queryable_t, z_queryable_drop, z_queryable_loan, z_queryable_move,
+    };
+
+    /// A subscriber's and a queryable's ids are read by the one body over their rows
+    /// (`row_entity_id`): each carries the session's zid and an eid of its own, the two told
+    /// apart, a door answers the body's id for its handle, and a null pointer or a block whose
+    /// entity went answers the null id. The CONTROL is the session's own id, whose zid both share.
+    /// Turned red by a door that reads its id anywhere but its row, or a body that answers one
+    /// entity's eid for the other's handle.
+    #[test]
+    fn a_subscriber_and_a_queryable_are_named_by_their_rows_through_one_body() {
+        let mut session = listening_on_loopback();
+        let key = "demo/row/id";
+        let keyexpr = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: every pointer is to a live value of this frame; the closures call nothing, and
+        // each entity declared is let go of once below.
+        unsafe {
+            let zs = z_session_loan(&session);
+            let own = z_session_id(zs);
+            assert_ne!(own.zid.id, [0u8; 16], "CONTROL: the session has a zid");
+
+            let mut sample: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut sample, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    zs,
+                    &mut subscriber,
+                    &keyexpr,
+                    z_closure_sample_move(&mut sample),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let mut query: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut query, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    zs,
+                    &mut queryable,
+                    &keyexpr,
+                    z_closure_query_move(&mut query),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+
+            let sub_id = z_subscriber_id(z_subscriber_loan(&subscriber));
+            let qbl_id = z_queryable_id(z_queryable_loan(&queryable));
+            assert_eq!(sub_id.zid.id, own.zid.id, "the session's zid");
+            assert_eq!(qbl_id.zid.id, own.zid.id, "the session's zid");
+            assert_ne!(sub_id.eid, qbl_id.eid, "each its own row's eid");
+            let body = row_entity_id(z_queryable_loan(&queryable).cast());
+            assert_eq!(
+                (body.zid.id, body.eid),
+                (qbl_id.zid.id, qbl_id.eid),
+                "the door answers the body's id"
+            );
+            let null = row_entity_id(core::ptr::null());
+            assert_eq!((null.zid.id, null.eid), ([0u8; 16], 0), "a null pointer");
+
+            z_queryable_drop(z_queryable_move(&mut queryable));
+            let gone = z_queryable_id(z_queryable_loan(&queryable));
+            assert_eq!(
+                (gone.zid.id, gone.eid),
+                ([0u8; 16], 0),
+                "an entity that went"
+            );
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            z_session_drop(z_session_move(&mut session));
+        }
     }
 }
 

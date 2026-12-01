@@ -500,6 +500,7 @@ pub mod encoding;
 #[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
 mod endpoint;
 pub mod entity;
+mod entity_handle;
 #[cfg(feature = "event-ring")]
 pub mod event_log;
 // What the doors of the additional features (end-to-end protection, reception supervision, instance
@@ -522,8 +523,8 @@ mod door;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
-// The record a pending get keeps in its row: the program's gets and the advanced subscriber's.
-#[cfg(any(feature = "query", feature = "advanced"))]
+// The record a pending get of the program's keeps in its place.
+#[cfg(feature = "query")]
 mod get_row;
 // A get addressed to one node by its zenoh id: a wz door (`zext.h`), refused while the build's
 // `targeted-query` policy is off.

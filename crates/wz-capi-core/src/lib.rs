@@ -63,7 +63,12 @@ pub mod codec;
 mod deliveries;
 pub mod drive;
 pub mod encoding_ids;
+// Subscribers whose callbacks share one machine, held as a column of their row.
+#[cfg(feature = "advanced")]
+pub mod column;
 pub mod fan_undo;
+// A periodic job and the column that owns it, held together.
+pub mod held_job;
 // This engine as the port's `SessionEngine` (wz-capi-port): the face registry's own operations,
 // reached by an ABI that names no engine.
 mod engine_port;

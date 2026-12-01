@@ -6,7 +6,7 @@
 //! sample, the timeout of a get, and the bookkeeping of the gets in flight.
 //!
 //! Each is a plain function or value over strings, numbers and a sample, so the host that issues
-//! the get (a runtime session's `query` or an engine's `get_on_wire`) does not decide any of it
+//! the get (a runtime session's `query` or an engine's `get`) does not decide any of it
 //! again.
 
 #[cfg(feature = "advanced-recovery")]

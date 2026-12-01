@@ -1175,11 +1175,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # of the group drive's types, selected by the cooperative C engine's
                 # `resource-snapshot`, which no MCU image selects.
                 "resource-snapshot",
-                # The rows a group session's host keeps for departures not told yet
-                # (`MulticastSessionSeed::with_rows_held`): a method of the group drive's seed
-                # under an `all(..)` with `alloc`, selected by the cooperative C engine's
-                # `connectivity`, which no MCU image selects.
-                "face-departures",
                 "session-slot",
                 "test-support",
                 "transport-multicast",
@@ -1721,9 +1716,6 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             # group drive (`MulticastPump::attach_meter`, `MulticastSessionSeed::with_meter`),
             # which the second clause reads off the sites.
             "resource-snapshot",
-            # `face-departures` joins with its OFF_AXIS row: its site is a method of the group
-            # drive's seed under an `all(..)`, which the second clause reads off the sites.
-            "face-departures",
             "session-slot",
             "test-support",
             "transport-multicast",

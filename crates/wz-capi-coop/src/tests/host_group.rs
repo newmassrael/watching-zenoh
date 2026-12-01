@@ -152,6 +152,7 @@ fn subscriber_filter(session: &Engine, keyexpr: &str) -> wz_capi_port::FilterId 
             &WireKey::literal(),
             None,
             false,
+            None,
         )
         .expect("a session with ids left declares a filter")
         .id
