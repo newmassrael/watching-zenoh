@@ -2068,11 +2068,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     callback: *mut crate::matching::z_moved_closure_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        crate::matching::declare_on_filter(
-            advanced_publisher_filter(publisher),
-            Some(listener),
-            callback,
-        )
+        crate::matching::declare_on_filter(advanced_publisher_filter(publisher), listener, callback)
     })
 }
 
@@ -2087,9 +2083,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_background_matching_liste
     publisher: *const ze_loaned_advanced_publisher_t,
     callback: *mut crate::matching::z_moved_closure_matching_status_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        crate::matching::declare_on_filter(advanced_publisher_filter(publisher), None, callback)
-    })
+    // pico's background door is its handle door with a null slot, one body for both.
+    ze_advanced_publisher_declare_matching_listener(publisher, core::ptr::null_mut(), callback)
 }
 
 /// The write filter a matching watch on an advanced publisher is declared on: its wrapped
