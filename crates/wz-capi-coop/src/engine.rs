@@ -12306,7 +12306,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`). A plain
         // put's way lies in its filter's row, so it is not known before the take: it is taken as a
-        // put that may not be dropped, as it was before it was one body with the publish.
+        // put that may not be dropped, as it was before it was one body with the publish. Where
+        // each face's leg is sent after the take, the legs are judged by the way the take read
+        // (`Self::put_on_faces`).
         let (droppable, remote) = match put.by {
             PutBy::Options(opts) => (
                 face_send::droppable(
@@ -13007,6 +13009,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     (opts.kind, meta, send, head, None, None, Some(key), keyexpr)
                 }
             };
+        // Whether the put may be dropped, by which each leg's place is tried or waited for
+        // (`Self::on_face_legs`, `Self::put_on_group_rows`): a plain put's way is read under the
+        // take, which takes it as one that may not be dropped before it knows, so its legs are
+        // judged by the way the take read, its reliability and congestion as its send carries
+        // them, as a put by options is judged by its options.
+        let droppable = match put.by {
+            PutBy::Options(_) => droppable,
+            PutBy::Plain(_) => face_send::droppable(
+                send.reliable,
+                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+            ),
+        };
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,

@@ -723,16 +723,20 @@ mod stalled_link {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::rc::Rc;
 
-    use wz_capi_port::{FanoutError, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{
+        FanoutError, FilterId, FilterPlane, FilteredPut, KeyHold, SessionDrive, SessionEngine,
+        WireKey,
+    };
     use wz_runtime_coop::ClockSource;
+    use wz_session_core::declare_form::InterestAsk;
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::session_init_params::{HeldDrop, TxQueueConf, WAIT_BEFORE_CLOSE_US};
 
-    use super::super::sim::{each_seed, IpEngine, Sim, STAND_IN_AT};
-    use super::super::{client_config, config_zid, CatchAll, ROUTER_ZID};
+    use super::super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
+    use super::super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
     use crate::{CoopConfig, EngineHold};
 
     /// How long a blocking publish waits for room before the session is closed, in microseconds.
@@ -754,10 +758,11 @@ mod stalled_link {
             .with_congestion_control(congestion)
     }
 
-    /// What the droppable publish made inside a blocking one's wait came to.
-    struct Dropped {
+    /// What the droppable publish made inside a blocking one's wait came to, `A` its answer: a
+    /// publish's, or a declared publisher's put through its write filter.
+    struct Dropped<A = Result<usize, FanoutError>> {
         /// Its answer.
-        answer: Result<usize, FanoutError>,
+        answer: A,
         /// The session's clock it took.
         took_us: u64,
         /// Whether the session was closed when it returned.
@@ -800,16 +805,28 @@ mod stalled_link {
         payload: &'static [u8],
         options: PublishOptions<'static>,
     ) -> Rc<RefCell<Option<Dropped>>> {
+        let wire_key = WireKey::literal();
+        beside_the_wait_by(sim, publisher, move |publisher| {
+            publisher.publish_on_wire_all(key, &wire_key, payload, &options)
+        })
+    }
+
+    /// Have `publisher` make the put `put` inside the next wait a stream's sender makes for room
+    /// withheld, as [`beside_the_wait`]: what it came to, once it has run.
+    fn beside_the_wait_by<A: 'static>(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        put: impl FnOnce(&EngineHold<IpEngine>) -> A + 'static,
+    ) -> Rc<RefCell<Option<Dropped<A>>>> {
         let kept = Rc::new(RefCell::new(None));
         let into = Rc::clone(&kept);
         let publisher = EngineHold::clone(publisher);
         let clock = sim.clock();
         sim.beside_withheld_room(move || {
-            let wire_key = WireKey::literal();
             let started = clock.now_us();
             let mut answer = None;
             let allocations = super::super::redial_heap::counted(|| {
-                answer = Some(publisher.publish_on_wire_all(key, &wire_key, payload, &options));
+                answer = Some(put(&publisher));
             });
             *into.borrow_mut() = Some(Dropped {
                 answer: answer.expect("the droppable publish ran"),
@@ -841,14 +858,26 @@ mod stalled_link {
         publisher: &EngineHold<IpEngine>,
         beside: &RefCell<Option<Dropped>>,
     ) -> u64 {
-        for _ in 0..FILL_AT_MOST {
-            let started = sim.clock().now_us();
+        hold_with_a_blocking_put(sim, publisher, beside, |publisher| {
             let _ = publisher.publish_on_wire_all(
                 "demo/stall",
                 &WireKey::literal(),
                 b"blocking",
                 &publish(CongestionControl::Block),
             );
+        })
+    }
+
+    /// [`hold_with_a_blocking_publish`] by the blocking put `blocking` makes on `publisher`.
+    fn hold_with_a_blocking_put<A>(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        beside: &RefCell<Option<Dropped<A>>>,
+        blocking: impl Fn(&EngineHold<IpEngine>),
+    ) -> u64 {
+        for _ in 0..FILL_AT_MOST {
+            let started = sim.clock().now_us();
+            blocking(publisher);
             let took_us = sim.clock().now_us() - started;
             if beside.borrow().is_some() {
                 return took_us;
@@ -1032,6 +1061,114 @@ mod stalled_link {
             assert_eq!(
                 seen.unsent_drops, 1,
                 "the dropped publish is counted as the transport's drop"
+            );
+        });
+    }
+
+    /// A publisher declared on `key` by `publisher`, whose put with no options of its own goes
+    /// the plain way `congestion` names, as a pico program's declared publisher puts
+    /// (`SessionEngine::publish_filtered` with none): its write filter is named by the key's own
+    /// declaration, the way is kept on the filter's row, and the session is stepped until
+    /// `peer`'s subscriber opened the filter. The hold of the key's declaration is the caller's.
+    fn declared_publisher(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        peer: &StandIn,
+        key: &'static str,
+        congestion: CongestionControl,
+    ) -> (KeyHold, FilterId) {
+        let hold = publisher
+            .acquire_keyexpr(key)
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = publisher
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &wire,
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(key),
+                    aggregate: false,
+                }),
+                false,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let params = publish(congestion)
+            .plain_put_params()
+            .expect("a put with no options of its own is plain");
+        publisher.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        peer.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.steps_until(
+            publisher,
+            0,
+            "the peer's subscriber to open the filter",
+            || !publisher.write_filter_active(filter),
+        );
+        (hold, filter)
+    }
+
+    /// Under the pico profile, a declared publisher's put that may be dropped, made while a
+    /// declared publisher's blocking put waits for room on the full link, is dropped at once and
+    /// its caller told, as zenoh-pico's dropping put fails on the transmit lock the blocking send
+    /// holds (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). Both
+    /// put with no options of their own, so each goes the plain way its filter's row keeps, read
+    /// under the take that decides the put, and the blocking one waits with its face's send place
+    /// held and nothing of the session. Turned red by a leg judged before that take as one that
+    /// may not be dropped, which waits for the face's place behind the blocking put's whole wait.
+    #[test]
+    fn under_the_pico_profile_a_declared_publishers_droppable_put_is_dropped_at_once() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = stalling_publisher(&sim, 0xb9, picos());
+            let (_blocking_key, blocking) = declared_publisher(
+                &sim,
+                &publisher,
+                &peer,
+                "demo/stall",
+                CongestionControl::Block,
+            );
+            let (_dropping_key, dropping) = declared_publisher(
+                &sim,
+                &publisher,
+                &peer,
+                "demo/dropped",
+                CongestionControl::Drop,
+            );
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            let beside = beside_the_wait_by(&sim, &publisher, move |publisher| {
+                publisher.publish_filtered(dropping, b"dropped", None)
+            });
+            let waited_us = hold_with_a_blocking_put(&sim, &publisher, &beside, |publisher| {
+                let _ = publisher.publish_filtered(blocking, b"blocking", None);
+            });
+            sim.steps_until_closed(
+                &publisher,
+                "the session to close after the blocking put's wait",
+            );
+            let dropped = beside
+                .borrow_mut()
+                .take()
+                .expect("CONTROL: the droppable put ran while the blocking one waited for room");
+            assert_eq!(
+                dropped.answer,
+                FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+                "the droppable put was dropped on the held face and its caller told"
+            );
+            assert_eq!(
+                dropped.took_us, 0,
+                "the droppable put waited behind the blocking one"
+            );
+            assert!(!dropped.closed, "a dropped put does not close the session");
+            assert!(
+                waited_us >= CLOSE_WAIT_US,
+                "CONTROL: a blocking put returned after {waited_us} us, before its \
+                 {CLOSE_WAIT_US} us"
             );
         });
     }
