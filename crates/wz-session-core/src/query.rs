@@ -119,9 +119,11 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    Arrival, EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals,
-    StagesReplies,
+    EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
 };
+// The owned dispatch, the heap profile's, takes each request as an arrival of its own.
+#[cfg(all(feature = "codec-request", feature = "alloc"))]
+use crate::reply_stage::Arrival;
 // The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
 // with no allocator stages through `ReplyParts`.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
