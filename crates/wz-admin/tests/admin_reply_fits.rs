@@ -176,6 +176,10 @@ impl RequestFinals for OwedFinals {
     }
 
     fn close(&mut self, _rid: wz_session_core::wire_id::RequestId) {}
+
+    fn forget(&mut self, _rid: wz_session_core::wire_id::RequestId) {
+        self.owed += 1;
+    }
 }
 
 fn no_aliases() -> hashbrown::HashMap<u64, String> {

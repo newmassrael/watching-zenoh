@@ -47,7 +47,7 @@ use super::{
 };
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
 use crate::network_message::{RequestExts, RequestRead};
-use crate::reply_stage::{ReplyStage, RequestFinals};
+use crate::reply_stage::{Arrival, ReplyStage, RequestFinals};
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -242,11 +242,14 @@ impl QueryPeer {
         let request = &lent.read.view;
         // As the owned path: a Query that would owe a Final the table cannot
         // hold is refused before any queryable runs, and counted.
-        if matches!(request.body, RequestViewVariant::CodecZenohQuery(_))
-            && !pending_final_rids.arrive(request.rid)
-        {
-            return;
-        }
+        let arrival = if matches!(request.body, RequestViewVariant::CodecZenohQuery(_)) {
+            match Arrival::of(&mut *pending_final_rids, request.rid) {
+                Some(arrival) => arrival,
+                None => return,
+            }
+        } else {
+            Arrival::untaken(&mut *pending_final_rids, request.rid)
+        };
         // The target and the QoS come off the entries the reader kept of the Request's chain, and
         // the QoS the terminator carries is the one the replies inherit: the one the host's
         // ingress gave the record, where it gave one.
@@ -265,29 +268,30 @@ impl QueryPeer {
                 if outcome.owes_final(self.answers_unresolved_queries()) {
                     // The terminator carries the query's QoS, read by the rule
                     // the owned path reads it by.
-                    pending_final_rids.owe_final(request.rid, qos);
+                    arrival.owe_final(qos);
                 } else {
-                    pending_final_rids.close(request.rid);
+                    arrival.close();
                 }
             }
             #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
-            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => self
-                .dispatch_owned_projection(
+            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => {
+                // The owned projection arrives again and owes the Final there.
+                arrival.hand_on();
+                self.dispatch_owned_projection(
                     queryables,
                     cx,
                     lent,
                     spaces,
                     pending_replies,
                     pending_final_rids,
-                ),
+                );
+            }
             // With no allocator there is no owned projection to fall back on, and a build that
             // lends only (`rx-lent-only`) links none, so a Request the lent form cannot represent
             // reaches no queryable, and is owed its Final as a query that matched nobody is: the
             // requester's query ends with no reply, where a refused one would be left to time out.
             #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
-            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => {
-                pending_final_rids.owe_final(request.rid, qos);
-            }
+            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => arrival.owe_final(qos),
         }
     }
 
@@ -322,27 +326,27 @@ impl QueryPeer {
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(None);
         };
-        if !pending_final_rids.arrive(request.rid) {
+        let Some(arrival) = Arrival::of(&mut *pending_final_rids, request.rid) else {
             return Ok(None);
-        }
+        };
         let (target, carried) = read_envelope_extensions(exts);
         let qos = record.effective_qos().unwrap_or(carried);
         if has_sliced_value(exts) {
-            return lent_form_refused(request.rid, qos, pending_final_rids);
+            return lent_form_refused(qos, arrival);
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
         let keyexpr = match resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room) {
             Ok(Some(keyexpr)) => keyexpr,
             Ok(None) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
-                    pending_final_rids.owe_final(request.rid, qos);
+                    arrival.owe_final(qos);
                 } else {
-                    pending_final_rids.close(request.rid);
+                    arrival.close();
                 }
                 return Ok(None);
             }
             Err(KeyexprPastBound) => {
-                return lent_form_refused(request.rid, qos, pending_final_rids);
+                return lent_form_refused(qos, arrival);
             }
         };
         #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
@@ -364,7 +368,7 @@ impl QueryPeer {
             max_attachment,
         ) {
             self.oversize_refused = self.oversize_refused.saturating_add(1);
-            pending_final_rids.owe_final(request.rid, qos);
+            arrival.owe_final(qos);
             return Ok(None);
         }
         #[cfg(all(feature = "alloc", feature = "query-value"))]
@@ -385,6 +389,8 @@ impl QueryPeer {
         let (payload, encoding, lent_encoding) = (None, None, None);
         #[cfg(not(feature = "alloc"))]
         let lent_encoding = None;
+        // The walk of the query owes its Final once it is over.
+        arrival.hand_on();
         Ok(Some(PinnedQuery {
             rid: request.rid,
             target,
@@ -533,18 +539,19 @@ pub(super) fn project_request(
 /// caller to dispatch its owned projection, where the build has one; otherwise owed its Final as a
 /// query that matched nobody is, as [`QueryPeer::dispatch_request_in_place`] owes it.
 fn lent_form_refused<'q, S: RequestFinals>(
-    rid: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
-    pending_final_rids: &mut S,
+    arrival: Arrival<'_, S>,
 ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection> {
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     {
-        let _ = (rid, qos, pending_final_rids);
+        // The caller dispatches the owned projection, which arrives again and owes it there.
+        let _ = qos;
+        arrival.hand_on();
         Err(OwedToProjection)
     }
     #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
     {
-        pending_final_rids.owe_final(rid, qos);
+        arrival.owe_final(qos);
         Ok(None)
     }
 }
@@ -814,6 +821,10 @@ mod tests {
 
         fn close(&mut self, rid: crate::wire_id::RequestId) {
             self.closed.push(rid);
+        }
+
+        fn forget(&mut self, rid: crate::wire_id::RequestId) {
+            self.owed.push(rid);
         }
     }
 

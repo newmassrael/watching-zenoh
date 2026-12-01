@@ -1583,6 +1583,14 @@ where
             holds.close(WIRE_QUERIES, rid);
         }
     }
+
+    fn forget(&mut self, rid: wz_session_core::wire_id::RequestId) {
+        if let Ok(mut holds) = self.holds.lock() {
+            holds.forget(WIRE_QUERIES, rid);
+        }
+        // Its Final leaves as an owed one does, behind the handler jobs staged for it.
+        self.owe_final(rid, wz_session_core::sample::QosLevel::DEFAULT);
+    }
 }
 
 // R267 cascade — manual Clone impl avoids the derive(Clone) auto-added

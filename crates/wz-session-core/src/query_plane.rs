@@ -95,6 +95,11 @@ impl<C: PlaneCalls> RequestFinals for Arrivals<'_, C> {
         let generation = self.generation;
         self.plane.with_holds(|holds| holds.close(generation, rid));
     }
+
+    fn forget(&mut self, rid: RequestId) {
+        let generation = self.generation;
+        self.plane.with_holds(|holds| holds.forget(generation, rid));
+    }
 }
 
 /// The generation a query asked by the session's OWN get is held and answered under: no link ever

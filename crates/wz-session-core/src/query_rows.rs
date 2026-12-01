@@ -185,6 +185,9 @@ pub struct FinalHolds<P: Storage, K: KeptAnswers = NoKeeps> {
     holds: HeldFinals<P>,
     /// The Requests refused as they arrived, for want of a row.
     refused: u32,
+    /// The Requests whose dispatch neither owed their Final nor closed them: a defect of the
+    /// dispatch, each one owed a Final of its own ([`Self::forget`]).
+    forgotten: u32,
     /// The most queries the table answers at once (`MAX_PENDING_FINALS`), as the session's
     /// creator resolved it ([`Self::limit_to`]): what bounds a table whose storage grows, and a
     /// lowered limit on one whose rows are fixed. Held in no byte where the build fixes it.
@@ -238,6 +241,7 @@ impl FinalHolds<Static> {
         Self {
             holds: BoundedVec::new_static(),
             refused: 0,
+            forgotten: 0,
             quota,
             kept: NoKeeps,
         }
@@ -273,6 +277,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         Self {
             holds,
             refused: 0,
+            forgotten: 0,
             quota: MaxPendingFinalsHeld::build_default(),
             kept,
         }
@@ -504,6 +509,20 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         }
     }
 
+    /// The query of `rid` on link `generation` left its dispatch neither owed its Final nor
+    /// closed, the dispatch's defect: counted ([`Self::forgotten`]) and owed a Final of the default
+    /// QoS, so its requester is answered rather than left to time out. A query that holds no row
+    /// is counted alone.
+    pub fn forget(&mut self, generation: u64, rid: RequestId) {
+        self.forgotten = self.forgotten.saturating_add(1);
+        self.owe(generation, rid, QosLevel::DEFAULT);
+    }
+
+    /// How many Requests a dispatch left neither owed nor closed ([`Self::forget`]).
+    pub fn forgotten(&self) -> u32 {
+        self.forgotten
+    }
+
     /// The row at `at` goes when nothing holds it: the Final it owes.
     fn settle(&mut self, at: usize) -> Option<QosLevel> {
         let hold = self.holds.get(at)?;
@@ -543,6 +562,10 @@ impl<P: Storage, K: KeptAnswers> RequestFinals for LinkRows<'_, P, K> {
 
     fn close(&mut self, rid: RequestId) {
         self.rows.close(self.generation, rid);
+    }
+
+    fn forget(&mut self, rid: RequestId) {
+        self.rows.forget(self.generation, rid);
     }
 }
 

@@ -1398,6 +1398,10 @@ impl crate::reply_stage::RequestFinals for DynFinals<'_> {
     fn close(&mut self, rid: crate::wire_id::RequestId) {
         self.0.close(rid);
     }
+
+    fn forget(&mut self, rid: crate::wire_id::RequestId) {
+        self.0.forget(rid);
+    }
 }
 
 #[cfg(all(test, feature = "codec-push"))]
@@ -3935,6 +3939,10 @@ mod shared_half_window_tests {
         }
 
         fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+
+        fn forget(&mut self, rid: crate::wire_id::RequestId) {
+            self.owed.push(rid);
+        }
     }
 
     /// A session that keeps what its queries owe of their Finals itself is told each query's

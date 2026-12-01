@@ -285,6 +285,85 @@ pub trait RequestFinals {
     /// (a value that cannot be read, a Request the codec refuses) or not answered by the
     /// session's rule for a key that resolves nowhere.
     fn close(&mut self, rid: crate::wire_id::RequestId);
+
+    /// The request `rid`, taken by [`Self::arrive`], left its dispatch neither owing its `Final`
+    /// nor closed ([`Arrival`]): a defect of the dispatch, counted where the keeper counts, and the
+    /// `Final` owed with the default QoS so the requester is answered rather than left to time out.
+    fn forget(&mut self, rid: crate::wire_id::RequestId);
+}
+
+/// A request a dispatch took ([`RequestFinals::arrive`]), which the dispatch must leave owing its
+/// `Final` or closed: one dropped with neither is forgotten ([`RequestFinals::forget`]), counted
+/// and owed its `Final`, and a debug build stops at the defect. A walk that holds the query past
+/// the dispatch takes the obligation with it ([`Self::hand_on`]).
+#[must_use = "a request taken owes its Final or is closed; dropping it forgets it"]
+pub struct Arrival<'f, F: RequestFinals + ?Sized> {
+    finals: &'f mut F,
+    rid: crate::wire_id::RequestId,
+    open: bool,
+}
+
+impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
+    /// The request `rid` arrives at `finals`: its arrival, `None` with its refusal counted.
+    pub fn of(finals: &'f mut F, rid: crate::wire_id::RequestId) -> Option<Self> {
+        if !finals.arrive(rid) {
+            return None;
+        }
+        Some(Self {
+            finals,
+            rid,
+            open: true,
+        })
+    }
+
+    /// The request `rid`, of a body that takes nothing as it arrives, which its dispatch still
+    /// leaves owing its `Final` or closed as one taken is.
+    pub fn untaken(finals: &'f mut F, rid: crate::wire_id::RequestId) -> Self {
+        Self {
+            finals,
+            rid,
+            open: true,
+        }
+    }
+
+    /// The request owes its `Final`, carrying `qos`.
+    pub fn owe_final(mut self, qos: QosLevel) {
+        self.open = false;
+        self.finals.owe_final(self.rid, qos);
+    }
+
+    /// The request owes no `Final` after all.
+    pub fn close(mut self) {
+        self.open = false;
+        self.finals.close(self.rid);
+    }
+
+    /// The request leaves this dispatch still owing what it owes: to the walk of a query held
+    /// past it, which owes the `Final` once the walk is over, or to the owned projection of a
+    /// Request the lent form refused, which arrives again and owes it there.
+    pub fn hand_on(mut self) {
+        self.open = false;
+    }
+}
+
+impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {
+    fn drop(&mut self) {
+        if !self.open {
+            return;
+        }
+        self.finals.forget(self.rid);
+        // A drop while a panic unwinds is not the dispatch's defect, and a second panic would
+        // abort the unwinding.
+        #[cfg(test)]
+        let unwinding = std::thread::panicking();
+        #[cfg(not(test))]
+        let unwinding = false;
+        debug_assert!(
+            unwinding,
+            "a dispatch left request {} neither owing its Final nor closed",
+            self.rid
+        );
+    }
 }
 
 /// How the `ResponseFinal`s owed to a peer are staged, the same for every storage
@@ -1153,6 +1232,10 @@ impl<P: Storage> FinalStage<P> {
 }
 
 impl<P: Storage> RequestFinals for FinalStage<P> {
+    fn forget(&mut self, rid: crate::wire_id::RequestId) {
+        FinalStaging::owe(self, rid, QosLevel::DEFAULT);
+    }
+
     fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
         if self.make_room() {
             return true;

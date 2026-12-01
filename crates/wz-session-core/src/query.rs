@@ -119,7 +119,8 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
+    Arrival, EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals,
+    StagesReplies,
 };
 // The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
 // with no allocator stages through `ReplyParts`.
@@ -3892,11 +3893,14 @@ impl QueryPeer {
                 // Final can follow leaves the requester's `get` open until its own
                 // timeout, and the handler's work would answer nobody. Only a
                 // Query body can owe one, so only it is refused.
-                if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_))
-                    && !pending_final_rids.arrive(req.rid)
-                {
-                    continue;
-                }
+                let arrival = if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_)) {
+                    match Arrival::of(&mut *pending_final_rids, req.rid) {
+                        Some(arrival) => arrival,
+                        None => continue,
+                    }
+                } else {
+                    Arrival::untaken(&mut *pending_final_rids, req.rid)
+                };
                 let outcome = self.dispatch_request_with(
                     queryables,
                     cx,
@@ -3904,14 +3908,15 @@ impl QueryPeer {
                     peer_keyexpr_table,
                     pending_replies,
                 );
-                if outcome.owes_final(self.answers_unresolved_queries()) {
-                    // R2595 — the terminator carries the QUERY's QoS, as every
-                    // reply before it does: upstream stamps it on the final from
-                    // the same `QueryInner::qos` the replies came from.
-                    pending_final_rids
-                        .owe_final(req.rid, crate::declare_ext_qos::read_request_qos(req));
-                } else {
-                    pending_final_rids.close(req.rid);
+                // R2595 — the terminator carries the QUERY's QoS, as every
+                // reply before it does: upstream stamps it on the final from
+                // the same `QueryInner::qos` the replies came from.
+                let owes = outcome
+                    .owes_final(self.answers_unresolved_queries())
+                    .then(|| crate::declare_ext_qos::read_request_qos(req));
+                match owes {
+                    Some(qos) => arrival.owe_final(qos),
+                    None => arrival.close(),
                 }
             }
         }

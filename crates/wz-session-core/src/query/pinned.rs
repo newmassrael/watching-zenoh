@@ -39,7 +39,7 @@ use super::{
 #[cfg(feature = "alloc")]
 use crate::bounded::Storage;
 #[cfg(feature = "alloc")]
-use crate::reply_stage::RequestFinals;
+use crate::reply_stage::{Arrival, RequestFinals};
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
@@ -215,9 +215,7 @@ impl QueryPeer {
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
             return None;
         };
-        if !pending_final_rids.arrive(request.rid) {
-            return None;
-        }
+        let arrival = Arrival::of(&mut *pending_final_rids, request.rid)?;
         let qos = crate::declare_ext_qos::read_request_qos(request);
         // Read and acknowledged before the query is routed, and a value that cannot be read
         // drops the whole query with no Final, as its dispatch does.
@@ -225,7 +223,7 @@ impl QueryPeer {
         let unswapped = match self.unswap_query_value(query, qos.priority().wire_byte() as usize) {
             Ok(value) => value,
             Err(()) => {
-                pending_final_rids.close(request.rid);
+                arrival.close();
                 return None;
             }
         };
@@ -248,9 +246,9 @@ impl QueryPeer {
         };
         let Some(keyexpr) = keyexpr else {
             if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
-                pending_final_rids.owe_final(request.rid, qos);
+                arrival.owe_final(qos);
             } else {
-                pending_final_rids.close(request.rid);
+                arrival.close();
             }
             return None;
         };
@@ -274,7 +272,7 @@ impl QueryPeer {
             max_attachment,
         ) {
             self.oversize_refused = self.oversize_refused.saturating_add(1);
-            pending_final_rids.owe_final(request.rid, qos);
+            arrival.owe_final(qos);
             return None;
         }
         *value = projection.shared_value;
@@ -301,6 +299,8 @@ impl QueryPeer {
             let _ = projection.plain_value;
             (None, None, None)
         };
+        // The walk of the query owes its Final once it is over.
+        arrival.hand_on();
         Some(PinnedQuery {
             rid: request.rid,
             target: crate::request_routing_context::read_request_target(request),

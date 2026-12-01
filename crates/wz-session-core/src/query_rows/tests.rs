@@ -224,3 +224,45 @@ fn a_closed_query_owes_no_final() {
     assert_eq!(holds.release(1, 7), None, "nothing is owed");
     assert!(holds.is_empty());
 }
+
+/// A request a dispatch takes and leaves neither owing its Final nor closed is caught as the
+/// arrival drops: counted as forgotten, owed a Final of the default QoS that leaves as any owed one
+/// does, and a debug build stops at the defect. The CONTROL is the three ways a dispatch leaves an
+/// arrival (owed, closed, handed on to a walk), none of which is counted. Turned red by an arrival
+/// whose drop lets the request go unanswered, or by one that counts a request its dispatch ended.
+#[test]
+fn a_request_its_dispatch_neither_owes_nor_closes_is_forgotten_and_owed_its_final() {
+    use crate::reply_stage::Arrival;
+    let mut rows = holds(4);
+    {
+        let mut link = rows.of_link(1, 0);
+        Arrival::of(&mut link, 1)
+            .expect("a row for the first")
+            .owe_final(QosLevel::DEFAULT);
+        Arrival::of(&mut link, 2)
+            .expect("a row for the second")
+            .close();
+        Arrival::of(&mut link, 3)
+            .expect("a row for the third")
+            .hand_on();
+    }
+    assert_eq!(rows.forgotten(), 0, "CONTROL: every arrival was ended");
+    let dropped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        let mut link = rows.of_link(1, 0);
+        let arrival = Arrival::of(&mut link, 4).expect("a row for the fourth");
+        drop(arrival);
+    }));
+    assert_eq!(
+        dropped.is_err(),
+        cfg!(debug_assertions),
+        "a debug build stops at the defect"
+    );
+    assert_eq!(rows.forgotten(), 1, "the forgotten request is counted");
+    let mut sent = std::vec::Vec::new();
+    rows.end_owed(1, |rid, qos| sent.push((rid, qos)));
+    assert_eq!(
+        sent,
+        [(1, QosLevel::DEFAULT), (4, QosLevel::DEFAULT)],
+        "the forgotten request is answered as the owed one is"
+    );
+}
