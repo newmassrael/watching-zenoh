@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4780 (debt-congestion-reliability-policies-unmeasured) -- the table of the link policy
+"""R4800 (debt-congestion-reliability-policies-unmeasured) -- the table of the link policy
 measurement, one Markdown table per scenario.
 
 `scripts/measure-link-policies.sh` appends one JSON line per run to `<out>/runs.jsonl` (the test
