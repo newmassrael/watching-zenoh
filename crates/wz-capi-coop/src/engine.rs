@@ -4314,9 +4314,11 @@ struct LinkHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
     retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
-    /// once at the open: each join holds a count of it.
+    /// once at the open and lying here for the session's life: each join holds a handle on it
+    /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
+    /// driver each placed, goes before it.
     #[cfg(feature = "group")]
-    group_pace: alloc::rc::Rc<dyn group::Pace>,
+    group_pace: group::GroupPace<C, L::Waits>,
     /// The links as the last move left them, when it left them settled ([`Self::move_links`]).
     #[cfg(wz_round)]
     links_settled: Option<LinksSettled>,
@@ -8556,7 +8558,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // A message the session puts on the group waits for room by running the session's tasks,
         // the group's among them, on the session's clock; where the read steps the group's session
         // itself, by the group's own write of its stage, on the same clock: the session's one pace.
-        let pace = alloc::rc::Rc::clone(&self.link.group_pace);
+        let at: NonNull<dyn group::Pace> = NonNull::from(&self.link.group_pace);
+        // SAFETY: the pace lies in the session's state, which does not move while the engine
+        // stands, and every join, seat and driver that holds the handle is let go of before it
+        // (`LinkHalf::group_pace`).
+        let pace = unsafe { PlacedRef::of_place(at) };
         Ok(GroupJoining {
             face,
             declarations: join.declarations,
@@ -10350,18 +10356,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         let at = core_at.as_ptr();
         // The one pace every join of a group waits with: made once for the session, each join
-        // holding a count of it, so no join makes one of its own (`Core::group_joining`).
+        // holding a handle on it, so no join makes one of its own (`Core::group_joining`).
         #[cfg(all(feature = "group", wz_round))]
-        let group_pace: alloc::rc::Rc<dyn group::Pace> = alloc::rc::Rc::new(group::SessionPace {
+        let group_pace = group::SessionPace {
             local: local.clone(),
             clock: clock.clone(),
             waits: rooms.waits().clone(),
-        });
+        };
         #[cfg(all(feature = "group", not(wz_round)))]
-        let group_pace: alloc::rc::Rc<dyn group::Pace> = alloc::rc::Rc::new(group::ClockPace {
+        let group_pace = group::ClockPace {
             clock: clock.clone(),
             waits: rooms.waits().clone(),
-        });
+        };
         // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
         // that stays there, and so is each of its fields, its transport's and its session's: each
         // is written once below, in the order its makers need (the config and the policy read before

@@ -24,7 +24,6 @@
 //! window; the members the group's JOINs admitted; and the stop the session's close asks for,
 //! after which the session tells the group it leaves.
 
-use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::net::SocketAddr;
 
@@ -62,7 +61,6 @@ use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
     multicast_tx_interest, multicast_tx_publication, GroupDeclare,
 };
-#[cfg(any(wz_round, feature = "queryable"))]
 use wz_session_core::placed::PlacedRef;
 #[cfg(wz_round)]
 use wz_session_core::policy::SessionPolicy;
@@ -1195,6 +1193,18 @@ pub(super) trait Pace {
     fn wait_room(&self, room: WaitOn, wait_us: u64) -> bool;
 }
 
+/// A handle on the session's one pace, which lies in the session's state for the session's life
+/// (`LinkHalf::group_pace`): every join, seat and driver of a group that holds it is let go of
+/// before it, so a handle counts nothing.
+pub(super) type PaceRef = PlacedRef<dyn Pace>;
+
+/// The pace the session's groups wait with, of the form the build steps them in.
+#[cfg(wz_round)]
+pub(super) type GroupPace<C, W> = SessionPace<C, W>;
+/// The pace the session's groups wait with, of the form the build steps them in.
+#[cfg(not(wz_round))]
+pub(super) type GroupPace<C, W> = ClockPace<C, W>;
+
 /// The session's own tasks and clock, and its stack's waits `W`, as a group's waits use them.
 #[cfg(wz_round)]
 pub(super) struct SessionPace<C: ClockSource, W> {
@@ -1276,7 +1286,7 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     pub(super) policy: SessionPolicy,
     /// The session limits the session's open resolved: the group's replies are held to them.
     pub(super) limits: SessionLimits,
-    pub(super) pace: Rc<dyn Pace>,
+    pub(super) pace: PaceRef,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
@@ -1395,7 +1405,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     awaited: Option<WaitOn>,
     /// The session's pace (its tasks, its clock and its stack's waits), which the group's driver
     /// waits with too.
-    pace: Rc<dyn Pace>,
+    pace: PaceRef,
     /// What a wait for room on the group's socket waits on, asked from outside its task; `None`
     /// for a stack that gives none.
     room: Option<WaitOn>,
@@ -1608,7 +1618,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                     &params,
                     &limits,
                     |sender| DriverPace {
-                        pace: Rc::clone(&pace),
+                        pace,
                         room,
                         link: sender,
                     },
@@ -1686,8 +1696,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Whether this join waits with `pace`, the session's one pace: read where the engine's reader
     /// of it is compiled (`CoopEngine::groups_wait_with_the_sessions_pace`).
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
-    pub(super) fn waits_with(&self, pace: &Rc<dyn Pace>) -> bool {
-        Rc::ptr_eq(&self.pace, pace)
+    pub(super) fn waits_with(&self, pace: &dyn Pace) -> bool {
+        core::ptr::addr_eq(&*self.pace, pace)
     }
 
     /// The face's own cells of this join.
@@ -3536,7 +3546,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 /// is the group's. Public as the type the stack's closed set holds names it
 /// (`ComposedLinks::Closed`).
 pub struct DriverPace<G> {
-    pace: Rc<dyn Pace>,
+    pace: PaceRef,
     room: Option<WaitOn>,
     link: GroupSender<G>,
 }
@@ -3956,6 +3966,7 @@ mod reply_slot_tests {
 #[cfg(test)]
 mod split_tests {
     use super::*;
+    use alloc::rc::Rc;
     use alloc::vec::Vec;
 
     /// The address a member's datagrams come from.
@@ -4282,6 +4293,7 @@ mod side_tests {
 #[cfg(all(test, not(wz_round)))]
 mod place_tests {
     use super::*;
+    use alloc::rc::Rc;
     use wz_runtime_coop::reassembly_rx::{mcu_reassembly, CoopReassembly, Fragment, IngestOutcome};
     use wz_session_core::extfragment::FragmentMarkers;
     use wz_session_core::link::LostCause;
@@ -5144,7 +5156,9 @@ mod place_tests {
                     &params(),
                     &SessionLimits::BUILD,
                     move |sender| DriverPace {
-                        pace: Rc::new(pace),
+                        pace: PlacedRef::of_static(alloc::boxed::Box::leak(
+                            alloc::boxed::Box::new(pace),
+                        )),
                         room: None,
                         link: sender,
                     },
@@ -5318,10 +5332,12 @@ mod place_tests {
         // SAFETY: the cell is boxed, so it does not move, and the test holds it past every pace.
         let link: FaceLink<Socket> = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
         let pace = |room| DriverPace {
-            pace: Rc::new(ClockPace {
-                clock: Frozen,
-                waits: Waits(alloc::sync::Arc::clone(&rooms)),
-            }),
+            pace: PlacedRef::of_static(alloc::boxed::Box::leak(alloc::boxed::Box::new(
+                ClockPace {
+                    clock: Frozen,
+                    waits: Waits(alloc::sync::Arc::clone(&rooms)),
+                },
+            ))),
             room,
             link: link.sender(),
         };
