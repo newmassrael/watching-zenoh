@@ -33,6 +33,10 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_memory::{session_tables, Captures};
 
+/// The limits a session whose config states no limit opens under: the build's own values, as
+/// every session of this ABI opens with (`opening_limits` in the crate's `session`).
+const OPENED: SessionLimits = SessionLimits::BUILD;
+
 unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -165,9 +169,7 @@ fn the_tables_are_the_session_cores_rows_for_the_limits_the_session_opened_under
     let _program = crate::programs::admit();
     with_two_sessions(|_listener, dialer| {
         let (_, rows) = unsafe { report(dialer) };
-        // A config that states no limit opens under zenoh-pico's preset, as every session of the
-        // ABI does.
-        let tables = session_tables(&SessionLimits::PICO_PRESET, &Captures::default());
+        let tables = session_tables(&OPENED, &Captures::default());
         assert!(
             rows.len() > tables.rows().len(),
             "the ABI adds its own rows"
@@ -191,8 +193,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         assert_eq!((handle.door.bounded, handle.door.count), (1, 1));
         assert!(handle.basis.is_empty());
 
-        // A config that states no limit opens under zenoh-pico's preset.
-        let limits = SessionLimits::PICO_PRESET;
+        let limits = OPENED;
         let queue = row(&dialled, "link transmit queues");
         assert_eq!(queue.basis, TX_BASIS);
         assert_eq!(
@@ -220,7 +221,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
                 u16::try_from(limits.pico_unicast_batch_bytes()).expect("a batch is a u16"),
                 &limits,
             )
-            .expect("the preset's batch and pools")
+            .expect("the build's batch and pools")
             .chains,
             limits.pico_unicast_batch_bytes(),
         );
@@ -248,14 +249,14 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             let batch = limits.pico_unicast_batch_bytes();
             // The listener dials nothing: its links are its faces, and the one table they share
             // holds the session's share for each face read where it lies.
-            let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the preset's faces");
+            let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
             let shared = wz_capi_coop::arena::link_buffers(
                 faces,
                 faces,
                 u16::try_from(batch).expect("a batch is a u16"),
                 &limits,
             )
-            .expect("the preset's batch and pools")
+            .expect("the build's batch and pools")
             .chains;
             assert!(
                 shared >= chains,
@@ -338,8 +339,8 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
     use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_capi_pico::z_config_drop;
 
-    // The document states its limit over the preset the session would open under without it.
-    let mut lowered = SessionLimits::PICO_PRESET;
+    // The document states its limit over the limits the session would open under without it.
+    let mut lowered = OPENED;
     let selectable = lowered
         .select_pico_unicast_batch_bytes(LOWERED_BATCH_BYTES)
         .is_ok();
@@ -388,10 +389,10 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         for (door, core) in rows.iter().zip(tables.rows()) {
             assert_eq!(door.door.entry_bytes, core.entry_bytes, "{door:?}");
         }
-        // The listener, opened with no document, still counts its queues at the preset's size.
+        // The listener, opened with no document, still counts its queues at the build's size.
         assert_eq!(
             row(&at_build, "link transmit queues").door.entry_bytes,
-            SessionLimits::PICO_PRESET.pico_unicast_batch_bytes()
+            OPENED.pico_unicast_batch_bytes()
         );
 
         let sum: usize = rows
