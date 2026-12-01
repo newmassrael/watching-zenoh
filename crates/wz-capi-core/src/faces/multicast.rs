@@ -83,14 +83,14 @@ use wz_session_core::wire_id::EntityId;
 /// snapshot of a member (`FaceSnapshot::of_group_member`), which the cooperative engine's
 /// group reports too, over the one link from this node's locator on the group (`src`) to the
 /// member, labelled as every engine labels one (`GroupMemberLink::of_group`): a UDP datagram link,
-/// or a raweth one. `None` for a member whose JOIN named a role this node does not know.
+/// or a raweth one.
 fn member_snapshot(
     member: &MulticastMember,
     src: &str,
     group: &str,
     endpoint: &str,
     is_shm: bool,
-) -> Option<FaceSnapshot> {
+) -> FaceSnapshot {
     FaceSnapshot::of_group_member(
         member,
         GroupMemberLink::of_group(src, member, group, endpoint),
@@ -641,11 +641,7 @@ impl SharedSession {
                 let Some((src, group)) = labels.as_ref() else {
                     continue;
                 };
-                let Some(snapshot) =
-                    member_snapshot(member, src, group, &face.endpoint, face.is_shm)
-                else {
-                    continue;
-                };
+                let snapshot = member_snapshot(member, src, group, &face.endpoint, face.is_shm);
                 face.announced.push((*member, snapshot.clone()));
                 arrived.push(snapshot);
             }
