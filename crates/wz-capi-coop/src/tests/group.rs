@@ -680,7 +680,11 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     let network = Arc::new(Network::default());
     // No beacon falls due while the test runs: the step that finds the link lost waits for
     // nothing before it reads.
-    let mut config = member_config(1, GROUP);
+    // A session that redials nothing joins nothing again: this one redials every 100 ms.
+    let mut config = CoopConfig {
+        redial_ms: Some(100),
+        ..member_config(1, GROUP)
+    };
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(&network, 1, config).expect("the member joins");
