@@ -171,9 +171,9 @@ use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 use wz_runtime_coop::session_drive::router_session_task_bytes;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::HoldsLink;
-#[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+#[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::LinkWait;
-#[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+#[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::StackWake;
 use wz_runtime_coop::session_drive::{
     DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
@@ -784,7 +784,7 @@ pub enum ClockMovesWord {}
 /// clock is one the program moves (`moves`) and the stack could make no wake, a look, after
 /// which the step reads the clock again; a clock that moves by itself and no wake leave the wait
 /// as it was.
-#[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+#[cfg(any(feature = "time-base", feature = "threads"))]
 fn wake_beside(most: u32, moves: bool, wake: Option<&StackWake>) -> (u32, Option<LinkWait>) {
     match wake {
         Some(wake) => (most, Some(LinkWait::input(wake.on))),
@@ -4332,7 +4332,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
     /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
     /// wait names it by value.
-    #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+    #[cfg(any(feature = "time-base", feature = "threads"))]
     wake: Option<StackWake>,
     /// The session's tasks, and the runtime their cells and timers lie in, which the set holds.
     local: CoopLocalSet<C>,
@@ -9558,11 +9558,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // moves is not: its word that the time moved on ends the wait as well.
         #[cfg(feature = "time-base")]
         let moves = self.engine.config.clock_moves.is_some();
-        #[cfg(all(not(feature = "time-base"), feature = "threads", feature = "query"))]
+        #[cfg(all(not(feature = "time-base"), feature = "threads"))]
         let moves = false;
-        #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+        #[cfg(any(feature = "time-base", feature = "threads"))]
         let (most, beside) = wake_beside(most, moves, self.engine.wake.as_ref());
-        #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
+        #[cfg(not(any(feature = "time-base", feature = "threads")))]
         let beside = None;
         #[cfg(feature = "group")]
         let groups = TransportState::<L, C>::group_inputs(self.engine.groups.joins());
@@ -10208,15 +10208,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             reply_shape,
         )?;
         let wait_room = read_wait_room(&config);
-        // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
-        // the session, a get asked from another thread wakes its wait through the ledger, and a
-        // clock the program moves wakes it by its word.
-        #[cfg(all(feature = "threads", feature = "query"))]
+        // The session's one wake (`Core::wake`), the one its reader's seat waits on, made with the
+        // session's other holds wherever another thread can cause the session work: a get asked
+        // from another thread wakes its wait through the ledger, and a clock the program moves
+        // wakes it by its word.
+        #[cfg(feature = "threads")]
         let wake = links.waits().wake();
-        #[cfg(all(
-            feature = "time-base",
-            not(all(feature = "threads", feature = "query"))
-        ))]
+        #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config
             .clock_moves
             .as_ref()
@@ -10495,7 +10493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_round)]
             addr_of_mut!((*at).registry_lend)
                 .write(RegistryLend::over(lent.steps.registry.share()));
-            #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+            #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             addr_of_mut!((*at).engine.rx_shares).write(rx_shares);
@@ -10596,10 +10594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 router: _,
                                 lend: _,
                             },
-                        #[cfg(any(
-                            feature = "time-base",
-                            all(feature = "threads", feature = "query")
-                        ))]
+                        #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
                         #[cfg(all(not(wz_round), not(wz_on_use)))]
                             rx_shares: _,
@@ -16281,7 +16276,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The step it is in ends now, not at its wait's bound, and the task stands up from the
             // reader's seat: its wait is ended by the session's wake, which every read waits on
             // beside its links.
-            #[cfg(any(feature = "time-base", feature = "query"))]
             if let Some(waker) = self
                 .live()
                 .and_then(|core| core.0.engine.wake.as_ref().map(|wake| wake.waker.clone()))
