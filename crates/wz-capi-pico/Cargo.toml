@@ -1278,6 +1278,14 @@ libc = "0.2"
 # `System_Memory` is the process heap the library's own memory comes from in a build
 # without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
 # the process's random number generator `random_fill` draws from (`ProcessPrng`).
+# The C runtime of an MSVC target, in Visual Studio's place, for the library without `std`: so it
+# links with the toolchain's own linker and the DLL imports no C runtime DLL. Loaded by
+# `src/os/no_std_host.rs` in the build that does not unwind and has the host engine alone, so the
+# library's last crate links it by naming this crate, and a build with `std`, which links Visual
+# Studio's C runtime, never loads it.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+wz-msvc-runtime = { path = "../wz-msvc-runtime" }
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
