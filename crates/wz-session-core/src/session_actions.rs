@@ -1863,9 +1863,8 @@ pub struct LinkState<R: SessionRuntime> {
     /// effects move it ([`EstablishPhase`]): the one answer to "is the session established"
     /// ([`SessionLinkActions::is_established`]) and to "did this transport reach a session" (the
     /// scope its Close names). The time the session was established at is `established_at`, a
-    /// time that is never read as the phase. A word of the runtime's, as `close_reason` is: a
-    /// cell where one task holds the link, whose reads in one turn the compiler takes as one.
-    establish_phase: R::Word,
+    /// time that is never read as the phase.
+    establish_phase: core::sync::atomic::AtomicU8,
     /// The reason this link's Close frame carries: written by the FSM's
     /// `set_close_reason_*` on the transition into `Closing`, read by
     /// `send_close_frame_with_reason` on its entry. `None` until a
@@ -2287,34 +2286,29 @@ impl<R: SessionRuntime> LinkState<R> {
 
     /// The link's [`EstablishPhase`], as its value.
     #[inline]
-    fn establish_bits(&self) -> u64 {
-        crate::runtime_cell::WordCell::load(
-            &self.establish_phase,
-            core::sync::atomic::Ordering::Acquire,
-        )
+    fn establish_bits(&self) -> u8 {
+        self.establish_phase
+            .load(core::sync::atomic::Ordering::Acquire)
     }
 
     /// Whether the machine is in `Established` ([`EstablishPhase::Established`]).
     #[inline]
     pub(crate) fn in_established(&self) -> bool {
-        self.establish_bits() == EstablishPhase::Established as u64
+        self.establish_bits() == EstablishPhase::Established as u8
     }
 
     /// Whether the transport reached a session: in `Established` or past it, until a reopen.
     #[inline]
     pub(crate) fn reached_session(&self) -> bool {
-        self.establish_bits() != EstablishPhase::Before as u64
+        self.establish_bits() != EstablishPhase::Before as u8
     }
 
     /// Move the link's session to `phase`: by the machine's `Established` entry, and by a reopen
     /// that starts the transport over. Written by the session's step alone.
     #[inline]
     pub(crate) fn set_establish_phase(&self, phase: EstablishPhase) {
-        crate::runtime_cell::WordCell::store(
-            &self.establish_phase,
-            phase as u64,
-            core::sync::atomic::Ordering::Release,
-        );
+        self.establish_phase
+            .store(phase as u8, core::sync::atomic::Ordering::Release);
     }
 
     /// The session leaves `Established`: [`EstablishPhase::Ended`] for a session that was in it,
@@ -2322,12 +2316,9 @@ impl<R: SessionRuntime> LinkState<R> {
     /// alone, so the read and the write need not be one.
     #[inline]
     pub(crate) fn leave_established(&self) {
-        let left = self.establish_bits() & EstablishPhase::Ended as u64;
-        crate::runtime_cell::WordCell::store(
-            &self.establish_phase,
-            left,
-            core::sync::atomic::Ordering::Release,
-        );
+        let left = self.establish_bits() & EstablishPhase::Ended as u8;
+        self.establish_phase
+            .store(left, core::sync::atomic::Ordering::Release);
     }
 
     /// Whether this link's lease monitor runs: what gives it a lease deadline.
@@ -3914,9 +3905,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-keepalive")]
                 keepalive_armed: core::sync::atomic::AtomicBool::new(false),
                 lease_armed: core::sync::atomic::AtomicBool::new(false),
-                establish_phase: <R::Word as crate::runtime_cell::WordCell>::new(
-                    EstablishPhase::Before as u64,
-                ),
+                establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
                     None,
                 )),
