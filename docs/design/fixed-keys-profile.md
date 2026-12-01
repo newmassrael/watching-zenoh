@@ -78,39 +78,48 @@ after both have landed.
 ## 4. How each value is verified
 
 Declaration (`scripts/lib/wz_config.py --check`, run by the main session): each value is one of
-its policy's; the completeness rule `standard` has today is held for every profile, so a new
-policy cannot reach this one through a build's default.
+its policy's, and every profile states every policy a document may state (the rule `standard`
+alone had before), so a new policy cannot reach this one through a build's default.
 
-Unit tests, each red when the value in the declaration changes:
+A session that derives its zid from the node's address and is given none (it only dials, states
+no zid and no `zext/owned-address`) is refused by the pico ABI's `z_open` before any engine is
+asked, with `ZEXT_ERR_NO_OWNED_ADDRESS` (-27) and a log line that name the missing address; the
+cooperative engine answers the same code when a listener names no address of the node. Every
+sample of the profile states `owned-address`.
+
+Unit tests, each red when the value or the refusal it holds changes:
 
 - `wz-session-core`: `fixed-keys` equals `standard` but for the seven rows of section 2, each
   at its value; a document naming it resolves each of the seven with `Origin::Profile`, and
   `zext/policies` overrides one of them.
-- `wz-capi-pico`: `zext_config_profile` and the document door take the name; the refused cases
-  at the open: no dictionary, no own address and no listener address, and a build without
-  `shared-key-ids`.
-- `wz-capi-coop`, one test per value on a session opened under the profile:
-  - key ids: a put names its key by the dictionary id, no key declaration sent;
-  - cookie: a connector that echoes an empty cookie opens;
-  - tie order: two crossing dials keep the link of the lower address;
-  - pacing: a replay leaves in turns;
-  - empty final: a query on an id outside the dictionary gets a final at once;
-  - zid: the zid starts with `zext/owned-address`.
-  - Write filter: the cooperative engine reads `write-filter-scope` only once branch `wfscope`
-    (`debt-write-filter-per-link-scope`) lands. Its test of `off` under the profile goes in
-    after it.
+- `wz-capi-pico`: `zext_config_profile` resolves every value from the profile, and with a
+  listener and no key ids the open refuses the `shared` key wire (`Z_ERR_INVALID`; a build
+  without `shared-key-ids` answers `ZEXT_ERR_UNSUPPORTED`); a document with the key ids and the
+  own address opens a dialling session; the refusal above, for the profile and for the policy
+  alone, and a listener, an own address and a random zid each passing it.
+- `wz-capi-coop`, on the simulated world: two nodes under the profile, the dialler with no zid,
+  open on the zid its own address heads, replay paced, and a put named by the dictionary's id
+  reaches the listener; a query on an id outside the listener's dictionary ends at once, where the
+  same listener under `query-unanswerable-final = none` sends nothing back (the CONTROL).
+- The cookie and the tie order are the session core's rules, which the cooperative engine runs
+  as they are: `session_actions/bundle_tests.rs` (an OpenSyn with the configured cookie under
+  `fixed`) and `link_admission.rs` (`zid-bytes` keeps the dial of the lower id from the first
+  byte).
+- Write filter: the cooperative engine reads `write-filter-scope` only once branch `wfscope`
+  (`debt-write-filter-per-link-scope`) lands. Its test of `off` under the profile goes in
+  after it.
 
 Against such a deployment: the `scripts/app-plane-oracle.sh` lane, with the counterpart's
-party built not to echo the cookie, key wire `shared` and the dictionary. Its lane file today
-states the policies one by one in `wz.build_env`; it learns `session.profile`, which wz's
-party writes as `zext/profile` into the document it already hands for `owned_address`, and the
-lane's key-wire binding reads the profile's form. Expected:
+party built not to echo the cookie, key wire `shared` and the dictionary. The lane file states
+`session.profile`, which wz's party writes as `zext/profile` into the document it hands for
+`owned_address`, and the lane's key-wire binding reads the profile's form. The `standard`
+control runs first and must fail:
 
-| lane file | expected |
-|---|---|
-| `session.profile` `fixed-keys`, `owned_address`, dictionary, no `WZ_POLICY_*` | PASS, every aspect of the three checks |
-| the same with `standard` and `key_ids.forms` `shared` on both sides | FAIL in the runs where wz listens: the counterpart's OpenSyn with no cookie is refused |
-| the same as the first without `owned_address` | FAIL: wz's party that only dials is refused at the open |
+| order | lane file | expected |
+|---|---|---|
+| 1 | `session.profile` `standard`, `key_ids.forms` `shared` on both sides, `owned_address`, dictionary | FAIL in the runs where wz listens: the counterpart's OpenSyn with no cookie is refused |
+| 2 | `session.profile` `fixed-keys`, `owned_address`, dictionary, no `WZ_POLICY_*` | PASS, every aspect of the three checks |
+| 3 | the same as 2 without `owned_address` | FAIL: wz's party that only dials is refused at the open with `ZEXT_ERR_NO_OWNED_ADDRESS` (-27) |
 
 The lane does not show crossing dials, the replay's pace or an empty final on the wire; those
-three are held by the `wz-capi-coop` tests above against each policy's contract.
+three are held by the tests above against each policy's contract.
