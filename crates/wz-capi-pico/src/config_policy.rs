@@ -1056,6 +1056,12 @@ mod tests {
             unsafe { &*(self.0.handle as *const ConfigState) }
         }
 
+        fn state_mut(&mut self) -> &mut ConfigState {
+            // SAFETY: the owned config is live and holds a `ConfigState`, borrowed through
+            // `self` alone.
+            unsafe { &mut *(self.0.handle as *mut ConfigState) }
+        }
+
         /// What an open of the config resolves.
         fn resolved(&self) -> Resolved {
             resolve_policy(&self.state().policies).expect("the doors keep what the open composes")
@@ -1074,6 +1080,74 @@ mod tests {
         POLICIES
             .iter()
             .filter(|entry| entry.binding() != Binding::Build)
+    }
+
+    /// What the open's reading answers for `config`, before any engine is asked.
+    fn read_open_of(config: &Config) -> Result<(), crate::session::OpenRefused> {
+        let mut stated = crate::config_limits::Stated::OPENING;
+        crate::session::read_open(config.state(), &mut stated).map(|_| ())
+    }
+
+    /// A config whose zid is derived from the node's address and that gives the open no address
+    /// (no `zext/owned-address`, no listener, no stated zid) is refused by the open's reading,
+    /// before any engine is asked, with the code and the words that name the missing address; the
+    /// `fixed-keys` profile asks for such a zid. A listener, a document's own address and a random
+    /// zid each pass that step. Turned red by a reading that leaves the case to the engine.
+    #[test]
+    fn a_derived_zid_with_no_own_address_is_refused_by_name() {
+        use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
+        use crate::result::ZEXT_ERR_NO_OWNED_ADDRESS;
+        use crate::session::{OpenRefused, NO_OWNED_ADDRESS};
+        let dial = |config: &mut Config| {
+            config
+                .state_mut()
+                .insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")
+        };
+        let mut derived = Config::new();
+        if derived.policy("zid-derivation", "address-ports") != Z_OK {
+            // A build whose domain keeps the random zid alone derives none.
+            return;
+        }
+        assert_eq!(dial(&mut derived), Z_OK);
+        assert_eq!(read_open_of(&derived), Err(OpenRefused::NoOwnedAddress));
+        assert_eq!(
+            OpenRefused::NoOwnedAddress.code(),
+            ZEXT_ERR_NO_OWNED_ADDRESS
+        );
+        assert!(NO_OWNED_ADDRESS.contains("zext/owned-address"));
+
+        let mut profiled = Config::new();
+        if profiled.profile("fixed-keys") == Z_OK {
+            assert_eq!(dial(&mut profiled), Z_OK);
+            assert_eq!(read_open_of(&profiled), Err(OpenRefused::NoOwnedAddress));
+        }
+
+        let mut random = Config::new();
+        assert_eq!(dial(&mut random), Z_OK);
+        assert_ne!(read_open_of(&random), Err(OpenRefused::NoOwnedAddress));
+
+        let mut listening = Config::new();
+        assert_eq!(listening.policy("zid-derivation", "address-ports"), Z_OK);
+        assert_eq!(
+            listening
+                .state_mut()
+                .insert(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448"),
+            Z_OK
+        );
+        assert_ne!(read_open_of(&listening), Err(OpenRefused::NoOwnedAddress));
+
+        #[cfg(feature = "config-document")]
+        {
+            let mut owned = Config::new();
+            assert_eq!(
+                owned.document(
+                    r#"{ zext: { policies: { "zid-derivation": "address-ports" }, "owned-address": "127.0.0.1" } }"#
+                ),
+                Z_OK
+            );
+            assert_eq!(dial(&mut owned), Z_OK);
+            assert_ne!(read_open_of(&owned), Err(OpenRefused::NoOwnedAddress));
+        }
     }
 
     /// A policy a later stage may decide and the first value the build allows it.

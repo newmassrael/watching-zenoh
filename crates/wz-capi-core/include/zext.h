@@ -89,7 +89,11 @@ z_result_t zext_config_device_requires(const z_loaned_config_t *config,
  * which heads the zid the session derives under zid-derivation =
  * address-ports in place of the address of a listener, so a session that
  * only dials derives one; text that is no IPv4 address of a node refuses
- * the document. */
+ * the document. z_open refuses with ZEXT_ERR_NO_OWNED_ADDRESS a config
+ * whose zid is derived so (the fixed-keys profile states it) and that states
+ * no zext/owned-address, no listener and no zid, before anything is dialled
+ * or bound; a listener whose address names no node is refused the same way
+ * by the cooperative engine. */
 z_result_t zext_config_policy(z_loaned_config_t *config, const char *policy,
                                 const char *value);
 z_result_t zext_config_profile(z_loaned_config_t *config,
@@ -1169,6 +1173,11 @@ bool zext_internal_instance_keyer_check(
                                             asked from inside a scout's callback
                                             on the cooperative engine: refused
                                             at once, nothing was sent */
+#define ZEXT_ERR_NO_OWNED_ADDRESS (-27) /* z_open: the zid is to be derived
+                                             from the node's own address and
+                                             the config states no
+                                             zext/owned-address, no listener
+                                             and no zid; nothing was dialled */
 
 /* The declaration watch: what the peers of a session declare and retract,
  * told to the program. Present only in a build with the
