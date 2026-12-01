@@ -184,6 +184,26 @@ config that asks more faces than the build admits is refused at the open by both
 probe is read again on the flip in this shape: the gate is the lent form plus one page, and the
 head's bytes per place are reported.
 
+**The fallback, measured** (`ac51facda9`, the same probe, lent arm at `1f8b29c56f`). Bytes:
+
+| features | form | `MAX_FACES` | reserved | resident at open | one face | ten faces | all left |
+|---|---|---:|---:|---:|---:|---:|---:|
+| os-host, peer, multi-thread | lent | 1000 | 266,240 | 65,536 | 77,824 | 90,112 | 90,112 |
+| os-host, peer, multi-thread | region, rows in spans | 1000 | 1,400,832 | 65,536 | 73,728 | 90,112 | 90,112 |
+| os-host, peer, multi-thread | region, rows in spans | 10 | 290,816 | 65,536 | 73,728 | 86,016 | 86,016 |
+| the twin's | lent | 1000 | 446,464 | 147,456 | 167,936 | 225,280 | 225,280 |
+| the twin's | region, rows in spans | 1000 | 2,863,104 | 155,648 | 163,840 | 229,376 | 229,376 |
+| the twin's | region, rows in spans | 10 | 507,904 | 143,360 | 155,648 | 217,088 | 217,088 |
+
+- The head's bytes for each place (its record and its set's header): 1,121 B at the first features,
+  2,379 B at the twin's (the reservation from 10 to 1000 faces over 990 places), so a build's
+  default bound of 1000 faces reserves some 2.4 MB at the twin's features.
+- The gate (the lent form plus one page) holds at every point at the preset's bound (`MAX_FACES`
+  10, `WZ_LIMITS_ZENOH_PICO`), below the lent form at each, and at the build's default bound after
+  any face; at the open the twin's region at 1000 places is two pages over the lent form's. No
+  place is written at the open (one word a place would make some 580 pages resident), so the two
+  pages are where the touched parts of a head 2.4 MB longer fall on pages.
+
 **R1b, recomputed.** What stays for the faces' rows: the lent set source (`SetSource::reserved`,
 `build`, 719 B on the twin at `3c97f5f212`), the pools' lend and the table lender's walk of a set
 (`TableLender` 481, `lend_seqs` 119, the pools' part of `PartsAt::init`). What R1b still deletes:
