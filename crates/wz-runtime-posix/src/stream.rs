@@ -923,35 +923,26 @@ mod tests {
         assert_ne!(ip_ends(&near).0.port(), 0);
     }
 
-    /// A loopback port that refuses every connect for as long as the value lives: a TCP socket
-    /// bound and never listening, which holds the number so no other `bind(:0)` is handed it.
-    /// The guard `wz_runtime_tokio_test_support::refusing_port` is, over this crate's own libc:
-    /// that crate pulls the tokio runtime, and with it `wz-session-core/alloc`, which feature
-    /// unification would put into this crate's no-allocator test build.
+    /// A loopback port that refuses every connect for as long as the value lives: this end's port
+    /// of a connection held open, its listener gone. The connection holds the number, so no other
+    /// `bind(:0)` is handed it, and no socket listens on it, so a SYN from any other end matches
+    /// none and is answered with a reset on every host. A socket bound and never listening, which
+    /// Linux answers so too, is no such port on macOS: XNU drops a SYN that finds a socket in the
+    /// CLOSED state without a reset, as 4.4BSD did (`bsd/netinet/tcp_input.c` @
+    /// `if (tp->t_state == TCPS_CLOSED) {`), and a connect to it waits out the kernel's time for
+    /// an answer. Over this crate's own sockets, and not a guard of a crate that pulls the tokio
+    /// runtime, and with it `wz-session-core/alloc`, which feature unification would put into this
+    /// crate's no-allocator test build.
     struct RefusingPort {
-        fd: c_int,
+        _held: (PosixTcpSocket, TcpStream),
         port: u16,
     }
 
     impl RefusingPort {
         fn hold() -> Self {
-            let fd = open_socket(libc::AF_INET, libc::SOCK_STREAM).expect("a TCP socket");
-            assert_eq!(
-                call_at(fd, at(0), libc::bind),
-                Ok(()),
-                "bind without listen"
-            );
-            let port = name_of(fd, libc::getsockname)
-                .expect("the bound number")
-                .port();
-            Self { fd, port }
-        }
-    }
-
-    impl Drop for RefusingPort {
-        fn drop(&mut self) {
-            // SAFETY: `fd` is this guard's own descriptor, closed exactly once.
-            unsafe { libc::close(self.fd) };
+            let held = pair();
+            let port = ip_ends(&held.0).0.port();
+            Self { _held: held, port }
         }
     }
 
@@ -1002,9 +993,20 @@ mod tests {
         }
     }
 
+    /// A connect to a port nobody listens on is refused. CONTROL: the port is held, so the
+    /// refusal is the port's answer and not that of a number another test was handed. Turned red
+    /// on macOS by a port held by a socket bound and never listening, whose connect times out.
     #[test]
     fn a_connection_to_a_closed_port_is_refused() {
         let held = RefusingPort::hold();
+        let other = open_socket(libc::AF_INET, libc::SOCK_STREAM).expect("a TCP socket");
+        assert_eq!(
+            call_at(other, at(held.port), libc::bind),
+            Err(libc::EADDRINUSE),
+            "CONTROL: the port is held"
+        );
+        // SAFETY: `other` is this test's own descriptor, closed exactly once.
+        unsafe { libc::close(other) };
         match PosixTcpSocket::connect(at(held.port)) {
             Err(PosixNetError::Connect(e)) => assert_eq!(e, libc::ECONNREFUSED),
             Err(other) => panic!("a different error: {other:?}"),
