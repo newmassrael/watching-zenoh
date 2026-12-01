@@ -10710,6 +10710,23 @@
       "carry_forward_bullets": [
         "Links named by configured id (zext_link_set_from_ids, zext_config_link_name, zext/link_names) and zext/entity-links wait for the multicast group work's LinkNames and config reader (branch mgroup-1201); then debt-coop-entity-link-restriction-tokio-only closes."
       ]
+    },
+    "Round 4802": {
+      "decision_summary": "Read a group's row through the row's receiver in the engine's test helper. fd257c22cb moved the group pump into LinkRx, and group_rows_and_places still read it from the read slot, so every wz-capi-coop lib-test build with app-transport and group stopped compiling.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: group_rows_and_places reads held.0.rx().group."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop clippy --all-targets -D warnings, --no-default-features --features std,app-transport,group: green.",
+        "tests::one_thread::group::a_groups_session_lies_in_the_row_of_its_place: 1 passed (ran=1).",
+        "Before: E0609 no field group on FaceRead<LinkRx<..>> in the nondefault-tests gate legs of that form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/current-status"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
