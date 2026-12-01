@@ -127,6 +127,7 @@ crates/wz-capi-pico/tests/it/files/get_roundtrip.rs	pending	clock,thread,random	
 crates/wz-capi-pico/tests/it/files/get_to_peer_door.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/key_ids.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/listen_and_connect.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/listener_multipeer.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/liveliness_face_death.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-pico/tests/it/files/matching_listener_release.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
