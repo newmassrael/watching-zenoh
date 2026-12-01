@@ -3761,7 +3761,7 @@ mod tests {
         let (whole, link) =
             unsafe { <Whole as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops)) }
                 .expect("a heap cell");
-        one_type(&datagram.sink(), &whole);
+        one_type(datagram.sink(), &whole);
         // Where a wrapping stack's kind is built the held link is a variant of the added link,
         // which carries a tag of its own; elsewhere it is the added variant's field itself.
         #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]

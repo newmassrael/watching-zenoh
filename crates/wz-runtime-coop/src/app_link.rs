@@ -3463,7 +3463,7 @@ mod tests {
             .expect("the program answered up at once")
             .expect("the link is up");
         for opened in [stream, datagram, up] {
-            let sink: &CellOwner<dyn BoxedLinkDriver> = &opened.sink();
+            let sink: &CellOwner<dyn BoxedLinkDriver> = opened.sink();
             // SAFETY: the copy is read while the opened link, which holds its sink, lives.
             let read: CellRef<dyn SessionDatagramLink> = unsafe { opened.pump().reference() };
             assert!(

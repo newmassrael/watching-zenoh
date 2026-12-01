@@ -766,7 +766,7 @@ mod tests {
             .expect("the second stack takes any port");
         for (opened, tag) in [(dialled, LEFT), (taken, RIGHT)] {
             assert!(matches!(
-                owner(&opened.sink()).send_blocking(&[], Reliability::Reliable),
+                owner(opened.sink()).send_blocking(&[], Reliability::Reliable),
                 LinkSendOutcome::Sent
             ));
             assert_eq!(
