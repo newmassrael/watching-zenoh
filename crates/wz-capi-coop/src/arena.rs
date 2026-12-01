@@ -3715,14 +3715,9 @@ const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
         )),
         replies: 0,
         reply_bytes: 0,
-        finals: if cfg!(feature = "queryable") {
-            tried!(lent::<{ caps::MAX_PENDING_FINALS }>(
-                ArenaLimit::MaxPendingFinals,
-                limits.max_pending_finals(),
-            ))
-        } else {
-            0
-        },
+        // A peer's queries owe their Finals in the rows of the queryables' plane, one table for the
+        // session (`query::FinalHolds`): its tables stage none.
+        finals: 0,
     })
 }
 

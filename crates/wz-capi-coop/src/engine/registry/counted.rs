@@ -111,10 +111,9 @@ mod tests {
         let mut faces = TestFaces::with_dial(&mut sets);
         let set = faces.of(DIAL_FACE);
         assert_eq!(set.peer.finals.owed(), 0);
-        assert_eq!(
-            set.peer.finals.has_room(),
-            cfg!(feature = "queryable"),
-            "the Finals are counted rows only where the build answers queries"
+        assert!(
+            !set.peer.finals.has_room(),
+            "a face's tables count no row of Finals: the plane's rows hold them"
         );
         assert_eq!(budget.counts().used, 0, "no key is counted yet");
         drop(faces);

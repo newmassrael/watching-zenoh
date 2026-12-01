@@ -366,10 +366,9 @@ mod tests {
             FaceRow::peer_at(RegistryRegion::dial_set(Region::registry_at(block.0)).as_ptr())
         };
         assert_eq!(peer.finals.owed(), 0);
-        assert_eq!(
-            peer.finals.has_room(),
-            cfg!(feature = "queryable"),
-            "the Finals are laid out rows only where the build answers queries"
+        assert!(
+            !peer.finals.has_room(),
+            "a face's tables lay out no row of Finals: the plane's rows hold them"
         );
     }
 }

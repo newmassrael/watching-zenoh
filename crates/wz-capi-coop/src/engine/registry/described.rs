@@ -100,24 +100,18 @@ pub(super) const fn legs_places(at: usize, rows: usize) -> RegionLines<LEG_LINES
     lines
 }
 
-/// The rows a region keeps for one face's row: its peer's stagings and the Finals owed to its
-/// peer's queries. A plan keeps none, and reads no line's offset into them.
+/// The rows a region keeps for one face's row: its peer's stagings. Its peer's queries owe their
+/// Finals in the rows of the queryables' plane (`query::FinalHolds`), so it keeps none of them. A
+/// plan keeps none, and reads no line's offset into them.
 pub(super) struct FaceRowRows {
     peer: PeerTableRows,
-    #[cfg(feature = "queryable")]
-    finals: wz_session_core::reply_stage::FinalStageRows,
 }
 
 /// The description of a face's row at `at` and, in a region, its `FaceRowRows` at `rows`: the
-/// session core's description of the row ([`FaceRow::places`]), its peer's tables' lines and its
-/// Finals' where the build answers queries, each lent by a plan the count of the face's rows that
-/// holds it.
+/// session core's description of the row ([`FaceRow::places`]) and its peer's tables' lines, each
+/// lent by a plan the count of the face's rows that holds it.
 pub(super) const fn row_places(at: usize, rows: usize) -> RegionLines<FACE_ROW_LINES> {
-    #[cfg(feature = "queryable")]
-    let finals = Some(rows.wrapping_add(offset_of!(FaceRowRows, finals)));
-    #[cfg(not(feature = "queryable"))]
-    let finals = None;
-    FaceRow::places(at, rows.wrapping_add(offset_of!(FaceRowRows, peer)), finals)
+    FaceRow::places(at, rows.wrapping_add(offset_of!(FaceRowRows, peer)), None)
 }
 
 /// The description of a face's row from its start: the lines `FaceRow::lend_set_at` lends a

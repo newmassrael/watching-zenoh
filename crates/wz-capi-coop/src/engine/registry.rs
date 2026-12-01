@@ -3499,7 +3499,6 @@ mod tests {
     use wz_session_core::bounded::{seq_rows, BoundedVec, RowCount, RowCounts, SeqPlace};
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, PeerTables};
     use wz_session_core::reply_stage::FinalStaging;
-    use wz_session_core::sample::QosLevel;
     use wz_session_core::slot_observer::RequesterRows;
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
@@ -3708,31 +3707,12 @@ mod tests {
         (first, offset)
     }
 
-    /// Whether a face's set is lent a row of `Final`s: a build that answers no query owes its
-    /// peers none (`Dispatch::pin_request`), so a set's description has no line of them
-    /// (`described`) and their stage has no room. A test that marks a set as a face's holds it by
-    /// what the face's peer declares, which every build keeps.
-    const OWES_FINALS: bool = cfg!(feature = "queryable");
-
-    /// The face's peer tables hold one `Final`, have no room for a second, and have room again
-    /// once what is owed is taken: the rows the arena lent stay with the table. A build that
-    /// answers no query describes no `Final` of a face's (`described`), whose stage then has no
-    /// room.
-    fn holds_one_final(face: &mut FaceRow) {
-        if !OWES_FINALS {
-            assert!(
-                !face.peer.finals.has_room(),
-                "no Final is owed where nothing answers a query"
-            );
-            return;
-        }
-        assert!(face.peer.finals.has_room(), "a row was lent");
-        face.peer.finals.owe(1, QosLevel::DEFAULT);
-        assert!(!face.peer.finals.has_room(), "the one row holds the Final");
-        assert_eq!(face.peer.finals.take_owed().len(), 1);
+    /// A face's set is lent no row of `Final`s: its peer's queries owe theirs in the rows of the
+    /// queryables' plane (`query::FinalHolds`), so its stage has no room.
+    fn holds_no_final(face: &mut FaceRow) {
         assert!(
-            face.peer.finals.has_room(),
-            "taking what is owed keeps the row"
+            !face.peer.finals.has_room(),
+            "no Final is staged in a face's tables"
         );
     }
 
@@ -3780,7 +3760,7 @@ mod tests {
         if let Some(row) = first_row(faces.of(DIAL_FACE), &counts) {
             assert_eq!(Some(row), held.state.faces.maker().source.span_start(0));
         }
-        holds_one_final(faces.of(DIAL_FACE));
+        holds_no_final(faces.of(DIAL_FACE));
         drop(faces);
     }
 
@@ -3942,7 +3922,7 @@ mod tests {
                     "the last place's span, one peer's tables past the one before, dial {dial}"
                 );
             }
-            holds_one_final(faces.of(5));
+            holds_no_final(faces.of(5));
             drop(faces);
         }
     }
@@ -4087,7 +4067,7 @@ mod tests {
                     "face {id} at its place's span"
                 );
             }
-            holds_one_final(faces.of(id));
+            holds_no_final(faces.of(id));
         }
         faces.remove(&mut held.state.departed, early);
         let next = faces
@@ -4101,7 +4081,7 @@ mod tests {
                 "the same span again"
             );
         }
-        holds_one_final(faces.of(7));
+        holds_no_final(faces.of(7));
         assert!(
             faces.add(held.state.faces.maker_mut(), 8).is_none(),
             "every place held"
@@ -4592,7 +4572,7 @@ mod tests {
                 "the first span"
             );
         }
-        holds_one_final(faces.of(5));
+        holds_no_final(faces.of(5));
         drop(faces);
     }
 
