@@ -3053,7 +3053,10 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
+    // Out of line: each drain of staged replies and each answer made inside a call send through
+    // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
@@ -15254,6 +15257,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// channel; this no-op cannot be elevated to a typed Err
     /// without growing a public error enum for an action that
     /// has historically been a fire-and-forget primitive.
+    // Out of line: every Final a link sends, owed or drained, is this one body.
+    #[inline(never)]
     pub fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
