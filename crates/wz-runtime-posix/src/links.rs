@@ -52,7 +52,7 @@ mod tests {
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection")
-            .sink;
+            .into_sink();
         assert!(tcp.batch_length_prefixed());
         let ends = tcp.link_endpoints().expect("a connection knows both ends");
         assert_eq!(ends.dst.as_str(), std::format!("tcp/127.0.0.1:{port}"));
@@ -60,7 +60,7 @@ mod tests {
         let udp = links
             .open_initiator(Locator::udp(SocketAddr::new(LOOPBACK, port)))
             .expect("a datagram socket")
-            .sink;
+            .into_sink();
         assert!(!udp.batch_length_prefixed());
     }
 
@@ -75,7 +75,7 @@ mod tests {
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::from((Ipv6Addr::LOCALHOST, port))))
             .expect("a connection")
-            .sink;
+            .into_sink();
         let ends = tcp.link_endpoints().expect("a connection knows both ends");
         assert_eq!(ends.dst.as_str(), std::format!("tcp/[::1]:{port}"));
         assert!(ends.src.as_str().starts_with("tcp/[::1]:"), "{}", ends.src);
@@ -88,7 +88,7 @@ mod tests {
                 udp_port,
             ))))
             .expect("a datagram socket of the peer's family")
-            .sink;
+            .into_sink();
         let ends = udp
             .link_endpoints()
             .expect("a dialled link knows both ends");

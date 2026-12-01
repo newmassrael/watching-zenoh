@@ -242,7 +242,7 @@ fn a_tls_locator_opens_the_stream_link_over_the_channel_on_the_hosts_links() {
     let link = links
         .open_initiator(Locator::tls(at(port)))
         .expect("the secure stream link opens")
-        .sink;
+        .into_sink();
     assert_eq!(
         link.link_subject().and_then(|subject| subject.kind),
         Some(wz_session_core::link::LinkKind::Tls),
