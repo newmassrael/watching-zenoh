@@ -117,7 +117,11 @@ use crate::wireexpr_resolve::KeyexprBuf;
 use crate::wireexpr_resolve::{KeyexprOut, KeyexprRow};
 // R311y739 — the two-space PAIR: `dispatch_messages` and the record dispatch name it in their
 // signatures, while only the `Declare` arm inside them resolves and so carries `codec-declare`.
-#[cfg(feature = "storage-profile")]
+// A slot build that reads no Declare names it nowhere.
+#[cfg(any(
+    feature = "alloc",
+    all(feature = "storage-profile", feature = "codec-declare")
+))]
 use crate::wireexpr_resolve::MappingSpaces;
 
 // R311ek / R311gb — the pure-data sample types are codec-agnostic +
