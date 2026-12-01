@@ -46,9 +46,12 @@
 //! (`keyexpr::retraction_names_key`).
 
 use wz_capi_port::{
-    FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, KeyView, MatchId,
-    MatchingSink, Refusal, WireKey,
+    FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchId, MatchingSink,
+    Refusal,
 };
+// What a querier keeps of its key (`FilteredKey`).
+#[cfg(feature = "query")]
+use wz_capi_port::{KeyView, WireKey};
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
@@ -291,6 +294,7 @@ impl FilterOn<'_> {
 /// is undeclared, which retracts the filter's Interest before it lets the declaration go
 /// (upstream's `_z_undeclare_publisher` clears the filter, then the key): the entity keeps no
 /// copy of its key.
+#[cfg(feature = "query")]
 pub(crate) struct FilteredKey {
     pub(crate) filter: WriteFilter,
     /// The key as the record lent it ([`wz_capi_port::SessionEngine::declare_write_filter`]).
@@ -301,6 +305,7 @@ pub(crate) struct FilteredKey {
     pub(crate) eid: wz_session_core::wire_id::EntityId,
 }
 
+#[cfg(feature = "query")]
 impl FilteredKey {
     /// Declare the entity's key `keyexpr` (`existing` when the caller's key is that declaration
     /// already), its id and its write filter on `plane`, by one request to the engine
@@ -370,6 +375,7 @@ impl FilteredKey {
     }
 }
 
+#[cfg(feature = "query")]
 impl FilteredKey {
     /// The entity's key, where the session's record of its filter keeps it.
     pub(crate) fn keyexpr(&self) -> &str {
