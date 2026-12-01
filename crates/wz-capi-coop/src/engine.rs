@@ -10966,6 +10966,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.epoch_reads.get()
     }
 
+    /// The three counts the session's send epoch adds up (`Core::send_epoch`): the links' changes,
+    /// the writes of what the peers declared and the session's subscribers' epoch, apart, for a
+    /// test that tells which one moved. Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn epoch_parts(&self) -> (u64, u64, u64) {
+        let core = self.core.lock();
+        (
+            core.0.transport.links.generation(),
+            core.0.session.matching.written(),
+            wz_session_core::pubsub::LocalSubscribers::epoch(tables(&core.0.session.app)),
+        )
+    }
+
+    /// What the row of write filter `filter` holds of its plain way: whether it keeps a head, and
+    /// whether a plan stands at the session's send epoch now, for a test that tells which is
+    /// missing. Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool, Option<bool>) {
+        let core = self.core.lock();
+        let Some(row) = row_of(filter)
+            .and_then(|handle| tables(&core.0.session.app).write_filters().get(handle))
+        else {
+            return (false, false, None);
+        };
+        let head = row.plain().and_then(|way| way.head);
+        let epoch = core.0.send_epoch();
+        // SAFETY: the row stands under the lock held here.
+        let key = unsafe { Self::row_key(&core.0, row) };
+        let names = tables(&core.0.session.app)
+            .named_at(key.keyexpr, key.wire.get().declared())
+            .zip(head)
+            .map(|(named, head)| head.names(named.wire()));
+        (
+            head.is_some(),
+            row.planned_put(epoch, row.key()).is_some(),
+            names,
+        )
+    }
+
     /// How many links a put's plan asked how they name its key since the open
     /// (`Self::keep_plan`): what a test of the cost of a plan counts. Read under the lock,
     /// uncounted as a take.
