@@ -56,7 +56,6 @@ mod tests {
     #[cfg(any(feature = "listen", feature = "group"))]
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::reply_stage::FinalStaging;
     #[cfg(all(
         feature = "query",
         feature = "liveliness",
@@ -110,7 +109,7 @@ mod tests {
         assert_eq!(sets.face_places(), 1, "the dial face's place alone");
         let mut faces = TestFaces::with_dial(&mut sets);
         let set = faces.of(DIAL_FACE);
-        assert_eq!(set.peer.finals.owed(), 0);
+        assert_eq!(set.peer.finals.len(), 0);
         assert!(
             !set.peer.finals.has_room(),
             "a face's tables count no row of Finals: the plane's rows hold them"

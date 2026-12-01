@@ -8,9 +8,11 @@
 //! allocator is needed, so an engine without one keeps the same rows as one with a heap. Where
 //! a row's answer goes is the engine's (the query plane, `query_plane`, where it has one).
 
-use crate::bounded::{BoundedVec, Storage};
+use crate::bounded::{BoundedVec, Static, Storage};
 use crate::caps;
+use crate::limits::MaxPendingFinalsHeld;
 use crate::reply_acceptance::ReplyKeyExpr;
+use crate::reply_stage::RequestFinals;
 use crate::sample::QosLevel;
 use crate::wire_id::RequestId;
 
@@ -183,19 +185,24 @@ pub struct FinalHolds<P: Storage, K: KeptAnswers = NoKeeps> {
     holds: HeldFinals<P>,
     /// The Requests refused as they arrived, for want of a row.
     refused: u32,
+    /// The most queries the table answers at once (`MAX_PENDING_FINALS`), as the session's
+    /// creator resolved it ([`Self::limit_to`]): what bounds a table whose storage grows, and a
+    /// lowered limit on one whose rows are fixed. Held in no byte where the build fixes it.
+    quota: MaxPendingFinalsHeld,
     /// The answers of the queries programs keep, where the engine lets them keep one.
     kept: K,
 }
 
 impl<P: Storage, K: KeptAnswers> Default for FinalHolds<P, K> {
     fn default() -> Self {
-        Self {
-            holds: BoundedVec::default(),
-            refused: 0,
-            kept: K::default(),
-        }
+        Self::keeping(BoundedVec::default(), K::default())
     }
 }
+
+// SAFETY: the rows are a sequence of a policy whose sequences are empty at all zero bytes
+// (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of
+// nothing until the session states it (`FinalHolds::limit_to`); no answer is kept.
+unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for FinalHolds<P> {}
 
 /// The rows the queries answered lie in, of the policy `P`.
 pub type HeldFinals<P> = BoundedVec<FinalHold, { caps::MAX_PENDING_FINALS }, P>;
@@ -207,7 +214,58 @@ impl<P: Storage> FinalHolds<P> {
     pub fn over(holds: HeldFinals<P>) -> Self {
         Self::keeping(holds, NoKeeps)
     }
+
+    /// Let go of every row; the count of refusals and the quota are kept.
+    pub fn clear(&mut self) {
+        self.holds.clear();
+    }
 }
+
+impl FinalHolds<Static> {
+    /// An empty table of the static policy held to the build's quota. `const`, so a session
+    /// slot that holds one can be a `static` whatever the build's profile is.
+    pub const fn new_static() -> Self {
+        Self::static_held_to(MaxPendingFinalsHeld::build_default())
+    }
+
+    /// [`Self::new_static`] held to no quota until its creator states the session's
+    /// ([`Self::limit_to`]): all zero bytes.
+    pub const fn unstated_static() -> Self {
+        Self::static_held_to(MaxPendingFinalsHeld::UNSTATED)
+    }
+
+    const fn static_held_to(quota: MaxPendingFinalsHeld) -> Self {
+        Self {
+            holds: BoundedVec::new_static(),
+            refused: 0,
+            quota,
+            kept: NoKeeps,
+        }
+    }
+}
+
+impl<P: crate::bounded::LaidOut> FinalHolds<P> {
+    /// The line of a description that places this table's rows, the table at `at` and, in a
+    /// region, its [`FinalHoldRows`] at `rows`: a plan lends the queries a peer's session
+    /// answers (`RowCount::Finals`). A table is written as [`Default`] makes it before it is
+    /// placed or lent, and held to the session's quota after ([`Self::limit_to`]).
+    pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
+        crate::bounded::SeqPlace::of_room::<FinalHold, { caps::MAX_PENDING_FINALS }>(
+            at.wrapping_add(core::mem::offset_of!(Self, holds)),
+            rows.wrapping_add(core::mem::offset_of!(FinalHoldRows, rows)),
+        )
+        .counted(crate::bounded::RowCount::Finals)
+    }
+}
+
+/// The rows of a [`FinalHolds`] of a policy a description places, which a region lays out beside
+/// the table ([`FinalHolds::place`]).
+pub struct FinalHoldRows {
+    rows: [core::mem::MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
+}
+
+// SAFETY: the rows are `MaybeUninit`, valid as any bytes, and hold no value until placed.
+unsafe impl crate::bounded::ZeroEmpty for FinalHoldRows {}
 
 impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// [`FinalHolds::over`], the answers of the queries its engine's programs keep in `kept`.
@@ -215,7 +273,37 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         Self {
             holds,
             refused: 0,
+            quota: MaxPendingFinalsHeld::build_default(),
             kept,
+        }
+    }
+
+    /// Hold the table to the `MAX_PENDING_FINALS` its creator resolved: a Request that would
+    /// leave more queries answered than `quota` admits is refused and counted, and the queries
+    /// already held are kept, as a lowered soft limit keeps what it holds.
+    pub fn limit_to(&mut self, quota: MaxPendingFinalsHeld) {
+        self.quota = quota;
+    }
+
+    /// The most queries the table answers at once, as its creator stated it.
+    pub const fn quota(&self) -> crate::limit_binding::Quota {
+        self.quota.get()
+    }
+
+    /// Whether a Request that arrives now takes a row.
+    pub fn has_room(&self) -> bool {
+        self.holds.free_slots() > 0 && self.quota.admits(self.holds.len().saturating_add(1))
+    }
+
+    /// The queries of link `generation` that come by place `at` of the engine, as a dispatch that
+    /// holds the table tells of their Finals ([`RequestFinals`]): what a dispatch whose queries
+    /// all end in it is handed, its Finals let go of once its replies are sent
+    /// ([`Self::end_next_arrival`]).
+    pub fn of_link(&mut self, generation: u64, at: usize) -> LinkRows<'_, P, K> {
+        LinkRows {
+            rows: self,
+            generation,
+            at,
         }
     }
 
@@ -248,17 +336,18 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             row.arriving = true;
             return true;
         }
-        let taken = self
-            .holds
-            .push(FinalHold {
-                generation: generation_key(generation),
-                rid,
-                at: u16::try_from(at).unwrap_or(u16::MAX),
-                holds: 0,
-                arriving: true,
-                due: None,
-            })
-            .is_ok();
+        let taken = self.quota.admits(self.holds.len().saturating_add(1))
+            && self
+                .holds
+                .push(FinalHold {
+                    generation: generation_key(generation),
+                    rid,
+                    at: u16::try_from(at).unwrap_or(u16::MAX),
+                    holds: 0,
+                    arriving: true,
+                    due: None,
+                })
+                .is_ok();
         if !taken {
             self.refused = self.refused.saturating_add(1);
         }
@@ -404,6 +493,17 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         Some((rid, self.settle(at)))
     }
 
+    /// Let go of every query of link `generation` whose dispatch owes its Final and still holds
+    /// it ([`Self::end_next_arrival`]), each Final that leaves handed to `send` in the order the
+    /// rows lie: what a dispatch whose queries all end in it does once its replies are sent.
+    pub fn end_owed(&mut self, generation: u64, mut send: impl FnMut(RequestId, QosLevel)) {
+        while let Some((rid, due)) = self.end_next_arrival(generation) {
+            if let Some(qos) = due {
+                send(rid, qos);
+            }
+        }
+    }
+
     /// The row at `at` goes when nothing holds it: the Final it owes.
     fn settle(&mut self, at: usize) -> Option<QosLevel> {
         let hold = self.holds.get(at)?;
@@ -421,6 +521,28 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// Whether no query holds a row.
     pub fn is_empty(&self) -> bool {
         self.holds.is_empty()
+    }
+}
+
+/// The queries of one link that come by one place, as a dispatch that holds their table tells of
+/// their Finals ([`FinalHolds::of_link`]).
+pub struct LinkRows<'a, P: Storage, K: KeptAnswers> {
+    rows: &'a mut FinalHolds<P, K>,
+    generation: u64,
+    at: usize,
+}
+
+impl<P: Storage, K: KeptAnswers> RequestFinals for LinkRows<'_, P, K> {
+    fn arrive(&mut self, rid: RequestId) -> bool {
+        self.rows.arrive(self.generation, rid, self.at)
+    }
+
+    fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
+        self.rows.owe(self.generation, rid, qos);
+    }
+
+    fn close(&mut self, rid: RequestId) {
+        self.rows.close(self.generation, rid);
     }
 }
 

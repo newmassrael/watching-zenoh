@@ -72,7 +72,7 @@ use crate::query_sink::QuerySink;
 use crate::reply::ReplyRegistry;
 use crate::reply_sink::ReplySink;
 #[cfg(feature = "query-queryable")]
-use crate::reply_stage::{FinalStaging, ReplyStaging};
+use crate::reply_stage::ReplyStaging;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 use crate::session_tables::{RowCallbacks, SessionTables, TableRows};
 use crate::sink::{SampleDelivery, SampleSink};
@@ -2305,7 +2305,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             spaces,
             &mut peers.replies,
-            &mut peers.finals,
+            &mut peers.finals.of_link(crate::peer_tables::PEER_LINK, 0),
         );
     }
 
@@ -2497,12 +2497,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
     /// [`Self::flush_pending`] without the `Final`s: the replies, the answers to the
     /// session's interests and the terminated-get prunes leave through `actions`, and
-    /// what is owed in `peers.finals` stays staged. For a host that holds each `Final`
-    /// behind the queries a callback may still answer, takes the owed ones with
-    /// [`FinalStage::take_owed`](crate::reply_stage::FinalStage::take_owed), which leaves
-    /// `peers.finals` its quota, and sends each when the last of them has, so no `Final`
-    /// overtakes a reply. The replies it drains are one burst, as
-    /// `flush_pending`'s are.
+    /// what is owed in `peers.finals` stays held. For a host that keeps each query's `Final`
+    /// in rows of its own, behind the queries a callback may still answer, and sends each
+    /// once its last hold lets go, so no `Final` overtakes a reply. The replies it drains
+    /// are one burst, as `flush_pending`'s are.
     pub fn flush_pending_replies<S, Q: RequesterTables, T: Storage>(
         &mut self,
         peers: &mut PeerTables<T>,
@@ -2723,11 +2721,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         sink: &S,
     ) {
         #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
-        for (rid, qos) in peers.finals.drain_owed() {
-            sink.send_response_final(rid, qos);
-        }
+        peers
+            .finals
+            .end_owed(crate::peer_tables::PEER_LINK, |rid, qos| {
+                sink.send_response_final(rid, qos)
+            });
         #[cfg(all(feature = "query-queryable", not(feature = "codec-response-final")))]
-        peers.finals.drain_owed().for_each(drop);
+        peers
+            .finals
+            .end_owed(crate::peer_tables::PEER_LINK, |_, _| ());
         #[cfg(not(all(feature = "query-queryable", feature = "codec-response-final")))]
         let _ = (peers, sink);
     }

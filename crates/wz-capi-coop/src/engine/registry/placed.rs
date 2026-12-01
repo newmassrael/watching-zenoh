@@ -239,7 +239,6 @@ mod tests {
     use crate::arena::{ArenaPlan, PlanShape};
     use crate::region::StateRegion;
     use core::ptr::addr_of;
-    use wz_session_core::reply_stage::FinalStaging;
 
     /// A region whose engine keeps a record of some bytes beside each face's row, so the dial
     /// role's set lies past a record as an engine's does.
@@ -308,7 +307,7 @@ mod tests {
         );
         assert_eq!(peer.subscribers.alias_count(), 0);
         assert_eq!(peer.remote_subscribers.declared_count(), 0);
-        assert_eq!(peer.finals.owed(), 0);
+        assert_eq!(peer.finals.len(), 0);
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 1_000,
             redial_ms: None,
@@ -365,7 +364,7 @@ mod tests {
         let peer = unsafe {
             FaceRow::peer_at(RegistryRegion::dial_set(Region::registry_at(block.0)).as_ptr())
         };
-        assert_eq!(peer.finals.owed(), 0);
+        assert_eq!(peer.finals.len(), 0);
         assert!(
             !peer.finals.has_room(),
             "a face's tables lay out no row of Finals: the plane's rows hold them"

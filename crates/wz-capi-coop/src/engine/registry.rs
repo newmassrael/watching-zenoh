@@ -3498,7 +3498,6 @@ mod tests {
     use crate::arena::{AllocatorMemory, SessionArena};
     use wz_session_core::bounded::{seq_rows, BoundedVec, RowCount, RowCounts, SeqPlace};
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, PeerTables};
-    use wz_session_core::reply_stage::FinalStaging;
     use wz_session_core::slot_observer::RequesterRows;
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
