@@ -96,8 +96,6 @@ use wz_session_core::row_link::{RowGate, RowPlace};
     all(any(feature = "listen", feature = "group"), not(wz_on_use))
 ))]
 use wz_session_core::bounded::BoundedVec;
-#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-use wz_session_core::bounded::Lent;
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_session_core::bounded::Static;
 
@@ -3347,7 +3345,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
 #[cfg(not(any(feature = "listen", feature = "group")))]
 pub(super) type FaceSlots<L, C> = [DirectFace<L, C>; 1];
 #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-pub(super) type FaceSlots<L, C> = BoundedVec<DirectFace<L, C>, { usize::MAX }, Lent>;
+pub(super) type FaceSlots<L, C> =
+    wz_runtime_coop::once_rows::LentOnceRows<DirectFace<L, C>, { crate::arena::MAX_FACE_SETS }>;
 /// Where the session's tables take their memory on use, a row for each place of the face table is
 /// counted at the open and the dial role's alone is made then (`count_face_rows`): each other
 /// row's face is made in an allocation of its own at its place's first face or at its group's join
@@ -3375,10 +3374,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowMarks for DirectFace<L
     }
 }
 
-/// The rows of the table, `rows` of them lent from `arena` and one at least: the face of the face
-/// table's place `n` in the row `n`, the dial role's first, each with a Router of its own under
-/// `policy`, staging its chains as `chains` says, lent through a cell of its own. Refused past
-/// what the arena has left.
+/// The rows of the table, `rows` of them lent from `arena` and one at least, the dial role's alone
+/// made: its face in the row `0`, with a Router of its own under `policy`, staging its chains as
+/// `chains` says. Each other row's face is made where its row lies at its place's first face or
+/// its group's join (`make_face_row`), so the open writes no row but the dial role's and a page
+/// of rows no face took stays unwritten. Refused past what the arena has left.
 #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
 pub(super) fn lend_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     arena: &mut Arena,
@@ -3387,20 +3387,15 @@ pub(super) fn lend_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 's
     chains: &ChainSource,
 ) -> Result<FaceSlots<L, C>, LendRefused> {
     // The first row is the dial role's, which every table holds (`PumpRows::dial`).
-    let rows = rows.max(1);
-    let mut table = arena.lend::<DirectFace<L, C>, { usize::MAX }>(rows)?;
-    for at in 0..rows {
-        let router = chain_router(policy, chains);
-        let write = move |row: &mut MaybeUninit<DirectFace<L, C>>| {
-            // SAFETY: the row is aligned and valid for writes of a face, holds none, and is
-            // kept where it lies by the table for as long as the face is.
-            unsafe { DirectFace::<L, C>::init_at(NonNull::from(row).cast(), at, router) }
-        };
-        // SAFETY: `write` leaves a whole face in its row, and does not unwind.
-        if unsafe { table.push_in_place(write) }.is_none() {
-            break;
-        }
-    }
+    let table = FaceSlots::<L, C>::lent(arena, rows.max(1))?;
+    let router = chain_router(policy, chains);
+    // SAFETY: `init_at` leaves a whole face in the row it is handed, which the table keeps where
+    // it lies until it is dropped; no other make runs at the open.
+    let dial = unsafe { table.made(0, |place| DirectFace::<L, C>::init_at(place, 0, router)) };
+    debug_assert!(
+        dial.is_some(),
+        "a table of one row at least holds the dial role's"
+    );
     Ok(table)
 }
 
@@ -3429,20 +3424,22 @@ pub(super) fn count_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + '
     Ok(table)
 }
 
-/// The face of the face table's row `at` of `rows`, made where the tables take their memory on
-/// use and the row holds none yet: in an allocation of its own, with the Router `router` makes,
-/// kept where it lies for every face of its place after; the dial role's row is made at the open
-/// (`count_face_rows`). `None` past the rows the open counted, or when the allocator has no room
-/// for the face, which a face's take answers as a face past `max_faces` and a group's join as
-/// memory the open cannot be given. Asked under the session's lock, where a face or a group is
-/// given its row.
-#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
+/// The face of the face table's row `at` of `rows`, made where the row holds none yet: where its
+/// row lies in the session's arena, or, where the tables take their memory on use, in an
+/// allocation of its own; with the Router `router` makes, kept where it lies for every face of its
+/// place after. The dial role's row is made at the open (`lend_face_rows`, `count_face_rows`).
+/// `None` past the rows the open lent or counted, or when the allocator has no room for the face,
+/// which a face's take answers as a face past `max_faces` and a group's join as memory the open
+/// cannot be given. Asked under the session's lock, where a face or a group is given its row, so
+/// no two makes run at once.
+#[cfg(any(feature = "listen", feature = "group"))]
 fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     rows: &DirectRows<L, C>,
     at: usize,
     router: impl FnOnce() -> SessionReassembly,
 ) -> Option<&DirectFace<L, C>> {
-    // SAFETY: as in `count_face_rows`.
+    // SAFETY: `init_at` leaves a whole face where the row hands it, kept there until the table is
+    // dropped; the session's lock lets one make run at a time.
     unsafe {
         rows.store().made(at, |place| {
             DirectFace::<L, C>::init_at(place, at, router());
@@ -3475,7 +3472,7 @@ pub(super) unsafe fn init_face_rows<L: CoopLinks + 'static, C: ClockSource + Clo
     }
 }
 
-#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
+#[cfg(any(feature = "listen", feature = "group"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The Router of a face past the dial role's, over the session's chain buffers, made where the
     /// face's read slot is made at its place's first face or its group's join
@@ -3731,8 +3728,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
     /// The bytes of the read slot and send place of one face, a row of the table the open lays
-    /// out where the table is lent (`crate::arena::ArenaPlan::lay_direct_faces`).
-    #[cfg(not(wz_on_use))]
+    /// out where the table is lent (`crate::arena::ArenaPlan::lay_direct_faces`): the face and
+    /// whether it is made.
+    #[cfg(all(not(wz_on_use), any(feature = "listen", feature = "group")))]
+    pub(crate) const DIRECT_FACE_BYTES: usize = FaceSlots::<L, C>::ROW_BYTES;
+    /// See the form of a session that takes faces: the one face's row, laid out by no plan.
+    #[cfg(all(not(wz_on_use), not(any(feature = "listen", feature = "group"))))]
     pub(crate) const DIRECT_FACE_BYTES: usize = core::mem::size_of::<DirectFace<L, C>>();
 
     /// The faces a read turns, in the order of the face table's rows (`PumpRows::faces`): the
@@ -6147,15 +6148,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         end
     }
 
-    /// Make the read's row of the face table's place `at` before the place takes a face: where the
-    /// tables take their memory on use, at the place's first face or its group's join; every row
-    /// is made at the open otherwise. Whether the row is made.
+    /// Make the read's row of the face table's place `at` before the place takes a face, at the
+    /// place's first face or its group's join; a session of its dial role's face alone holds that
+    /// row from the open. Whether the row is made.
     pub(super) fn make_row(&self, core: &Core<L, C>, at: usize) -> bool {
-        #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         {
             make_face_row(&self.direct, at, || core.face_router()).is_some()
         }
-        #[cfg(not(all(any(feature = "listen", feature = "group"), wz_on_use)))]
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         {
             let _ = (core, at);
             true
