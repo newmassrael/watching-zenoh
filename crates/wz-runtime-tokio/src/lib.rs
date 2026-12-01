@@ -3513,11 +3513,30 @@ pub struct UdpDriver {
     /// How many datagrams of `own_source` the link has read past
     /// ([`Self::own_datagrams_read_past`]).
     own_read_past: u64,
+    /// How many datagrams sent to no group of this group link's it has read past
+    /// ([`Self::foreign_datagrams`]).
+    foreign_read_past: u64,
     peer: Option<SocketAddr>,
     /// Open-debt item 902 — what the send halves taken from this driver
     /// ([`Self::group_sender`]) trip when a write fails, and what
     /// [`LinkDriver::poll_event`] reports as the link's loss.
     write_latch: udp_pipeline::DatagramWriteLatch,
+    /// A group link's reading of each datagram's destination, and the datagrams it keeps by it:
+    /// another group's on the same port is dropped and counted ([`Self::foreign_datagrams`]).
+    /// `None` for every other driver, and for a host that tells no destination.
+    #[cfg(all(
+        feature = "transport-multicast",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        )
+    ))]
+    told: Option<(
+        wz_host_net::dgram_dest::Receiver,
+        wz_host_net::dgram_dest::Destinations,
+    )>,
 }
 
 /// R2929 — the send half of a [`UdpDriver`]: the socket its datagrams leave
@@ -3560,8 +3579,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: 0,
             peer: Some(peer),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         }
     }
 
@@ -3648,9 +3678,20 @@ impl UdpDriver {
                 .as_ref()
                 .and_then(|socket| socket.local_addr().ok()),
             own_read_past: 0,
+            foreign_read_past: 0,
             send_socket: write.socket,
             peer,
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: read.told,
         })
     }
 
@@ -3835,8 +3876,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: 0,
             peer: Some(bound.peer),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: bound.told,
         })
     }
 
@@ -3905,8 +3957,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: 0,
             peer: Some(bound.peer),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         })
     }
 
@@ -3944,8 +4007,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: 0,
             peer: None,
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         })
     }
 
@@ -3959,6 +4033,78 @@ impl UdpDriver {
     async fn receive_datagram(socket: &UdpSocket) -> io::Result<RxFrame> {
         crate::link_rx_datagram::recv_frame(socket).await
     }
+
+    /// Receive one datagram off a group link's `socket` with where it was sent, past every one
+    /// sent to no group of the link's, which `told`'s destinations do not keep: a host may hand a
+    /// link on a port another group shares that group's datagrams too. With it, how many were
+    /// read past, for the link to count.
+    #[cfg(all(
+        feature = "transport-multicast",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        )
+    ))]
+    async fn receive_told(
+        socket: &UdpSocket,
+        told: &(
+            wz_host_net::dgram_dest::Receiver,
+            wz_host_net::dgram_dest::Destinations,
+        ),
+    ) -> io::Result<(RxFrame, u64)> {
+        let (receiver, keeps) = told;
+        let raw = Self::raw_socket(socket);
+        let mut buf = vec![0u8; 65507];
+        let mut dropped = 0u64;
+        loop {
+            let arrival = socket
+                .async_io(tokio::io::Interest::READABLE, || {
+                    match receiver.recv(raw, &mut buf, false) {
+                        Ok(Some(arrival)) => Ok(arrival),
+                        Ok(None) => Err(io::ErrorKind::WouldBlock.into()),
+                        Err(code) => Err(io::Error::from_raw_os_error(code)),
+                    }
+                })
+                .await?;
+            if keeps.keeps(&arrival) {
+                buf.truncate(arrival.len);
+                return Ok((RxFrame::with_src(buf, arrival.from), dropped));
+            }
+            dropped = dropped.saturating_add(1);
+        }
+    }
+
+    /// `socket` as the host names it, for the reading of each datagram's destination.
+    #[cfg(all(
+        feature = "transport-multicast",
+        unix,
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn raw_socket(socket: &UdpSocket) -> wz_host_net::dgram_dest::RawSocket {
+        use std::os::fd::AsRawFd;
+        socket.as_raw_fd()
+    }
+
+    /// `socket` as the host names it, for the reading of each datagram's destination.
+    #[cfg(all(feature = "transport-multicast", windows))]
+    fn raw_socket(socket: &UdpSocket) -> wz_host_net::dgram_dest::RawSocket {
+        use std::os::windows::io::AsRawSocket;
+        // A `SOCKET` is the handle's own value.
+        socket.as_raw_socket() as wz_host_net::dgram_dest::RawSocket
+    }
+
+    /// How many datagrams this group link read past as sent to no group of its own: 0 on any
+    /// other driver.
+    pub fn foreign_datagrams(&self) -> u64 {
+        self.foreign_read_past
+    }
+
+    /// Whether this build's group links keep the datagrams sent to their own group alone, by the
+    /// destination the host tells with each: what lets a session join several groups on one port.
+    #[cfg(feature = "transport-multicast")]
+    pub const GROUP_LINKS_TELL_DESTINATION: bool = wz_host_net::dgram_dest::GIVES_DESTINATION;
 
     /// Receive one datagram off `socket`, with its source. Single datagram size
     /// cap = 65507 bytes (max UDP payload). R51 baseline allocates per-recv.
@@ -4129,6 +4275,17 @@ impl LinkDriver for UdpDriver {
                 }
             }
         };
+        // A group link keeps the datagrams sent to its own group alone, by their destination.
+        #[cfg(all(
+            feature = "transport-multicast",
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                windows
+            )
+        ))]
+        let told = self.told.as_ref();
         // Item 902 — a write the link's send half could not make is the link's
         // loss too. The latch is read FIRST (`biased`) and its error is the
         // same `Err` a failed receive is, so both reach the one arm below.
@@ -4138,8 +4295,18 @@ impl LinkDriver for UdpDriver {
                 () = self.write_latch.tripped() => {
                     Err(io::Error::other("a write on this link failed"))
                 }
-                received = Self::receive_datagram(socket) => received,
+                received = async {
+                    #[cfg(all(feature = "transport-multicast", any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+                    if let Some(told) = told {
+                        return Self::receive_told(socket, told).await;
+                    }
+                    Self::receive_datagram(socket).await.map(|frame| (frame, 0))
+                } => received,
             };
+            let received = received.map(|(frame, read_past)| {
+                self.foreign_read_past = self.foreign_read_past.saturating_add(read_past);
+                frame
+            });
             // What this member's send socket sent comes back on the joined socket while the
             // loopback is on, and is read past here, before the session reads or counts it.
             match &received {
@@ -4909,8 +5076,19 @@ mod udp_multicast_config_tests {
             send_socket: Some(std::sync::Arc::new(send)),
             own_source: Some(own),
             own_read_past: 0,
+            foreign_read_past: 0,
             peer: Some(at),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         };
         assert_eq!(link.own_datagrams_read_past(), 0, "nothing read yet");
         match link.poll_event().await {
@@ -4924,6 +5102,109 @@ mod udp_multicast_config_tests {
             link.own_datagrams_read_past(),
             1,
             "the own datagram read past is counted, the member's is not"
+        );
+    }
+
+    /// What a group link read whose joined socket the host also joined to another group on the
+    /// same port, which every host honours, so the destination check meets a foreign datagram on
+    /// every host. `judged`: the link as it opens, keeping its own group's datagrams by
+    /// destination; otherwise the CONTROL, the link with its reading of destinations taken away.
+    /// Returns whether it read its own group's datagram, the other's, and how many it dropped.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    async fn foreign_membership_read(judged: bool, own: std::net::Ipv4Addr) -> (bool, bool, u64) {
+        let other = std::net::Ipv4Addr::new(
+            own.octets()[0],
+            own.octets()[1],
+            own.octets()[2],
+            own.octets()[3].wrapping_add(1),
+        );
+        let iface = std::env::var("WZ_TEST_GROUP_IFACE").ok();
+        let cfg = McastSocketConfig {
+            iface: iface.as_deref(),
+            loopback: MulticastLoopback::On,
+            ..defaults()
+        };
+        let mut link = UdpDriver::bind_multicast_link(own, 0, cfg)
+            .await
+            .expect("the link joins its group");
+        let joined = link
+            .socket
+            .as_ref()
+            .expect("a link has a joined half")
+            .clone();
+        let port = joined.local_addr().expect("a bound socket").port();
+        let on = iface
+            .as_deref()
+            .and_then(|iface| iface.parse::<std::net::Ipv4Addr>().ok())
+            .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
+        joined
+            .join_multicast_v4(other, on)
+            .expect("the host joins the link's socket to the other group too");
+        if !judged {
+            link.told = None;
+        }
+        let sender = UdpDriver::bind_multicast_link(own, port, cfg)
+            .await
+            .expect("a third member");
+        let send = sender
+            .send_socket
+            .as_ref()
+            .expect("a link sends from a socket of its own");
+        for (group, payload) in [(own, &b"to-own"[..]), (other, &b"to-other"[..])] {
+            send.send_to(payload, (group, port)).await.expect("sent");
+        }
+        let (mut heard_own, mut heard_other) = (false, false);
+        let window = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(event) = tokio::time::timeout_at(window, link.poll_event()).await {
+            if let LinkEvent::Rx(frame) = event {
+                heard_own |= &*frame.bytes == b"to-own";
+                heard_other |= &*frame.bytes == b"to-other";
+            }
+        }
+        (heard_own, heard_other, link.foreign_datagrams())
+    }
+
+    /// A group link whose joined socket also holds another group's membership on its port keeps
+    /// its own group's datagram and drops the other's, counting it. Turned red by a link that
+    /// reads a datagram whatever its destination.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    #[tokio::test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    async fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        let read = foreign_membership_read(true, std::net::Ipv4Addr::new(239, 255, 91, 40)).await;
+        println!("a link whose socket also joined another group, judged: {read:?}");
+        assert!(read.0, "its own group: {read:?}");
+        assert!(!read.1, "not the other group: {read:?}");
+        assert!(read.2 >= 1, "the other group's datagram counted: {read:?}");
+    }
+
+    /// The CONTROL: the same socket with no destination read reads both groups, so the host did
+    /// hand the link the other group's datagram. Turned red by a host that does not deliver a
+    /// membership's datagrams, which would leave the judged test proving nothing.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    #[tokio::test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    async fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        let read = foreign_membership_read(false, std::net::Ipv4Addr::new(239, 255, 91, 42)).await;
+        println!("a link whose socket also joined another group, unjudged (CONTROL): {read:?}");
+        assert!(
+            read.0 && read.1,
+            "CONTROL: both groups reach the socket: {read:?}"
         );
     }
 

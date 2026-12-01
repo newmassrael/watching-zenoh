@@ -337,10 +337,10 @@ pub enum OpenError {
     /// start on such a value, and a node opened without the clock it was asked for would stamp
     /// nothing in silence.
     ClockRefused(wz_runtime_tokio::node_clock::MaxDeltaRefused),
-    /// Two groups of the session state one port, and this engine's group links do not keep each
-    /// datagram by the address it was sent to, so no datagram on that port could be told to be
-    /// one group's (`wz_capi_port::group::first_not_told_apart`): refused before any group is
-    /// joined.
+    /// Two groups of the session state one port, and its group links do not keep each datagram by
+    /// the address it was sent to (a host that tells none, or the program's transport), so no
+    /// datagram on that port could be told to be one group's
+    /// (`wz_capi_port::group::first_not_told_apart`): refused before any group is joined.
     GroupsNotToldApart,
 }
 
@@ -4214,9 +4214,14 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
         role.await;
         return;
     }
-    // This engine's group links do not read a datagram's destination yet, so groups that share a
-    // port are not joined side by side.
-    if let Some(shared) = wz_capi_port::group::first_not_told_apart(&joins, false) {
+    // A group link over the host's sockets keeps its own group's datagrams by their destination
+    // where the host tells it; the program's transport hands a link no destination.
+    #[cfg(feature = "app-transport")]
+    let over_app = app.is_some();
+    #[cfg(not(feature = "app-transport"))]
+    let over_app = false;
+    let tells_apart = !over_app && wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION;
+    if let Some(shared) = wz_capi_port::group::first_not_told_apart(&joins, tells_apart) {
         log_open_failure(
             &format!(
                 "group {}",
@@ -6864,13 +6869,10 @@ mod tests {
         }
     }
 
-    /// A stance whose groups state one port twice is refused before any group is joined, whatever
-    /// the two addresses; port 0 for both is two ports the host gives, and is not refused. Red when
-    /// the drive joins the groups as they come and the second steals the first's datagrams.
+    /// Two groups of one session on one port.
     #[cfg(all(feature = "peer", feature = "multicast-transport"))]
-    #[test]
-    fn two_groups_on_one_port_are_refused_before_any_is_joined() {
-        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+    fn groups_on_one_port(first: &str, second: &str, port: u16) -> Vec<GroupJoin> {
+        use wz_capi_port::group::{GroupDeclarations, GroupProfile};
         let join = |endpoint: String| GroupJoin {
             endpoint,
             profile: GroupProfile {
@@ -6887,6 +6889,19 @@ mod tests {
             is_shm: false,
             declarations: GroupDeclarations::Entities,
         };
+        vec![
+            join(format!("udp/{first}:{port}#iface=127.0.0.1")),
+            join(format!("udp/{second}:{port}#iface=127.0.0.1")),
+        ]
+    }
+
+    /// Two groups on one port over the host's sockets are refused before any is joined exactly
+    /// where the host tells no destination; where it does, each link keeps its own group's
+    /// datagrams and the open goes on (whether the host then joins the groups is the host's).
+    /// Red when the drive refuses groups its links tell apart, or joins groups they cannot.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    #[test]
+    fn two_groups_on_one_port_are_refused_only_where_the_links_cannot_tell_them_apart() {
         let port = std::net::UdpSocket::bind("0.0.0.0:0")
             .and_then(|probe| probe.local_addr())
             .expect("a free port")
@@ -6898,10 +6913,42 @@ mod tests {
             WhatAmI::Peer,
             DialPhase::ONCE,
             OpenStance {
-                groups: vec![
-                    join(format!("udp/239.255.77.21:{port}#iface=127.0.0.1")),
-                    join(format!("udp/239.255.77.22:{port}#iface=127.0.0.1")),
-                ],
+                groups: groups_on_one_port("239.255.77.21", "239.255.77.22", port),
+                ..peer_stance()
+            },
+        );
+        let refused = matches!(opened, Err(OpenError::GroupsNotToldApart));
+        assert_eq!(
+            refused,
+            !wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION,
+            "{:?}",
+            opened.as_ref().err()
+        );
+        if let Ok(state) = opened {
+            state.close();
+        }
+    }
+
+    /// Over the program's transport, which hands a link no destination, two groups on one port are
+    /// refused before any is joined, whatever the host's sockets could tell: the program sees no
+    /// open of either. Red when the drive reads the host's answer for a transport it does not use.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "app-transport"
+    ))]
+    #[test]
+    fn two_groups_on_one_port_over_the_programs_transport_are_refused() {
+        let groups = std::sync::Arc::new(wz_capi_port::test_groups::Groups::default());
+        let opened = open_blocking(
+            Vec::new(),
+            Vec::new(),
+            CapiTlsConfig::default(),
+            WhatAmI::Peer,
+            DialPhase::ONCE,
+            OpenStance {
+                groups: groups_on_one_port("239.7.7.1", "239.7.7.2", 7451),
+                app_transport: Some(groups.transport(1)),
                 ..peer_stance()
             },
         );
@@ -6910,6 +6957,7 @@ mod tests {
             "{:?}",
             opened.as_ref().err()
         );
+        assert!(groups.opened_by(1).is_empty(), "no group was opened");
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
