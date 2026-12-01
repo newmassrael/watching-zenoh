@@ -41,6 +41,7 @@ lie or the links. No new limit: the existing one already states this, and the co
 - A face's Router still holds at most `min(REASSEMBLY_CHAINS, LENT_CHAINS)` chains open, so one
   face cannot take the whole pool.
 - Claim, return and timeout are unchanged (section 2). A departed face returns its chains.
+- What a fragment that finds the pool empty does depends on its reliability (section 5).
 - `link_buffers` loses its `beside` argument: the report's count is the pool, as the plan's is.
 
 ## 4. Sizing
@@ -52,24 +53,57 @@ lie or the links. No new limit: the existing one already states this, and the co
 - The host build keeps the declared default 3 until a measurement of concurrent fragmented
   messages shows it needs more. A fragmented message exists only between the batch (2048) and
   `PICO_FRAG_MAX_BYTES` (4096), two or three fragments, so a chain is open only while its link
-  is between those batches. Raising the host's value apart from the pico preset would be
-  `default = N` with `[limit.pico_preset] value = 3` in `deploy/wz-config.toml`; no value is
-  chosen without that measurement.
+  is between those batches.
 
-## 5. Exhaustion, against zenoh-pico
+## 5. Exhaustion, by reliability
 
-wz drops the message whose first fragment finds no buffer, counts it in the face's staging, and
-keeps the link. zenoh-pico 1.10.2 does more than drop the message: on a defragmentation buffer it
-cannot allocate it returns an error from the message's handler
-(`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-`_Z_ERROR("Not enough memory to allocate transport defragmentation buffer");`), and the read
-that called it closes the session of a client
+A reliable channel promises in-order delivery with no loss, so a reliable message is not dropped
+for want of a buffer; a best-effort one may be.
+
+- **Reliable: held, not lost.** Before a reliable fragment's SN is judged, the receive asks the
+  face's Router whether it would open a chain the staging has no buffer for
+  (`ReassemblyDispatcher::start_waits_for_buffer`: no chain of its channel open, it begins one
+  under the markers rule, the peer under its quota and a slot free, no buffer to give). If so,
+  and the link keeps its datagram, the walk stops at that fragment with nothing consumed
+  (`DatagramPath::FragmentHeld`); the link keeps the datagram and the reader notes that the stop
+  waits for a buffer (`DatagramReader::waits_for_buffer`). The face then reports no input to
+  read at once and waits for a buffer (`LinkRx::waits_for_chain_buffer`, told in its
+  `ReadFacts`), so the read still waits on the other faces and the link's later input stays in
+  the socket, where TCP flow control reaches the sender. The face is looked at each pass, as a
+  link that waits for a receive buffer is, and reads on from the held fragment once the pool has
+  a buffer.
+- **Best-effort: dropped and counted.** Its first fragment is refused as pool exhaustion
+  (`RefuseReason::PoolExhausted`), the face's staging counts it, and the session counts it in
+  its received drops (section 7).
+- **Timeout.** A chain held past its own deadline is ended by the Router's sweep and its buffer
+  returned, as before, which bounds how long a holder keeps a buffer.
+
+Liveness. A face waits only when it would open a chain; a fragment that continues an open chain
+needs no new buffer. With one chain per reliability on a face (`LENT_CHAINS`), a face held at a
+reliable first fragment has no reliable chain open on that channel, so the holders of the
+buffers are faces whose next fragments are continuations or ends, which take no new buffer:
+they are read, complete and give their buffers back, and the held face then goes on. No cycle of
+waits forms. Two cases the argument does not cover, each bounded by the chain timeout rather
+than ruled out: a face that holds a chain of another channel (its best-effort chain, or a
+reliable chain of another priority, since a chain's key carries its priority) while it waits,
+whose own continuation lies behind the held fragment; and a rejoined message kept past its
+delivery, whose buffer stays out of the pool while it is kept.
+
+Where the hold does not apply, a reliable start is refused and counted as before: a build with
+no allocator (no datagram is kept), a link that keeps no datagram (`keeps_input` false), and the
+round form (`wz_round`), whose links' readiness this change does not read.
+
+### Against zenoh-pico
+
+zenoh-pico 1.10.2 fails stop: on a defragmentation buffer it cannot allocate it returns an error
+from the message's handler (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+`_Z_ERROR("Not enough memory to allocate transport defragmentation buffer");`), and the read that
+called it closes the session of a client
 (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_INFO("Read task failed, closing session\n");`)
 or drops the peer of a peer-mode transport
 (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_ERROR("Dropping peer due to processing error");`).
-This is a deliberate difference: wz keeps the link and the session available and loses the one
-message, where zenoh-pico loses the link with it. A reliable message dropped this way is lost on
-that link, so the drop must be observable: section 7.
+wz holds the reliable link back instead and keeps it, and drops only a best-effort message: a
+deliberate difference, for the availability of the link.
 
 ## 6. Built here
 
@@ -77,16 +111,22 @@ that link, so the drop must be observable: section 7.
   and its multiplication removed; `link_buffers` reports the pool.
 - `crates/wz-capi-pico/src/session_memory.rs`: the cooperative engine's `link reassembly` row is
   based on `REASSEMBLY_CHAINS`, its count the pool.
-- `deploy/wz-config.toml`: the help of `REASSEMBLY_CHAINS` says what zenoh-pico does on a
-  buffer it cannot allocate (section 5) instead of calling it the same drop.
-- Tests: two faces' Routers over a pool of one, the second chain refused and counted while the
-  first completes; a face that loses its link returns its chain to the pool; a plan's reassembly
-  bytes are pool x buffer bytes at 0, a few and the build's `MAX_FACES`; the door test reads one
-  pool for the dialler and the listener.
+- `deploy/wz-config.toml`: the help of `REASSEMBLY_CHAINS` names the pool and what zenoh-pico
+  does on a buffer it cannot allocate.
+- `crates/wz-session-core`: `start_waits_for_buffer`, the held fragment in the reassembling walk
+  and the reader's note of it.
+- `crates/wz-runtime-coop/src/session_drive.rs`, `crates/wz-capi-coop/src/engine/direct.rs`: the
+  face held for a buffer is not read at once and is looked at each pass.
+- Tests: two faces over a pool of one rejoin every reliable message whole and in order, a
+  fragment held being the CONTROL; two faces' best-effort messages over a pool of one, one dropped
+  and counted; a departed face's chain returns to the pool; a plan's reassembly bytes are pool x
+  buffer bytes at 0, a few and the build's `MAX_FACES`; the door test reads one pool for the
+  dialler and the listener.
 
 ## 7. The count of dropped messages
 
-Each face's staging counts what it refused (`refused()`), but a departed face's count goes with
-its Router, and no stats surface reads it. The session keeps one counter of the messages dropped
-for want of a reassembly buffer, which every face's refusal adds to and which outlives the face,
-read by the session's existing stats and door surface. It lands as its own change.
+Each face's staging counts what it refused (`refused()`), and its count goes with its Router. The
+session keeps one counter of the messages dropped for want of a chain buffer
+(`CoopEngine::reassembly_drops`, with `transport-stats`), which every face's refusal adds to and
+which outlives the face, read in `rx.n_dropped` of `CoopEngine::transport_stats`. The direct
+read counts it (`DirectSink::hand`); the round form does not yet.
