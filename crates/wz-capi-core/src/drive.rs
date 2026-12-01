@@ -4101,6 +4101,8 @@ struct ResolvedGroup {
     is_shm: bool,
     /// [`GroupJoin::declarations`].
     declarations: GroupDeclarations,
+    /// [`GroupJoin::slot`].
+    slot: Option<wz_session_core::link_restriction::LinkSlot>,
     link: GroupLinkSpec,
     params: wz_runtime_tokio::multicast_glue::MulticastParams,
 }
@@ -4152,6 +4154,7 @@ impl ResolvedGroup {
             endpoint: join.endpoint.clone(),
             is_shm: join.is_shm,
             declarations: join.declarations,
+            slot: join.slot,
             link,
             // The port's conversion, which the cooperative engine's groups take too.
             params: join
@@ -4282,6 +4285,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                             endpoint,
                             is_shm,
                             declarations,
+                            slot,
                             link,
                             params,
                         } = group;
@@ -4289,6 +4293,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                             endpoint: &endpoint,
                             is_shm,
                             declarations,
+                            slot,
                         };
                         match link {
                             GroupLinkSpec::Udp { group, port, opts } => {
@@ -4409,6 +4414,8 @@ struct GroupLabel<'a> {
     endpoint: &'a str,
     is_shm: bool,
     declarations: GroupDeclarations,
+    /// [`GroupJoin::slot`].
+    slot: Option<wz_session_core::link_restriction::LinkSlot>,
 }
 
 /// One group face for its whole life: bind and join, register as face `id` of the
@@ -4488,6 +4495,7 @@ async fn serve_group<D, B, Fut>(
                         endpoint: label.endpoint,
                         is_shm: label.is_shm,
                         declarations: label.declarations,
+                        slot: label.slot,
                         #[cfg(feature = "resource-snapshot")]
                         messages: &messages,
                     },
@@ -8121,6 +8129,7 @@ mod multicast_face_tests {
                     endpoint: ENDPOINT,
                     is_shm: false,
                     declarations,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 },
                 &params(&zid),
                 move || {
