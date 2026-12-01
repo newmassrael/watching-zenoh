@@ -1,6 +1,8 @@
 # Entity link sets on the cooperative engine, and a write filter per link
 
-Status: design, 2026-12-01. Nothing here is built yet. The order of the work is section 7.
+Status: design, 2026-12-01. Part A on unicast links (4.1 to 4.3) is built on the cooperative
+engine, behind its `link-sets`; the group slots (3), the doors (4.4) and part B are not. The order of
+the work is section 7.
 
 ## 1. What is asked
 
