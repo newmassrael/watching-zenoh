@@ -164,13 +164,17 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | device-requires | `zext_config_device_requires` | what an open of a config would ask of the operating system |
 | time-base | `zext_time_base_*`, `zext_config_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
 | (every build) | `zext_redeclare`, `zext_get_to_peer` | declarations re-sent; a get addressed to one node |
-| (multi-threaded arm) | `zext_session_step` | one step of a session opened without its read task, made on the program's own cycle |
+| (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
+| (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
 Each door returns zenoh-pico's result codes, and wz's own two outside their range:
 `ZEXT_ERR_POLICY_OFF` (-2), a call the build's policy does not allow, and
 `ZEXT_ERR_UNSUPPORTED` (-3), a call this engine or build does not do; `zext_session_step`
-answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and `z_open` answers
-`ZEXT_ERR_NO_OWNED_ADDRESS` (-27) for a zid to derive from the node's own address with none
+answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
+application drives answers `ZEXT_ERR_APP_DRIVEN` (-27) to a start of the read task,
+`ZEXT_ERR_NOT_DRIVE_THREAD` (-28) to a step or a close off its drive thread and
+`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call; `z_open` answers
+`ZEXT_ERR_NO_OWNED_ADDRESS` (-30) for a zid to derive from the node's own address with none
 stated (below). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`

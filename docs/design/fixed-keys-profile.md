@@ -83,7 +83,7 @@ alone had before), so a new policy cannot reach this one through a build's defau
 
 A session that derives its zid from the node's address and is given none (it only dials, states
 no zid and no `zext/owned-address`) is refused by the pico ABI's `z_open` before any engine is
-asked, with `ZEXT_ERR_NO_OWNED_ADDRESS` (-27) and a log line that name the missing address; the
+asked, with `ZEXT_ERR_NO_OWNED_ADDRESS` (-30) and a log line that name the missing address; the
 cooperative engine answers the same code when a listener names no address of the node. Every
 sample of the profile states `owned-address`.
 
@@ -119,7 +119,7 @@ control runs first and must fail:
 |---|---|---|
 | 1 | `session.profile` `standard`, `key_ids.forms` `shared` on both sides, `owned_address`, dictionary | FAIL in the runs where wz listens: the counterpart's OpenSyn with no cookie is refused |
 | 2 | `session.profile` `fixed-keys`, `owned_address`, dictionary, no `WZ_POLICY_*` | PASS, every aspect of the three checks |
-| 3 | the same as 2 without `owned_address` | FAIL: wz's party that only dials is refused at the open with `ZEXT_ERR_NO_OWNED_ADDRESS` (-27) |
+| 3 | the same as 2 without `owned_address` | FAIL: wz's party that only dials is refused at the open with `ZEXT_ERR_NO_OWNED_ADDRESS` (-30) |
 
 The lane does not show crossing dials, the replay's pace or an empty final on the wire; those
 three are held by the tests above against each policy's contract.

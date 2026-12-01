@@ -269,6 +269,14 @@ impl<C> CClosure<C> {
     /// Count this closure in `owner` until its `drop(context)` has run, so the owner waits for it
     /// ([`OpenClosures::wait_none`]) and its place stands until then. A closure counted already
     /// is left as it is.
+    #[cfg(any(
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        test
+    ))]
     pub(crate) fn count_in(&mut self, owner: CountIn) {
         if self.released.is_none() {
             *self.released = Some(owner.hold());

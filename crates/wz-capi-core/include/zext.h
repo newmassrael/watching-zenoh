@@ -1173,7 +1173,7 @@ bool zext_internal_instance_keyer_check(
                                             asked from inside a scout's callback
                                             on the cooperative engine: refused
                                             at once, nothing was sent */
-#define ZEXT_ERR_NO_OWNED_ADDRESS (-27) /* z_open: the zid is to be derived
+#define ZEXT_ERR_NO_OWNED_ADDRESS (-30) /* z_open: the zid is to be derived
                                              from the node's own address and
                                              the config states no
                                              zext/owned-address, no listener
@@ -1706,8 +1706,8 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
  * and do no work, and its zp_send_join asks a joined group for a Join. A
  * program built for the single-threaded arm's promise that callbacks run only
  * inside its own calls therefore locks what its callbacks share, or reads
- * through channels, when its library runs the tokio engine (on Windows, the
- * only engine). In the multi-threaded arm zenoh-pico has no call that steps
+ * through channels, when its library runs the tokio engine. In the
+ * multi-threaded arm zenoh-pico has no call that steps
  * the session on the program's thread: the program sends and pulls, the read
  * task does the rest. The cooperative engine has one, zext_session_step: a
  * library carries both ways, and the program picks one at each open. */
@@ -1735,6 +1735,79 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
 z_result_t zext_session_step(const z_loaned_session_t *session,
                                uint32_t timeout_ms);
+#endif
+
+/* THE DRIVE OF A SESSION, chosen at the open (docs/design/app-driven-session.md).
+ * By default the library drives a session: its read task reads, keeps the
+ * lease and the keep-alive, dials a lost link again and runs the callbacks.
+ * A config given ZEXT_DRIVE_APPLICATION opens a session the application
+ * drives instead, on the cooperative engine:
+ *
+ *   the open     starts no read task, whatever its options say, and only
+ *                begins the dial: it returns Z_OK with the link not up yet,
+ *                and the steps that follow complete the handshake. A config
+ *                that names no locator, which an open would scout for, is
+ *                refused with ZEXT_ERR_UNSUPPORTED.
+ *   the thread   that called z_open is the session's drive thread. Every call
+ *                the library makes into the program's transport (open, send,
+ *                close, drained) is made on it, inside a call of the
+ *                application's; a send another thread makes is held and
+ *                written at the next step. A step, zext_session_step, and
+ *                z_close are refused on any other thread with
+ *                ZEXT_ERR_NOT_DRIVE_THREAD, and a step from inside a step or
+ *                a transport call with ZEXT_ERR_STEP_REENTERED. Drop the
+ *                session on its drive thread too.
+ *   no call      waits for a transport event: a step waits for nothing, a
+ *                send the transport cannot take now is held up to the link's
+ *                bound and refused past it, and the close offers its Close
+ *                once.
+ *   before the   link is up, a declaration is kept and declared once the
+ *   link         link comes up; a put, a delete or a get is refused with
+ *                Z_ERR_TRANSPORT_NOT_AVAILABLE, and nothing of it is sent.
+ *   unstepped,   the session reads nothing and sends no keep-alive: a peer
+ *                ends it when its lease runs out, and the next step dials
+ *                again. Step it at least once per keep-alive interval.
+ *
+ * zp_start_read_task on such a session answers ZEXT_ERR_APP_DRIVEN. A session
+ * the library drives is refused (ZEXT_ERR_NOT_DRIVE_THREAD) a transport that
+ * an application-driven session holds bound to its drive thread. */
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+typedef uint8_t zext_drive_t;
+#define ZEXT_DRIVE_LIBRARY 0     /* the read task drives it (default) */
+#define ZEXT_DRIVE_APPLICATION 1 /* the application steps it */
+
+#define ZEXT_ERR_APP_DRIVEN (-27)       /* no read task drives this session */
+#define ZEXT_ERR_NOT_DRIVE_THREAD (-28) /* not the session's drive thread */
+#define ZEXT_ERR_STEP_REENTERED (-29)   /* a step inside a step or a transport
+                                           call */
+
+/* Z_OK; Z_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
+ * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
+ * second call replaces the first. */
+z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
+
+/* What a step did and left. next_due_ms is how long the session can go
+ * unstepped, in milliseconds of its clock (its time base's when the config
+ * names one): 0 with input held for the next step, UINT32_MAX with nothing
+ * due; a program sleeps until then, or until its own work or its transport's
+ * input, and steps again. sends_not_made counts the datagrams not sent since
+ * the last report because another thread than the drive thread made them;
+ * writes_not_sent the puts, deletes and gets refused since the last report
+ * for want of a link up; faces_up the links up after the step, above 0 once
+ * an application-driven open is done. */
+typedef struct zext_session_step_report_t {
+    uint32_t next_due_ms;
+    uint32_t sends_not_made;
+    uint32_t writes_not_sent;
+    uint16_t faces_up;
+} zext_session_step_report_t;
+
+/* zext_session_step, and what the step did and left written to report (only
+ * with Z_OK). Its answers are zext_session_step's, and Z_ERR_NULL for a NULL
+ * report. */
+z_result_t zext_session_step_report(const z_loaned_session_t *session,
+                                    uint32_t timeout_ms,
+                                    zext_session_step_report_t *report);
 #endif
 
 /* ================================================ callbacks

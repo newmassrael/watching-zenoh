@@ -36,6 +36,7 @@ use crate::app_transport::{
     ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
     ZEXT_LINK_WOULD_BLOCK,
 };
+use crate::drive_mode::{zext_config_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
 use crate::session::{engine_held, session_handle};
 use crate::session_step::zext_session_step;
@@ -148,18 +149,26 @@ impl World {
 
     /// The listening session, which every dial of the world reaches.
     pub(crate) fn listening(self: &Arc<Self>) -> Node {
-        self.open(Z_CONFIG_LISTEN_KEY)
+        self.open(Z_CONFIG_LISTEN_KEY, false)
     }
 
     /// A client session dialling the listening session; its face stands on the listener once the
     /// open returns.
     pub(crate) fn dialling(self: &Arc<Self>) -> Node {
-        self.open(Z_CONFIG_CONNECT_KEY)
+        self.open(Z_CONFIG_CONNECT_KEY, false)
+    }
+
+    /// A client session dialling the listening session, driven by the application
+    /// (`zext_config_drive`) on the test's thread: its open turns nothing and only begins the
+    /// dial, so its link comes up in the turns that follow.
+    pub(crate) fn driven(self: &Arc<Self>) -> Node {
+        self.open(Z_CONFIG_CONNECT_KEY, true)
     }
 
     /// A session opened from a config whose `key` names the world's locator, over a transport of
-    /// its own, without its read task, and stepped by the turns from here on.
-    fn open(self: &Arc<Self>, key: u8) -> Node {
+    /// its own, without its read task, and stepped by the turns from here on; driven by the
+    /// application when `driven`, whose open waits on nothing, so no send of it turns the world.
+    fn open(self: &Arc<Self>, key: u8, driven: bool) -> Node {
         let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
         let mut node = Node(Box::new(unsafe { core::mem::zeroed() }));
@@ -179,10 +188,18 @@ impl World {
                 ),
                 Z_OK
             );
+            if driven {
+                assert_eq!(
+                    zext_config_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
+                    Z_OK
+                );
+            }
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
             options.auto_start_read_task = false;
-            self.state().opening.push(index);
+            if !driven {
+                self.state().opening.push(index);
+            }
             let opened = z_open(&mut *node.0, z_config_move(&mut config), &options);
             self.state().opening.retain(|&at| at != index);
             opened
