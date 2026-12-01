@@ -450,9 +450,11 @@ def ship_mappings(sources: list[str], prefixes: list[str]) -> list[tuple[str, st
         if "\n" in path or "\r" in path:
             raise NormalizationError(f"the path {path!r} holds a line break, which an argument file "
                                      f"cannot carry as one argument")
-    broad = list(dict.fromkeys(prefixes))
-    broad.sort(key=lambda src: sum(1 for other in broad if other != src and src.startswith(other)))
-    files = [src for src in dict.fromkeys(sources) if src not in broad]
+    unique = list(dict.fromkeys(prefixes))
+    # sorted, not list.sort: a key that reads the list it sorts sees it empty while the sort runs.
+    broad = sorted(unique, key=lambda src: sum(1 for other in unique
+                                               if other != src and src.startswith(other)))
+    files = [src for src in dict.fromkeys(sources) if src not in unique]
     return [(src, SHIP_TO) for src in broad] + [(src, SHIP_TO) for src in files]
 
 
@@ -814,9 +816,9 @@ def selftest() -> int:
         other = write_ship_config(maps[:-1], out, "x86_64-unknown-linux-gnu")
         expect("the same list is the same file name, another list another one",
                again == config and other != config)
-        for bad, word in (("x86_64 linux", "triple"),):
+        for not_a_triple, word in (("x86_64 linux", "triple"),):
             try:
-                ship_config_text(args_files[0], bad)
+                ship_config_text(args_files[0], not_a_triple)
                 expect("a target that is no triple is refused", False)
             except NormalizationError as e:
                 expect("a target that is no triple is refused", word in str(e))
