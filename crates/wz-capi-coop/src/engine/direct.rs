@@ -6677,6 +6677,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         (rows, places)
     }
 
+    /// The due of the first group's row as a read's wait reads it (`Self::faces_due_us`), and when
+    /// that group is to be joined again while it waits to be, each on the session's clock in
+    /// microseconds. `None` with no group's row.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
+    pub(crate) fn group_row_and_rejoin_due_us(&self) -> Option<(u64, Option<u64>)> {
+        let (at, face) = self.direct.group_rows().next()?;
+        let row = face.wait_due_us(self.epoch_us);
+        let rejoin = self.live().and_then(|held| {
+            super::group_at(&held.0.session.faces, &held.0.engine.groups, at)?.rejoin_at_us()
+        });
+        Some((row, rejoin))
+    }
+
     /// The rows of the read slots' table whose slot holds a group's session, and the places of the
     /// session's groups in its face table, each in order.
     #[cfg(all(

@@ -88,6 +88,40 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// it: a member whose beacon is due every minute sends its first at the open, none more while
 /// nothing asks, and a second when the session is asked for one. A session that closed asks no
 /// group.
+/// A group whose session ended is joined again at its row's due: once the turn of the group's row
+/// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
+/// every face's (`CoopEngine::faces_due_us`), so no walk of the session's groups beside the faces
+/// is owed for it. CONTROL: the end was read, and the group waits to be joined again. Turned red
+/// by a join again whose time lies in the group's join alone (`GroupFace::rejoin_at_us`, read by
+/// `Core::dues`), the row due at no time.
+#[test]
+#[ignore = "red until the join again is the group row's due (group-face.md G4)"]
+fn a_lost_group_is_joined_again_at_its_rows_due() {
+    let network = Arc::new(Network::default());
+    let config = CoopConfig {
+        redial_ms: Some(60_000),
+        ..member_config(1, GROUP)
+    };
+    let member = open_member(&network, 1, config).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
+    network.cut(1);
+    eventually("the lost group's end to be read", || {
+        member
+            .group_row_and_rejoin_due_us()
+            .is_some_and(|(_, rejoin)| rejoin.is_some())
+    });
+    let (row, rejoin) = member
+        .group_row_and_rejoin_due_us()
+        .expect("the group's row");
+    let rejoin = rejoin.expect("CONTROL: the group waits to be joined again");
+    assert!(
+        row.abs_diff(rejoin) <= 1_000,
+        "the row's due is the join again: the row's {row} us, the join again's {rejoin} us"
+    );
+    SessionDrive::close(&*member);
+}
+
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
     let network = Arc::new(Network::default());

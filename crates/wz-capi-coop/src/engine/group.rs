@@ -2030,6 +2030,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.seat.is_some() || self.finished() == Some(true) || self.rejoin_due(now_us)
     }
 
+    /// When the group is to be joined again, while it waits to be: read where the engine's reader
+    /// of it is compiled (`CoopEngine::group_row_and_rejoin_due_us`).
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+    pub(super) fn rejoin_at_us(&self) -> Option<u64> {
+        self.rejoin_at_us
+    }
+
     /// Whether the group waits to be joined again and its time has come.
     pub(super) fn rejoin_due(&self, now_us: u64) -> bool {
         self.rejoin_at_us.is_some_and(|at_us| now_us >= at_us)
