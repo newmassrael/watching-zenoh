@@ -1617,204 +1617,299 @@ pub type SessionFsmUnicastMachine<A> = SessionFsmUnicastCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     fn sce_enter_1(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="link_driver_open">
             self.actions.link_driver_open();
+
+        }
     }
 
     fn sce_enter_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_init_syn">
             self.actions.send_init_syn();
+
+        }
     }
 
     fn sce_enter_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_open_syn">
             self.actions.send_open_syn();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_enter_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
             self.actions.enable_rx_tx_regions();
 
+
             // W3C SCXML G.7: <sce:action name="record_established_at">
             self.actions.record_established_at();
+
 
             // W3C SCXML G.7: <sce:action name="start_lease_monitor">
             self.actions.start_lease_monitor();
 
+
             // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
             self.actions.start_keepalive_worker();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_enter_6(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
             self.actions.send_close_frame_with_reason();
+
+        }
     }
 
     fn sce_enter_7(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="release_link">
             #[cfg(not(feature = "session-unicast-accept"))] self.actions.release_link();
+
 
             // W3C SCXML G.7: <sce:action name="free_pool_slots">
             #[cfg(not(feature = "session-unicast-accept"))] self.actions.free_pool_slots();
 
             // W3C SCXML G.7: <sce:action name="send_init_ack_with_cookie">
             #[cfg(feature = "session-unicast-accept")] self.actions.send_init_ack_with_cookie();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_exit_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
             self.actions.stop_keepalive_worker();
 
+
             // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
             self.actions.stop_lease_monitor();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_enter_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="enable_rx_tx_regions">
             self.actions.enable_rx_tx_regions();
 
+
             // W3C SCXML G.7: <sce:action name="record_established_at">
             self.actions.record_established_at();
+
 
             // W3C SCXML G.7: <sce:action name="start_lease_monitor">
             self.actions.start_lease_monitor();
 
+
             // W3C SCXML G.7: <sce:action name="start_keepalive_worker">
             self.actions.start_keepalive_worker();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_enter_9(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_close_frame_with_reason">
             self.actions.send_close_frame_with_reason();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_enter_10(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="release_link">
             self.actions.release_link();
 
+
             // W3C SCXML G.7: <sce:action name="free_pool_slots">
             self.actions.free_pool_slots();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_exit_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="stop_keepalive_worker">
             self.actions.stop_keepalive_worker();
 
+
             // W3C SCXML G.7: <sce:action name="stop_lease_monitor">
             self.actions.stop_lease_monitor();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     fn sce_content_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_generic();
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_invalid();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_9(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_11(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_6(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_10(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     fn sce_content_12(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_13(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
             self.actions.set_close_reason_expired();
+
+        }
     }
 
     fn sce_content_14(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_15(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_19(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_open_ack">
             self.actions.send_open_ack();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_20(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
             self.actions.set_close_reason_generic();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_21(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
             self.actions.set_close_reason_expired();
+
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_content_22(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+        }
     }
 
 }

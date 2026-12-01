@@ -985,36 +985,55 @@ pub type ScoutingMachine<A> = ScoutingCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     fn sce_content_0(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="scout_emit">
             self.actions.scout_emit();
+
+        }
     }
 
     fn sce_content_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="diag_scout_tx_failed">
             self.actions.diag_scout_tx_failed();
+
+        }
     }
 
     fn sce_content_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="record_hello_and_emit">
             self.actions.record_hello_and_emit();
+
+        }
     }
 
     fn sce_content_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="record_hello_and_emit">
             self.actions.record_hello_and_emit();
+
+        }
     }
 
     fn sce_content_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="emit_scout_timeout">
             self.actions.emit_scout_timeout();
+
+        }
     }
 
     fn sce_guard_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {

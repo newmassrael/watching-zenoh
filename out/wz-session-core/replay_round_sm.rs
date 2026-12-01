@@ -921,30 +921,46 @@ pub type ReplayRoundMachine<A> = ReplayRoundCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     fn sce_enter_1(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="begin_round">
             self.actions.begin_round();
+
+        }
     }
 
     fn sce_enter_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="progress">
             self.actions.progress();
+
+        }
     }
 
     fn sce_enter_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abandon">
             self.actions.abandon();
+
+        }
     }
 
     fn sce_enter_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="go_live">
             self.actions.go_live();
+
+        }
     }
 
 }

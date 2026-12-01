@@ -1452,126 +1452,187 @@ pub type UnicastLinkMachine<A> = UnicastLinkCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     fn sce_enter_1(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="dial_endpoint">
             self.actions.dial_endpoint();
+
+        }
     }
 
     fn sce_enter_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="bring_up">
             self.actions.bring_up();
+
+        }
     }
 
     fn sce_enter_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="arm_backoff">
             self.actions.arm_backoff();
+
+        }
     }
 
     fn sce_content_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
+
+        }
     }
 
     fn sce_content_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="begin_handshake">
             self.actions.begin_handshake();
+
+        }
     }
 
     fn sce_content_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
+
+        }
     }
 
     fn sce_content_10(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
+        }
     }
 
     fn sce_content_12(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
+        }
     }
 
     fn sce_content_13(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
+        }
     }
 
     fn sce_content_14(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
 
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
+
+        }
     }
 
     fn sce_content_15(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
+        }
     }
 
     fn sce_content_16(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
+
+        }
     }
 
     fn sce_content_17(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
+        }
     }
 
     fn sce_content_18(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
+
+        }
     }
 
     fn sce_content_19(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
+
 
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(not(feature = "face-departures"))] self.actions.end_session();
+
+        }
     }
 
     fn sce_content_20(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
 
+
             // W3C SCXML G.7: <sce:action name="end_session">
             #[cfg(feature = "face-departures")] self.actions.end_session();
+
+        }
     }
 
     fn sce_content_21(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             #[cfg(not(feature = "face-departures"))] self.actions.let_go();
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             #[cfg(feature = "face-departures")] self.actions.lose_link();
+
+        }
     }
 
     #[cfg(feature = "face-departures")] fn sce_content_22(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
+        }
     }
 
 }
