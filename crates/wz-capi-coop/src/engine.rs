@@ -2360,8 +2360,16 @@ impl Takes {
         }
     }
 
-    /// What [`Self::note_link_end`] kept, in the order it came.
-    #[cfg(feature = "std")]
+    /// What [`Self::note_link_end`] kept, in the order it came: read by the listener tests that
+    /// run on threads of their own (`tests::listen_host`), so built where they are.
+    #[cfg(all(
+        feature = "std",
+        not(wz_round),
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn link_ends(&self) -> std::vec::Vec<std::string::String> {
         self.link_ends
             .lock()
