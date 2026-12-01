@@ -292,6 +292,16 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # holds no admission, no book of its links' nodes and no row of the arena for them. Nothing the
 # receive does for a message changes, only which links become faces.
 link-admission = ["listen", "wz-runtime-coop/link-admission"]
+# `link-sets`: an entity limited to a set of links (policy `entity-link-restriction`), as the tokio
+# engine honours one: each face keeps the slot it is numbered by from its making (the dial role's 0,
+# a port's faces 1 and the port's row in the list the session listens on), the session's rows keep
+# their entity's set (`wz-session-core`'s `link-sets`), and a put, a declaration, its retraction, the
+# replay to a face that comes up later and a get go to the faces of the set alone, and to no group,
+# which no slot names yet. A publish states its set in its options (`wz-session-core`'s
+# `publish-statements`). A session whose policy is off refuses a set by name. Without it the engine
+# refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
+# builds it.
+link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
@@ -645,8 +655,8 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host"] }
 # the C ABI's `advanced` brings through its unstable API. The registry's tests read the pools its
 # faces share (`peer-row-pools`), in every test build. The tests select every value of a policy,
 # which `policy-selection` keeps in its domain for the test build alone, and state each statement
-# of a publish the engine refuses (`publish-statements`, `tests::link_sets`), which a library
-# without them never sees.
+# of a publish the engine refuses or honours (`publish-statements`, `tests::link_sets`), which a
+# library without them never sees.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "policy-selection",
     "publish-statements",

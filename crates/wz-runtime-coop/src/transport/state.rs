@@ -935,7 +935,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(not(feature = "shared-key-ids"))]
             let named = None;
             self.links
-                .listen(at, named)
+                .listen(at, row, named)
                 .map_err(|why| refused(Refusal::Link(why)))?;
         }
         #[cfg(not(feature = "listen"))]
@@ -1250,16 +1250,21 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The next connection that waits on the ports the session listens on, from port `*at` on,
-    /// with the endpoint its port is stated for. A port that had no socket or buffer for one just
-    /// now is passed, and looked at again on the next step; one that is broken for good is let
-    /// go of, and the port after it is at `*at` then. `None` once every port was looked at.
+    /// with the endpoint its port is stated for and the port's row in the list the session listens
+    /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
+    /// for one just now is passed, and looked at again on the next step; one that is broken for
+    /// good is let go of, and the port after it is at `*at` then. `None` once every port was
+    /// looked at.
     #[cfg(feature = "listen")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn next_accepted(&mut self, at: &mut usize) -> Option<(OpenedOf<T>, Option<DialEndpoint>)> {
+    pub fn next_accepted(
+        &mut self,
+        at: &mut usize,
+    ) -> Option<(OpenedOf<T>, Option<DialEndpoint>, usize)> {
         while let Some(accepted) = self.links.accept_at(*at) {
             match accepted {
-                Accepted::Link(opened, endpoint) => return Some((opened, endpoint)),
+                Accepted::Link(opened, endpoint, row) => return Some((opened, endpoint, row)),
                 Accepted::Idle => *at = at.saturating_add(1),
                 Accepted::Broken => {}
             }

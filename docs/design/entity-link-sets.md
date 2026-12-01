@@ -1,6 +1,8 @@
 # Entity link sets on the cooperative engine, and a write filter per link
 
-Status: design, 2026-12-01. Nothing here is built yet. The order of the work is section 7.
+Status: design, 2026-12-01. Part A on unicast links (4.1 to 4.3) is built on the cooperative
+engine, behind its `link-sets`; the group slots (3), the doors (4.4) and part B are not. The order of
+the work is section 7.
 
 ## 1. What is asked
 
@@ -111,7 +113,7 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   with one more argument and refuses a set while `entity-link-restriction` is off, as the C ABI
   doors do. They are admitted by the capability `switch-doors`, whose ABIs then include pico.
 - **Configuration document.** A deployment that fixes its sets at design time states them by key
-  expression: rows of `{ key, links }` under `wz/entity-links`, beside `wz/key-ids`, read when an entity is declared without a set. The
+  expression: rows of `{ key, links }` under `zext/entity-links`, beside `zext/key-ids`, read when an entity is declared without a set. The
   first row whose key expression includes the entity's key gives its set; an entity no row names
   keeps `Any`. This is how a program written against the upstream API gets the split without a
   code change.
