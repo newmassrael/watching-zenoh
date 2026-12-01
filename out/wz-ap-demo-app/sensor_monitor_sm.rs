@@ -911,7 +911,11 @@ pub type SensorMonitorMachine = SensorMonitorCompiled;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl SensorMonitorPolicy {
     fn sce_guard_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
         matches!(sce_event_data, SensorMonitorEventData::TempUpdate(ev) if ev.celsius_centi > 3000)

@@ -139,11 +139,23 @@ BACKENDS=("rust" "cpp" "kotlin" "go" "c11" "python")
 #             lowers a map in an algorithm on Rust and C11 only (`ALGORITHM_MAP_BACKENDS` in
 #             vendor/sce/sce-build/src/forge/codegen_matrix.rs; docs/adr/0108, D10). wz builds
 #             it for Rust; C11 emits too.
+#   query_ext_entry -- its `<sce:variant tag-except>` is identity dispatch (docs/adr/0100 §1.1),
+#             which Go prints only from a codec's plan, and that plan holds an arm whose codec
+#             Go does not print. query imports it and request imports query, so SCE refuses
+#             each of them on Go for the import, its sentence wrapping the inner one.
 declare -A UNLOWERED_ON=(
     [take_generation]="cpp kotlin go python"
+    [query_ext_entry]="go"
+    [query]="go"
+    [request]="go"
 )
+_vc_query_ext_entry_go="codec 'query_ext_entry': a <sce:variant tag=\"header\" tag-except=\"header.Z\"> has no Go lowering yet: the Go printer prints it only from the codec's plan, which uses a variant: the arm \`codec_zenoh_query_value_zbuf\` is a codec the Go backend does not print"
+_vc_query_go="codec 'query': the codec \`codec_zenoh_query_ext_entry\` it imports is one the Go backend refuses ($_vc_query_ext_entry_go)"
 declare -A UNLOWERED_BECAUSE=(
     [take_generation]="does not lower a map or a set in an algorithm yet (docs/adr/0108, D10)"
+    [query_ext_entry]="$_vc_query_ext_entry_go"
+    [query]="$_vc_query_go"
+    [request]="codec 'request': the codec \`codec_zenoh_query\` it imports is one the Go backend refuses ($_vc_query_go)"
 )
 
 # sce-codegen Go backend wants an import-path prefix; supply a stable
@@ -260,6 +272,49 @@ count_emitted() {
     find "$dir" -type f ! -name ".stderr" | wc -l
 }
 
+# hold_document_digest <side> <backend> <dir>
+#
+# A unit of an importable document (an enum, an event schema, an algorithm) carries the digest of
+# the document it was generated from (vendor/sce docs/adr/0174, D2). It is that document's
+# identity, not a byte the templates write: the two sides of the golden compare are two documents,
+# so their digests differ by design. Each side's digest is held to its own document instead: SCE
+# defines it as the head of the source hash of a file generated from the document alone
+# (vendor/sce/sce-build/src/forge/document_digest.rs), which is the `source-hash` header of every
+# backend run here except c11, whose run folds the `--deploy` file into its header. A c11 unit is
+# held to the identity its side's other backends read from their headers. Once held, normalize_tree
+# masks the literal and the rest of the file is compared as before. On a failure DIGEST_NOTE says
+# which file and returns 1.
+declare -A DOCUMENT_ID=()
+DIGEST_NOTE=""
+hold_document_digest() {
+    local side="$1" backend="$2" dir="$3"
+    local f digest header want
+    local -a files
+    mapfile -d '' -t files < <(find "$dir" -type f ! -name ".stderr" -print0)
+    for f in "${files[@]}"; do
+        while IFS= read -r digest; do
+            if [[ "$backend" == "c11" ]]; then
+                want="${DOCUMENT_ID[$side]:-}"
+            else
+                header="$(sed -n 's/.*source-hash: \([0-9a-f]\{64\}\).*/\1/p' "$f" | head -n 1)"
+                want="${header:+0x${header:0:16}}"
+                if [[ -n "$want" && -z "${DOCUMENT_ID[$side]:-}" ]]; then
+                    DOCUMENT_ID[$side]="$want"
+                fi
+            fi
+            if [[ -z "$want" ]]; then
+                DIGEST_NOTE="$(basename "$f"): no identity of the $side document to hold $digest to"
+                return 1
+            fi
+            if [[ "$digest" != "$want" ]]; then
+                DIGEST_NOTE="$(basename "$f"): document digest $digest is not $want"
+                return 1
+            fi
+        done < <(grep -E 'SCE_DOCUMENT_DIGEST|SceDocumentDigest' "$f" | grep -oE '0x[0-9a-f]{16}')
+    done
+    return 0
+}
+
 # normalize_tree <dir> <stem1> [<stem2> ...]
 #
 #   Step 1. Rename each emit file's basename, substituting all 4 case
@@ -267,7 +322,9 @@ count_emitted() {
 #   Step 2. In each emit file's content, substitute all 4 case
 #           variants of EACH supplied stem with `__STEM__`.
 #   Step 3. Strip RFC §5.O traceability anchors (source-hash + SCE-MAP)
-#           and the wall-clock `generated-at` epoch.
+#           and the wall-clock `generated-at` epoch, and mask the
+#           document digest, which hold_document_digest has held to its
+#           own document first.
 #   Step 4. Mask SCXML line-number embeds:
 #             - `SCXML L<N>:` → `SCXML L<L>:` (test-vector messages,
 #                                              "at " and "@" forms)
@@ -342,6 +399,7 @@ normalize_tree() {
             -e 's/source-hash: [0-9a-f]\{64\}/source-hash: <STRIPPED>/'
             -e 's/SCE-MAP: [^"[:space:]]\{1,\}:[0-9]\{1,\}/SCE-MAP: <STRIPPED>/'
             -e 's/generated-at: [0-9]\{1,\}/generated-at: <STRIPPED>/'
+            -e '/SCE_DOCUMENT_DIGEST\|SceDocumentDigest/s/0x[0-9a-f]\{16\}/<DOCUMENT_DIGEST>/g'
             -e 's/SCXML L[0-9]\{1,\}:/SCXML L<L>:/g'
             -e 's/_l[0-9]\{1,\}(/_l<L>(/g'
             -e 's/__STEM__L[0-9]\{1,\}(/__STEM__L<L>(/g'
@@ -467,6 +525,11 @@ for be in "${BACKENDS[@]}"; do
         files_up=$(count_emitted "$WORK/upstream/$be")
         if [[ "$code_up" -ne 0 || "$files_up" -eq 0 ]]; then
             layer2="up:fail"
+        elif ! hold_document_digest input "$be" "$WORK/input/$be" \
+                || ! hold_document_digest upstream "$be" "$WORK/upstream/$be"; then
+            layer2="DIGEST"
+            n_diff_mismatch=$((n_diff_mismatch+1))
+            note="${note:+$note; }$DIGEST_NOTE"
         else
             # Apply ALL involved stems (root + 1-level imports of
             # both sides) to BOTH trees so cross-mentions and import

@@ -1101,81 +1101,122 @@ pub type ReassemblySlotMachine<A> = ReassemblySlotCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: ReassemblySlotActions + 'static> ReassemblySlotPolicy<A> {
     fn sce_content_0(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="begin_chain">
             self.actions.begin_chain();
+
+        }
     }
 
     fn sce_content_1(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="begin_chain">
             self.actions.begin_chain();
 
+
             // W3C SCXML G.7: <sce:action name="finalize_message">
             self.actions.finalize_message();
+
+        }
     }
 
     fn sce_content_2(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="append_fragment_payload">
             self.actions.append_fragment_payload();
+
+        }
     }
 
     fn sce_content_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="finalize_message">
             self.actions.finalize_message();
+
+        }
     }
 
     fn sce_content_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abort_ooo">
             self.actions.abort_ooo();
+
+        }
     }
 
     fn sce_content_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abort_peer_drop">
             self.actions.abort_peer_drop();
+
+        }
     }
 
     fn sce_content_6(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abort_evicted">
             self.actions.abort_evicted();
+
+        }
     }
 
     fn sce_content_7(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abort_codec">
             self.actions.abort_codec();
+
+        }
     }
 
     fn sce_content_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="record_timeout">
             self.actions.record_timeout();
+
+        }
     }
 
     fn sce_content_9(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="reset_slot">
             self.actions.reset_slot();
+
+        }
     }
 
     fn sce_content_10(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="reset_slot">
             self.actions.reset_slot();
+
+        }
     }
 
     fn sce_content_11(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="reset_slot">
             self.actions.reset_slot();
+
+        }
     }
 
 }

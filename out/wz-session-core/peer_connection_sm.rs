@@ -1158,60 +1158,91 @@ pub type PeerConnectionMachine<A> = PeerConnectionCompiled<A>;
 
 // Each state's onentry, onexit and initial content, and each transition's
 // guard and content, as one function of the policy that the effects below
-// call (docs/adr/0159).
+// call (docs/adr/0159). A block of content is one labelled block, as the
+// engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
+// is what the block knows of its own end. A machine that keeps time hands
+// each content function its run's clock and delayed-send queue as `engine`
+// (docs/adr/0168, stage 2).
 impl<A: PeerConnectionActions + 'static> PeerConnectionPolicy<A> {
     fn sce_enter_3(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="resolve">
             self.actions.resolve();
+
+        }
     }
 
     fn sce_enter_4(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="dial">
             self.actions.dial();
+
+        }
     }
 
     fn sce_enter_5(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="reset_retry">
             self.actions.reset_retry();
+
+        }
     }
 
     fn sce_enter_6(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="arm_retry">
             self.actions.arm_retry();
+
+        }
     }
 
     fn sce_content_8(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="close_session">
             self.actions.close_session();
+
+        }
     }
 
     fn sce_content_11(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abandon_dial">
             self.actions.abandon_dial();
+
+        }
     }
 
     fn sce_content_16(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="abandon_dial">
             self.actions.abandon_dial();
+
+        }
     }
 
     fn sce_content_18(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="close_session">
             self.actions.close_session();
+
+        }
     }
 
     fn sce_content_20(&mut self) {
+        'action_block: {
 
             // W3C SCXML G.7: <sce:action name="cancel_retry">
             self.actions.cancel_retry();
+
+        }
     }
 
 }
