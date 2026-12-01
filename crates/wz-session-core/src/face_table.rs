@@ -42,13 +42,17 @@ pub enum FaceKind {
     Group,
 }
 
-/// The value one place of the face table holds: the face's row of the session core `R` and what
-/// the face's watchers are still to be told of it `T`.
-pub struct FacePlace<R, T> {
+/// The value one place of the face table holds: the face's row of the session core `R`, what
+/// the face's watchers are still to be told of it `T`, and the record its engine keeps of the
+/// face's link `Rec` (none where the table keeps no record).
+pub struct FacePlace<R, T, Rec = ()> {
     /// The face's row.
     pub row: R,
     /// The face's arrival and departure its watchers are not told yet.
     pub told: T,
+    /// The engine's record of the face's link and its dial: the place's own, so a reach of the
+    /// place borrows the record and the row apart.
+    pub record: Rec,
 }
 
 /// Where the places of a face table lie, each valid for a value `Pl` and aligned for it.
@@ -357,6 +361,25 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         // store's contract) and `Beside` hands out every held place but this one, so the value is
         // borrowed alone, for as long as the table is.
         Some((unsafe { &mut *place.as_ptr() }, beside))
+    }
+
+    /// The values of every held place, to write, in place order, each with its place: what a walk
+    /// that changes each face writes.
+    pub fn held_mut(&mut self) -> impl Iterator<Item = (usize, &mut Pl)> + '_ {
+        let Self { kinds, store, .. } = self;
+        let store: &S = store;
+        kinds
+            .iter()
+            .take(store.places())
+            .enumerate()
+            .filter(|(_, kind)| kind.is_some())
+            .filter_map(move |(at, _)| {
+                let place = store.made(at)?;
+                // SAFETY: a held place holds a whole value (`Self::take`); no two places overlap
+                // (the store's contract) and the walk hands each place out once, so each value is
+                // borrowed alone, for as long as the table is borrowed to write.
+                Some((at, unsafe { &mut *place.as_ptr() }))
+            })
     }
 
     /// The held places, in place order, each with its kind.

@@ -754,7 +754,11 @@ pub(super) unsafe fn make_place(
     // A column added to the place and not written below would be read uninitialised. This names
     // every column with no `..`, so adding one without naming it here does not compile.
     let _every_column_is_written = |place: &FacePlace| {
-        let wz_session_core::face_table::FacePlace { row: _, told: _ } = place;
+        let wz_session_core::face_table::FacePlace {
+            row: _,
+            told: _,
+            record: _,
+        } = place;
     };
     // SAFETY: the caller's contract; each column is written once through a pointer to it, the
     // row's set columns by `make_row` (a `MaybeUninit<T>` has the layout of `T`), then its number
@@ -764,6 +768,7 @@ pub(super) unsafe fn make_place(
         make_row(&mut *row.cast::<MaybeUninit<RowHold>>());
         FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
         core::ptr::addr_of_mut!((*at).told).write(Told::default());
+        core::ptr::addr_of_mut!((*at).record).write(());
     }
 }
 

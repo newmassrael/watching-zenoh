@@ -55,11 +55,47 @@ fn put<S: PlaceStore<Place>, const N: usize>(
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                record: (),
             });
         })
     }
     .is_some();
     (taken, ran)
+}
+
+/// Every held place is walked to write, in place order and each once, a free place passed over;
+/// what the walk writes is what the place holds after. Turned red by a walk that hands out a free
+/// place, one place twice, or the places out of order.
+#[test]
+fn every_held_place_is_walked_to_write_in_place_order() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let mut table = FaceTable::<Place, _, 4>::over(store);
+    for (at, tag) in [(0, 10), (1, 11), (3, 13)] {
+        assert_eq!(
+            put(&mut table, at, FaceKind::Taken, tag, &dropped),
+            (true, true)
+        );
+    }
+    let walked: std::vec::Vec<(usize, u32)> = table
+        .held_mut()
+        .map(|(at, place)| {
+            place.told += 1;
+            (at, place.row.tag)
+        })
+        .collect();
+    assert_eq!(
+        walked,
+        [(0, 10), (1, 11), (3, 13)],
+        "the free place passed over"
+    );
+    assert_eq!(
+        table.get(3).map(|place| place.told),
+        Some(1),
+        "the walk wrote it"
+    );
+    assert!(table.get(2).is_none(), "CONTROL: place 2 holds nothing");
 }
 
 /// A place is held once, read by its place while held, and its value dropped where it lies as
@@ -240,6 +276,7 @@ fn a_take_is_handed_the_tables_maker() {
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
+                    record: (),
                 });
             })
         };
@@ -276,6 +313,7 @@ fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize>(
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                record: (),
             });
         })
     };
