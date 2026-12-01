@@ -70,16 +70,24 @@ One receive a datagram, one hold of the session a record, the session's bookkeep
 - **R3. No release for an event no plane reads.** The member a group's walk names ahead of each
   datagram's records (`IterationEvent::MulticastSource`) is noted and handed nothing, so the step
   keeps its lock across it (`direct::passed_over`): one release and one take fewer a datagram.
-- **R4 (next). A group's Push handed under the step's hold.** The record's hand lets the step's lock
-  go and takes it again for the Push (`DirectSink::record`, `CoopEngine::hand_lent_push`); handed
-  the step's guard, the hand lets go once, before the callbacks. One release and one take fewer.
-- **R5 (next). A release that moved nothing writes no due.** Each release recomputes what the due is
-  read off (`Core::due_inputs`, about 58 Ir); the step's releases move none of it for a sample.
-- **R6 (next). The keyexpr room of a Push not zeroed** (`PeerRoom::default` in
-  `hand_lent_push`, a `memset` of 106 Ir a message).
+- **R4. A group's Push handed under the step's hold.** The record's hand let the step's lock go and
+  took it again for the Push; the step's guard is now handed to the Push
+  (`DirectSink::hand_push_held`, `CoopEngine::hand_lent_push_held`), which lets it go once, before
+  the callbacks. One release, one take and one reading of the session's due fewer a sample.
+- **R5. A frame's end that owes no drain keeps the step's hold.** The end of a frame let the lock go
+  and took it again whatever it owed (`DirectSink::end_records`); a frame whose Pushes owe no
+  settle and whose group queued no reply now ends under the step's hold. Each release reads the
+  session's due again (`Core::left_due_ms`, about 47 Ir); after R4 and R5 a sample's datagram is
+  released twice, before its callback and at the step's end, against four after R3.
+- **R6. A delivery's calls pinned into rows left unwritten.** The `memset` of 106 Ir a message
+  was not the keyexpr room: it was the empty `heapless::Vec` the subscribers' calls are pinned into
+  (`PinnedSubscribers`, 100 rows of 16 bytes and a length: 1,608 bytes written whole by its empty
+  value). The calls now go into `bounded::PinnedCalls`, whose rows are written only as a call is
+  put; the subscribers' pin takes any `bounded::PinRoom`. A build of the shipped form
+  (`capi-nostd`) holds no `memset` in `hand_lent_push_held` (read off its disassembly).
 
 The send side's excess (117 Ir a put) is the put's own decision and walk (`put_on_faces`,
-`decide_put`, `left_due_ms` at the put's release), a row of its own after R4 to R6.
+`decide_put`, `left_due_ms` at the put's release), a row of its own.
 
 ## 4. Expected effect
 
@@ -89,7 +97,10 @@ The send side's excess (117 Ir a put) is the put's own decision and walk (`put_o
 | R1 | about 4,050: the receive 140, the clock 36, the step 3,743, the ask about 130 | 1 | each hop about 3,200 Ir and two system calls less |
 | R2 | about 3,950 | 1 | the ask takes no lock a putting thread waits behind |
 | R3 | about 3,850 | 1 | |
-| R4 to R6 | about 3,550 to 3,650, against zenoh-pico's 3,527 | 1 | |
+| measured after R3 (main session) | 3,649.8, against zenoh-pico's 3,527.0 (1.03) | 1 | |
+| R4 | about 3,560: a release with its due, a lock and its counted take fewer | 1 | |
+| R5 | about 3,490: the same again at the frame's end | 1 | |
+| R6 | about 3,385: the `memset` of 106 | 1 | |
 
 Where the 12,000-message strace run shows that a fast stream already reached `read_awaited`
 after its first 2,000 messages, R1 moves nothing for it; the slower stream callgrind read, and a
@@ -110,6 +121,9 @@ took is not read; section 5 reads it.
 | R1 | `engine::group::awaited_alone_tests` (two) | the wake stays beside a group answered in its receive, one the program's clock needs is left out, another link's input is answered in the group's receive, or a wait with the wake left out keeps a bound over 100 ms |
 | R2 | `tests::group::woken::a_waiting_reads_ask_for_a_turn_takes_no_lock` | the ask takes the session's lock |
 | R3 | `tests::group::in_place::a_members_datagrams_let_the_steps_lock_go_for_no_event` | a sample's datagram lets the step's lock go for an event |
+| R4 | `tests::group::in_place::a_members_push_is_handed_under_the_steps_hold` | a member's Push is handed as every other record, the step's lock let go and taken again |
+| R5 | `tests::group::in_place::a_members_frame_of_samples_ends_under_the_steps_hold` | a frame's end lets the step's lock go whatever it owes |
+| R6 | `bounded::pinned_calls_tests` (three) | the room takes a call past its bound, hands calls back out of order, drops an unwritten row or a call it handed out, or leaks one it holds |
 
 The bound of R1 is reasoned, not measured: without it a quiet group-only session whose idle wait
 is seconds long (the tests open members with 5,000 ms) would wait that long at a close or a stop of
