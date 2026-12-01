@@ -278,12 +278,42 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // its session's own arena, as many as the session's limit admits, and no pool holds it.
         let pooled = usize::from(cfg!(feature = "engine-tokio"));
         let held_by_plane = pooled * usize::from(cfg!(feature = "query"));
+        // The entities whose counts the program left at 0 take the bound of their limit, each in a
+        // pool of its own where the engine pools them; on the cooperative engine none lies here.
+        let preset = wz_session_core::limits::SessionLimits::PICO_PRESET;
+        let bound = |has: bool, value| if has { limited(value) } else { 0 };
+        let held_at_bounds = pooled
+            * (bound(cfg!(feature = "query"), preset.max_pending_queries())
+                + bound(
+                    cfg!(feature = "liveliness-get"),
+                    preset.max_pending_liveliness_gets(),
+                )
+                + bound(
+                    cfg!(any(
+                        feature = "remote-declaration-watch",
+                        feature = "declarations-synced-event"
+                    )),
+                    preset.max_decl_watches(),
+                )
+                + bound(
+                    cfg!(feature = "connectivity"),
+                    preset.max_transport_events_listeners(),
+                )
+                + bound(
+                    cfg!(feature = "connectivity"),
+                    preset.max_link_events_listeners(),
+                )
+                + bound(cfg!(feature = "advanced"), preset.max_advanced_publishers())
+                + bound(
+                    cfg!(feature = "advanced"),
+                    preset.max_advanced_subscribers(),
+                ));
         // The session's handle's slot on the tokio engine (on the cooperative engine the session
         // lies in its arena and takes a row of its engine's table, no slot), the planes' (a
         // querier), the declared key expression, the config and the four payload blocks: no slot for
         // a payload, a publisher, a subscriber, a queryable, a liveliness token or a liveliness
         // subscriber.
-        let reported = pooled + held_by_plane + 1 + configs_reported + 4;
+        let reported = pooled + held_by_plane + held_at_bounds + 1 + configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
         assert_eq!(

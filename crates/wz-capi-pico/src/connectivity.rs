@@ -2816,14 +2816,14 @@ pub(crate) mod tests {
         // Declared transport FIRST, so a registry that hands each watcher the
         // event in declaration order would put the transport ahead on a
         // departure too.
-        let transport = declare_transport(&hub, &engine, false, transport_closure(log))
+        let transport = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("a place is free");
         let link =
-            declare_link(&hub, &engine, false, None, link_closure(log)).expect("a place is free");
+            declare_link(hub, &engine, false, None, link_closure(log)).expect("a place is free");
 
         let peer = face(7, false, "tcp/127.0.0.1:7447");
-        tell(&hub, FaceEventKind::Up, &peer);
-        tell(&hub, FaceEventKind::Down, &peer);
+        tell(hub, FaceEventKind::Up, &peer);
+        tell(hub, FaceEventKind::Down, &peer);
         assert_eq!(
             seen(log),
             [
@@ -2854,12 +2854,12 @@ pub(crate) mod tests {
         let log = log();
         let mut zid = [0u8; 16];
         zid[0] = 7;
-        let link = declare_link(&hub, &engine, false, Some((zid, false)), link_closure(log))
+        let link = declare_link(hub, &engine, false, Some((zid, false)), link_closure(log))
             .expect("a place is free");
 
-        tell(&hub, FaceEventKind::Up, &face(7, false, "tcp/a"));
-        tell(&hub, FaceEventKind::Up, &face(8, false, "tcp/other-zid"));
-        tell(&hub, FaceEventKind::Up, &face(7, true, "tcp/multicast"));
+        tell(hub, FaceEventKind::Up, &face(7, false, "tcp/a"));
+        tell(hub, FaceEventKind::Up, &face(8, false, "tcp/other-zid"));
+        tell(hub, FaceEventKind::Up, &face(7, true, "tcp/multicast"));
         assert_eq!(seen(log), ["link PUT tcp/a"]);
         // SAFETY: the listener declared above, let go of once.
         unsafe { release_listener(link) };
@@ -2873,14 +2873,14 @@ pub(crate) mod tests {
         let engine: Arc<Engine> = Arc::new(shared());
         let hub = kept_hub(&engine);
         let log = log();
-        let object = declare_transport(&hub, &engine, false, transport_closure(log))
+        let object = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("a place is free");
         for row in lock(&hub.listeners).rows.iter_mut() {
             row.since = 3;
         }
-        tell_numbered(&hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
-        tell_numbered(&hub, FaceEventKind::Up, &face(3, false, "tcp/b"), 3);
-        tell_numbered(&hub, FaceEventKind::Down, &face(3, false, "tcp/b"), 4);
+        tell_numbered(hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
+        tell_numbered(hub, FaceEventKind::Up, &face(3, false, "tcp/b"), 3);
+        tell_numbered(hub, FaceEventKind::Down, &face(3, false, "tcp/b"), 4);
         assert_eq!(seen(log), ["transport PUT 3", "transport DEL 3"]);
         // SAFETY: the listener declared above, let go of once.
         unsafe { release_listener(object) };
@@ -2899,15 +2899,15 @@ pub(crate) mod tests {
         let engine: Arc<Engine> = Arc::new(shared());
         let hub = kept_hub(&engine);
         let log = log();
-        let transport = declare_transport(&hub, &engine, false, transport_closure(log))
+        let transport = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("a transport row is free");
-        let link = declare_link(&hub, &engine, false, None, link_closure(log))
-            .expect("a link row is free");
+        let link =
+            declare_link(hub, &engine, false, None, link_closure(log)).expect("a link row is free");
         // SAFETY: the listeners' owner holds them until the end of the test.
         let (transport_id, link_id) = unsafe { ((*transport).id, (*link).id) };
         assert_ne!(transport_id, link_id, "the hub numbers its listeners once");
         hub.undeclare(link_id);
-        tell(&hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
+        tell(hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
         assert_eq!(seen(log), ["transport PUT 5"]);
         // SAFETY: the listeners declared above, each let go of once.
         unsafe {
@@ -2959,11 +2959,11 @@ pub(crate) mod tests {
         let engine: Arc<Engine> = Arc::new(shared());
         let hub = kept_hub(&engine);
         let log = log();
-        let object = declare_transport(&hub, &engine, false, transport_closure(log))
+        let object = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("a place is free");
         // SAFETY: the listener's owner holds it until the end of the test.
         let id = unsafe { (*object).id };
-        tell(&hub, FaceEventKind::Up, &face(3, false, "tcp/x"));
+        tell(hub, FaceEventKind::Up, &face(3, false, "tcp/x"));
         assert_eq!(log.released.load(Ordering::SeqCst), 0);
 
         let mut at = 0;
@@ -2975,7 +2975,7 @@ pub(crate) mod tests {
             1,
             "the context is released by the time undeclare returns"
         );
-        tell(&hub, FaceEventKind::Down, &face(3, false, "tcp/x"));
+        tell(hub, FaceEventKind::Down, &face(3, false, "tcp/x"));
         assert_eq!(
             seen(log),
             ["transport PUT 3"],
@@ -3018,7 +3018,8 @@ pub(crate) mod tests {
             }
         }
 
-        let engine: &'static Arc<Engine> = Box::leak(Box::new(Arc::new(shared())));
+        let held: Arc<Engine> = Arc::new(shared());
+        let engine: &'static Arc<Engine> = Box::leak(Box::new(held));
         let hub: &'static Connectivity = kept_hub(engine);
         let log = log();
         let object =
@@ -3062,10 +3063,10 @@ pub(crate) mod tests {
         let engine: Arc<Engine> = Arc::new(shared());
         let hub = kept_hub(&engine);
         let log = log();
-        let transport = declare_transport(&hub, &engine, false, transport_closure(log))
+        let transport = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("a place is free");
         let link =
-            declare_link(&hub, &engine, false, None, link_closure(log)).expect("a place is free");
+            declare_link(hub, &engine, false, None, link_closure(log)).expect("a place is free");
         hub.shutdown();
         assert_eq!(log.released.load(Ordering::SeqCst), 2);
         hub.shutdown();
@@ -3138,12 +3139,12 @@ pub(crate) mod tests {
         let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
         let held: Vec<*mut ListenerState> = (0..rows)
             .map(|_| {
-                declare_transport(&hub, &engine, false, transport_closure(log))
+                declare_transport(hub, &engine, false, transport_closure(log))
                     .expect("a row is free")
             })
             .collect();
         assert_eq!(
-            declare_transport(&hub, &engine, false, transport_closure(log)).err(),
+            declare_transport(hub, &engine, false, transport_closure(log)).err(),
             Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
         assert_eq!(
@@ -3155,7 +3156,7 @@ pub(crate) mod tests {
         let first = held.next().expect("at least one row");
         // SAFETY: each listener declared above, let go of once.
         unsafe { release_listener(first) };
-        let again = declare_transport(&hub, &engine, false, transport_closure(log))
+        let again = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("the row given back is taken again");
         for object in held.chain([again]) {
             // SAFETY: as above.
@@ -3174,17 +3175,17 @@ pub(crate) mod tests {
         let engine: Arc<Engine> = Arc::new(shared());
         let hub = kept_hub(&engine);
         let log = log();
-        let transport = declare_transport(&hub, &engine, false, transport_closure(log))
+        let transport = declare_transport(hub, &engine, false, transport_closure(log))
             .expect("a transport row is free");
         let rows = wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
         let held: Vec<*mut ListenerState> = (0..rows)
             .map(|_| {
-                declare_link(&hub, &engine, false, None, link_closure(log))
+                declare_link(hub, &engine, false, None, link_closure(log))
                     .expect("a link row is free")
             })
             .collect();
         assert_eq!(
-            declare_link(&hub, &engine, false, None, link_closure(log)).err(),
+            declare_link(hub, &engine, false, None, link_closure(log)).err(),
             Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
         assert_eq!(
@@ -3197,7 +3198,7 @@ pub(crate) mod tests {
         // SAFETY: each listener declared above, let go of once.
         unsafe { release_listener(first) };
         assert_eq!(log.released.load(Ordering::SeqCst), 2);
-        tell(&hub, FaceEventKind::Up, &face(4, false, "tcp/y"));
+        tell(hub, FaceEventKind::Up, &face(4, false, "tcp/y"));
         assert_eq!(
             seen(log)
                 .iter()
@@ -3206,7 +3207,7 @@ pub(crate) mod tests {
             rows - 1,
             "the undeclared listener hears nothing"
         );
-        let again = declare_link(&hub, &engine, false, None, link_closure(log))
+        let again = declare_link(hub, &engine, false, None, link_closure(log))
             .expect("the row given back is taken again");
         for object in held.chain([again]) {
             // SAFETY: as above.
@@ -3230,18 +3231,18 @@ pub(crate) mod tests {
         let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
         let held: Vec<*mut ListenerState> = (0..rows)
             .map(|_| {
-                declare_transport(&hub, &engine, false, transport_closure(log))
+                declare_transport(hub, &engine, false, transport_closure(log))
                     .expect("a transport row is free")
             })
             .collect();
         assert_eq!(
-            declare_transport(&hub, &engine, false, transport_closure(log)).err(),
+            declare_transport(hub, &engine, false, transport_closure(log)).err(),
             Some(Z_ERR_SYSTEM_OUT_OF_MEMORY),
             "a transport listener past its plane's limit"
         );
-        let link = declare_link(&hub, &engine, false, None, link_closure(log))
+        let link = declare_link(hub, &engine, false, None, link_closure(log))
             .expect("the link plane keeps its rows");
-        tell(&hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
+        tell(hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
         assert_eq!(
             seen(log)
                 .iter()
