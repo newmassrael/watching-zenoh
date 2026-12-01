@@ -32,6 +32,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
 
+use wz_session_core::bounded::PlacedRows;
 use wz_session_core::caps::{MAX_ADVANCED_SUBSCRIBERS, MAX_SAMPLE_MISS_LISTENERS};
 
 #[cfg(feature = "ext-listeners-reentrant")]
@@ -207,9 +208,12 @@ impl Row {
 struct Book {
     /// The order the next declaration takes.
     next_seq: u64,
+    /// The rows of each block a growing table adds, kept as a value so the code that finds a row
+    /// past the table's own reads no constant of the build's.
+    block: usize,
     /// Whether a declaration that finds no free row adds a block of rows.
     grows: bool,
-    /// The rows added past the table's own, `BLOCK` to each block: each block a slice of the heap of
+    /// The rows added past the table's own, `block` to each block: each block a slice of the heap of
     /// its own, so a walk that reads a row by its address keeps reading it while the list grows.
     blocks: Vec<Box<[Row]>>,
     /// The retractions waiting for a running call, which a test reads to know one is held there.
@@ -222,7 +226,9 @@ pub struct ExtListenerRows {
     book: Mutex<Book>,
     #[cfg(feature = "ext-listeners-reentrant")]
     vacated: Condvar,
-    rows: [Row; EXT_LISTENER_ROWS],
+    /// The table's own rows, every one of its storage made: their count is read from where they
+    /// lie, so a walk of them is one body whatever the build's count is.
+    rows: PlacedRows<Row, EXT_LISTENER_ROWS>,
 }
 
 // SAFETY: a row's state is read and written under the book's lock alone; its callback is read only
@@ -242,11 +248,13 @@ impl ExtListenerRows {
     pub unsafe fn write_in(place: NonNull<Self>, grows: bool) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is made once through a pointer to it, not null as it is
-        // inside the place.
+        // inside the place; the rows are whole once `init_at` has made them, before they are
+        // borrowed to make each row.
         unsafe {
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).book)), |book| {
                 book.write(Book {
                     next_seq: 1,
+                    block: BLOCK,
                     grows,
                     blocks: Vec::new(),
                     #[cfg(all(test, feature = "ext-listeners-reentrant"))]
@@ -255,7 +263,9 @@ impl ExtListenerRows {
             });
             #[cfg(feature = "ext-listeners-reentrant")]
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
-            addr_of_mut!((*at).rows).write(core::array::from_fn(|_| Row::vacant()));
+            let rows = NonNull::new_unchecked(addr_of_mut!((*at).rows));
+            PlacedRows::init_at(rows);
+            (*rows.as_ptr()).make_with(usize::MAX, |_| Row::vacant());
         }
     }
 
@@ -276,14 +286,18 @@ impl ExtListenerRows {
         if let Some(row) = self.rows.get(index) {
             return Some(core::ptr::from_ref(row));
         }
-        let past = index.checked_sub(EXT_LISTENER_ROWS)?;
-        let block = book.blocks.get(past.checked_div(BLOCK)?)?;
-        block.get(past.checked_rem(BLOCK)?).map(core::ptr::from_ref)
+        let past = index.checked_sub(self.rows.len())?;
+        let block = book.blocks.get(past.checked_div(book.block)?)?;
+        block
+            .get(past.checked_rem(book.block)?)
+            .map(core::ptr::from_ref)
     }
 
     /// How many rows the table holds now.
-    fn len(book: &Book) -> usize {
-        EXT_LISTENER_ROWS.saturating_add(book.blocks.len().saturating_mul(BLOCK))
+    fn len(&self, book: &Book) -> usize {
+        self.rows
+            .len()
+            .saturating_add(book.blocks.len().saturating_mul(book.block))
     }
 
     /// Declare `listener` on `owner` in a free row: its name, or the callback handed back, for the
@@ -298,7 +312,7 @@ impl ExtListenerRows {
         let mut book = self.book.lock();
         let mut held = 0usize;
         let mut free = None;
-        for index in 0..Self::len(&book) {
+        for index in 0..self.len(&book) {
             let Some(row) = self.row_at(&book, index) else {
                 break;
             };
@@ -318,9 +332,10 @@ impl ExtListenerRows {
         let (index, row) = match free {
             Some(found) => found,
             None if book.grows => {
-                let index = Self::len(&book);
+                let index = self.len(&book);
+                let block = book.block;
                 book.blocks
-                    .push((0..BLOCK).map(|_| Row::vacant()).collect());
+                    .push((0..block).map(|_| Row::vacant()).collect());
                 match self.row_at(&book, index) {
                     Some(row) => (index, row),
                     None => return Err(listener),
@@ -386,7 +401,7 @@ impl ExtListenerRows {
         let mut index = 0usize;
         loop {
             let book = self.book.lock();
-            if index >= Self::len(&book) {
+            if index >= self.len(&book) {
                 return;
             }
             let Some(at) = self.row_at(&book, index) else {
@@ -463,7 +478,7 @@ impl ExtListenerRows {
         loop {
             let book = self.book.lock();
             let mut next: Option<(u64, *const Row)> = None;
-            for index in 0..Self::len(&book) {
+            for index in 0..self.len(&book) {
                 let Some(row) = self.row_at(&book, index) else {
                     break;
                 };
@@ -502,7 +517,7 @@ impl ExtListenerRows {
         let mut from = 1u64;
         loop {
             let mut next: Option<(u64, *const Row)> = None;
-            for index in 0..Self::len(&book) {
+            for index in 0..self.len(&book) {
                 let Some(row) = self.row_at(&book, index) else {
                     break;
                 };
@@ -591,7 +606,7 @@ impl ExtListenerRows {
     /// The rows of `owner` declared and not retracted.
     pub fn declared(&self, owner: usize) -> usize {
         let book = self.book.lock();
-        (0..Self::len(&book))
+        (0..self.len(&book))
             .filter_map(|index| self.row_at(&book, index))
             // SAFETY: the rows stay while the table does; their states are read under the lock.
             .map(|row| unsafe { *(*row).state.get() })
