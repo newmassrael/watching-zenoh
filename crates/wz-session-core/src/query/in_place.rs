@@ -47,7 +47,7 @@ use super::{
 };
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
 use crate::network_message::{RequestExts, RequestRead};
-use crate::reply_stage::{FinalStage, FinalStaging, ReplyStage};
+use crate::reply_stage::{FinalStaging, ReplyStage};
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -225,6 +225,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: crate::bounded::Storage,
+        F: FinalStaging,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -234,7 +235,7 @@ impl QueryPeer {
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -242,9 +243,8 @@ impl QueryPeer {
         // As the owned path: a Query that would owe a Final the table cannot
         // hold is refused before any queryable runs, and counted.
         if matches!(request.body, RequestViewVariant::CodecZenohQuery(_))
-            && !pending_final_rids.make_room()
+            && !pending_final_rids.arrive(request.rid)
         {
-            pending_final_rids.refuse_request();
             return;
         }
         // The target and the QoS come off the entries the reader kept of the Request's chain, and
@@ -266,6 +266,8 @@ impl QueryPeer {
                     // The terminator carries the query's QoS, read by the rule
                     // the owned path reads it by.
                     pending_final_rids.owe(request.rid, qos);
+                } else {
+                    pending_final_rids.close(request.rid);
                 }
             }
             #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
@@ -306,12 +308,12 @@ impl QueryPeer {
         record: &InPlaceRecord<'r, 'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
         room: &'q mut KeyexprBuf,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut S,
     ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection>
     where
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
-        S: crate::bounded::Storage,
+        S: FinalStaging,
     {
         let Some(read) = record.request_read() else {
             return Ok(None);
@@ -320,8 +322,7 @@ impl QueryPeer {
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(None);
         };
-        if !pending_final_rids.make_room() {
-            pending_final_rids.refuse_request();
+        if !pending_final_rids.arrive(request.rid) {
             return Ok(None);
         }
         let (target, carried) = read_envelope_extensions(exts);
@@ -335,6 +336,8 @@ impl QueryPeer {
             Ok(None) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
                     pending_final_rids.owe(request.rid, qos);
+                } else {
+                    pending_final_rids.close(request.rid);
                 }
                 return Ok(None);
             }
@@ -470,6 +473,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: crate::bounded::Storage,
+        F: FinalStaging,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -479,30 +483,36 @@ impl QueryPeer {
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a decoded Request.
-        if let Some(mut owned) = project_request(&lent.read.view) {
-            // The projection is dispatched with the QoS the host's ingress gave the record.
-            if let Some(qos) = lent.effective_qos {
-                if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
-                    return;
-                }
+        // A projection refused, or one whose QoS cannot be set, drops the Request whole: it owes
+        // no Final, as one whose value cannot be read owes none.
+        let rid = lent.read.view.rid;
+        let Some(mut owned) = project_request(&lent.read.view) else {
+            pending_final_rids.close(rid);
+            return;
+        };
+        // The projection is dispatched with the QoS the host's ingress gave the record.
+        if let Some(qos) = lent.effective_qos {
+            if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
+                pending_final_rids.close(rid);
+                return;
             }
-            self.dispatch_messages_with(
-                queryables,
-                cx,
-                &[crate::network_message::NetworkMessage::Request(Box::new(
-                    owned,
-                ))],
-                spaces,
-                pending_replies,
-                pending_final_rids,
-            );
         }
+        self.dispatch_messages_with(
+            queryables,
+            cx,
+            &[crate::network_message::NetworkMessage::Request(Box::new(
+                owned,
+            ))],
+            spaces,
+            pending_replies,
+            pending_final_rids,
+        );
     }
 }
 
@@ -522,10 +532,10 @@ pub(super) fn project_request(
 /// A Request the lent form does not represent, read for a walk of the queryables: refused, for the
 /// caller to dispatch its owned projection, where the build has one; otherwise owed its Final as a
 /// query that matched nobody is, as [`QueryPeer::dispatch_request_in_place`] owes it.
-fn lent_form_refused<'q, S: crate::bounded::Storage>(
+fn lent_form_refused<'q, S: FinalStaging>(
     rid: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
-    pending_final_rids: &mut FinalStage<S>,
+    pending_final_rids: &mut S,
 ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection> {
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     {
@@ -553,6 +563,7 @@ mod tests {
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::query::QueryReply;
     use crate::query_mode::QueryTarget;
+    use crate::reply_stage::FinalStage;
     use crate::reply_stage::ReplyStaging as _;
     use crate::request_build::RequestQueryBuilder;
     use crate::sample::{EncodingHint, QosLevel, SourceInfo};

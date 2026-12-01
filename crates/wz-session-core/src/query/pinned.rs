@@ -39,7 +39,7 @@ use super::{
 #[cfg(feature = "alloc")]
 use crate::bounded::Storage;
 #[cfg(feature = "alloc")]
-use crate::reply_stage::{FinalStage, FinalStaging};
+use crate::reply_stage::FinalStaging;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
@@ -205,18 +205,17 @@ impl QueryPeer {
     /// that cannot be read (owed nothing), one the table has no room to owe a Final for, one
     /// whose key does not resolve and one past the bounds the face holds queries to. The query
     /// handed back owes its Final once the walk is over, which stages nothing here.
-    pub fn pin_request<'q, PS: Storage, OS: Storage, S: Storage>(
+    pub fn pin_request<'q, PS: Storage, OS: Storage, F: FinalStaging>(
         &mut self,
         request: &'q RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
         room: &'q mut QueryRoom,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) -> Option<PinnedQuery<'q>> {
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
             return None;
         };
-        if !pending_final_rids.make_room() {
-            pending_final_rids.refuse_request();
+        if !pending_final_rids.arrive(request.rid) {
             return None;
         }
         let qos = crate::declare_ext_qos::read_request_qos(request);
@@ -225,7 +224,10 @@ impl QueryPeer {
         #[cfg(feature = "transport-shm")]
         let unswapped = match self.unswap_query_value(query, qos.priority().wire_byte() as usize) {
             Ok(value) => value,
-            Err(()) => return None,
+            Err(()) => {
+                pending_final_rids.close(request.rid);
+                return None;
+            }
         };
         #[cfg(not(feature = "transport-shm"))]
         let unswapped = None;
@@ -247,6 +249,8 @@ impl QueryPeer {
         let Some(keyexpr) = keyexpr else {
             if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
                 pending_final_rids.owe(request.rid, qos);
+            } else {
+                pending_final_rids.close(request.rid);
             }
             return None;
         };
@@ -325,6 +329,7 @@ impl QueryPeer {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
+    use crate::reply_stage::FinalStage;
     use crate::wire_id::ExprId;
     use alloc::string::String;
     use hashbrown::HashMap;

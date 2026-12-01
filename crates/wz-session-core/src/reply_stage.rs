@@ -286,6 +286,17 @@ pub trait FinalStaging {
     /// A request refused because no `Final` could be owed for it. Counted.
     fn refuse_request(&mut self);
 
+    /// A request `rid` that may owe a `Final` arrives, before anything runs for it: whether it
+    /// is taken, `false` with its refusal counted ([`Self::refuse_request`]). Each request taken
+    /// leaves by [`Self::owe`] or [`Self::close`]; one asked again (its owned projection
+    /// dispatched after its lent form was refused) is taken again.
+    fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool;
+
+    /// The request `rid`, taken by [`Self::arrive`], owes no `Final` after all: dropped whole
+    /// (a value that cannot be read, a Request the codec refuses) or not answered by the
+    /// session's rule for a key that resolves nowhere.
+    fn close(&mut self, rid: crate::wire_id::RequestId);
+
     /// How many `Final`s are owed.
     fn owed(&self) -> usize;
 
@@ -1220,6 +1231,17 @@ impl<P: Storage> FinalStaging for FinalStage<P> {
         self.refused_requests = self.refused_requests.saturating_add(1);
     }
 
+    fn arrive(&mut self, _rid: crate::wire_id::RequestId) -> bool {
+        if self.make_room() {
+            return true;
+        }
+        self.refuse_request();
+        false
+    }
+
+    // A request owes this table nothing until it is owed: there is nothing to let go of.
+    fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+
     fn owed(&self) -> usize {
         self.rows.len()
     }
@@ -1822,6 +1844,34 @@ mod tests {
         assert_eq!(stage.refusals(), refused);
     }
 
+    /// A request arrives while the table has room for its Final and is refused, counted, once the
+    /// table is held to its count and full; a request it took and then closed owes nothing. Turned
+    /// red by an arrival that takes a request past the room, a refusal not counted, or a close that
+    /// owes a Final.
+    fn arrive_takes_a_request_until_full_and_close_owes_nothing<P: Storage>() {
+        let mut finals: FinalStage<P> = FinalStage::default();
+        assert!(finals.arrive(1), "an empty table takes the request");
+        finals.close(1);
+        assert_eq!(finals.owed(), 0, "a closed request owes no Final");
+        assert_eq!(finals.refusals(), 0);
+        for rid in 0..N as u32 {
+            assert!(finals.arrive(rid), "request {rid} is within the room");
+            finals.owe(rid, QosLevel::DEFAULT);
+        }
+        let held_to_n =
+            P::ENFORCES_CAPACITY || !crate::limits::MaxPendingFinalsHeld::default().admits(N + 1);
+        assert_eq!(
+            finals.arrive(N as u32),
+            !held_to_n,
+            "a request past N is refused where the table is held to N"
+        );
+        assert_eq!(
+            finals.refusals(),
+            u32::from(held_to_n),
+            "and its refusal is counted"
+        );
+    }
+
     macro_rules! on_every_policy {
         ($($case:ident),* $(,)?) => {
             mod on_static {
@@ -1857,6 +1907,7 @@ mod tests {
         attachment_past_the_bound_is_refused_in_every_build,
         owned_drain_is_from_parts,
         clear_keeps_the_refusals,
+        arrive_takes_a_request_until_full_and_close_owes_nothing,
     );
 
     /// The growable policy addresses its arena with 32-bit offsets: a stage that holds

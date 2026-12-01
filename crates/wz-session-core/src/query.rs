@@ -119,12 +119,12 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    EncodingParts, FinalStage, PartsBody, PartsKind, ReplyParts, ReplyStage, StagesReplies,
+    EncodingParts, FinalStaging, PartsBody, PartsKind, ReplyParts, ReplyStage, StagesReplies,
 };
-// The staging methods that take an owned hint (the timestamp) and the `Final` table's
-// trait are the heap profile's: a build with no allocator stages through `ReplyParts`.
+// The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
+// with no allocator stages through `ReplyParts`.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
-use crate::reply_stage::{FinalStaging, TimestampParts};
+use crate::reply_stage::TimestampParts;
 // `CodecError` is referenced only by `into_response`, which lives in the
 // `all(codec-response, alloc)` impl block (ResponseOwned is alloc-backed),
 // so the import must carry the same gate — otherwise a
@@ -3800,13 +3800,20 @@ impl QueryPeer {
     /// [`Self::dispatch_request`]; they do not enqueue a Final
     /// either.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages<'a, L: LocalQueryables, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_messages<
+        'a,
+        L: LocalQueryables,
+        S: Storage,
+        F: FinalStaging,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: ResponderSink,
     {
@@ -3822,14 +3829,22 @@ impl QueryPeer {
 
     /// [`Self::dispatch_messages`], each matched row asked through `cx` ([`QueryDelivered`]).
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages_with<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_messages_with<
+        'a,
+        L: LocalQueryables,
+        X,
+        S: Storage,
+        F: FinalStaging,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -3878,9 +3893,8 @@ impl QueryPeer {
                 // timeout, and the handler's work would answer nobody. Only a
                 // Query body can owe one, so only it is refused.
                 if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_))
-                    && !pending_final_rids.make_room()
+                    && !pending_final_rids.arrive(req.rid)
                 {
-                    pending_final_rids.refuse_request();
                     continue;
                 }
                 let outcome = self.dispatch_request_with(
@@ -3895,6 +3909,8 @@ impl QueryPeer {
                     // reply before it does: upstream stamps it on the final from
                     // the same `QueryInner::qos` the replies came from.
                     pending_final_rids.owe(req.rid, crate::declare_ext_qos::read_request_qos(req));
+                } else {
+                    pending_final_rids.close(req.rid);
                 }
             }
         }
@@ -3906,14 +3922,22 @@ impl QueryPeer {
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
-    pub fn dispatch_record<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_record<
+        'a,
+        L: LocalQueryables,
+        X,
+        S: Storage,
+        F: FinalStaging,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -4288,6 +4312,7 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 ))]
 mod tests {
     use super::*;
+    use crate::reply_stage::FinalStage;
 
     /// A face that proved no requester reads none, also at all zero bytes of its requester; one
     /// proved reads it back, and a zid of zero bytes is none. Turned red by `QueryPeer::requester`
