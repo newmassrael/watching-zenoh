@@ -1722,6 +1722,14 @@ pub use wz_session_core::link::{
 /// carries none, the kind `std` names it by where that kind is one of the table's, and otherwise a
 /// failure with no number.
 pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {
+    // The end of a link the program's transport said the cause of.
+    #[cfg(feature = "transport-link-app")]
+    if let Some(stated) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<crate::app_link::StatedEnd>())
+    {
+        return LostCause::Stated(stated.0);
+    }
     if let Some(code) = error.raw_os_error() {
         return LostCause::OsError(code);
     }
