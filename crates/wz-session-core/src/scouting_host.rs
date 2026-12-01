@@ -1125,7 +1125,7 @@ fn engine_over<A: ActionsReach>(reach: A) -> ScoutEngine<A> {
 /// constructor refuses a text that is not an XML Nmtoken). A constant, so that refusal is never
 /// met.
 const SCOUTING_SESSION_ID: sce_rust_runtime::helpers::session_id::SessionId =
-    sce_rust_runtime::session_id!("wz-scouting");
+    sce_rust_runtime::session_id!("scouting");
 
 /// zenoh's default scouting multicast locator.
 pub const MULTICAST_LOCATOR_DEFAULT: &str = "udp/224.0.0.224:7446";

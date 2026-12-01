@@ -47,7 +47,7 @@ use remainder::Remainder;
 
 /// The id every link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
 /// constant, so the generated constructor never refuses it.
-const APP_LINK_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-app-link");
+const APP_LINK_SESSION_ID: SessionId = sce_rust_runtime::session_id!("app-link");
 
 /// The name of a link in its transport's table. 0 never names a link.
 pub type LinkHandle = u64;
