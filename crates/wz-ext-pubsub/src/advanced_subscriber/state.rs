@@ -1539,7 +1539,9 @@ impl State {
         handed: usize,
         step: impl FnOnce(&mut Self),
     ) {
-        self.let_go_handed(handed);
+        if handed != 0 {
+            self.let_go_handed(handed);
+        }
         self.stage = Some((erase(staged), entry));
         step(self);
         self.stage = None;

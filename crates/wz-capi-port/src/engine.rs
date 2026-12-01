@@ -1101,6 +1101,13 @@ pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEng
     /// What reaches the engine without keeping it standing.
     type Handle: Clone + Send + Sync;
 
+    /// Whether the engine takes a column walk's outs as the walk stages them, each in a round of
+    /// its deliveries ([`crate::column::Handed::Entry`], [`crate::column::Handed::Out`]);
+    /// otherwise it takes none, and hands the column what the walk kept once the walk is over
+    /// ([`crate::column::Handed::Kept`]). A host of a column leaves out what its engine's form
+    /// never reaches.
+    const COLUMN_ROUNDS: bool = false;
+
     /// A reach of the engine `this` holds.
     fn downgrade(this: &Self) -> Self::Handle;
 

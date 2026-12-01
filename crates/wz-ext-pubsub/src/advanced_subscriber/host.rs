@@ -1523,7 +1523,12 @@ unsafe fn walk_machine<E: EngineHolder>(
 ) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
-    let handed = shared.handed.swap(0, Ordering::AcqRel);
+    // Only an engine of rounds hands a record as it is staged, and owes a walk what it refused.
+    let handed = if E::COLUMN_ROUNDS {
+        shared.handed.swap(0, Ordering::AcqRel)
+    } else {
+        0
+    };
     let entry_at = match &entry {
         Entry::Sample(sample) => core::ptr::from_ref::<SampleRef<'_>>(*sample).cast::<()>(),
         _ => core::ptr::null(),
@@ -1561,7 +1566,11 @@ unsafe fn walk_machine<E: EngineHolder>(
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Owed => state.restage(),
+        Entry::Owed => {
+            if E::COLUMN_ROUNDS {
+                state.restage();
+            }
+        }
     });
 }
 
@@ -1645,11 +1654,15 @@ unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
     // SAFETY: the caller's: the part stands while its row does, and the count is not let go of.
     let shared = unsafe { held::<E>(at) };
     match handed {
-        // SAFETY: the caller's.
-        Handed::Entry(sample) => unsafe { shared.hand_sample(Delivery::Lent(sample)) },
+        Handed::Entry(sample) => {
+            if E::COLUMN_ROUNDS {
+                // SAFETY: the caller's.
+                unsafe { shared.hand_sample(Delivery::Lent(sample)) };
+            }
+        }
         Handed::Out(out) => {
             // SAFETY: the caller's.
-            if unsafe { hand_out_one(shared, out) } {
+            if E::COLUMN_ROUNDS && unsafe { hand_out_one(shared, out) } {
                 shared.handed.fetch_add(1, Ordering::AcqRel);
             }
         }
