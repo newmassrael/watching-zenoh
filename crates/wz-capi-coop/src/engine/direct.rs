@@ -2534,7 +2534,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> SiteDebt<L, C> {
 
     /// Owe `later`, the change a later step of the same hold made of the place, in place of this
     /// one: the later change stands for the earlier, and parts the earlier owed and never put in
-    /// the place go.
+    /// the place go. Out of line: the drop of the parts the earlier change owed is one body, not a
+    /// copy at each step that owes a change. Where no other thread holds the place nothing is
+    /// owed, and the replace is a write.
+    #[cfg_attr(feature = "threads", inline(never))]
     pub(super) fn owe(&mut self, later: Self) {
         *self = later;
     }
