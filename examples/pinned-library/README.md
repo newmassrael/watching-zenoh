@@ -1,8 +1,9 @@
 # A pinning repository's pico C library
 
 This directory is what a repository that pins wz writes to ship the pico C library under its own
-name (`pinned_pico` here): `Cargo.toml`, `rust-toolchain.toml` (wz's toolchain), `build.rs` (one
-call) and `src/lib.rs` (three items).
+name (`pinned_pico` here): `Cargo.toml`, `rust-toolchain.toml` (wz's toolchain),
+`.cargo/config.toml` (one key: fetch git sources with the git program), `build.rs` (one call) and
+`src/lib.rs` (three items).
 Everything else of the build is wz's and is read from the pinned checkout by path; nothing is
 copied (docs/design/capi-library-shipping.md, section 5).
 
@@ -34,8 +35,20 @@ python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer
 ## What it may not hold
 
 `scripts/lib/pinned_library_gate.py --lint` holds this directory to the files above, the build
-script to its one call and the root to its three items: a profile, a patch table, a cargo
-configuration or a linker script here would be a second definition of wz's, which drifts.
+script to its one call, the root to its three items and `.cargo/config.toml` to its one key: a
+profile, a patch table, a build or target setting or a linker script here would be a second
+definition of wz's, which drifts.
+
+## Fetching wz by git
+
+A repository that pins wz by git (`git = "<wz>", rev = "<commit>"`) has cargo fetch the repository
+and every submodule of the commit, recursively. cargo's built-in git did that for wz in one process
+that held 20 GB for 25 minutes before any build began; the git program fetches the same in a
+fraction of the memory, so `.cargo/config.toml` says `net.git-fetch-with-cli = true` (the
+environment's `CARGO_NET_GIT_FETCH_WITH_CLI=true` says the same). The submodules are fetched all the
+same, SCE's own among them, though the library reads only `vendor/sce`; wz's proof of this directory
+(`pinned_library_gate.py --run-git`) builds from a depth-1 snapshot of the commit with only that
+submodule, and a repository can pin such a snapshot the same way.
 
 ## The toolchain
 

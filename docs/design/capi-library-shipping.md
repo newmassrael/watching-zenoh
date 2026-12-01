@@ -436,8 +436,9 @@ pinned Kconfig interpreter, as `wz_config.py` does now.
 `examples/pinned-library/`, a workspace of its own (an empty `[workspace]` table, as the images
 under `deploy/` have) with its own lock: a manifest whose `[lib] name` is not wz's, a dependency on
 `wz-capi-pico` and a build dependency on `wz-cdylib-build` by path (in this repository the path
-stands for the git pin), the build script of 5.3 and the root of 5.4, and nothing else: no
-`[profile]`, no `[patch]`, no `.cargo/`, no linker script. A lane (on Linux, and the Windows package
+stands for the git pin), the build script of 5.3 and the root of 5.4, a `rust-toolchain.toml` naming wz's
+channel and a `.cargo/config.toml` whose one key is `net.git-fetch-with-cli = true`, and nothing
+else: no `[profile]`, no `[patch]`, no build or target setting, no linker script. A lane (on Linux, and the Windows package
 leg of section 4):
 
 1. builds the fixture with the command 5.5 prints, and wz's own library with the same presets;
@@ -447,10 +448,25 @@ leg of section 4):
 3. lints the fixture: the files above are all it has, its build script is the one call, its root
    the three items.
 
-The lane also builds it once through a git source (owner, Q3): cargo fetches the checkout under
-test by a `file://` URL (a `[patch]` of the fixture's git dependency in a configuration the lane
-writes), so the remap of a cargo git checkout is exercised, not only the generator's selftest of
-that layout.
+The lane also builds it once through a git source (owner, Q3), so the remap of a cargo git
+checkout is exercised, not only the generator's selftest of that layout. Two things a pinning
+repository meets there, both measured on the first run (one process, 20 GB it could not give back,
+25 minutes, all before any build):
+
+- cargo's built-in git (libgit2) fetched the whole repository and indexed it in memory. The git
+  program fetches the same objects in a fraction of the memory, so the fixture's
+  `.cargo/config.toml` says `net.git-fetch-with-cli = true`, which a pinning repository copies, and
+  the leg also runs cargo with `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+- a git dependency has cargo fetch every submodule of the commit, recursively, with no way to say
+  otherwise, and this repository's include SCE's own (an HTTP library, a JavaScript engine and its
+  conformance suite, tens of thousands of files), none of which the library reads. The leg's git
+  source is therefore a snapshot made with the git program (`pinned_library_gate.git_source`): a
+  depth-1 bare repository of `HEAD` whose one commit is `HEAD`'s tree with only the submodules a
+  package of the library's graph lies under (`vendor/sce`), each a depth-1 bare repository of its
+  pinned commit without submodules of its own, named in a `.gitmodules` by its local URL. A graph
+  package under a submodule of a submodule is refused by name. A pinning repository that pins wz's
+  published commit fetches every submodule today; making that fetch smaller is wz's to decide (a
+  release branch without the SCE submodule's own, or the runtime crates published apart).
 
 ## 6. Order of the work
 

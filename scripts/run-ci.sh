@@ -13381,7 +13381,12 @@ layer_c1cs_capability_cost() {
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
 # the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
 # fixture once more with wz taken from a git source, this checkout's HEAD by a file:// URL, so the
-# ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). The
+# ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
+# git source is a depth-1 snapshot of HEAD made by the git program, with only the submodule the
+# library reads (vendor/sce, without its own), and cargo fetches it by the git program
+# (CARGO_NET_GIT_FETCH_WITH_CLI, as the fixture's .cargo/config.toml says): with cargo's built-in git
+# and the whole repository, the first run held 20 GB for 25 minutes in the fetch, before any build
+# (docs/design/capi-library-shipping.md section 5.6). The
 # fixture's text is Layer 0's (`--lint`).
 layer_c1pl_pinned_library() {
     local host
@@ -13392,7 +13397,7 @@ layer_c1pl_pinned_library() {
     _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext.conf
     # After the path pin's run: both build wz's own library in one target directory, which the second
     # finds built.
-    _runci_leg run-git --after run -- python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext.conf
     _runci_legs_close
 }
 
