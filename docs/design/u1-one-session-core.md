@@ -316,6 +316,78 @@ which faces owe it a reply stays where that lane puts it.
 Commits: this note; (a); (b) split by operation group, one commit each. Each commit carries its
 tests and the pico twin's `.text`, gated.
 
+### 3.8.2 The gets' coop switch: sites and order
+
+Landed in the session core: a get's legs are a column of its row (`get_legs::OwedLegs<WORDS, GROUPS>`
+behind `LegColumn`, `PendingGetRow::owed`): a bit per face-table place, the session's own queryables
+one place more, and for each group asked its own count of member Finals, kept by the group's place.
+The tables answer by place alone (`owe_leg`, `answer_leg`, `unsent_leg`, `lose_face_legs`,
+`forget_face_legs`); a snapshot is asked under `snapshot_interest_of(handle)` (the snapshots' bit, the
+generation's low bits, the slot, bit split const-asserted from `PENDING_GET_ROWS`) and read back by
+`snapshot_get`, a stale answer dropped and counted (`count_stale_answer`). The Interest counter
+hands out no id from `SNAPSHOT_INTERESTS` up. The coop engine still sets `GetLegs = OwedLegs<0, 0>`
+and keeps the relation chained by face (`get_legs::Legs`); the switch below moves it onto the column
+and deletes the relation in the same commit, on the region form R1 lays out.
+
+The switch, in this order, one commit:
+
+1. The column's width. `CoopRows::GetLegs = OwedLegs<{ LEG_FACES.div_ceil(64) }, { arena::GROUP_FACES }>`
+   (`registry::LEG_FACES`: every face-table place and, with `local-queryable`, one more for
+   `LOCAL_FACE`). A face's bit is its place (`HeldFace::at`, from `faces.held(id)` once
+   `faces.set(held)` is `Some`); `LOCAL_FACE` is place `LEG_PLACES`. Row bytes: `WORDS * 8 + GROUPS * 4`.
+2. The hold (`CoopEngine::hold_leg`, engine.rs): `gets.has_room` goes (the tables' room is
+   `has_room_for_get`); `add_legs` and `gets.hold` become one `owe_leg(get, at, LegOwes::Final |
+   Members(finals), last)`. `LegEntry::finals` becomes a `LegOwes`; `LegRid::Taken` of a snapshot
+   becomes `snapshot_interest_of(get)` at the write, so the snapshot's `lend_through(..)
+   alloc_next_interest_id` in `get_on` goes; the own leg keeps `LegRid::Taken(rid)` of
+   `local_requests`.
+3. An unsent leg (`forget_unsent_leg`, engine.rs): `tables.unsent_leg(get, at)`, at the link's and both
+   group loops' call sites.
+4. A get's end, its cancel and its sweep (`cancel_next_get`, `cancel_get_in`, the delivery's retire
+   near `gets.forget(handle, faces ..)`): nothing to forget, the column goes with the row.
+5. The answers (registry.rs): `end_get_leg` is `tables.answer_leg(get_of_request(rid)?, face.at())`;
+   `end_snapshot_leg` is `snapshot_get(id)` then `answer_leg`, `Err(Stale)` counted; the own
+   queryables' `own_get_of` / `end_own_leg` read the get by the reply's rid and `LEG_PLACES`;
+   `SnapshotAsks::claims` (the observer's token keep) is `snapshot_get(id)` and that row's
+   `owed().owes(face.at())`, and so are the token offers that read `snapshots.get_of`.
+6. A face's loss and departure: `Dispatch::lose_face` calls `lose_face_legs(at)`;
+   `Departed::remove_face`, `depart` and `faces_ended` call `forget_face_legs(at)` for each place they
+   let go of, in place of `legs.let_go_of`.
+7. The part and its layout go: `registry::Legs`, `SnapshotLegs`, `OwnLegsOf` and `counted_legs` become
+   a part holding only the own queryables' `ReplyReceive` (`local-queryable`), by value in every form
+   (no `RegionField`); `FaceLegs`, `face_legs`, `impl LegHeads`, `impl LegFaces` and the face row's
+   `G` column (`FaceRow<P, R, G>`, session core face_row.rs and its tests) go; `described.rs`
+   (`LegRows`, `LEG_LINES`, `legs_places`, `LEGS_LINES`, `leg_bytes`), `placed.rs` and `counted.rs`
+   lose the legs' lines; `PartsAt::init` lends no legs; `arena.rs` drops `GetTables::legs` and the
+   `ArenaPart::PendingGets` share (the column is counted in the pending gets' own rows), with the
+   arena tests that sum the parts.
+8. The session core's relation goes: `get_legs.rs` keeps the column alone (`GetLegs`, `GetLegsRows`,
+   `GET_LEGS_LINES`, `LegChain`, `LegChains`, `LegRelation`, `NoLegs`, `OwnLegs`,
+   `OwnQueryables`, `LegHeads`, `LegFaces`, `Legs`, `asks`), and `get_legs/tests.rs` keeps the
+   column's test; `session_tables/tests.rs` loses the relation's use (~3178); registry.rs tests ~3274-3540
+   go or move to the column.
+
+Then the write moves onto plans (`get_on` through `planned_with(Some(&send), ..)` and `Legs::own`, as
+`send_reply` does), the decision setting each asked face's bit under the session's lock and the write
+resolving the key form and the snapshot id per link. A leg is unsent when the own message's
+`send_to` returns `false` or is never called (no wire, a leg off its link); the message reports the
+faces it wrote, and the bits planned less those written are taken back by `unsent_leg` under the
+session's lock after `planned_with` returns. `SendTo::send_to` names no face today: it needs the
+face's place (`Legs::own` and `write_entries` have it) or a written-faces report from the plan's
+write.
+
+Open points:
+- Group Finals: a group's member Final reaches `take_lent_answer` with the group's face, so no group
+  flag is needed; a Final from a group whose bit is clear (asked before it joined, or its count spent)
+  is stray.
+- A get asked of more groups than `GROUP_FACES` refuses the extra legs (`owe` answers `None`), counted
+  as unheld.
+- The twin's `.text` (594,540 at the parent of (b)) is +8,544 at 361160ecc1; the switch deletes the
+  relation in its own commit and reports the delta.
+- Round-form lib tests at 361160ecc1: `a_quiet_session_waits_on_its_link_and_wakes_for_a_push` fails
+  (known), `tests::group::cut::a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped`
+  hangs (being attributed).
+
 ### 3.4 Where each engine body goes
 
 | today (`wz-capi-coop/src/engine/direct.rs` unless named) | after |
