@@ -15,6 +15,8 @@
 
 #[cfg(feature = "group")]
 use wz_capi_port::group::GroupDeclarations;
+#[cfg(feature = "group")]
+use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::session_tables::Plane;
@@ -104,10 +106,13 @@ impl<'k> Reach<'k> {
                 .is_none_or(|matching| matching.declared_on(row))
     }
 
-    /// Whether the write goes to a group told as `declarations` says, whose face's row is `row`.
+    /// Whether the write goes to a group told as `declarations` says, whose face's row is `row`:
+    /// one whose slot (`link_sets::group`, which the face's row keeps) its set names, as a face's
+    /// is tested; a group whose row is not there names no slot.
     #[cfg(feature = "group")]
     pub(super) fn group(self, declarations: GroupDeclarations, row: Option<&FaceRow>) -> bool {
-        link_sets::reaches_groups(self.links)
+        self.links
+            .admits(row.map_or(FaceLink::UNNAMED, link_sets::face_link))
             && self
                 .matching
                 .is_none_or(|matching| matching.group(declarations, row))
@@ -121,7 +126,7 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        if self.matching.is_none() && link_sets::reaches_groups(self.links) {
+        if self.matching.is_none() && link_sets::reaches_every_group(self.links) {
             return None;
         }
         let mut reached = GroupPlaces::none(0);

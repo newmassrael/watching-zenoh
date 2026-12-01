@@ -28,14 +28,14 @@ fn one_link() -> LinkRestriction {
 
 /// The set of the slots `slots` names.
 #[cfg(feature = "link-sets")]
-fn slots<const N: usize>(slots: [u8; N]) -> LinkRestriction {
+pub(super) fn slots<const N: usize>(slots: [u8; N]) -> LinkRestriction {
     LinkRestriction::only(slots).expect("slots in range")
 }
 
 /// The policies of a build's defaults, with `entity-link-restriction` on: what a session that
 /// honours a set is opened under.
 #[cfg(feature = "link-sets")]
-fn sets_policy() -> wz_session_core::policy::SessionPolicy {
+pub(super) fn sets_policy() -> wz_session_core::policy::SessionPolicy {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
         .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)

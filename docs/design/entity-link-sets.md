@@ -1,7 +1,8 @@
 # Entity link sets on the cooperative engine, and a write filter per link
 
 Status: design, 2026-12-01. Part A on unicast links (4.1 to 4.3) is built on the cooperative
-engine, behind its `link-sets`; the group slots (3), the doors (4.4) and part B are not. The order of
+engine, behind its `link-sets`, and so are the group slots of that engine (3); the doors (4.4) and
+part B are not. The order of
 the work is section 7.
 
 ## 1. What is asked
@@ -56,9 +57,13 @@ so that a set means the same on either.
 - **Unicast.** The dialling role and each listener keep the tokio numbering: slot 0 and slot n+1.
   The listener's slot is fixed when the listener is configured (its row in the listen list), not
   by its index among the ports open now, which shifts when a port breaks.
-- **Groups.** The slot of a group comes from the configuration's name of the group. That name,
-  its range and whether `LINK_SLOTS` grows are decided by the work on several multicast groups
-  per session (branch `mgroup-1201`), which owns the mapping from a configured id to a
+- **Groups.** Slots 32 to 63 are the groups': the group in row `k` of the session's configured
+  list of groups is slot `32 + k`, and a group past row 31 names no slot, so only an entity that
+  states no set reaches it. The cooperative engine keeps it in the group face's link
+  (`link_sets::group`), which a fan-out's `Reach` tests a group by as it tests a face, before
+  the write filter's match of that group under `write-filter-scope = link`. The name of a group in the configuration,
+  and whether `LINK_SLOTS` grows, are decided by the work on several multicast groups per
+  session (branch `mgroup-1201`), which owns the mapping from a configured id to a
   `LinkSlot`. This design takes the mapping from there and does not restate it.
 - **A link the program attaches** (the application-driven transport, `docs/design/app-driven-session.md` on branch
   `app-step-1130`)

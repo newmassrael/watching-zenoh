@@ -8345,7 +8345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                                 place,
                                 id,
                                 (times, LinkRole::Taken, 0),
-                                link_sets::group(),
+                                link_sets::group(at),
                                 |row| sets.make_set(at_place, row),
                                 // The face's record is built as its link is placed in it.
                                 |record| {
@@ -8733,18 +8733,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         }
         self.announce(DeclaredRow::of(handle), tx);
-        // Each group is asked as its declarations say, unless the subscriber is limited to a set,
-        // which no group's slot is of yet.
+        // Each group the subscriber's links reach is asked as its declarations say.
         #[cfg(feature = "group")]
         {
             let tables = tables(&self.session.app);
-            let row = tables
-                .liveliness_subscribers()
-                .get(handle)
-                .filter(|row| link_sets::reaches_groups(row.links()));
-            if let Some(row) = row {
+            if let Some(row) = tables.liveliness_subscribers().get(handle) {
                 let wire = group::wire_key_of(tables.wire_of(row.key()));
-                for group in self.transport.groups() {
+                let groups = self.transport.groups();
+                for group in
+                    groups.filter(|group| link_sets::reaches_group(row.links(), group.row()))
+                {
                     through_group::<L, C>(group, tx, |push| {
                         group.ask_liveliness(
                             push,
@@ -8847,8 +8845,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         let tables = tables(&self.session.app);
                         let push = joined.send_tx();
                         let rows = tables.liveliness_subscribers().iter();
-                        for (_, row) in
-                            rows.filter(|(_, row)| link_sets::reaches_groups(row.links()))
+                        for (_, row) in rows
+                            .filter(|(_, row)| link_sets::reaches_group(row.links(), joined.row()))
                         {
                             joined.ask_liveliness(
                                 &push,
@@ -8924,9 +8922,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "liveliness")]
         if group.take_liveliness_ask() {
             let tables = tables(&self.session.app);
-            // A subscriber limited to a set asks no group, none of which a slot names yet.
+            // A subscriber limited to a set asks the groups whose slots it names alone.
             let rows = tables.liveliness_subscribers().iter();
-            for (_, row) in rows.filter(|(_, row)| link_sets::reaches_groups(row.links())) {
+            for (_, row) in
+                rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
+            {
                 group.ask_liveliness(
                     push,
                     row.id(),
@@ -13059,20 +13059,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let reach = Reach::new(links, key.as_ref().and_then(|key| key.matching));
         #[cfg(feature = "group")]
         let groups_to = core.0.groups_reached(reach);
-        // A put limited to a set reaches no group, none of which a slot names yet.
+        // A put limited to a set is sent the groups whose slots it names alone, as `groups_to`
+        // says.
         #[cfg(feature = "group")]
-        let group_put = key
-            .as_ref()
-            .filter(|_| link_sets::reaches_groups(links))
-            .map(|key| GroupPut {
-                keyexpr: key.keyexpr,
-                wire: key.wire.get(),
-                payload: put.payload,
-                kind,
-                meta,
-                reliable: send.reliable,
-                priority: send.priority,
-            });
+        let group_put = key.as_ref().map(|key| GroupPut {
+            keyexpr: key.keyexpr,
+            wire: key.wire.get(),
+            payload: put.payload,
+            kind,
+            meta,
+            reliable: send.reliable,
+            priority: send.priority,
+        });
         #[cfg(feature = "group")]
         if !faces_awake {
             if keyexpr.is_empty() {
@@ -14311,17 +14309,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // retracted from them from its row, read before the row goes: a group keeps no
                 // list of what it was told (`replay::retract_from_group`).
                 #[cfg(all(feature = "group", feature = "liveliness"))]
-                if row.table == DeclaredTable::LivelinessSubscribers
-                    && link_sets::reaches_groups(links)
-                {
-                    for group in core.transport.groups() {
+                if row.table == DeclaredTable::LivelinessSubscribers {
+                    let groups = core.transport.groups();
+                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
+                    {
                         through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
                     }
                 }
                 #[cfg(feature = "group")]
-                if link_sets::reaches_groups(links) {
+                {
                     let tables = tables(&core.session.app);
-                    for group in core.transport.groups() {
+                    let groups = core.transport.groups();
+                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
+                    {
                         through_group::<L, C>(group, tx, |push| {
                             replay::retract_from_group(tables, group, push, row);
                         });
@@ -14656,10 +14656,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             None => true,
         };
         // Whether groups are asked after the links: a query's, in a build that joins groups, unless
-        // it is limited to a set, which no group's slot is of yet.
+        // it is limited to a set that names no group's slot. One that names some is asked of the
+        // groups whose slots it names alone (`Reach::groups`).
         let asks_groups = cfg!(feature = "group")
             && asked_for.opts.is_some()
-            && link_sets::reaches_groups(asked_for.links);
+            && link_sets::may_reach_a_group(asked_for.links);
         let mut issued: usize = 0;
         // The legs refused for want of a row in their face's table of pending gets: a get that
         // issued none, and found no room for one, is refused whole.
