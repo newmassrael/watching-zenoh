@@ -29,8 +29,12 @@ use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverOutcome;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable};
+#[cfg(feature = "listen")]
+use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
 use wz_session_core::locator_directory::LocatorText;
+#[cfg(feature = "listen")]
+use wz_session_core::policy::LinkTieOrder;
 #[cfg(feature = "resource-snapshot")]
 use wz_session_core::resource_snapshot::{BuildMessageReading, BuildReceiveLedger};
 use wz_session_core::session_zid::{SessionZid, ZID_MAX};
@@ -2490,6 +2494,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// handshake ended, kept until no other face holds the node. Only the dial role stands by.
     #[cfg(feature = "listen")]
     stood_by: Option<SessionZid>,
+    /// The session's own node and the `link-tie-order` two links to one node are judged by
+    /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
+    /// node is none, which orders below every zid, and the order the build's default.
+    #[cfg(feature = "listen")]
+    tie: Option<(SessionZid, LinkTieOrder)>,
     /// How often a face's link was put in, brought up or ended, or a face placed or taken out:
     /// equal at two reads, the faces whose links are up and how each names what it sends are as
     /// they were ([`Self::generation`]). A reach of a face to change what the session keeps of
@@ -2541,6 +2550,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             generation: 0,
             #[cfg(feature = "listen")]
             stood_by: None,
+            #[cfg(feature = "listen")]
+            tie: None,
             records: core::marker::PhantomData,
             #[cfg(feature = "resource-snapshot")]
             receive_ledger: BuildReceiveLedger::new(),
@@ -2593,6 +2604,14 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     pub fn places_mut<'a, P: FacePlaces<F, N>>(&mut self, faces: &'a mut P) -> &'a mut P {
         self.moved();
         faces
+    }
+
+    /// Judge two links to one node, the dial role's and one taken off a port, as the node
+    /// `local` whose `link-tie-order` is `order` judges them (`Self::read_node`): told by the
+    /// session at its open, before any link is read, so both ends of a pair keep the same link.
+    #[cfg(feature = "listen")]
+    pub fn tie_links_by(&mut self, local: SessionZid, order: LinkTieOrder) {
+        self.tie = Some((local, order));
     }
 
     /// `resource-snapshot` — what the receive paths of the faces' links have counted, those held
@@ -3068,11 +3087,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         FaceRead { role, input }
     }
 
-    /// What the node the dial role's face reached makes of what was read of its link (`read`: its
-    /// input, and whether its handshake is over): a handshake that is over at a node another face
-    /// holds stands the face by for it, and a face standing
-    /// by dials again once no other face holds the node. Only a table that takes faces besides
-    /// the dial role's has another face to hold a node.
+    /// What the node a face reached makes of what was read of its link (`read`: its input, and
+    /// whether its handshake is over). Two links to one node, the dial role's and one taken off a
+    /// port, are two nodes that dialled each other at once, and each end keeps the one the lower
+    /// zid dialled, in the order of the session's `link-tie-order`
+    /// (`link_admission::judge_second_link_by`), whichever handshake ended first: a face whose
+    /// handshake ends at a node the other one reaches is held elsewhere when the rule keeps the
+    /// other's link, and when it keeps this one the other's link is ended, its peer told. Read
+    /// alike at both ends, the two keep one link. A dial role's face that stands by dials again
+    /// once no other face holds the node. Only a table that takes faces besides the dial role's has
+    /// another face to hold a node; two taken faces are judged by nothing here.
     #[cfg(feature = "listen")]
     fn read_node<P: FacePlaces<F, N>>(
         &mut self,
@@ -3084,16 +3108,42 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         read: LinkRead,
     ) -> LinkInput {
         let LinkRead { input, over } = read;
-        if role != LinkRole::Dial || !P::TAKES {
+        if !P::TAKES {
             return input;
         }
         if over {
-            if let Some(node) = self.held_node(faces, at, id) {
-                self.stood_by = Some(node);
-                return LinkInput::HeldElsewhere;
+            if let Some((node, rival)) = self.rival_link(faces, at, id, role) {
+                let tie = self.tie;
+                let (local, order) = match &tie {
+                    Some((zid, order)) => (zid.as_slice(), *order),
+                    None => (
+                        &[][..],
+                        wz_session_core::policy::SessionPolicy::defaults().link_tie_order(),
+                    ),
+                };
+                let dialled = role == LinkRole::Dial;
+                match judge_second_link_by(order, !dialled, dialled, local, node.as_slice()) {
+                    SecondLink::Refuse => {
+                        if dialled {
+                            self.stood_by = Some(node);
+                        }
+                        return LinkInput::HeldElsewhere;
+                    }
+                    // This link is the one kept: the other's goes, and the dial role's face, if it
+                    // was the other, stands by for the node once its link has ended.
+                    SecondLink::Replace => {
+                        if !dialled {
+                            self.stood_by = Some(node);
+                        }
+                        if let Some(wire) = faces.face(rival).and_then(|face| face.link().wire()) {
+                            wire.end();
+                        }
+                    }
+                }
             }
         }
-        if phase == LinkPhase::Held
+        if role == LinkRole::Dial
+            && phase == LinkPhase::Held
             && !self
                 .stood_by
                 .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id))
@@ -3101,6 +3151,38 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return LinkInput::NodeFree;
         }
         input
+    }
+
+    /// The node the link of the face at `at`, numbered `id`, in `role`, reached, and the place of
+    /// the face of the other role whose link reaches it too, up or in its handshake: the dial
+    /// role's face for a taken one, a taken face for the dial role's. `None` when no such face
+    /// holds the node.
+    #[cfg(feature = "listen")]
+    fn rival_link<P: FacePlaces<F, N>>(
+        &self,
+        faces: &P,
+        at: usize,
+        id: FaceId,
+        role: LinkRole,
+    ) -> Option<(SessionZid, usize)> {
+        let node = faces.face(at)?.link().wire()?.node()?;
+        let rival = faces.placed().find_map(|(place_at, place)| {
+            let other_role = if place_at == 0 {
+                LinkRole::Dial
+            } else {
+                LinkRole::Taken
+            };
+            (other_role != role
+                && place.face.id(place.row) != Some(id)
+                && place
+                    .face
+                    .link()
+                    .wire()
+                    .and_then(|wire| wire.node())
+                    .is_some_and(|held| same_zid(held.as_slice(), node.as_slice())))
+            .then_some(place_at)
+        })?;
+        Some((node, rival))
     }
 
     /// The reading of the node a face's link reached that [`Self::read_face`] makes, for an
@@ -3493,6 +3575,8 @@ mod tests {
     use crate::link_cells::{CellOwner, CellRc, CellRef};
     use crate::session_drive::{DynLink, LinkListener, Locator};
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
+    #[cfg(feature = "listen")]
+    use wz_session_core::policy::SessionPolicy;
 
     struct Still;
 
@@ -6503,8 +6587,123 @@ mod tests {
         );
     }
 
+    /// A node whose zid orders above `[7, 1]`, the node these tests reach, in either
+    /// `link-tie-order`: its first byte is higher and so is its number.
+    fn above_the_node() -> SessionZid {
+        SessionZid::new(&[9, 9]).expect("a zid")
+    }
+
+    /// A node whose zid orders below `[7, 1]` in either `link-tie-order`.
+    fn below_the_node() -> SessionZid {
+        SessionZid::new(&[3]).expect("a zid")
+    }
+
+    /// Two nodes that dial each other at once keep, at each end, the link the lower zid dialled,
+    /// whichever handshake ends first. Where the session's zid is the lower one the dial role's
+    /// link is kept: ended first, it ends the taken face's link; ended second, it finds the taken
+    /// face refused already. Where the session's zid is the higher one the taken face's link is
+    /// kept, and the dial role's stands by in either order. The two ends of one pair read the two
+    /// cases, and keep the same link. Turned red by a rule read only at the dial role's end (a
+    /// taken face kept beside a dial role's link up first), or by one that keeps the link that came
+    /// up first at each end, which leaves the pair two links or none.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn crossing_links_keep_the_one_the_lower_zid_dialled_in_either_order() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let order = SessionPolicy::defaults().link_tie_order();
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // The dial role's link and a taken face's, both to `node`, both in their handshakes, and
+        // the counts of the Close each link's peer was told.
+        let pair = |local_zid: SessionZid| {
+            let (dial, taken) = (session(false, Some(&node)), session(false, Some(&node)));
+            let ended = (dial.ended.clone(), taken.ended.clone());
+            let mut faces = supervisor(Link::Wire(wire(&local, dial, false, true)), 2);
+            faces.links.tie_links_by(local_zid, order);
+            let taken = TestFace {
+                life: idle_life(),
+                id: 1,
+                link: Link::Wire(wire(&local, taken, false, true)),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+            (faces, ended)
+        };
+        let over = |faces: &mut Supervised<Net>, at: usize| {
+            let id = if at == 0 { 100 } else { 1 };
+            faces.read_dial_node(&(), at, id, handshaking, LinkInput::Established, true)
+        };
+
+        // The lower zid is this session's: the dial role's link is kept.
+        let (mut faces, (dial_ended, taken_ended)) = pair(below_the_node());
+        assert_eq!(
+            over(&mut faces, 0),
+            LinkInput::Established,
+            "dial role first: kept"
+        );
+        assert_eq!(
+            taken_ended.get(),
+            1,
+            "the taken face's peer is told its link ends"
+        );
+        assert_eq!(
+            over(&mut faces, 1),
+            LinkInput::HeldElsewhere,
+            "then the taken face goes"
+        );
+        assert_eq!(dial_ended.get(), 0);
+        let (mut faces, (dial_ended, _)) = pair(below_the_node());
+        assert_eq!(
+            over(&mut faces, 1),
+            LinkInput::HeldElsewhere,
+            "taken face first: it goes"
+        );
+        assert!(faces.drop_face(&(), 1).is_some());
+        assert_eq!(
+            over(&mut faces, 0),
+            LinkInput::Established,
+            "then the dial role's is kept"
+        );
+        assert_eq!(dial_ended.get(), 0);
+
+        // The lower zid is the node's: the taken face's link, the one the node dialled, is kept.
+        let (mut faces, (dial_ended, taken_ended)) = pair(above_the_node());
+        assert_eq!(
+            over(&mut faces, 0),
+            LinkInput::HeldElsewhere,
+            "dial role first: it stands by"
+        );
+        faces.put_link(0, Link::Idle);
+        assert_eq!(
+            over(&mut faces, 1),
+            LinkInput::Established,
+            "then the taken face is kept"
+        );
+        assert_eq!((dial_ended.get(), taken_ended.get()), (0, 0));
+        let (mut faces, (dial_ended, taken_ended)) = pair(above_the_node());
+        assert_eq!(
+            over(&mut faces, 1),
+            LinkInput::Established,
+            "taken face first: kept"
+        );
+        assert_eq!(
+            dial_ended.get(),
+            1,
+            "the dial role's peer is told its link ends"
+        );
+        assert_eq!(
+            over(&mut faces, 0),
+            LinkInput::HeldElsewhere,
+            "then the dial role stands by"
+        );
+        assert_eq!(taken_ended.get(), 0);
+    }
+
     /// The dial role's handshake that ends at a node another face holds is read as held
-    /// elsewhere, and its life stands by; while the other face holds the node nothing moves it,
+    /// elsewhere when the link the lower zid dialled is the other face's, and its life stands by; while the other face holds the node nothing moves it,
     /// and once that face goes the node is read as free. CONTROL: with no other face, the same
     /// end is read as ended. Turned red by a stand-by left to a link the life no longer holds.
     #[cfg(feature = "listen")]
@@ -6517,6 +6716,11 @@ mod tests {
             Link::Wire(wire(&local, session(false, Some(&node)), false, true)),
             2,
         );
+        // The session's own node orders above the one reached, so the rule keeps the link the
+        // other node dialled: the taken face's (`judge_second_link_by`).
+        faces
+            .links
+            .tie_links_by(above_the_node(), SessionPolicy::defaults().link_tie_order());
         set_life(
             &mut faces,
             life_in(&[
@@ -6570,6 +6774,11 @@ mod tests {
             Link::Wire(wire(&local, session(false, Some(&node)), false, true)),
             2,
         );
+        // The session's own node orders above the one reached, so the rule keeps the link the
+        // other node dialled: the taken face's (`judge_second_link_by`).
+        faces
+            .links
+            .tie_links_by(above_the_node(), SessionPolicy::defaults().link_tie_order());
         let handshaking = LinkPhase::Handshaking {
             row: 0,
             deadline_us: 0,
@@ -6588,7 +6797,7 @@ mod tests {
         assert_eq!(
             faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Ended, true),
             LinkInput::Ended,
-            "a taken face's input is as it came"
+            "the taken face's link is the one kept: its input is as it came"
         );
         assert_eq!(
             faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Ended, true),

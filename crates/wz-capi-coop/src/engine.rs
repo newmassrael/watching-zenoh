@@ -10246,6 +10246,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // The supervisor of the links, the room reserved above gathering the waits of every
             // read: none grows after. The faces it supervises are the session's table's.
             LinkSupervisor::init_at(addr_of_mut!((*transport).links), links, room);
+            // Two links to one node are judged as the node's peers judge them: by the two zids,
+            // in the order of the session's `link-tie-order`.
+            #[cfg(feature = "listen")]
+            (*addr_of_mut!((*transport).links)).tie_links_by(wire, policy.link_tie_order());
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
             addr_of_mut!((*transport).groups).write(group_rows);
