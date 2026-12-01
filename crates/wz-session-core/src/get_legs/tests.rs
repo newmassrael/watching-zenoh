@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{asks, GetKind, GetLegs, LegChain, LegChains, LegFaces, LegHeads, Legs, OwnQueryables};
+use super::{
+    asks, GetKind, GetLegs, LegChain, LegChains, LegColumn, LegFaces, LegHeads, LegOwes, Legs,
+    OwedLegs, OwnQueryables,
+};
 use crate::bounded::{Arena, Lent, Profile, RowCount, ARENA_ALIGN};
 use crate::wire_id::request_id_at;
 use core::ptr::NonNull;
@@ -414,4 +417,26 @@ fn a_legs_part_with_no_snapshots_and_no_own_queryables_holds_neither() {
     legs.end_every_leg_of(&mut table.0[1], |_| ended += 1);
     assert_eq!(ended, 1, "the face's loss ends its one leg");
     assert!(legs.queries.is_empty());
+}
+
+/// A group lost while another group of the get still owes ends none of the shared count, which
+/// says no group's share: what is left ends at the get's deadline, or with the last group's loss.
+/// A place past the column is never owed. Turned red by `lose` taking the count whole while
+/// another group's bit is set.
+#[test]
+fn a_lost_group_ends_the_shared_count_only_when_no_other_group_owes() {
+    let groups = |place: usize| place == 4 || place == 9;
+    let mut owed = OwedLegs::<1>::NONE;
+    assert_eq!(owed.owe(4, LegOwes::Members(2)), Some(2));
+    assert_eq!(owed.owe(9, LegOwes::Members(3)), Some(3));
+    assert_eq!(owed.owe(64, LegOwes::Final), None, "past the column");
+    assert_eq!(owed.lose(4, true, &groups), 0, "group 9 still owes");
+    assert_eq!(owed.group_finals(), 5);
+    assert_eq!(
+        owed.lose(9, true, &groups),
+        5,
+        "the last group ends what is left"
+    );
+    assert!(owed.is_empty());
+    assert_eq!(owed.group_finals(), 0);
 }

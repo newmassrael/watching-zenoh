@@ -2110,6 +2110,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
+    type GetLegs = wz_session_core::get_legs::OwedLegs<0>;
 }
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,

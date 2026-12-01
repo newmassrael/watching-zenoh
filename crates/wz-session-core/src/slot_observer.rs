@@ -3440,6 +3440,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1>;
     }
 
     /// The callbacks of a table set whose queryables hold no callback.
@@ -3457,6 +3458,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1>;
     }
 
     /// A delivery context that records the handle of each queryable row it is asked through and
@@ -3731,6 +3733,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1>;
     }
 
     /// A delivery context that records the handle of each liveliness subscriber's row it is told
@@ -4601,6 +4604,7 @@ mod lent_tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1>;
     }
 
     /// An observer whose subscriptions are kept in the session's one table set.
