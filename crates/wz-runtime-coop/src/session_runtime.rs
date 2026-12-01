@@ -339,12 +339,22 @@ pub struct CoopActions<T>(PlacedRef<T>);
 
 #[cfg(not(feature = "session-slot"))]
 impl<T> CoopActions<T> {
-    /// A handle on the actions at `at`.
+    /// A handle on the actions at `at`: what the transport places in a face's row or a task's cell,
+    /// and a held session's owner keeps.
     ///
     /// # Safety
     ///
     /// `at` holds the actions, and their holder keeps them there, and drops them, only once every
     /// handle on them was let go of.
+    #[cfg(any(
+        all(
+            feature = "session-unicast",
+            feature = "alloc",
+            feature = "reassembly",
+            target_has_atomic = "ptr"
+        ),
+        feature = "held-sessions"
+    ))]
     pub(crate) unsafe fn of_place(at: core::ptr::NonNull<T>) -> Self {
         // SAFETY: the caller's.
         Self(unsafe { PlacedRef::of_place(at) })
