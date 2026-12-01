@@ -10372,6 +10372,27 @@
       "carry_forward_bullets": [
         "Run 46551940768 has other reds with other causes (C1bzr no-alloc docs, C1bf clippy, C1cn unused imports, Z8 AsyncFd, C1cs rows, Windows checkout of a long ADR name); this item pays only the E0107 build break."
       ]
+    },
+    "Round 4785": {
+      "decision_summary": "Build part A of docs/design/entity-link-sets.md for unicast faces: the cooperative engine numbers each face's link (the dial role slot 0, a port 1 + its configured row, a port past 31 none) and honours an entity's set of links on every send, declaration, replay, retraction, get and receive, in each of its build forms; groups and attached faces name no slot yet.",
+      "changes_bullets": [
+        "wz-session-core: cargo feature link-sets (shared-application-half includes it) gives FaceLink and RowLinks their bytes; rows of the session tables keep an entity's RowLinks and the receive, the interest answer and liveliness check them against the face's link.",
+        "wz-runtime-coop: a port carries its configured row from listen through the accepted link.",
+        "wz-capi-coop: cargo feature link-sets; engine/link_sets.rs numbers faces and tests sets; puts (put_on_faces, send_on_links, alone_run, fan_out_leg), declarations (announce_on), replay (emit), retraction (retract_at), gets (next_face_on) and group sends follow the set; declare_entity_on_link_set and get_on_link_set are the engine's own; a set is refused by name without the feature or while entity-link-restriction is off.",
+        "deploy/wz-config.toml: the policy's help no longer says only the tokio engine reads it. docs/design/entity-link-sets.md names its rows under zext/. The two debts of this lane say what is paid and what is owed."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check; cargo fmt --check.",
+        "wz-capi-coop tests and clippy -D warnings in each build form: face places (link-sets,listen,query,queryable,liveliness,liveliness-get,threads,std: 575 passed), one send place (--no-default-features std,link-sets,listen,query,queryable: link_sets 12 passed), dial only (link-sets: link_sets 7 passed), round (WZ_COOP_VALUE_LOCKS=off with the first set: link_sets 17 passed), default features (379 passed).",
+        "wz-session-core session_tables and link_restriction 170 passed, clippy with and without link-sets; wz-runtime-coop 3 passed and clippy; wz-capi-pico 620 passed and clippy; wz-capi-c and wz-capi-core check."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "A group's slot (32 + k) once the multicast group work lands its link names; the pico doors zext_*_on_links, zext_link_set_from_ids, zext_config_link_name and zext/entity-links; link-sets in the release DLL's build; the cooperative engine's reading of write-filter-scope."
+      ]
     }
   },
   "inventory_entries": {
