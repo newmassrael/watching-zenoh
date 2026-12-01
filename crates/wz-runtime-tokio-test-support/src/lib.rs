@@ -599,10 +599,12 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 /// A loopback TCP address that REFUSES connections for as long as the
 /// returned socket is held.
 ///
-/// R2778 (open-debt item 806) — the socket is BOUND and never `listen()`ed.
-/// While it is held the kernel answers a connect to that port with a reset
-/// (`ECONNREFUSED`), and no other bind on the host can take the number, so a
-/// dial that is meant to fail cannot be answered by anyone.
+/// R2778 (open-debt item 806) — the number is this end's port of a
+/// connection the guard holds open, the listener it was made to gone. Nothing
+/// listens on it, so a SYN from any other end matches no socket and the kernel
+/// answers it with a reset (`ECONNREFUSED`); and the connection holds the
+/// number, so no `bind(:0)` on the host is handed it and a plain bind of it
+/// fails, so a dial that is meant to fail cannot be answered by anyone.
 ///
 /// ⚠ WHY NOT BIND AND RELEASE, which is what five tests in this tree did and
 /// what one of them was red for. A released number belongs to nobody, and the
@@ -635,7 +637,12 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 /// `TcpListener::bind` does not set the option, and the kernel admits a
 /// second socket to a port only when both did), so the reservation above is
 /// unchanged; and a `bind(:0)` never picks a port another socket holds, with
-/// or without the option, so nothing else on the host can be handed it.
+/// or without the option, so nothing else on the host can be handed it (XNU
+/// looks a port up with the connected sockets counted for every implicit
+/// bind, `bsd/netinet/in_pcb.c` @ `Override wild = 1 for implicit bind`).
+/// On macOS a bind of the number that sets `SO_REUSEADDR` (std's
+/// `TcpListener::bind` does) is let in beside a connected socket, so the
+/// reservation there is against `bind(:0)` and a plain bind.
 ///
 /// R2782 — UNIX ONLY, that option and the `listen` it enables. `SO_REUSEPORT`
 /// is a unix socket option and socket2 has no setter for it elsewhere; hosted
@@ -644,35 +651,37 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 /// there lets a second socket take a port another holds, and
 /// `SO_EXCLUSIVEADDRUSE` forbids it), and no leg in this tree can run a
 /// Windows implementation, so none is written: on a non-unix host this is the
-/// R2778 guard exactly -- bound, never listening, refusing -- and `listen`
-/// does not exist, which is a compile error rather than an untested guess.
+/// held connection alone, and `listen` does not exist, which is a compile error
+/// rather than an untested guess.
 ///
-/// ⚠ "Refusing" is a LINUX property of this socket. A bound socket that is not
-/// listening is not a destination there, and a SYN to it is answered with a reset, as
-/// to a closed port. The BSD stack under macOS drops the SYN of a bound socket in the
-/// closed state without answering, so a connect to this number does not fail: it waits
-/// out the kernel's connect timeout (75 s on macOS), which is what the hosted macOS
-/// leg of run 37915005371 measured in `link_pipeline::tests::dial_tcp_surfaces_connect_error`
-/// (running over 60 s, then passing). A caller that needs the refusal gates on
-/// `target_os = "linux"` and bounds its connect; a caller that needs an error from the
-/// dial itself on every host dials a destination the kernel validates before it sends
-/// (port 0).
+/// Why a held connection and not a socket bound and never listening: Linux
+/// answers a SYN to such a socket with a reset, but XNU drops a SYN that finds a
+/// socket in the CLOSED state without one, as 4.4BSD did
+/// (`bsd/netinet/tcp_input.c` @ `if (tp->t_state == TCPS_CLOSED) {`), so on
+/// macOS a connect to it waited out the kernel's connect timeout (75 s; the
+/// hosted macOS leg of run 37915005371 measured it in
+/// `link_pipeline::tests::dial_tcp_surfaces_connect_error`). A connection's
+/// port is refused alike on both.
 pub fn refusing_port() -> RefusingPort {
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener to connect to");
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
         .expect("a TCP socket");
     #[cfg(unix)]
     socket
         .set_reuse_port(true)
         .expect("SO_REUSEPORT, so a listener can share the held number");
-    let bind: std::net::SocketAddr = "127.0.0.1:0".parse().expect("a loopback address");
-    socket.bind(&bind.into()).expect("bind without listen");
+    socket
+        .connect(&peer.local_addr().expect("the listener's address").into())
+        .expect("a connection to hold");
+    let (far, _) = peer.accept().expect("the far end of the held connection");
     let addr = socket
         .local_addr()
-        .expect("the bound address is readable")
+        .expect("the held end's address is readable")
         .as_socket()
         .expect("an IPv4 socket address");
     RefusingPort {
         _socket: socket,
+        _far: far,
         addr,
     }
 }
@@ -682,6 +691,8 @@ pub fn refusing_port() -> RefusingPort {
 pub struct RefusingPort {
     /// Held, never read: its whole job is to keep the number bound.
     _socket: socket2::Socket,
+    /// The other end of the held connection, held so the connection stays open.
+    _far: std::net::TcpStream,
     addr: std::net::SocketAddr,
 }
 
@@ -909,9 +920,8 @@ mod port_tests {
     use super::{autoselect_range, free_port, hand_out, record_in_process, unbound_unautoselected};
     #[cfg(unix)]
     use super::{claim_across_processes, claim_in};
-    // The two tests of it are Linux's (the refusal is a Linux property of a bound, non-listening
-    // socket), so on any other host the import would be unused.
-    #[cfg(target_os = "linux")]
+    // Its two tests need `RefusingPort::listen`'s host, so on any other the import would be unused.
+    #[cfg(unix)]
     use super::refusing_port;
     use std::collections::BTreeSet;
 
@@ -962,22 +972,32 @@ mod port_tests {
     /// which is item 806's defect. A helper that holds a LISTENING socket reds
     /// the second — the connect is accepted into the backlog.
     ///
-    /// Linux only, and every connect bounded: the refusal is a Linux property of a bound,
-    /// non-listening socket (see [`refusing_port`]), and an unbounded `connect` on a
-    /// stack that drops the SYN waits out the kernel's schedule.
-    #[cfg(target_os = "linux")]
+    /// Every connect bounded, so a stack that drops the SYN reds the test in its time and does
+    /// not wait out the kernel's schedule: a guard bound and never listening reds the refusal
+    /// half on macOS (see [`refusing_port`]). The bind is a plain one, which every host refuses
+    /// beside the held connection; macOS lets one that sets `SO_REUSEADDR` in.
+    #[cfg(unix)]
     #[test]
     fn a_refusing_port_is_reserved_and_refuses_connect() {
-        use std::net::{TcpListener, TcpStream};
+        use std::net::TcpStream;
         let dead = refusing_port();
         assert!(
-            TcpListener::bind(dead.addr()).is_err(),
+            plain_bind(dead.addr()).is_err(),
             "the held socket must reserve the port against a concurrent bind"
         );
         assert!(
             TcpStream::connect_timeout(&dead.addr(), std::time::Duration::from_secs(10)).is_err(),
-            "a bound-not-listening port must refuse connects (ECONNREFUSED)"
+            "a port nobody listens on must refuse connects (ECONNREFUSED)"
         );
+    }
+
+    /// A TCP socket bound to `addr` with no option set: the bind every host refuses while
+    /// another socket holds the number.
+    #[cfg(unix)]
+    fn plain_bind(addr: std::net::SocketAddr) -> std::io::Result<socket2::Socket> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        socket.bind(&addr.into())?;
+        Ok(socket)
     }
 
     /// R2781 — the discriminator for `RefusingPort::listen`: the held number
@@ -991,12 +1011,11 @@ mod port_tests {
     /// panics. A guard that let go of the number while a listener held it
     /// would leave nothing refusing after the drop.
     ///
-    /// Linux only, for the reason of the test above: the "refuses again" half is a
-    /// Linux property of a bound, non-listening socket.
-    #[cfg(target_os = "linux")]
+    /// Unix only, as `listen` is; the binds are plain ones, for the reason of the test above.
+    #[cfg(unix)]
     #[test]
     fn a_refusing_port_listens_and_refuses_again_on_the_same_number() {
-        use std::net::{TcpListener, TcpStream};
+        use std::net::TcpStream;
         // No other test of this module may start a process while a listener
         // here is dropped: see `SPAWN_GATE`.
         let _gate = SPAWN_GATE.lock().unwrap_or_else(|held| held.into_inner());
@@ -1015,7 +1034,7 @@ mod port_tests {
                 "the held number must answer while the {phase} listener is held"
             );
             assert!(
-                TcpListener::bind(port.addr()).is_err(),
+                plain_bind(port.addr()).is_err(),
                 "a plain bind must still fail while the {phase} listener is held"
             );
             drop(listener);
@@ -1024,7 +1043,7 @@ mod port_tests {
                 "the number must refuse again once the {phase} listener is dropped"
             );
             assert!(
-                TcpListener::bind(port.addr()).is_err(),
+                plain_bind(port.addr()).is_err(),
                 "and stay reserved after the {phase} listener is dropped"
             );
         }
