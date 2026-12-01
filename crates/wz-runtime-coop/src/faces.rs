@@ -3123,15 +3123,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// What the node a face reached makes of what was read of its link (`read`: its input, and
-    /// whether its handshake is over). A session holds one link to each node, and a second one is
-    /// judged as `link_admission::judge_second_link_by` judges it, the same rule at both ends:
+    /// whether its handshake ended without coming up). A session holds one link to each node.
+    /// A handshake that comes up at a node another face's link reaches is judged as
+    /// `link_admission::judge_second_link_by` judges a second link, the same rule at both ends:
     /// two links that went opposite ways are two nodes that dialled each other at once, and each
     /// end keeps the one the lower zid dialled, in the order of the session's `link-tie-order`,
-    /// whichever handshake ended first; of two that went the same way the one up first is kept. A
-    /// face whose handshake ends at a node another face's link reaches is held elsewhere when the
-    /// rule keeps the other link, and when it keeps this one the other link is ended, its peer
-    /// told. A dial role's face that stands by dials again once no other face holds the node. Only
-    /// a table that takes faces besides the dial role's has another face to hold a node.
+    /// whichever came up first; of two that went the same way the one up first is kept. The face
+    /// whose link the rule refuses is held elsewhere as its handshake ends, and when the rule keeps
+    /// the new link the other one is ended, its peer told. A dial role's handshake that ended
+    /// without coming up at a node another face holds stands the face by, and a face that stands
+    /// by dials again once no other face holds the node. Only a table that takes faces besides the
+    /// dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
     fn read_node<P: FacePlaces<F, N>>(
         &mut self,
@@ -3146,7 +3148,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if !P::TAKES {
             return input;
         }
-        if over {
+        if over && role == LinkRole::Dial {
+            if let Some(node) = self.held_node(faces, at, id) {
+                self.stood_by = Some(node);
+                return LinkInput::HeldElsewhere;
+            }
+        }
+        if input == LinkInput::Established {
             if let Some(rival) = self.rival_link(faces, at, id) {
                 let tie = self.tie;
                 let (local, order) = match &tie {
@@ -6698,7 +6706,7 @@ mod tests {
         };
         let over = |faces: &mut Supervised<Net>, at: usize| {
             let id = if at == 0 { 100 } else { 1 };
-            faces.read_dial_node(&(), at, id, handshaking, LinkInput::Established, true)
+            faces.read_dial_node(&(), at, id, handshaking, LinkInput::Established, false)
         };
 
         // The lower zid is this session's: the dial role's link is kept.
@@ -6767,7 +6775,7 @@ mod tests {
     }
 
     /// The dial role's handshake that ends at a node another face holds is read as held
-    /// elsewhere when the link the lower zid dialled is the other face's, and its life stands by; while the other face holds the node nothing moves it,
+    /// elsewhere, and its life stands by; while the other face holds the node nothing moves it,
     /// and once that face goes the node is read as free. CONTROL: with no other face, the same
     /// end is read as ended. Turned red by a stand-by left to a link the life no longer holds.
     #[cfg(feature = "listen")]
@@ -6777,19 +6785,9 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let node = [7u8, 1];
         let mut faces = supervisor(
-            Link::Wire(wire(
-                &local,
-                dialled(session(false, Some(&node))),
-                false,
-                true,
-            )),
+            Link::Wire(wire(&local, session(false, Some(&node)), false, true)),
             2,
         );
-        // The session's own node orders above the one reached, so the rule keeps the link the
-        // other node dialled: the taken face's (`judge_second_link_by`).
-        faces
-            .links
-            .tie_links_by(above_the_node(), SessionPolicy::defaults().link_tie_order());
         set_life(
             &mut faces,
             life_in(&[
@@ -6840,19 +6838,9 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let node = [7u8, 1];
         let mut faces = supervisor(
-            Link::Wire(wire(
-                &local,
-                dialled(session(false, Some(&node))),
-                false,
-                true,
-            )),
+            Link::Wire(wire(&local, session(false, Some(&node)), false, true)),
             2,
         );
-        // The session's own node orders above the one reached, so the rule keeps the link the
-        // other node dialled: the taken face's (`judge_second_link_by`).
-        faces
-            .links
-            .tie_links_by(above_the_node(), SessionPolicy::defaults().link_tie_order());
         let handshaking = LinkPhase::Handshaking {
             row: 0,
             deadline_us: 0,
@@ -6871,7 +6859,7 @@ mod tests {
         assert_eq!(
             faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Ended, true),
             LinkInput::Ended,
-            "the taken face's link is the one kept: its input is as it came"
+            "a taken face's input is as it came"
         );
         assert_eq!(
             faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Ended, true),
