@@ -337,9 +337,11 @@ pub enum OpenError {
     /// start on such a value, and a node opened without the clock it was asked for would stamp
     /// nothing in silence.
     ClockRefused(wz_runtime_tokio::node_clock::MaxDeltaRefused),
-    /// Two groups of the session state one port, which no datagram on it could be told apart by
-    /// (`wz_capi_port::group::first_shared_port`): refused before any group is joined.
-    GroupPortShared,
+    /// Two groups of the session state one port, and this engine's group links do not keep each
+    /// datagram by the address it was sent to, so no datagram on that port could be told to be
+    /// one group's (`wz_capi_port::group::first_not_told_apart`): refused before any group is
+    /// joined.
+    GroupsNotToldApart,
 }
 
 impl OpenError {
@@ -4212,7 +4214,9 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
         role.await;
         return;
     }
-    if let Some(shared) = wz_capi_port::group::first_shared_port(&joins) {
+    // This engine's group links do not read a datagram's destination yet, so groups that share a
+    // port are not joined side by side.
+    if let Some(shared) = wz_capi_port::group::first_not_told_apart(&joins, false) {
         log_open_failure(
             &format!(
                 "group {}",
@@ -4225,7 +4229,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                 shared.port, shared.with
             ),
         );
-        let _ = opened.send(Err(OpenError::GroupPortShared));
+        let _ = opened.send(Err(OpenError::GroupsNotToldApart));
         return;
     }
     let Some(groups) = joins
@@ -6902,7 +6906,7 @@ mod tests {
             },
         );
         assert!(
-            matches!(opened, Err(OpenError::GroupPortShared)),
+            matches!(opened, Err(OpenError::GroupsNotToldApart)),
             "{:?}",
             opened.as_ref().err()
         );

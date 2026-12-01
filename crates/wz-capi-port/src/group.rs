@@ -253,15 +253,12 @@ pub struct SharedPort {
 }
 
 /// The first group of `groups` that states the port of an earlier one, whatever the two
-/// addresses and families: the open of a session refuses it. A group's datagram is told apart from
-/// another group's only by where it was sent, and neither the host's group sockets (each bound to
-/// its family's wildcard on the group's port, where a host may deliver every group joined on that
-/// port to each) nor a program's transport (which hands a datagram in with its source alone) say
-/// that, so two group links on one port would each read the other's members as their own. One
-/// link over several groups is `#join=`, which this does not read. Port 0 asks the host for a
-/// port of its own and is never shared; an endpoint that names no UDP group (one that does not
-/// parse, or a `reth/` group, which has no port) is the open's to refuse or to join by another
-/// rule, and is passed over here.
+/// addresses, families and interfaces: a pair a session's receive must tell apart by where each
+/// datagram was sent, since a host may hand a link on a port every group joined on that port (the
+/// receiver binds its family's wildcard). Port 0 asks the host for a port of its own and is never
+/// shared; one link over several groups is `#join=`, which this does not read; an endpoint that
+/// names no UDP group (one that does not parse, or a `reth/` group, which has no port) is the
+/// open's to refuse or to join by another rule, and is passed over here.
 pub fn first_shared_port(groups: &[GroupJoin]) -> Option<SharedPort> {
     let port_of = |join: &GroupJoin| {
         wz_session_core::group_locator::parse_group_locator(&join.endpoint)
@@ -278,6 +275,18 @@ pub fn first_shared_port(groups: &[GroupJoin]) -> Option<SharedPort> {
             .position(|earlier| port_of(earlier) == Some(port))?;
         Some(SharedPort { row, with, port })
     })
+}
+
+/// The first group of `groups` a session's receive could not tell from an earlier one, the open's
+/// refusal: a group sharing an earlier one's port ([`first_shared_port`]) where the receive does
+/// not keep each datagram by the address it was sent to (`tells_apart` false), and none where it
+/// does, each group link then reading its own group's datagrams alone.
+pub fn first_not_told_apart(groups: &[GroupJoin], tells_apart: bool) -> Option<SharedPort> {
+    if tells_apart {
+        None
+    } else {
+        first_shared_port(groups)
+    }
 }
 
 #[cfg(test)]
@@ -465,6 +474,26 @@ mod tests {
             slot: None,
             loopback: None,
         }
+    }
+
+    /// Two groups on one port are the open's refusal only where the session's receive does not
+    /// tell groups apart by destination. Red when a receive that keeps each group's datagrams by
+    /// destination is refused shared ports, or one that does not is let have them.
+    #[test]
+    fn a_receive_that_tells_groups_apart_refuses_no_shared_port() {
+        let joins = [
+            join_of("udp/239.1.1.1:7447#iface=lo"),
+            join_of("udp/239.1.1.2:7447#iface=lo"),
+        ];
+        assert_eq!(first_not_told_apart(&joins, true), None);
+        assert_eq!(
+            first_not_told_apart(&joins, false),
+            Some(SharedPort {
+                row: 1,
+                with: 0,
+                port: 7447
+            })
+        );
     }
 
     /// Two groups on one non-zero port are found, whatever their addresses and families, the

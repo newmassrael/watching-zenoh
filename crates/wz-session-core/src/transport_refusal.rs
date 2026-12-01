@@ -110,9 +110,10 @@ pub enum Refusal {
     /// multicast group, or states a key no group is joined with.
     GroupEndpoint(GroupLocatorError),
     /// The group's endpoint states the port of the group of this row, an earlier group of the same
-    /// session: a datagram on that port could not be told to be one group's and not the other's
-    /// (`wz_capi_port::group::first_shared_port`).
-    GroupPortShared {
+    /// session, and the session's links do not keep each datagram by the address it was sent to:
+    /// a datagram on that port could not be told to be one group's and not the other's
+    /// (`wz_capi_port::group::first_not_told_apart`).
+    GroupsNotToldApart {
         /// The row of the earlier group.
         with: usize,
     },
@@ -178,9 +179,11 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::TextTooLong => f.write_str("the endpoint is longer than MAX_LOCATOR_LEN"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
-            Refusal::GroupPortShared { with } => {
-                write!(f, "the port of group {with} is stated again")
-            }
+            Refusal::GroupsNotToldApart { with } => write!(
+                f,
+                "the port of group {with} is stated again, and these links read no datagram's \
+                 destination"
+            ),
         }
     }
 }
