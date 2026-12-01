@@ -2227,16 +2227,17 @@ class ConfigTable:
 def read_config_tables(text: str) -> list[ConfigTable]:
     """The `[target.<key>]` tables of a cargo configuration file, in file order, read as TOML by
     the floor interpreter's reader (`wz_config.read_decl_toml`). The files a case names hold
-    those tables and nothing else, each setting only `CONFIG_TABLE_KEYS`; anything else is refused
-    by name rather than skipped, so a setting this gate would not pass on cannot sit in one
-    unnoticed. A linker is a program name, in a triple's table: cargo resolves a path against the
+    those tables and their profile's (`[profile.<name>]`, which reaches the build by the file
+    itself, named with `--config`) and nothing else, each target table setting only
+    `CONFIG_TABLE_KEYS`; anything else is refused by name rather than skipped, so a setting this
+    gate would not pass on cannot sit in one unnoticed. A linker is a program name, in a triple's table: cargo resolves a path against the
     file's place and takes a triple's linker over a `cfg(...)` table's, which the variable this
     gate hands it in (`target_linker_env`) would not reproduce."""
     doc = wz_config.read_decl_toml(text)
     for name in doc:
-        if name != "target":
-            raise ValueError(f"`{name}` is not a `[target.<key>]` table, the only kind this gate "
-                             "passes on to the build")
+        if name not in ("target", "profile"):
+            raise ValueError(f"`{name}` is not a `[target.<key>]` or `[profile.<name>]` table, the "
+                             "kinds this gate passes on to the build")
     target = doc.get("target", {})
     if not isinstance(target, dict):
         raise ValueError("`target` is not a table of `[target.<key>]` tables")
@@ -2584,6 +2585,10 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
         if config_link is not None:
             linker[target_linker_env(triple)] = config_link
         cmd += ["--target", triple]
+        # The files themselves, for the profile they define: their flags reach the build in the
+        # encoded variable below, which replaces every configured `rustflags` table.
+        for path in case.cargo_configs:
+            cmd += ["--config", str(CRATES / path)]
         lib_dir = target / triple / case.profile
     features = feature_list(case)
     if features is not None:
@@ -3404,6 +3409,10 @@ def cmd_selftest() -> int:
         unknown_key = str(e)
     expect("a key this gate does not pass on is refused by its name and its table's",
            "`runner`" in unknown_key and win in unknown_key)
+    expect("a profile a configuration defines is read past, as cargo reads it from the file named",
+           read_config_tables('[profile.p]\ninherits = "release"\n[profile.p.package.x]\nopt-level = "s"\n'
+                              f'[target.{win}]\nlinker = "rust-lld"\n')
+           == [ConfigTable(win, (), "rust-lld")])
     expect("cargo's variable of a triple's linker is named as cargo names it",
            target_linker_env(win) == "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"
            and target_linker_env("thumbv8m.main-none-eabihf")
@@ -3926,16 +3935,32 @@ def cmd_selftest() -> int:
            key != reference_key("pin", "cc", ["-DZ=1"], {**ref_env, "CFLAGS": ""})
            and key != reference_key("pin", "cc", ["-DZ=1"], other_epoch)
            and key == reference_key("pin", "cc", ["-DZ=1"], dict(ref_env)) and len(key) == 16)
-    expect("every case's profile is one crates/Cargo.toml defines",
-           {c.profile for c in CASES} <= {"release"} | set(
-               re.findall(r"^\[profile\.([\w-]+)\]", (CRATES / "Cargo.toml").read_text(), re.M)))
+    # A case's profile is crates/Cargo.toml's or one its configuration files define (the C library's,
+    # which a pinning repository reads from that file).
+    manifest_profiles = cargo_profiles((CRATES / "Cargo.toml").read_text(encoding="utf-8"))
+
+    def profiles_of(case: Case) -> dict[str, dict[str, str]]:
+        merged = dict(manifest_profiles)
+        for path in case.cargo_configs:
+            merged.update(cargo_profiles((CRATES / path).read_text(encoding="utf-8")))
+        return merged
+
+    expect("every case's profile is one crates/Cargo.toml or the case's configuration defines",
+           all(c.profile == "release" or c.profile in profiles_of(c) for c in CASES))
     # THE SHIPPING PROFILE: a case reads the library a deployer receives, not the daily build.
-    profiles = cargo_profiles((CRATES / "Cargo.toml").read_text(encoding="utf-8"))
     expect("the shipping profile links one program: fat LTO and one codegen unit",
-           profiles.get(SHIP_PROFILE, {}).get("lto") == '"fat"'
-           and profiles.get(SHIP_PROFILE, {}).get("codegen-units") == "1")
-    expect("every size case is built with the shipping profile or one inheriting it",
-           all(inherits_from(c.profile, SHIP_PROFILE, profiles) for c in CASES))
+           manifest_profiles.get(SHIP_PROFILE, {}).get("lto") == '"fat"'
+           and manifest_profiles.get(SHIP_PROFILE, {}).get("codegen-units") == "1")
+    expect("every size case is built with the shipping profile, one inheriting it, or one of a "
+           "configuration that states the shipping profile's keys itself",
+           all(inherits_from(c.profile, SHIP_PROFILE, profiles_of(c))
+               or (profiles_of(c).get(c.profile, {}).get("lto") == '"fat"'
+                   and profiles_of(c).get(c.profile, {}).get("codegen-units") == "1")
+               for c in CASES))
+    nostd_profile = cargo_profiles((CRATES / NOSTD_CONFIG).read_text(encoding="utf-8")).get("capi-nostd", {})
+    expect("the C library's profile is its configuration's and inherits what every workspace has",
+           "capi-nostd" not in manifest_profiles and nostd_profile.get("inherits") == '"release"'
+           and nostd_profile.get("panic") == '"abort"')
     chain = cargo_profiles('[profile.a]\nlto = "fat"\n[profile.b]\ninherits = "c"\n[profile.c]\n'
                            'inherits = "a"\n[profile.c.package.x]\nopt-level = "s"\n'
                            '[profile.d]\ninherits = "e"\n[profile.e]\ninherits = "d"\n')
