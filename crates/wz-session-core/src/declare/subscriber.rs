@@ -278,37 +278,14 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
         self.1
     }
 
-    /// A `DeclareFinal` of interest `interest_id` arrived, in either form a frame's records take:
-    /// only the initial interest's ends the peer's first declarations. The counter moves, because
-    /// an answer kept against it (a write filter's) changes with this.
+    /// The final of the initial interest arrived, in either form a frame's records take, as the
+    /// shared dispatch answers it: the peer's first declarations are ended. The counter moves,
+    /// because an answer kept against it (a write filter's) changes with this.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn final_arrived(&mut self, interest_id: Option<u64>) {
-        if interest_id == Some(crate::extbound::INITIAL_INTEREST_ID) && !self.1 {
+    fn final_arrived(&mut self, ended: bool) {
+        if ended && !self.1 {
             self.1 = true;
             self.0.changed();
-        }
-    }
-
-    /// [`Self::final_arrived`] for each `DeclareFinal` among `messages`.
-    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    fn finals_in(&mut self, messages: &[NetworkMessage]) {
-        for message in messages {
-            if let NetworkMessage::Declare(decl) = message {
-                if matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {
-                    self.final_arrived(decl.interest_id);
-                }
-            }
-        }
-    }
-
-    /// [`Self::final_arrived`] for `record`, when it is a `DeclareFinal`.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn final_in(&mut self, record: &crate::driver_loop::InPlaceRecord<'_, '_>) {
-        if let Some(declare) = record
-            .declare()
-            .filter(|declare| matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)))
-        {
-            self.final_arrived(declare.interest_id);
         }
     }
 
@@ -953,14 +930,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&PublisherCriterion) -> bool,
     ) {
-        peer.finals_in(messages);
-        self.0.dispatch_messages_with_local(
+        let ended = self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
             messages,
             peer_keyexpr_table,
             &publisher_half(local_matching),
         );
+        peer.final_arrived(ended);
     }
 
     /// [`Self::dispatch_messages_with_local`] with the session's own half of every kind's verdict,
@@ -973,9 +950,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        peer.finals_in(messages);
-        self.0
-            .dispatch_messages_with_local(KIND, &mut peer.0, messages, peer_keyexpr_table, local);
+        let ended = self.0.dispatch_messages_with_local(
+            KIND,
+            &mut peer.0,
+            messages,
+            peer_keyexpr_table,
+            local,
+        );
+        peer.final_arrived(ended);
     }
 
     /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
@@ -1001,9 +983,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        peer.final_in(record);
-        self.0
-            .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
+        let ended =
+            self.0
+                .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
+        peer.final_arrived(ended);
     }
 }
 
