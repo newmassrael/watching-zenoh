@@ -206,6 +206,34 @@ fn a_table_holds_its_rows_and_refuses_one_more() {
     assert_eq!(seen, expected);
 }
 
+/// A table records as many Hellos as its count of rows says, one fewer than the rows, and refuses
+/// the next, whatever the build's count is: the code over the rows reads the count the table keeps.
+/// Turned red by a table that reads the build's `MAX_SCOUT_HELLOS` in place of its count
+/// (`record_staged`, `push`), or whose walk of the recorded rows passes what it records.
+#[test]
+fn a_table_records_as_many_hellos_as_its_count_of_rows() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    table.room = 2;
+    assert!(
+        table.push(&HelloRow::of(&hello(1))),
+        "the one row it records"
+    );
+    assert!(
+        !table.push(&HelloRow::of(&hello(2))),
+        "the next is refused below the build's rows"
+    );
+    assert_eq!(
+        (table.len(), table.refused()),
+        (1, 1),
+        "one recorded, one counted"
+    );
+    assert_eq!(
+        table.iter().map(|row| row.zid[0]).collect::<Vec<_>>(),
+        [1],
+        "the walk reads the rows recorded"
+    );
+}
+
 /// A table held to a shorter `MAX_LOCATOR_LEN` than the build's keeps a locator of that length
 /// and skips, counting it, one a byte longer; a cleared table keeps the bound its creator stated.
 /// Turned red by a row that reads the build's length in place of the table's.

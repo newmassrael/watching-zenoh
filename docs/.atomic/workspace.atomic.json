@@ -10860,6 +10860,115 @@
       "carry_forward_bullets": [
         "The carried functions are refactored to one body over a slice with the capacity read from the session snapshot (two branches in progress); each lowers its rows. Step B of the owner limits decision lands once the functions it moves no longer move."
       ]
+    },
+    "Round 4809": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the protocol model of the program's transport gets its inductive invariant, checked by Apalache; the TLAPS proof for every size is the remaining part of the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport.tla: IndInv (TypeOK and IndRest: 8 global and 36 per-link conjuncts, each named), Apalache type annotations; AppTransportService.tla annotated.",
+        "docs/formal/app-transport/apalache/AppTransportInductive.tla: two sizes of constants, a bounded TypeOK and Safety; README.md says how to run the obligations.",
+        "docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete narrowed to the TLAPS proof and the parts not modelled."
+      ],
+      "verification_bullets": [
+        "Apalache 0.63.0: base, step and implies of IndInv each end EXITCODE: OK at one stream link and at a stream and a datagram link.",
+        "TLC 1.7.4: all 12 configurations of models.json answer as declared (holding runs 256833, 245217 and 30241 distinct states).",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "The TLAPS proof of IndInv runs from fingerprints; its failing obligations (writer actions and TypeOK of several actions in the first run) are the next item of the debt."
+      ]
+    },
+    "Round 4810": {
+      "decision_summary": "The tables the capacity text gate named are walked as one body over a slice whose length the table keeps in memory: wz_session_core::bounded::PlacedRows<T, N> (storage sized by the build, rows made, walked and dropped through one body each, made in place with no frame of the table's size) holds the connectivity hub's listener rows, the extension listener rows, the hello table, the face table's kinds and peer chains, and the face table drops over its kept count; a held encoding writes its schema in place; the two relations of a get's legs are typed alike. The code that moves with a capacity falls from 131 functions and 9,411 bytes of difference to 96 and 2,568, and the Windows twin's net text difference between a host's and an MCU's capacities from +2,779 to +2 bytes.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/bounded/placed_rows.rs (new), bounded.rs, face_table.rs, get_legs.rs, scouting_host.rs, sample.rs.",
+        "crates/wz-capi-pico/src/connectivity.rs, session_ext.rs; crates/wz-capi-port/src/ext_listeners.rs; crates/wz-capi-coop/src/engine/registry.rs; crates/wz-runtime-coop/src/faces.rs.",
+        "deploy/capacity_text.json: the carry the gate reads now (five rows rose 9-181 B where inlining moved once the walks went out of line); scripts/lib/limit_read_gate.py: connectivity rows dropped, the doubled QUERY_LEGS row kept once.",
+        "crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs: each test takes its program permit first (a main red of 71af6a393e)."
+      ],
+      "verification_bullets": [
+        "capacity_text_gate.py --check and --selftest pass; limit_read_gate.py --check and --selftest pass.",
+        "Layer C1pc passes (both engines, it, clippy) on the integration branch.",
+        "Per crate through bx: wz-session-core --lib 2075 passed; wz-capi-port ext_listeners 9 and 10 (reentrant); wz-capi-coop --lib (group,query,liveliness-get) 513 passed; wz-capi-pico connectivity 12; check and clippy -D warnings of each crate and feature set touched."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "96 functions still move with a capacity (deploy/capacity_text.json); among them put_on_group_rows (a FaceSlots bitset passed by value) and frames that grow with a table (look, hand_history, call_queryables).",
+        "Step B of the owner limits decision (branch pico-preset-1201) lands on top of this once the gate reads its moved functions as carried or gone."
+      ]
+    },
+    "Round 4811": {
+      "decision_summary": "Fix the defect Round 4806 found and could not fix: on a busy host the cooperative engine lost puts it answered as sent on a reliable stream under congestion control block, on Linux and on Windows alike, while zenoh-pico 1.10.2 lost none in the same cells.\n\nA face's read step served the session's time (the lease judgement and the keep-alive it owes) only where its walk began or where it took nothing. A side reading a run of input that did not end, the listener under a saturating publisher, therefore sent no keep-alive for as long as the run lasted, and the publisher's lease ran out; the publisher then lost its subscriber and answered every later put as sent with no face awake. While the publisher's reading thread lost the session lock to a put loop that took it again at once, no lease judgement ran at all on that side, which hid the defect on an idle host and turned a busy one into a 9-second cliff (the 10 s lease after the last read before the loop).\n\nThree changes pay it. The due walk reads the first unit the link holds before it judges the lease. A run of input reads the session clock at every unit and serves the session's time when it comes, as the transport's own turn does. And the session lock is taken in turns once a take waits, so a put that releases the lock and takes it again does not pass a waiting reader; a take that finds no one waiting costs one atomic load more than before. A handoff on every lock of the library (wz-host-sync) was tried first and withdrawn: the library's owe-then-try pattern reads a failed try as a holder that will see the debt, which a handed lock breaks.\n\nThe landing of Round 4806 merged its item with a conflict in the store and kept the tip's side, so the four debts that round filed never reached main. This round files them again, files the busy-host loss as paid, and files the dropping merge as a debt of its own.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/face_read/walk.rs: a Due walk reads its first held unit before serve; a run of input reads FaceRx::time_now at every unit and serves the session's time when it is due.",
+        "crates/wz-runtime-coop/src/session_drive.rs: SessionPump and LinkSession now_ms, the clock a face read asks between units.",
+        "crates/wz-capi-coop/src/engine.rs: SessionTurns on CoreLock, takes in turns once one waits, try_lock refused while a take waits; engine/direct.rs LinkRx::time_now.",
+        "crates/wz-capi-coop/src/tests/listen_host.rs: a client putting back to back for 3 s at a 1 s lease keeps its link and every put answered as sent is heard; on failure it names why each side ended and the keep-alives each sent.",
+        "Inventory: debt-pico-rss-above-zenoh-pico, debt-pico-multicast-round-trip-and-receive-cost, debt-windows-perf-unicast-throughput-unmeasured filed again; debt-coop-reliable-puts-lost-on-a-busy-host filed as paid; debt-land-merge-drops-store-entries."
+      ],
+      "verification_bullets": [
+        "wz-session-core face_read 15 passed with storage-profile and session-unicast, including the run-of-input test that fails before the change; clippy -D warnings.",
+        "wz-capi-coop 386 passed by default, session_turns 2 passed, listen_host 14 passed in 20 of 20 runs with listen, query, queryable and threads; clippy -D warnings with those features; wz-runtime-coop lib and clippy; wz-capi-pico 625 passed and clippy.",
+        "Without the fixes the back-to-back test passes 20 of 20 on an idle host, so it holds the read turn, not the original loss; with the lock turns alone it failed 1 of 20 (client Lease(Expired), 1,416,711 sent and 10,224 heard), which located the keep-alive defect.",
+        "Busy host, one Linux machine, four nice-5 CPU hogs on the pinned CPUs, scripts/pico-compare.sh perf 5 64 with tcp, batching on, thr: before, puts lost in 2 of 5 repetitions (481 and 629); with the walk order alone, 3 of 5 (up to 26,855,980); after, 0 of 5 at 6.10 to 6.71 M msg/s."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Windows x64 and x86 matrices re-read the busy-host cells with a package built after this landing.",
+        "The landing queue integrator: merge a store conflict entry by entry (debt-land-merge-drops-store-entries), owned by the bx queue.",
+        "Multicast lane mcast-lane-1201: receive 3,372 Ir against 3,527, its rtt matrix is being measured before it lands."
+      ]
+    },
+    "Round 4812": {
+      "decision_summary": "Step B of the owner's limits decision of 2026-12-01: no preset table lives in code (SessionLimits::PICO_PRESET is no longer generated), the pico preset's Kconfig states only bounds zenoh-pico itself has (MAX_FACES, UDP_PORT_SLOTS, MAX_TASKS, MAX_ACCEPT_PENDING, RX_POOL_BUFFERS, TX_POOL_SLOTS, APP_LINK_QUEUE_BYTES), each reason citing zenoh-pico, which wz_config.py now refuses a preset without; the two MCU images state the other values in their own Kconfig, unchanged value for value. With the tables walked as one body over a slice (Round of item 372), the larger capacities this moves the size cases to cost no code: the Windows twin's session text falls 1,768 bytes. The capacity text gate prints a row a landing tightened and refuses nothing for it.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: [limit.pico_preset] kept on 7 limits with zenoh-pico citations; scripts/lib/wz_config.py: the rule, the citation check and its selftest, PICO_PRESET no longer emitted; regenerated limits_generated.rs, Kconfig.limits, Kconfig.capabilities, zenoh-pico_defconfig.",
+        "deploy/zephyr-capi-pico/prj.conf and zephyr-mcu-speed/arm_w.conf state their own 25 and 24 values.",
+        "Code and tests that read PICO_PRESET read BUILD or a stated snapshot (session-core limits, limit_corpus, limit_binding; capi-coop arena tests; capi-pico session_memory_door); docs/c-abi-engine-and-memory.md notes Q3 superseded.",
+        "scripts/lib/capacity_text_gate.py: a tighter row is printed, not refused; deploy/capacity_text.json: the carry now read.",
+        "Register: debt-pico-preset-table-in-code paid by this item."
+      ],
+      "verification_bullets": [
+        "Every limit of the two MCU images and of the zenoh-pico defconfig compared before and after with kconfiglib: the MCU images unchanged (122 values each); the defconfig moves only the 37 values zenoh-pico bounds by no count, to the build's.",
+        "wz_config.py --check, --selftest (580 arms) and --check-presets pass; Layer C1pc passes; wz-session-core limit tests, wz-capi-coop arena tests, clippy of both pass.",
+        "Layer C1cs against main at the same base: sessions text of every pico coop case falls (Windows twin 244,739 to 242,971; peer 80,192 to 80,017; client 60,989 to 60,786; on-use 68,543 to 68,372), connectivity 7,082 to 7,039; its other failing legs are main's and each failed at the base too.",
+        "capacity_text_gate.py --selftest passes; --measure reads 55, 22 and 17 functions."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "94 functions still move with a capacity; CoopEngine::look grew on main (34 to 58 B) before this item: its frame holds a value sized by a table.",
+        "Main's C1cs ratchets (sessions, connectivity, inline copies) are red at the base; this item lowers each it touches."
+      ]
+    },
+    "Round 4813": {
+      "decision_summary": "Merge the atomic store key by key when the landing queue merges an item whose store conflicts with the tip, so an item's store mutations can no longer vanish on landing.\n\nRound 4806's item lost its four inventory entries: the integrator took the tip's side of a conflict in docs/.atomic/workspace.atomic.json because the file is declared a derive output, and re-deriving a cumulative store does not bring an item's own entries back. bx (484209fa) now refuses such an item instead, and runs a merge program a repository declares per path. This round gives the store its program: every keyed collection of the AtomicStore merges entry by entry against the common ancestor, one side's change is taken, and a key both sides changed differently, a deletion against an edit, or a schema generation or scalar both sides changed is refused by name, which the queue reports as the conflict. Entries merge whole, not field by field, because a section's fields carry invariants together. The ledger's sealed segments are not cumulative files and stay out of the declaration; their rows in the main file merge by file. A copy that is not in the store's own serialization is refused rather than rewritten, so a merge that changes nothing reproduces the file byte for byte. It lands on its own, as the queue merges with the base's version of the program.",
+      "changes_bullets": [
+        "scripts/lib/atomic_store_merge.py: the three-way merge of the store, driver form O A B P and --selftest.",
+        "bx.toml: [land.merge.atomic-store] declares the driver for docs/.atomic/workspace.atomic.json.",
+        "scripts/run-ci.sh: Layer C0 runs the merge selftest.",
+        "Inventory: debt-land-merge-drops-store-entries says both halves are in place and what pays it in full."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/atomic_store_merge.py --selftest: 27 cases ok, including refusals by key and byte-for-byte round trips of the main file and the 9 ledger segments.",
+        "Item 368 three-way (ancestor e359527c85, tip 33a46681ac, item 0c035d5821): rc 0, 396 inventory entries (387 + 5 + 4), and mnemosyne-cli validate-workspace on the tip tree with the merged store: T1 new +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "An item whose store conflicts with the tip, landed through the queue, pays the debt in full."
+      ]
     }
   },
   "inventory_entries": {
@@ -11134,7 +11243,7 @@
     "debt-app-transport-formal-proof-incomplete": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: the program transport is proved for every combination with TLA+): docs/formal/app-transport holds the promise (AppTransportService) and the protocol (AppTransport) that TLC checks at three sizes, with nine configurations that fail without each part; what is not yet there is (1) the inductive invariant of AppTransport checked by Apalache at the holding sizes, (2) a TLAPS proof that the invariant is inductive and that the protocol refines the promise for every number of links, writers and bytes, and (3) the parts the model leaves out: listeners and the links accepted on them, groups and their sources, the remainder of a writer that cannot wait, the drive thread of the application-driven mode (calls into the program only on the bound thread, a step refused inside a call), and the host's order across several links. Paid when all three are in the directory, run as models.json declares, and the TLAPS proof checks with tlapm."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: the program transport is proved for every combination with TLA+): docs/formal/app-transport holds the promise (AppTransportService) and the protocol (AppTransport) that TLC checks at three sizes, with nine configurations that fail without each part, and the inductive invariant IndInv that Apalache checks for base, step and implies at one and two links. What is not yet there is (1) a TLAPS proof that IndInv is inductive and implies the safety invariants, and that the protocol refines the promise, for every number of links, writers and bytes, and (2) the parts the model leaves out: listeners and the links accepted on them, groups and their sources, the remainder of a writer that cannot wait, the drive thread of the application-driven mode (calls into the program only on the bound thread, a step refused inside a call), and the host's order across several links. Paid when both are in the directory, run as models.json declares, and the TLAPS proof checks with tlapm."
     },
     "debt-atomic-tx-multicast-group-unreserved": {
       "status": "deprecated",
@@ -11602,6 +11711,11 @@
       "status": "active",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one. reliable-gap-reconnect has no effect on the release library as measured on 2026-12-01 (docs/link-policy-effects.md, rows R0 and R5): a TCP link never jumps (S3), and on a lossy multicast group (S5) `always` loses and reports exactly what the standard row does, so the group path does not read the policy, and no reopen after a gap was observed. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
+    "debt-coop-reliable-puts-lost-on-a-busy-host": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "CLOSED (fixed, 2026-12-01): wz lost puts it answered as sent on a reliable stream under congestion control block when the host was busy. Found by the Linux matrix of Round 4806 (tcp batching on thr 64 B: 35,073 and 18,512 puts never delivered) and on a Windows x64 host (74,450, the publisher losing its subscriber 9.01 s into the loop). Cause: a face's read step served the session's time (lease judgement, keep-alive) only where its walk began or took nothing, so a side reading a run of input that did not end, the listener under a saturating publisher, sent no keep-alive while it read, and the publisher's lease expired; while the reading thread of the publisher lost the session lock to a put loop that took it again at once, no judgement ran at all, which hid it. Paid by three changes: the due walk reads the first held unit before it judges the lease; a run of input reads the clock at every unit and serves the session's time when it comes (crates/wz-session-core/src/face_read/walk.rs); and the session lock is taken in turns once a take waits, so no put passes a waiting reader (crates/wz-capi-coop/src/engine.rs SessionTurns). Held by face_read tests that fail before the change, by session_turns tests, and by listen_host a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard, 20 of 20 runs. Measured: the same cell with four CPU hogs on the pinned CPUs of one Linux host lost puts in 2 of 5 repetitions before (481, 629), 3 of 5 with the walk order alone, and 0 of 5 after (6.10 to 6.71 M msg/s). The Windows cell is re-read by the next Windows matrix built after this landing."
+    },
     "debt-coop-round-wait-blind-to-link-deadlines": {
       "status": "active",
       "source": "open-debt register",
@@ -11676,6 +11790,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED R311y892 by `scripts/lib/job_budget_binding.py` (Layer C0). A job time budget is ONE fact in TWO places -- the `timeout-minutes` the RUNNER enforces, and the seconds argument `job-budget-margin.sh` grades against -- and the pair was bound only by a comment at each call site saying \"the two numbers are one fact, so move that and move this\". Nothing checked it. Move the argument alone and the gate grades against a ceiling that is not the ceiling; move `timeout-minutes` alone and a job can be CANCELLED at its real ceiling with the margin gate reporting comfort the whole way up. Found while lowering the e2e-demo job from 20 minutes to 15 (the budget FLOOR had fired on hosted runs 32323298824 and 32321994673 at 29% of 1200s), where both numbers had to be moved by hand and nothing would have spoken if only one had. Layer C0b already selftests the SCRIPT in both directions; what had no gate was the binding between its argument and the job. The lint also pins the margin step to a stamp step its own job writes, and REPORTS the population (4 of 14 jobs carry a budget gate) rather than demanding one per job, which would be arguing for work nobody has scoped."
+    },
+    "debt-land-merge-drops-store-entries": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release), PARTLY PAID: the landing queue's integrator merged item 368 (ba3a1f0f50, Round 4806) onto 33a46681ac with a conflict in docs/.atomic/workspace.atomic.json and kept the tip's side, so the four inventory entries the item's commits 1302a525c5 and 0c035d5821 added never reached main (merge ab06596e17), and no gate refused it. The bx half is paid (bx 484209fa, RFC 0024 4.5b): a derive output taken from the base is derived again from the item's copy and the item is refused as a conflict when the two differ. The wz half is paid: scripts/lib/atomic_store_merge.py merges the store key by key (one side's change taken, a key both sides changed differently, a deletion against an edit, a schema or scalar both changed refused by name; the ledger layout's segments by file), declared to the queue as [land.merge.atomic-store] in bx.toml and held by its selftest in Layer C0; run on item 368's three copies (ancestor e359527c85) it keeps all 396 entries and the result validates. Paid in full when an item whose store conflicts with the tip lands through the queue and every entry of both sides is on main after it."
     },
     "debt-link-restriction-c-abi-liveliness-get": {
       "status": "deprecated",
@@ -11758,9 +11877,19 @@
       "source": "open-debt register",
       "reason": "OPEN: the pico C ABI's connectivity hub (wz-capi-pico connectivity.rs plane_limit) holds its transport and link event listeners to the build's caps value, not to the session's limits, because the zenoh-pico preset ([limit.pico_preset] in deploy/wz-config.toml) states one listener of each plane while zenoh-pico bounds them by no count, and this ABI's own tests hold two transport and three link listeners on one session (connectivity_events, pico_connectivity_diff). limit_read_gate.py ALLOWED carries the site with that reason. Paid when the preset states what zenoh-pico admits (owner's call: it moves the coop arena size) and plane_limit reads SessionLimits, the ALLOWED row removed."
     },
-    "debt-pico-preset-table-in-code": {
+    "debt-pico-multicast-round-trip-and-receive-cost": {
       "status": "active",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the pico C ABI still carries a preset table of its own in code (SessionLimits::PICO_PRESET, generated from [limit.pico_preset] of deploy/wz-config.toml), and of its 44 values most are reductions of what zenoh-pico bounds by no count (its examples or tests hold N: MAX_PENDING_QUERIES 2, MAX_QUERIERS 2, HELD_* and the payload pools, CONFIG_*, MAX_ADVANCED_* and others), which CONFIG_WZ_LIMITS_ZENOH_PICO=y puts into the pico preset Kconfig. Owner decision 2026-12-01: a session opens at its build's Kconfig values, no separate preset table lives in code, the pico preset defconfig states only bounds zenoh-pico itself has (Z_LISTEN_MAX_CONNECTION_NB=10 for MAX_FACES, UDP_PORT_SLOTS and MAX_TASKS; one accept at a time for MAX_ACCEPT_PENDING; and any other with a cited zenoh-pico constant or structure), each with its zenoh-pico source cited, and size is saved only through an MCU build's Kconfig. Paid when PICO_PRESET is gone from code and tests, [limit.pico_preset] holds only cited zenoh-pico bounds, and the size gates read the result."
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's."
+    },
+    "debt-pico-preset-table-in-code": {
+      "status": "deprecated",
+      "reason": "PAID 2026-12-01: SessionLimits::PICO_PRESET is no longer generated and no code reads it; [limit.pico_preset] holds only the seven bounds zenoh-pico itself has, each with its zenoh-pico citation, which wz_config.py refuses a preset without; the two MCU images state their own values in their Kconfig, unchanged value for value; the size gates read the result (the coop cases' session text falls)."
+    },
+    "debt-pico-rss-above-zenoh-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release-shaped pico ABI library (zenoh-pico preset, cooperative engine, no_std) holds more resident memory than zenoh-pico 1.10.2 built with the same switches. Linux host performance matrix at e359527c85, host held alone, 3 repetitions: every rss_kib row LOSES, 21 of 21, cost ratio 1.068 to 1.093 (W about 5,230-5,290 KiB, P about 4,836-4,856 KiB, two processes summed). Per process, from /proc/self/smaps (PERF_SMAPS=1): the main thread stack is 140 KiB resident against 24 KiB, the library text 480 KiB against 272 KiB (read-only data 44 against 132), and a wz-only anonymous mapping of 156 KiB has 92 KiB resident. Paid when the matrix (scripts/pico-compare.sh perf, docs/pico-perf-matrix.md) reads no rss_kib row as LOSS on Linux and Windows, with the smaps parts that moved named in the round that pays it. Step 1 landed in Round 4806 (face-table peer rows lent apart): the main stack reads 20 to 28 KiB against 20 to 24 and rss_kib 1.033 to 1.039; what remains is the library text, 480 KiB resident against 272 (docs/design/rss-parity.md section 4)."
     },
     "debt-pico-session-groups-unexposed": {
       "status": "active",
@@ -11874,6 +12003,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: the Platform workflow job C ABI (windows-latest) fails the same test at f1dc5fa4f, 1eb3817e7 and dc898a1e1 (runs 45184042866, 45312531140, 45329750154): files::fragmentation_roundtrip::a_chain_up_to_the_largest_message_sent_arrives_whole panics at crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs:345 with 4000000 bytes never arrived whole at the subscriber; 126 other tests pass. The four pico library package jobs of the same workflow are red on the same heads and were not read. Nothing registers either, and the Platform runs are not part of the land queue's verdict. Closes when the 4 MB chain arrives whole on Windows (read on pc3-win, the Windows verification host) and the package jobs are read and attributed."
+    },
+    "debt-windows-perf-unicast-throughput-unmeasured": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on a Windows x64 host the performance matrix cannot measure most unicast throughput cells: their pinned CPUs read 0.2 to 6 percent foreign use (the plan's limit is 0.2), while every rtt cell and every multicast cell of the same run reads at most 0.14. Run of 2026-12-01: tcp batching off thr 13 of 18 cells disturbed, tcp on 6 of 18, udp off 6 of 9, udp on 3 of 9, and a second pass over tcp thr lost 20 of 36. Pinning the runner itself off the measured CPUs left the share unchanged, so it is not the runner. Until it is attributed the Windows table has no verdict for those rows. Paid when the foreign time of a unicast throughput cell is attributed (an ETW CPU-sampling trace of one cell), the matrix either excludes work the cell itself causes or the host stops it, and the cells measure."
     },
     "debt-windows-s3-stop-unverified": {
       "status": "active",

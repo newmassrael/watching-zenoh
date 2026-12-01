@@ -45,14 +45,19 @@ EXTENDS Naturals
 
 CONSTANTS
     \* the links of the transport
+    \* @type: Set(Str);
     Links,
     \* the links whose kind is a datagram link
+    \* @type: Set(Str);
     Datagram,
     \* the most bytes the session writes on a link
+    \* @type: Int;
     MaxOut,
     \* the most bytes the program hands in on a link
+    \* @type: Int;
     MaxIn,
     \* the receive bound of a link, in bytes (APP_LINK_QUEUE_BYTES), at least 1
+    \* @type: Int;
     Queue
 
 ASSUME Datagram \subseteq Links /\ MaxOut \in Nat /\ MaxIn \in Nat /\ Queue \in Nat \ {0}
@@ -61,27 +66,43 @@ States == {"none", "opening", "up", "gone", "closing", "leaving", "released"}
 Calls == {"none", "open", "send", "close", "drained"}
 
 VARIABLES
-    \* where the link stands, as the program's calls on it are answered
+    \* Per link: where it stands, as the program's calls on it are answered; the call of the
+    \* session's out on it; whether the session's open and close were called; bytes the session
+    \* wrote and the program took; the last byte the last send offered; the last send answered
+    \* would-block, and a writable came since the last send began; a send answered closed or failed,
+    \* or a datagram taken in part; bytes the program handed in that the session took and read; the
+    \* program's next run starts at given + 1; a run refused as full and not yet read down to half,
+    \* and a drained owed.
+    \* @type: Str -> Str;
     st,
-    \* the call of the session's that is out on the link
+    \* @type: Str -> Str;
     call,
-    \* the session's open was called; its close was called
-    openCalled, closeCalled,
-    \* bytes the session wrote on the link, and the program took
-    wanted, taken,
-    \* the last byte the last send let through offered
+    \* @type: Str -> Bool;
+    openCalled,
+    \* @type: Str -> Bool;
+    closeCalled,
+    \* @type: Str -> Int;
+    wanted,
+    \* @type: Str -> Int;
+    taken,
+    \* @type: Str -> Int;
     offEnd,
-    \* the last send answered would-block; a writable came since the last send began
-    blockedAns, writableSince,
-    \* a send answered closed or failed, or a datagram link's send was taken in part
+    \* @type: Str -> Bool;
+    blockedAns,
+    \* @type: Str -> Bool;
+    writableSince,
+    \* @type: Str -> Bool;
     failedAns,
-    \* bytes the program handed in that the session took, and that the session read
-    handed, read,
-    \* the program's next run starts at given + 1
+    \* @type: Str -> Int;
+    handed,
+    \* @type: Str -> Int;
+    read,
+    \* @type: Str -> Int;
     given,
-    \* a run was refused as full and the queue is not yet read down to half; it is read down and
-    \* the program not yet told drained
-    refusedFull, drainOwed
+    \* @type: Str -> Bool;
+    refusedFull,
+    \* @type: Str -> Bool;
+    drainOwed
 
 vars == <<st, call, openCalled, closeCalled, wanted, taken, offEnd, blockedAns, writableSince,
           failedAns, handed, read, given, refusedFull, drainOwed>>

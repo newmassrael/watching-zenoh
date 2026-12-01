@@ -33,10 +33,6 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_memory::{session_tables, Captures};
 
-/// The limits a session whose config states no limit opens under: the build's own values, as
-/// every session of this ABI opens with (`opening_limits` in the crate's `session`).
-const OPENED: SessionLimits = SessionLimits::BUILD;
-
 unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -169,7 +165,9 @@ fn the_tables_are_the_session_cores_rows_for_the_limits_the_session_opened_under
     let _program = crate::programs::admit();
     with_two_sessions(|_listener, dialer| {
         let (_, rows) = unsafe { report(dialer) };
-        let tables = session_tables(&OPENED, &Captures::default());
+        // A config that states no limit opens at the build's values, as every session of the ABI
+        // does.
+        let tables = session_tables(&SessionLimits::BUILD, &Captures::default());
         assert!(
             rows.len() > tables.rows().len(),
             "the ABI adds its own rows"
@@ -193,7 +191,8 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         assert_eq!((handle.door.bounded, handle.door.count), (1, 1));
         assert!(handle.basis.is_empty());
 
-        let limits = OPENED;
+        // A config that states no limit opens at the build's values.
+        let limits = SessionLimits::BUILD;
         let queue = row(&dialled, "link transmit queues");
         assert_eq!(queue.basis, TX_BASIS);
         assert_eq!(
@@ -270,7 +269,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
                 "a listener's links share the session's one pool"
             );
             // The listener's links read and encode into buffers of the advertised batch; where
-            // they share pools, the pools' and not one for each of the ten faces.
+            // they share pools, the pools' and not one for each of its faces.
             let (receive, transmit) = (
                 row(&listened, "link receive buffers"),
                 row(&listened, "link transmit queues"),
@@ -341,8 +340,8 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
     use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_capi_pico::z_config_drop;
 
-    // The document states its limit over the limits the session would open under without it.
-    let mut lowered = OPENED;
+    // The document states its limit over the build's values the session would open at without it.
+    let mut lowered = SessionLimits::BUILD;
     let selectable = lowered
         .select_pico_unicast_batch_bytes(LOWERED_BATCH_BYTES)
         .is_ok();
@@ -394,7 +393,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         // The listener, opened with no document, still counts its queues at the build's size.
         assert_eq!(
             row(&at_build, "link transmit queues").door.entry_bytes,
-            OPENED.pico_unicast_batch_bytes()
+            SessionLimits::BUILD.pico_unicast_batch_bytes()
         );
 
         let sum: usize = rows

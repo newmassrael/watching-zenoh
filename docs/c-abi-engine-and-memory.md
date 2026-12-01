@@ -134,7 +134,8 @@ What is lost, stated:
   `unbounded` (or whose build default is the no-bound 0: `QUERY_PARAMETERS_MAX_BYTES`,
   `QUERY_ATTACHMENT_MAX_BYTES`, `QUERIER_MAX_PENDING_QUERIES`) is refused at open with
   `Z_ERR_CONFIG_INVALID_VALUE`, as `object_pool.rs` already refuses a pool of no bound. The pico
-  preset states a finite default for each (decision Q3, section 7).
+  preset states a finite default for each (decision Q3, section 7, as the owner's decision of
+  2026-12-01 narrows it).
 - **A panic ends the process.** A `no_std` library does not unwind; the doors' `catch_unwind`
   (`ffi::guarded`) answering an error code goes. Memory and the wire are refused by code, not by
   panic, so what is left to panic is a defect.
@@ -313,6 +314,13 @@ The questions this record left open, decided. Each keeps its number, so a refere
   otherwise a value stated with its reason. Reason: a pool of no bound cannot be reserved
   (section 3), and pico's own constant makes the preset hold what pico holds wherever pico bounds
   the same thing.
+  *Superseded in part by the owner's decision of 2026-12-01:* the pico preset states only the
+  bounds zenoh-pico itself has, a constant or a structure of its build, each reason citing it as
+  `vendor/zenoh-pico/<file>` @ `<needle>` (`wz_config.py` refuses a reason that cites none); a
+  limit zenoh-pico bounds by no count (a list on its heap, what its examples or tests happen to
+  hold) has no preset value and keeps the build's. A session opens at its build's Kconfig values,
+  no preset table lives in code, and an MCU image states its sizes in its own Kconfig
+  (`deploy/zephyr-capi-pico/prj.conf`, `deploy/zephyr-mcu-speed/arm_w.conf`).
 - **Q4. A full delivery lane is zenoh's congestion control.** Reliable, blocking traffic applies
   backpressure: the engine stops reading the link while the lane is full, so the transport's
   own flow control carries the wait back to the sender. Drop-policy and best-effort traffic is

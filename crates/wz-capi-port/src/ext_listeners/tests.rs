@@ -167,6 +167,50 @@ fn a_fixed_table_refuses_past_its_rows_and_a_growing_one_adds_a_block() {
     }
 }
 
+/// A growing table finds a row past its own by the rows of a block it keeps, not by the build's
+/// count: with blocks of one row, two declarations past the table's own rows lie in two blocks, each
+/// named, walked in the order declared and retracted.
+///
+/// # Control
+///
+/// A table that finds a block's row by the build's `MAX_SAMPLE_MISS_LISTENERS` in place of the
+/// count it keeps (`row_at`, `len`) names no row in the first block past its first, and refuses
+/// the second declaration.
+#[test]
+fn a_growing_table_finds_its_blocks_rows_by_the_count_it_keeps() {
+    let rows = table(true);
+    rows.book.lock().block = 1;
+    for owner in 0..EXT_LISTENER_ROWS {
+        let (listener, _) = counted();
+        assert!(rows.insert(owner, listener, 1).is_ok());
+    }
+    let owner = EXT_LISTENER_ROWS;
+    let (first, first_counts) = counted();
+    let (second, second_counts) = counted();
+    let first_row = rows.insert(owner, first, 2).ok().map(ExtRow::index);
+    let second_row = rows.insert(owner, second, 2).ok().map(ExtRow::index);
+    assert_eq!(
+        (first_row, second_row),
+        (Some(EXT_LISTENER_ROWS), Some(EXT_LISTENER_ROWS + 1)),
+        "each in a block of its own past the table's rows"
+    );
+    assert_eq!(rows.book.lock().blocks.len(), 2, "two blocks of one row");
+    let mut seen = Vec::new();
+    rows.each(owner, &mut |listener| seen.push(listener.context()));
+    let context = |counts: &'static Counts| core::ptr::from_ref(counts).cast_mut().cast::<c_void>();
+    assert_eq!(seen, [context(first_counts), context(second_counts)]);
+    retract_owner(&rows, owner);
+    assert_eq!(rows.declared(owner), 0);
+    assert_eq!(
+        (
+            first_counts.drops.load(Ordering::SeqCst),
+            second_counts.drops.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "each let go of once"
+    );
+}
+
 /// A row retracted from inside its own call goes as the call returns, and one the walk has not
 /// reached yet is let go of at once and not called.
 ///

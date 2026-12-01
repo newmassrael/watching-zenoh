@@ -44,10 +44,11 @@ build's bytes less its small build's.
 ## The verdict
 
 Every function whose difference is not zero is a finding unless the table carries it
-(`carried`, per case, the absolute difference allowed). A carried function whose difference grew
-past its row, or one the table carries that no longer differs or differs by less than its row,
-fails too: the row is lowered or dropped in the commit that took the bytes back, so the carry can
-only shrink. A case that builds no text, or a table that names a case the cost gate does not have,
+(`carried`, per case, the absolute difference allowed), and so is a carried function whose
+difference grew past its row: a row is never raised. A row that carries more than its function
+differs by now is printed as a tighter row and refused nothing, so a landing that takes a function
+off a capacity is never made red for it (the inline copies gate prints its tighter rows the same
+way); the table is lowered in that commit or the next. A case that builds no text, or a table that names a case the cost gate does not have,
 fails. Zero carried rows and zero findings is the end state.
 
     capacity_text_gate.py --check [--shards N --shard K | --part P] [CASE...]
@@ -113,9 +114,22 @@ def differences(large: Mapping[str, int], small: Mapping[str, int]) -> dict[str,
     return out
 
 
+def tighter_rows(case_id: str, diffs: Mapping[str, int], carried: Mapping[str, int]) -> list[str]:
+    """The rows that carry more than the difference they name now: printed so the commit that
+    took the bytes back, or the next one, lowers or drops them. Not a finding: a landing that
+    takes a function off a capacity is never refused for it, as the inline copies gate prints a
+    tighter row and refuses none."""
+    out = []
+    for name, row in sorted(carried.items()):
+        now = abs(diffs.get(name, 0))
+        if now < row:
+            out.append(f"{case_id}: {name}: carried at {row}, differs by {now} now: "
+                       + ("drop the row" if now == 0 else f"lower the row to {now}"))
+    return out
+
+
 def grade(case_id: str, diffs: Mapping[str, int], carried: Mapping[str, int]) -> list[str]:
-    """The findings of one case: a difference the table does not carry, one past its row, and a
-    row that carries more than the difference it names (lower it, or drop it at zero)."""
+    """The findings of one case: a difference the table does not carry, and one past its row."""
     out = []
     for name, delta in sorted(diffs.items(), key=lambda kv: -abs(kv[1])):
         row = carried.get(name)
@@ -125,12 +139,6 @@ def grade(case_id: str, diffs: Mapping[str, int], carried: Mapping[str, int]) ->
                        "table's walk one body over a slice and keep the capacity in the storage")
         elif abs(delta) > row:
             out.append(f"{case_id}: {name}: {delta:+d} bytes, past its row of {row}")
-    for name, row in sorted(carried.items()):
-        now = abs(diffs.get(name, 0))
-        if now < row:
-            out.append(f"{case_id}: {name}: carried at {row} and differs by {now} now: "
-                       + ("drop the row" if now == 0 else f"lower the row to {now}")
-                       + " so the carry can only shrink")
     return out
 
 
@@ -250,7 +258,10 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str]) -> in
         if mode == "measure":
             print(json.dumps({case_id: {n: abs(d) for n, d in sorted(diffs.items())}}, indent=1))
             continue
-        findings = grade(case_id, diffs, table.get("carried", {}).get(case_id, {}))
+        carried = table.get("carried", {}).get(case_id, {})
+        for note in tighter_rows(case_id, diffs, carried):
+            print(f"  capacity-text: tighter row: {note}")
+        findings = grade(case_id, diffs, carried)
         for finding in findings:
             print(f"  capacity-text FAIL: {finding}", file=sys.stderr)
         rc = max(rc, 1 if findings else 0)
@@ -286,10 +297,12 @@ def cmd_selftest() -> int:
     expect("a difference within its row is no finding", grade("c", {"f": 12}, {"f": 12}) == [])
     expect("a difference past its row is a finding",
            any("past its row" in f for f in grade("c", {"f": -13}, {"f": 12})))
-    expect("a row larger than its difference must be lowered",
-           any("lower the row to 5" in f for f in grade("c", {"f": 5}, {"f": 12})))
-    expect("a row whose function no longer differs must be dropped",
-           any("drop the row" in f for f in grade("c", {}, {"f": 12})))
+    expect("a row larger than its difference is no finding, and is printed to be lowered",
+           grade("c", {"f": 5}, {"f": 12}) == []
+           and any("lower the row to 5" in n for n in tighter_rows("c", {"f": 5}, {"f": 12})))
+    expect("a row whose function no longer differs is printed to be dropped",
+           grade("c", {}, {"f": 12}) == []
+           and any("drop the row" in n for n in tighter_rows("c", {}, {"f": 12})))
     expect("CONTROL: no difference and no row is clean", grade("c", {}, {}) == [])
     good = {"cases": ["a"], "small": "deploy/wz-config.toml", "carried": {"a": {"f": 3}}}
     expect("a well-formed table has no finding", table_findings(good, ["a"]) == [])

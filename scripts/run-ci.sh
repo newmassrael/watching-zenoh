@@ -2859,6 +2859,11 @@ layer_c0_test_discipline() {
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
     _runci_leg runci_plan --after runci_plan.selftest -- python3 scripts/lib/runci_plan.py --check
+    # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
+    # on the integrator, when an item's store meets the tip's, so a fault in it would first show
+    # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
+    # makes and writes this tree's store back byte for byte.
+    _runci_leg atomic_store_merge.selftest -- python3 scripts/lib/atomic_store_merge.py --selftest
     # RFC 0001 stage M1 (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md):
     # a commit's tree read from git's objects, and the cargo package graph a lane's key is computed
     # from, held both ways on this tree as Layer C0d holds the doc-link expansion: a change to
