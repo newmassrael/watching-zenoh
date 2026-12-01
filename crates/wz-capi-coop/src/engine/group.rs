@@ -3661,8 +3661,9 @@ pub(super) fn dispatch<
     K: ?Sized + DynSink,
     C: ClockSource + 'static,
     G: GroupTransport + 'static,
+    Rec: 'static,
 >(
-    registry: super::RegistryLend,
+    registry: super::RegistryLend<Rec>,
     face: HeldFace,
     plane: PlacedRef<super::query::QueryPlane>,
     generation: u64,
@@ -3699,8 +3700,9 @@ pub(super) fn dispatch<
     K: ?Sized + DynSink,
     C: ClockSource + 'static,
     G: GroupTransport + 'static,
+    Rec: 'static,
 >(
-    registry: super::RegistryLend,
+    registry: super::RegistryLend<Rec>,
     face: HeldFace,
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     move |event, replies| {

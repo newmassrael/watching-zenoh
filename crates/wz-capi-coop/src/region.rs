@@ -121,25 +121,26 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 /// The lines of a [`StateRegion`]'s description, at most: its registry's.
 pub(crate) const STATE_REGION_LINES: usize = REGISTRY_REGION_LINES;
 
-/// The state of a session of the build's shape: see the module documentation. The key arena is
-/// the last field, so a region dropped in place lets go of its keys after the registry, whose
-/// handle drops it first.
-pub struct StateRegion {
-    registry: RegistryRegion,
+/// The state of a session of the build's shape: see the module documentation. The engine's record
+/// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
+/// engine's record gives it. The key arena is the last field, so a region dropped in place lets
+/// go of its keys after the registry, whose handle drops it first.
+pub struct StateRegion<Rec: 'static> {
+    registry: RegistryRegion<Rec>,
     /// The values the state owns and its tasks reach by handles: its round, its planes and its
     /// step places, written by the open (`StatePlaces`), none of them laid out over rows here.
-    places: StatePlaces,
+    places: StatePlaces<Rec>,
     keys: KeyArena<{ caps::KEY_ARENA_BYTES }>,
 }
 
 // SAFETY: the registry's region, the places and the key arena are `ZeroEmpty`.
-unsafe impl ZeroEmpty for StateRegion {}
+unsafe impl<Rec: 'static> ZeroEmpty for StateRegion<Rec> {}
 
-impl StateRegion {
+impl<Rec: 'static> StateRegion<Rec> {
     /// The region's description: the lines that place each table of the registry over its rows
     /// and hand each the key arena, read as the region is placed.
     pub(crate) const DESCRIPTION: RegionLines<STATE_REGION_LINES> =
-        RegistryRegion::places(core::mem::offset_of!(Self, registry));
+        RegistryRegion::<Rec>::places(core::mem::offset_of!(Self, registry));
 
     /// Place each table of the zeroed region at `region` over its rows and hand it the key arena,
     /// its keys at most `limits` long and together at most the bytes `limits` state (a lowered
@@ -172,7 +173,7 @@ impl StateRegion {
     ///
     /// # Safety
     /// `region` points at a `StateRegion`.
-    pub(crate) unsafe fn registry_at(region: NonNull<Self>) -> NonNull<RegistryRegion> {
+    pub(crate) unsafe fn registry_at(region: NonNull<Self>) -> NonNull<RegistryRegion<Rec>> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).registry)) }
@@ -182,7 +183,7 @@ impl StateRegion {
     ///
     /// # Safety
     /// `region` points at a `StateRegion`.
-    pub(crate) unsafe fn places_at(region: NonNull<Self>) -> NonNull<StatePlaces> {
+    pub(crate) unsafe fn places_at(region: NonNull<Self>) -> NonNull<StatePlaces<Rec>> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).places)) }
@@ -197,10 +198,14 @@ mod tests {
     /// sequence or the same rows, and no two hand the key arena to the same handle. Turned red by
     /// an offset of a part of the registry that is not the field it names, or by a set's lines
     /// that reuse another's rows.
+    /// A region whose engine keeps a record of some bytes beside each face's row, so each place's
+    /// row lies past the record of the place before it.
+    type Region = StateRegion<[usize; 3]>;
+
     #[test]
     fn a_state_regions_lines_lie_inside_it_and_name_nothing_twice() {
-        let size = core::mem::size_of::<StateRegion>();
-        let seqs = StateRegion::DESCRIPTION.seq_lines();
+        let size = core::mem::size_of::<Region>();
+        let seqs = Region::DESCRIPTION.seq_lines();
         assert!(!seqs.is_empty());
         for (at, line) in seqs.iter().enumerate() {
             assert!((line.seq as usize) < size, "a sequence lies in the region");
@@ -215,7 +220,7 @@ mod tests {
                 }
             }
         }
-        let keys = StateRegion::DESCRIPTION.key_lines();
+        let keys = Region::DESCRIPTION.key_lines();
         for (at, key) in keys.iter().enumerate() {
             assert!(*key < size, "a handle lies in the region");
             assert!(!keys.iter().skip(at + 1).any(|other| other == key));

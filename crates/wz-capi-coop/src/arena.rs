@@ -189,9 +189,7 @@ use crate::engine::REGISTRY_LEND_BYTES;
 #[cfg(wz_lent)]
 use crate::engine::ROOM_PLACE_BYTES;
 #[cfg(wz_lent)]
-use crate::engine::{
-    registry_bytes, registry_row_bytes, set_peer_bytes, FACE_ROW_PLACE_BYTES, ROUTER_LEND_BYTES,
-};
+use crate::engine::{registry_bytes, registry_row_bytes, set_peer_bytes, ROUTER_LEND_BYTES};
 #[cfg(all(wz_round, wz_lent))]
 use crate::form::CoopForm;
 #[cfg(not(wz_on_use))]
@@ -286,7 +284,6 @@ pub enum ArenaPart {
     GroupRows,
     GroupReplyHeads,
     GroupReplyBodies,
-    FacePlaces,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -385,7 +382,6 @@ impl ArenaPart {
             Self::GroupRows => ("group rows", "MAX_TASKS"),
             Self::GroupReplyHeads => ("group reply heads", "MAX_MULTICAST_REPLIES"),
             Self::GroupReplyBodies => ("group reply bodies", "PICO_MULTICAST_BATCH_BYTES"),
-            Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -502,11 +498,6 @@ const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// alone, whose one row lies inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
-/// The places of the face table where the links are tasks of the session (`wz_round`) and the
-/// session has places past the dial role's (`TAKES_FACES`): the record of each face is the only
-/// row it has there, so the table keeps its places in rows of its own. None where the tables take
-/// their memory on use, whose table takes its rows of the allocator at its making.
-const FACE_PLACE_ROWS: usize = (cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -550,6 +541,9 @@ const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+/// The session's table of its faces, a place's row, told column and the engine's record of its face
+/// for each set of face tables, where the arena lends them (`wz_lent`; `ArenaPlan::lay_face_rows`).
+const FACE_TABLE_ROWS: usize = cfg!(wz_lent) as usize;
 /// The tokens the faces that went still owe (`liveliness` with `listen` or `group`), where the
 /// arena lends them: put only for a session whose faces share their pools, so counted where a build
 /// shares them at all. A session whose tables take their memory on use counts its relation of
@@ -626,7 +620,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
-    + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
     + GROUP_REPLY_ROWS
@@ -636,6 +629,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GET_ROWS
     + ROOM_ROWS
     + PEER_ROWS
+    + FACE_TABLE_ROWS
     + OWED_ROWS
     + ENTITY_ROWS
     + CELL_ROWS
@@ -2687,10 +2681,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
             self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
-            // The session's table of its faces: a span of one place's row and told column for each
-            // place, the dial role's first (`engine::registry::FaceTable`).
-            let place_bytes = self.sized(Arena::span(FACE_ROW_PLACE_BYTES));
-            self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
         }
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a build of the region's form does.
@@ -3249,13 +3239,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         (self.transport.group_replies, self.transport.group_rx.1)
     }
 
-    /// Lay out the places of the face table where the links are tasks of the session, a row of
-    /// `bytes` for each place, the dial role's first: there the session's record of a face is the
-    /// only row it has, so the table keeps its places in rows of its own, which the open lends
-    /// (`crate::engine::transport::FacePlaceRow`). Laid out once, at the open, the plan not settled.
-    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
-    pub(crate) const fn lay_face_places(&mut self, bytes: usize) {
-        self.put(ArenaPart::FacePlaces, self.session.peers.sets(), bytes);
+    /// Lay out the session's table of its faces, a span of one place of `bytes` for each place, the
+    /// dial role's first (`engine::registry::FaceTable`): a place holds the face's row, its told
+    /// column and the engine's record of the face, whose bytes the engine names, so the open lays
+    /// the places out with its holds. Laid out once, at the open, the plan not settled.
+    #[cfg(wz_lent)]
+    pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
+        let place_bytes = self.sized(Arena::span(bytes));
+        self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
