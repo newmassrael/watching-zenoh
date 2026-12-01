@@ -73,7 +73,8 @@ pub trait FaceSession {
 
     /// Whether this node dialled the link, as opposed to taking it off a port: what two links to
     /// one node are told apart by (`LinkSupervisor::read_node`). Read once the link names its
-    /// node.
+    /// node. Only a session that takes links off a port has two to tell apart.
+    #[cfg(feature = "listen")]
     fn dialled(&self) -> bool;
 
     /// The link ends: an established peer is told so.
@@ -494,6 +495,7 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
         self.session.node()
     }
 
+    #[cfg(feature = "listen")]
     fn dialled(&self) -> bool {
         self.session.dialled()
     }
@@ -1099,6 +1101,7 @@ pub struct SiteFacts {
     /// The node's bytes, zero past its length.
     node_bytes: [AtomicU32; NODE_WORDS],
     /// Whether this node dialled the link, told with its node.
+    #[cfg(feature = "listen")]
     dialled: core::sync::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
@@ -1115,6 +1118,7 @@ impl SiteFacts {
             node_seq: AtomicU32::new(0),
             node_len: AtomicU32::new(0),
             node_bytes: core::array::from_fn(|_| AtomicU32::new(0)),
+            #[cfg(feature = "listen")]
             dialled: core::sync::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
             telling: core::sync::atomic::AtomicBool::new(false),
@@ -1163,15 +1167,20 @@ impl SiteFacts {
     }
 
     /// Tell the node the link reached, and whether this node `dialled` the link: by the holder
-    /// of the face's read alone, once for each link the place is given.
+    /// of the face's read alone, once for each link the place is given. Where the session takes no
+    /// link off a port, nothing reads which way its link went.
     pub fn tell_node(&self, node: &SessionZid, dialled: bool) {
         let _one = self.one_teller();
         debug_assert!(!self.has_node(), "a link's node is told once");
+        #[cfg(feature = "listen")]
         self.dialled.store(dialled, Ordering::Relaxed);
+        #[cfg(not(feature = "listen"))]
+        let _ = dialled;
         self.write_node(node.as_slice());
     }
 
     /// Whether this node dialled the link, as told with its node; `false` before.
+    #[cfg(feature = "listen")]
     pub fn dialled(&self) -> bool {
         self.dialled.load(Ordering::Relaxed)
     }
@@ -1226,6 +1235,7 @@ impl SiteFacts {
         if self.has_node() {
             self.write_node(&[]);
         }
+        #[cfg(feature = "listen")]
         self.dialled.store(false, Ordering::Relaxed);
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
@@ -1455,6 +1465,7 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
         self.site().facts().node()
     }
 
+    #[cfg(feature = "listen")]
     fn dialled(&self) -> bool {
         self.site().facts().dialled()
     }
@@ -3639,6 +3650,7 @@ mod tests {
         established: bool,
         node: Option<SessionZid>,
         /// Whether this node dialled the link.
+        #[cfg(feature = "listen")]
         dialled: bool,
         ended: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
@@ -3658,6 +3670,7 @@ mod tests {
             self.node
         }
 
+        #[cfg(feature = "listen")]
         fn dialled(&self) -> bool {
             self.dialled
         }
@@ -4500,6 +4513,7 @@ mod tests {
         Session {
             established,
             node: node.map(|zid| SessionZid::new(zid).expect("a zid")),
+            #[cfg(feature = "listen")]
             dialled: false,
             ended: Rc::new(Cell::new(0)),
             closed: None,
@@ -4726,6 +4740,7 @@ mod tests {
             None
         }
 
+        #[cfg(feature = "listen")]
         fn dialled(&self) -> bool {
             false
         }

@@ -5276,6 +5276,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 
     // The side the link's establishment says this node took (`SessionLinkActions::link_accepted`).
+    #[cfg(feature = "listen")]
     fn dialled(&self) -> bool {
         !self.actions.link_accepted()
     }
