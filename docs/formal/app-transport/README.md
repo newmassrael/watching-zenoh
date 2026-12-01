@@ -29,6 +29,7 @@ all proved, 2026-12-02). TLC checks the same refinement at the holding sizes.
 | `AppTransport.cfg` | Holds: one stream link, two writers, 3 bytes each way, a bound of 2, two would-blocks, one writable not owed. |
 | `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
 | `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
+| `AppTransport_two_links.cfg`, `AppTransport_two_links_live.cfg` | Hold, the second under `LiveSpec`: a stream link and a datagram link at once, one byte each way and one writer, so the host's order across links (every close before any drained, a link with a call out passed over) meets both; every invariant, the progress of each link whatever the other does, and `Refines`. |
 | `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
 | `AppTransportRefinement.tla` | The TLAPS proof of the refinement: `InitRefInv` and `StepRefInv` (`RefInv` is inductive given `IndInv`), `InitRef`, `StepRef` (one case per action: the mapped value of the action's link before and after, every other link's unchanged, lifted to the four mapped functions), `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
 | `AppTransportProof.tla` | The TLAPS proof: `InitIndInv`, `StepIndInv` (one case per action, each split into the 35 typing conjuncts, the 8 global and the 36 per-link conjuncts), `IndInvSafe` and `SpecIndInv`. The three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. |
@@ -148,5 +149,4 @@ or leaves the mapped state as it was:
 Listeners and the links accepted on them, groups and their sources, the receive of a stream
 across chunk boundaries, the remainder a writer that cannot wait hands over, the drive thread of
 the application-driven mode (a call into the program only on the bound thread, and a step
-refused inside a call), and more than one link at once (the host's order across links). Each is a
-next configuration of this model.
+refused inside a call). Each is a next configuration of this model.
