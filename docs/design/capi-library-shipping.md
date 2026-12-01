@@ -222,7 +222,11 @@ compiler reads a source file:
    script's `OUT_DIR`, a file added after the list was made): the checkout, the artifact root, the
    target directory, the cargo home and the toolchain's virtual root `/rustc/<commit>`.
 
-Every `TO` is the same neutral name. The toolchain's own library sources stay named under it
+A broad prefix maps to the neutral name `_`; each file to a neutral name of its own, `_` and twelve
+hex digits of the digest of its package and its path there (`ship_name`), the same on every host.
+One name for every file is not possible: the compiler's source map knows a file by the name it maps
+to, and with one name a crate's modules were read as one file (typenum failed to compile, 108
+errors, on the first pinned run). The toolchain's own library sources stay named under `_`
 (`library/core/src/...`, the toolchain's public names), since the pinned toolchain has no
 `rust-src` to list them file by file; the check of 3.4 reads them as public.
 
