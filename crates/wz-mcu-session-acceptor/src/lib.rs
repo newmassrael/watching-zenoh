@@ -124,11 +124,16 @@ const DATA_FRAME_SN: u64 = 7;
 /// First fragment SN of the [`DataMode::FragmentChain`] reassembly chain.
 #[cfg(feature = "reassembly")]
 const FRAG_SN_0: u64 = 10;
-/// Final fragment SN; the reassembled `FramePayload` is reported at this SN
-/// (the rejoined message's records are walked at the SN of the fragment that
+/// Final fragment SN; the rejoined chain's record is lent at this SN (the
+/// rejoined message's records are walked at the SN of the fragment that
 /// completed it), so it is the data-dispatch sentinel in FragmentChain mode.
 #[cfg(feature = "reassembly")]
 const FRAG_SN_1: u64 = 11;
+/// The one record the [`DataMode::FragmentChain`] chain carries, split across its two fragments:
+/// an OAM of id 0 with a unit body (`N_MID_OAM`), a record this build reads off the wire without
+/// a data codec and lends to its host.
+#[cfg(feature = "reassembly")]
+const CHAIN_RECORD: [u8; 2] = [0x1F, 0x00];
 /// Non-consecutive SN the [`DataMode::FragmentChainOoo`] peer sends as the
 /// second fragment (the expected next after FRAG_SN_0=10 is 11; sending 12
 /// skips 11), tripping the strict-in-order `fragment.ooo` abort.
@@ -302,12 +307,15 @@ pub struct AcceptorE2eReport {
     pub side_effect: u32,
     /// Application `FramePayload` dispatches.
     pub frame_payload: u32,
-    /// NetworkMessage count of the data-dispatch `FramePayload` (the one at
-    /// the mode's expected SN). WholeFrame's empty payload decodes to 0; a
-    /// reassembled FragmentChain to >= 1 — so the host reassembly test
-    /// asserts the chain's bytes actually re-parsed into a message, not just
-    /// that a `FramePayload` envelope surfaced.
+    /// Records lent at the mode's expected SN. WholeFrame's empty payload lends
+    /// none; a reassembled FragmentChain lends its one record, so the host
+    /// reassembly test asserts the chain's bytes rejoined into a record, not
+    /// just that the chain completed.
     pub data_dispatch_msg_count: usize,
+    /// Records lent at any SN, and the SN of the last one: what the data delivered, read apart
+    /// from the SN it was expected at.
+    pub records_lent: u32,
+    pub last_lent_sn: Option<u64>,
     /// Wire/codec parse errors surfaced during dispatch.
     pub parse_error: u32,
     /// Reassembly chains evicted by the deadline sweep
@@ -409,6 +417,8 @@ pub(crate) struct Run {
     side_effect: u32,
     frame_payload: u32,
     data_dispatch_msg_count: usize,
+    records_lent: u32,
+    last_lent_sn: Option<u64>,
     parse_error: u32,
     reassembly_timed_out: u32,
     reassembly_dropped: u32,
@@ -439,6 +449,8 @@ impl Run {
             side_effect: 0,
             frame_payload: 0,
             data_dispatch_msg_count: 0,
+            records_lent: 0,
+            last_lent_sn: None,
             parse_error: 0,
             reassembly_timed_out: 0,
             reassembly_dropped: 0,
@@ -464,27 +476,33 @@ impl Run {
                 DriverLoopOutcome::AdvancedFsm => self.advanced_fsm += 1,
                 DriverLoopOutcome::SideEffectOnly => self.side_effect += 1,
                 DriverLoopOutcome::ParseError(_) => self.parse_error += 1,
+                // A frame that handed no record (the fixture's application Frame carries
+                // none); where there is no allocator the session reports it as an empty frame.
                 #[cfg(feature = "heap")]
-                DriverLoopOutcome::FramePayload { sn, messages, .. } => {
+                DriverLoopOutcome::FramePayload { sn, .. } => {
                     self.frame_payload += 1;
                     if *sn == self.expected_data_sn {
                         self.frame_dispatched = true;
-                        self.data_dispatch_msg_count = messages.len();
                     }
                 }
-                // The same frame where there is no allocator: the session reports an
-                // empty one as such instead of as an empty batch (the fixture's
-                // application Frame carries no record).
                 #[cfg(not(feature = "heap"))]
                 DriverLoopOutcome::EmptyFrame { sn, .. } => {
                     self.frame_payload += 1;
                     if *sn == self.expected_data_sn {
                         self.frame_dispatched = true;
-                        self.data_dispatch_msg_count = 0;
                     }
                 }
                 _ => {}
             },
+            // A record the data delivered, lent where its frame (or rejoined chain) lies.
+            IterationEvent::InPlace(record) => {
+                self.records_lent += 1;
+                self.last_lent_sn = Some(record.sn());
+                if record.sn() == self.expected_data_sn {
+                    self.frame_dispatched = true;
+                    self.data_dispatch_msg_count += 1;
+                }
+            }
             // A fragment was read where the link held it, and staged. Notify the caller's hook:
             // the stalled host test uses it to advance its clock past the chain deadline so the
             // next sweep evicts; every other caller passes a no-op.
@@ -540,14 +558,13 @@ impl Run {
                     }
                     #[cfg(feature = "reassembly")]
                     DataMode::FragmentChain => {
-                        // A reliable two-fragment chain. The bodies
-                        // [0x01]+[0x02] reassemble to [0x01,0x02], whose
-                        // lead byte is an N_MID < 0x19 the acceptor's
-                        // parse_frame_payload surfaces as a single
-                        // NetworkMessage::Unknown — i.e. one FramePayload
-                        // at the final fragment's SN.
-                        send(wires::fragment(true, true, FRAG_SN_0, &[0x01]).as_slice());
-                        send(wires::fragment(true, false, FRAG_SN_1, &[0x02]).as_slice());
+                        // A reliable two-fragment chain that splits one record
+                        // across its fragments: only the rejoined bytes hold it,
+                        // which the acceptor lends at the final fragment's SN.
+                        send(wires::fragment(true, true, FRAG_SN_0, &CHAIN_RECORD[..1]).as_slice());
+                        send(
+                            wires::fragment(true, false, FRAG_SN_1, &CHAIN_RECORD[1..]).as_slice(),
+                        );
                     }
                     #[cfg(feature = "reassembly")]
                     DataMode::FragmentChainStalled => {
@@ -605,6 +622,8 @@ impl Run {
             side_effect: self.side_effect,
             frame_payload: self.frame_payload,
             data_dispatch_msg_count: self.data_dispatch_msg_count,
+            records_lent: self.records_lent,
+            last_lent_sn: self.last_lent_sn,
             parse_error: self.parse_error,
             reassembly_timed_out: self.reassembly_timed_out,
             reassembly_dropped: self.reassembly_dropped,
