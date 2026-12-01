@@ -134,6 +134,7 @@ impl<T> Slot<T> {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
+        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
@@ -156,6 +157,7 @@ impl<T> Slot<T> {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
+        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
@@ -244,6 +246,7 @@ impl Lender {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
+        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
