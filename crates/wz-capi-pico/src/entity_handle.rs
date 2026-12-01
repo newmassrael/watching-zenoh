@@ -23,7 +23,28 @@ use crate::session::EngineHold;
 #[repr(C)]
 pub(crate) struct EntityHandle {
     engine: EngineHold,
-    row: EntityRow,
+    row: BlockWord,
+}
+
+/// A 64-bit word of an engine (a row's, a listener's id) as a handle in a C block keeps it: two
+/// 32-bit halves, so the word asks no more alignment than the engine's count beside it. A `u64`
+/// is aligned to 8 bytes on 32-bit Windows, which would pad a handle of a 4-byte count and a word
+/// to 16 bytes, past the 12 of zenoh-pico's smallest block there (three pointers); as halves the
+/// handle is 12 bytes on 32-bit targets and 16 on 64-bit ones, as a `u64` made it there.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BlockWord([u32; 2]);
+
+impl BlockWord {
+    /// The word `bits`, kept as its halves.
+    pub(crate) const fn new(bits: u64) -> Self {
+        Self([bits as u32, (bits >> 32) as u32])
+    }
+
+    /// The word kept.
+    pub(crate) const fn get(self) -> u64 {
+        (self.0[0] as u64) | ((self.0[1] as u64) << 32)
+    }
 }
 
 impl EntityHandle {
@@ -48,7 +69,7 @@ impl EntityHandle {
     pub(crate) fn keyless(engine: &EngineHold, row: EntityRow) -> Self {
         Self {
             engine: EngineHold::clone(engine),
-            row,
+            row: BlockWord::new(row.bits()),
         }
     }
 
@@ -61,14 +82,14 @@ impl EntityHandle {
     /// The entity's row: read by the entity id door (`unstable-api`) and the tests.
     #[cfg(any(test, feature = "unstable-api"))]
     pub(crate) fn row(&self) -> EntityRow {
-        self.row
+        EntityRow::from_bits(self.row.get())
     }
 
     /// The loan of the entity's key, where the row keeps it: null once the entity is retracted or
     /// its session closed, as a closed session keeps no row.
     pub(crate) fn key_loan(&self) -> *const z_loaned_keyexpr_t {
         self.engine
-            .entity_key_loan(self.row)
+            .entity_key_loan(EntityRow::from_bits(self.row.get()))
             .map_or(core::ptr::null(), |words| {
                 words.as_ptr().cast_const().cast()
             })
@@ -98,7 +119,9 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 pub(crate) unsafe fn release_entity_handle(block: *mut u8) {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
-    handle.engine.undeclare_entity(handle.row);
+    handle
+        .engine
+        .undeclare_entity(EntityRow::from_bits(handle.row.get()));
 }
 
 #[cfg(test)]
