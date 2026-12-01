@@ -160,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let sample = news.sample();
         let mut fan =
             PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
-        let mut calls = PinnedSubscribers::<CoopRows>::new_static();
+        let mut calls = PinnedSubscribers::<CoopRows>::new();
         let Some(mut held) = self.pin_hold(past_close) else {
             return;
         };
@@ -178,7 +178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         sample: &SampleRef<'_>,
         fan: &mut PinnedFanOut<'_>,
     ) -> usize {
-        let mut calls = PinnedSubscribers::<CoopRows>::new_static();
+        let mut calls = PinnedSubscribers::<CoopRows>::new();
         let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
         drop(held);
         self.hand_pinned(calls, whole, Handed::Sample(sample), fan, false)
