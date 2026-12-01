@@ -654,21 +654,40 @@ impl MulticastReplyQueue {
     }
 
     fn push(&self, item: OwnedSend) {
-        // Boxed outside the critical section: the allocator has no place in an interrupt-off
-        // window.
+        // A reply the queue has no room for is refused before it is boxed, so a refusal costs the
+        // heap nothing.
+        let admitted = wz_runtime_coop::cs::with(|_| {
+            let admitted = self.has_room();
+            if !admitted {
+                self.dropped.set(self.dropped.get().saturating_add(1));
+            }
+            admitted
+        });
+        if !admitted {
+            // Dropped outside the critical section: freeing what the item holds is the
+            // allocator's business and has no place in an interrupt-off window.
+            drop(item);
+            return;
+        }
+        // Boxed outside the critical section for the same reason. The room is read again where
+        // the box is placed, since the two critical sections are not one.
         let item = alloc::boxed::Box::new(item);
         let refused = wz_runtime_coop::cs::with(|_| {
-            let mut items = self.items.borrow_mut();
-            let refused = if self.quota.get().admits(items.len().saturating_add(1)) {
-                items.push_back(item).err()
+            let refused = if self.has_room() {
+                self.items.borrow_mut().push_back(item).err()
             } else {
                 Some(item)
             };
             refused.inspect(|_| self.dropped.set(self.dropped.get().saturating_add(1)))
         });
-        // Dropped outside the critical section: freeing the item is the allocator's
-        // business and has no place in an interrupt-off window.
         drop(refused);
+    }
+
+    /// Whether the queue takes one more reply: the session's quota and the table's storage.
+    /// Read inside a critical section.
+    fn has_room(&self) -> bool {
+        let items = self.items.borrow();
+        self.quota.get().admits(items.len().saturating_add(1)) && !items.is_full()
     }
 }
 
