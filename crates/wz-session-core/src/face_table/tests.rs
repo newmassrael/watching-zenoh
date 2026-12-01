@@ -331,6 +331,51 @@ fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize>(
     assert!(made.is_some(), "a free place");
 }
 
+/// A table written where it lies holds no face and no peer, has its store's places up to its
+/// kinds, refuses a place past them, and its drop lets go of every place it holds, the last of its
+/// kinds among them. Turned red by a table written holding a kind or a peer, by a drop that walks
+/// fewer places than its kinds hold (`Drop for FaceTable`), or by places other than the store's
+/// held to the kinds' count (`FaceTable::places`).
+#[test]
+fn a_table_written_in_place_holds_nothing_and_its_drop_lets_every_place_go() {
+    type Table = FaceTable<Place, Strided<Place>, 3, (), PeerRows<4, 3>>;
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = Strided::<Place>::lent(&mut lender, 4, 0).expect("the arena has the spans");
+    let mut place = std::boxed::Box::new(MaybeUninit::<Table>::uninit());
+    // SAFETY: the box's place is a whole table's, aligned, and holds nothing.
+    unsafe { Table::write_in(NonNull::from(&mut *place).cast(), store, ()) };
+    // SAFETY: the table was written whole above.
+    let table = unsafe { place.assume_init_mut() };
+    assert_eq!(
+        table.places(),
+        3,
+        "the store's four places, held to the three kinds"
+    );
+    assert_eq!(table.taken().count(), 0, "no place held");
+    assert!(
+        table.add_peer(2, facts(1)).is_none(),
+        "no face to hold a peer"
+    );
+    put_group(table, 0, &dropped);
+    put_group(table, 2, &dropped);
+    assert!(
+        table.add_peer(2, facts(1)).is_some(),
+        "CONTROL: a held face's peer"
+    );
+    // SAFETY: the maker is never run, the place being past the kinds.
+    let past = unsafe { table.take(3, FaceKind::Taken, |_, _| unreachable!("past the kinds")) };
+    assert!(past.is_none(), "the store's fourth place is past the kinds");
+    assert_eq!(dropped.get(), 0, "CONTROL: nothing dropped while held");
+    // SAFETY: the table stands in the box's place and is dropped once.
+    unsafe { place.assume_init_drop() };
+    assert_eq!(
+        dropped.get(),
+        2,
+        "each held place, the last of the kinds among them"
+    );
+}
+
 /// A face's peers are rows of the table chained from the face's place, walked in the order they
 /// came; a walk resumes past a peer that went meanwhile; a peer's key names nothing once it went,
 /// even when another peer takes its row; another face's peer is not dropped through this one; a

@@ -19,9 +19,9 @@
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
-use core::ptr::NonNull;
+use core::ptr::{addr_of_mut, NonNull};
 
-use crate::bounded::{Arena, LendRefused, ARENA_ALIGN};
+use crate::bounded::{Arena, FixedRows, LendRefused, ARENA_ALIGN};
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
@@ -230,7 +230,9 @@ unsafe impl<Pl> PlaceStore<Pl> for Allocated<Pl> {
 /// beside its own ([`PeerRows`], or [`NoPeers`] for a session whose faces hold none). See the
 /// module.
 pub struct FaceTable<Pl, S: PlaceStore<Pl>, const N: usize, M = (), R: FacePeerRows = NoPeers> {
-    kinds: [Option<FaceKind>; N],
+    /// The kind of face each of the `N` places holds, `None` for a free one, walked through the
+    /// count the rows keep, so the table's code is the same whatever `N` is.
+    kinds: FixedRows<Option<FaceKind>, N>,
     store: S,
     maker: M,
     peers: R,
@@ -246,23 +248,43 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
     }
 }
 
-impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows + Default>
-    FaceTable<Pl, S, N, M, R>
-{
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S, N, M, R> {
     /// A table of the places `store` has, none held and holding no peer, whose values `maker`
-    /// makes as each place is taken ([`Self::take`]). Places past `N` are never held.
+    /// makes as each place is taken ([`Self::take`]). Places past `N` are never held. Made as
+    /// [`Self::write_in`] makes one and moved out: a table kept in a place of its own is written
+    /// there instead.
     pub fn made_by(store: S, maker: M) -> Self {
-        Self {
-            kinds: [None; N],
-            store,
-            maker,
-            peers: R::default(),
-            _values: PhantomData,
+        let mut table = MaybeUninit::<Self>::uninit();
+        // SAFETY: the place is a whole table's, aligned, and holds nothing; written whole, it is
+        // read out once.
+        unsafe {
+            Self::write_in(NonNull::from(&mut table).cast(), store, maker);
+            table.assume_init()
         }
     }
-}
 
-impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S, N, M, R> {
+    /// Write at `place` a table of the places `store` has, none held and holding no peer, whose
+    /// values `maker` makes as each place is taken ([`Self::take`]). Each column is written where
+    /// it lies, the kinds of the places and the rows of the peers each by the one body that fills
+    /// rows ([`FixedRows::write_in`], [`FacePeerRows::write_empty`]), so no frame holds the table
+    /// and the code that makes it is the same whatever `N` is. Places past `N` are never held.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it; what it held is overwritten
+    /// without being dropped.
+    pub unsafe fn write_in(place: NonNull<Self>, store: S, maker: M) {
+        let at = place.as_ptr();
+        // SAFETY: the caller's contract: each field of the place is valid for writes and aligned,
+        // not null as it lies inside the place, and is written once, whole.
+        unsafe {
+            FixedRows::write_in(NonNull::new_unchecked(addr_of_mut!((*at).kinds)), || None);
+            addr_of_mut!((*at).store).write(store);
+            addr_of_mut!((*at).maker).write(maker);
+            R::write_empty(NonNull::new_unchecked(addr_of_mut!((*at).peers)));
+            addr_of_mut!((*at)._values).write(PhantomData);
+        }
+    }
+
     /// What makes the value of a place as a face takes it.
     pub fn maker(&self) -> &M {
         &self.maker
@@ -275,7 +297,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
 
     /// How many places the table has.
     pub fn places(&self) -> usize {
-        self.store.places().min(N)
+        self.store.places().min(self.kinds.len())
     }
 
     /// The kind of face place `at` holds, `None` for a free place or one past the places.
@@ -352,7 +374,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
     /// held, to read, in place order: what one face's dispatch writes while it counts the faces
     /// beside it.
     #[inline(never)]
-    pub fn split_mut(&mut self, at: usize) -> Option<(&mut Pl, Beside<'_, Pl, S, N>)> {
+    pub fn split_mut(&mut self, at: usize) -> Option<(&mut Pl, Beside<'_, Pl, S>)> {
         self.kind(at)?;
         let place = self.store.made(at)?;
         let beside = Beside {
@@ -370,7 +392,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
 
     /// The values of every held place, to read, in place order, each with its place: what a walk
     /// that reads each face reads ([`Held`]).
-    pub fn held_places(&self) -> Held<'_, Pl, S, N> {
+    pub fn held_places(&self) -> Held<'_, Pl, S> {
         Held {
             kinds: &self.kinds,
             store: &self.store,
@@ -381,7 +403,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
 
     /// The values of every held place, to write, in place order, each with its place: what a walk
     /// that changes each face writes ([`HeldMut`]).
-    pub fn held_places_mut(&mut self) -> HeldMut<'_, Pl, S, N> {
+    pub fn held_places_mut(&mut self) -> HeldMut<'_, Pl, S> {
         HeldMut {
             kinds: &self.kinds,
             store: &self.store,
@@ -426,14 +448,14 @@ fn next_held<Pl, S: PlaceStore<Pl>>(
 
 /// The values of the places a table holds, to read, in place order, each with its place
 /// ([`FaceTable::held_places`]).
-pub struct Held<'a, Pl, S, const N: usize> {
-    kinds: &'a [Option<FaceKind>; N],
+pub struct Held<'a, Pl, S> {
+    kinds: &'a [Option<FaceKind>],
     store: &'a S,
     next: usize,
     _values: PhantomData<&'a Pl>,
 }
 
-impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Held<'a, Pl, S, N> {
+impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Held<'a, Pl, S> {
     type Item = (usize, &'a Pl);
 
     fn next(&mut self) -> Option<(usize, &'a Pl)> {
@@ -446,14 +468,14 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Held<'a, Pl, S,
 
 /// The values of the places a table holds, to write, in place order, each with its place
 /// ([`FaceTable::held_places_mut`]).
-pub struct HeldMut<'a, Pl, S, const N: usize> {
-    kinds: &'a [Option<FaceKind>; N],
+pub struct HeldMut<'a, Pl, S> {
+    kinds: &'a [Option<FaceKind>],
     store: &'a S,
     next: usize,
     _values: PhantomData<&'a mut Pl>,
 }
 
-impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for HeldMut<'a, Pl, S, N> {
+impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for HeldMut<'a, Pl, S> {
     type Item = (usize, &'a mut Pl);
 
     fn next(&mut self) -> Option<(usize, &'a mut Pl)> {
@@ -467,15 +489,15 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for HeldMut<'a, Pl,
 
 /// The values of the places a table holds beside one of them ([`FaceTable::split_mut`]), in place
 /// order.
-pub struct Beside<'a, Pl, S, const N: usize> {
-    kinds: &'a [Option<FaceKind>; N],
+pub struct Beside<'a, Pl, S> {
+    kinds: &'a [Option<FaceKind>],
     store: &'a S,
     at: usize,
     next: usize,
     _values: PhantomData<&'a Pl>,
 }
 
-impl<Pl, S, const N: usize> Clone for Beside<'_, Pl, S, N> {
+impl<Pl, S> Clone for Beside<'_, Pl, S> {
     fn clone(&self) -> Self {
         Self {
             kinds: self.kinds,
@@ -487,7 +509,7 @@ impl<Pl, S, const N: usize> Clone for Beside<'_, Pl, S, N> {
     }
 }
 
-impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Beside<'a, Pl, S, N> {
+impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Beside<'a, Pl, S> {
     type Item = &'a Pl;
 
     fn next(&mut self) -> Option<&'a Pl> {
@@ -500,7 +522,8 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>, const N: usize> Iterator for Beside<'a, Pl, 
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> Drop for FaceTable<Pl, S, N, M, R> {
     fn drop(&mut self) {
-        for at in 0..N {
+        // To the count the kinds keep, not to `N`: one walk whatever the capacity.
+        for at in 0..self.kinds.len() {
             self.let_go(at);
         }
     }
@@ -536,6 +559,14 @@ impl PeerId {
 
 /// What a face table keeps of its faces' peers: what lets go of a face's peers as the face goes.
 pub trait FacePeerRows {
+    /// Write at `place` the rows of no peer of any face, where a table is made
+    /// ([`FaceTable::write_in`]).
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it; what it held is overwritten
+    /// without being dropped.
+    unsafe fn write_empty(place: NonNull<Self>);
+
     /// The face at place `at` went: its peers go with it.
     fn let_go_of(&mut self, at: usize);
 }
@@ -545,6 +576,11 @@ pub trait FacePeerRows {
 pub struct NoPeers;
 
 impl FacePeerRows for NoPeers {
+    unsafe fn write_empty(place: NonNull<Self>) {
+        // SAFETY: the caller's contract: the place is valid for writes and aligned.
+        unsafe { place.as_ptr().write(NoPeers) };
+    }
+
     fn let_go_of(&mut self, _: usize) {}
 }
 
@@ -600,24 +636,41 @@ impl PeerChain {
 }
 
 /// The rows of every face's peers, at most `PN`, each chained from its face's place among `FN`
-/// places in the order the peers came. Fixed rows, no allocation: a peer past them is refused.
+/// places in the order the peers came. Fixed rows, no allocation: a peer past them is refused. Both
+/// are walked through the count their rows keep ([`FixedRows`]), so the code is the same whatever
+/// `PN` and `FN` are.
 pub struct PeerRows<const PN: usize, const FN: usize> {
-    rows: [Option<PeerRow>; PN],
-    chains: [PeerChain; FN],
+    rows: FixedRows<Option<PeerRow>, PN>,
+    chains: FixedRows<PeerChain, FN>,
     arrivals: u64,
 }
 
 impl<const PN: usize, const FN: usize> Default for PeerRows<PN, FN> {
     fn default() -> Self {
-        Self {
-            rows: core::array::from_fn(|_| None),
-            chains: [PeerChain::EMPTY; FN],
-            arrivals: 0,
+        let mut rows = MaybeUninit::<Self>::uninit();
+        // SAFETY: the place is a whole value's, aligned, and holds nothing; written whole, it is
+        // read out once.
+        unsafe {
+            Self::write_empty(NonNull::from(&mut rows).cast());
+            rows.assume_init()
         }
     }
 }
 
 impl<const PN: usize, const FN: usize> FacePeerRows for PeerRows<PN, FN> {
+    unsafe fn write_empty(place: NonNull<Self>) {
+        let at = place.as_ptr();
+        // SAFETY: the caller's contract: each field of the place is valid for writes and aligned,
+        // not null as it lies inside the place, and is written once, whole.
+        unsafe {
+            FixedRows::write_in(NonNull::new_unchecked(addr_of_mut!((*at).rows)), || None);
+            FixedRows::write_in(NonNull::new_unchecked(addr_of_mut!((*at).chains)), || {
+                PeerChain::EMPTY
+            });
+            addr_of_mut!((*at).arrivals).write(0);
+        }
+    }
+
     fn let_go_of(&mut self, at: usize) {
         let Some(chain) = self.chains.get_mut(at) else {
             return;

@@ -861,7 +861,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 /// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
 #[cfg(any(feature = "listen", feature = "group"))]
 struct BesideSets<'a, Rec>(
-    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>, FACE_PLACES>,
+    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
 );
 
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -1468,9 +1468,7 @@ impl<Rec: 'static> PartsAt<Rec> {
             #[cfg(feature = "query")]
             gets_at.as_ptr().write(Legs::default());
             departed_at.as_ptr().write(Departed::rowless());
-            faces_at
-                .as_ptr()
-                .write(FaceTable::made_by(places, Sets::of(sets)));
+            FaceTable::write_in(faces_at, places, Sets::of(sets));
         }
         // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
         let (app, departed) = unsafe { (&mut *app_at.as_ptr(), &mut *departed_at.as_ptr()) };
