@@ -325,7 +325,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     }
 
     /// One record lent where its frame lies: a Declare told to the listeners on a peer's tokens
-    /// under the claim filter of [`Self::dispatch_messages_unclaimed`]; a record of any other kind
+    /// under the claim filter of `dispatch_messages_unclaimed`; a record of any other kind
     /// is another plane's. What a dispatch that tells the record's kind hands a Declare to.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.

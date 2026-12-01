@@ -2413,7 +2413,7 @@ pub struct SessionLinkActions<R: SessionRuntime, T: TimeSource> {
     #[cfg(feature = "session-slot")]
     pub core: SessionCore<R, T>,
     /// This binding's physical link. The SAME `R::Shared<LinkState>` is held in
-    /// [`SessionCore::links`] under the multilink feature, so the link's F2 gate
+    /// `SessionCore::links` under the multilink feature, so the link's F2 gate
     /// / lease stamps are one instance the binding and the send router share.
     #[cfg(not(feature = "session-slot"))]
     pub link: R::Shared<LinkState<R>>,

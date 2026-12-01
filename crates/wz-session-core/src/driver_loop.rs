@@ -2001,7 +2001,7 @@ fn member_literal(
 
 /// Walk `batch`, the records of a frame whose bytes the host holds itself (a capture it replays,
 /// a frame a test writes), where they lie, and hand each to `sink` as a link's receive hands a
-/// frame's records ([`report_lent_record`]), `reliable`, `sn` and `priority` being the frame's own.
+/// frame's records (`report_lent_record`), `reliable`, `sn` and `priority` being the frame's own.
 /// A batch with no record is reported as a link's walk reports an empty frame. Answers how far
 /// the walk read, or the error of the record it stopped at, the records before it handed. A build
 /// that reads a link's Frame or a group's has it.
@@ -2075,7 +2075,7 @@ pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
     sink.admit(&facts())
 }
 
-/// What a host answers of one record before it is handed ([`EventSink::admit`]).
+/// What a host answers of one record before it is handed (`EventSink::admit`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
     /// Hand the record ([`EventSink::record`]).

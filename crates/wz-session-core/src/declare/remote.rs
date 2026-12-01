@@ -976,7 +976,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.apply_declared(kind, peer, id, resolved, complete, local_matching);
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// `dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]

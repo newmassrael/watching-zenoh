@@ -171,7 +171,7 @@ impl<P: Storage> PeerTables<P> {
 
 impl<P: Storage> PeerTables<P> {
     /// The link this face came in on, as its peer's sides were told it
-    /// ([`Self::set_face_link`]): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
+    /// (`set_face_link`): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
     /// and in a build that keeps no link.
     pub const fn face_link(&self) -> crate::link_restriction::FaceLink {
         self.subscribers.face_link()

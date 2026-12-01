@@ -103,7 +103,7 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
 }
 
 /// The members' fragment chains a group's step walks its datagrams against: the Router of a build
-/// that reassembles ([`crate::reassembly_dispatch::ReassemblyDispatcher`]), or [`NoChains`].
+/// that reassembles (`reassembly_dispatch::ReassemblyDispatcher`), or [`NoChains`].
 pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
     /// Where a walk of a datagram the socket keeps stopped, to go on from.
     type Resume: Copy;

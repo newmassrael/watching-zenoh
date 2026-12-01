@@ -275,7 +275,7 @@ impl<W: WordCell> FactWords<W> {
         Some(zid)
     }
 
-    /// The kind its subject names ([`LinkSubject::kind`](crate::link::LinkSubject::kind)),
+    /// The kind its subject names (`link::LinkSubject::kind`),
     /// `None` for a link that names no subject, as every link of a build without `alloc` is.
     #[inline]
     pub fn kind(&self) -> Option<LinkKind> {

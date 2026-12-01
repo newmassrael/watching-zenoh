@@ -3,7 +3,7 @@
 
 //! The JOIN datagram DECODE, gated on nothing but `codec-join`.
 //!
-//! R311y605 — hoisted out of [`crate::multicast_join`], which is gated on
+//! R311y605 — hoisted out of `multicast_join`, which is gated on
 //! `session-multicast` because its encode half needs `MulticastParams` and its
 //! validate half needs the dispatcher's baseline. The decode half needs neither:
 //! it is the message's document (`sources/codecs/transport_join.scxml`) plus the
