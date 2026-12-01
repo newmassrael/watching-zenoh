@@ -2311,6 +2311,11 @@ pub(crate) struct Takes {
     /// (`direct`).
     #[cfg(all(feature = "std", feature = "threads", not(wz_round)))]
     pub(crate) before_owed_pay: AfterBringUp,
+    /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
+    /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
+    /// ended it. What a test that loses a link names in its failure, the first few kept.
+    #[cfg(feature = "std")]
+    pub(crate) link_ends: std::sync::Mutex<std::vec::Vec<std::string::String>>,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -2333,12 +2338,37 @@ impl Drop for SlotWaiting<'_> {
     }
 }
 
+/// How many reasons a link session ended for a test keeps (`Takes::link_ends`).
+#[cfg(all(test, feature = "std"))]
+const LINK_ENDS_KEPT: usize = 16;
+
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
 #[cfg(all(test, feature = "std", not(wz_round)))]
 pub(crate) type AfterBringUp = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
 #[cfg(test)]
 impl Takes {
+    /// Note why a face's link session ended (`link_ends`), the first [`LINK_ENDS_KEPT`] kept.
+    #[cfg(feature = "std")]
+    pub(crate) fn note_link_end(&self, why: std::string::String) {
+        let mut ends = self
+            .link_ends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ends.len() < LINK_ENDS_KEPT {
+            ends.push(why);
+        }
+    }
+
+    /// What [`Self::note_link_end`] kept, in the order it came.
+    #[cfg(feature = "std")]
+    pub(crate) fn link_ends(&self) -> std::vec::Vec<std::string::String> {
+        self.link_ends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Run, once, what a test set to run after a look that brought the one link up
     /// (`after_bring_up`); the hook is taken out before it runs, so nothing is held while it does.
     #[cfg(all(feature = "std", not(wz_round)))]

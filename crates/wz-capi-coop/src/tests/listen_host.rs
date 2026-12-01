@@ -656,10 +656,17 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(failed, 0, "a put under congestion control block failed");
+    // Why a link ended, as each side's reads saw it, and what each read task counted of itself:
+    // what a lost link is read by.
+    let ends = |side: &Engine| std::format!("{:?}; {}", side.takes.link_ends(), read_state(side));
     assert_eq!(
         (peer.faces_up(), listener.faces_up()),
         (1, 1),
-        "the client lost its link while it put"
+        "the client lost its link while it put ({sent} sent, {failed} failed, {} heard)\n \
+         client: {}\n listener: {}",
+        heard.load(Ordering::SeqCst),
+        ends(&peer),
+        ends(&listener)
     );
     assert_eq!(
         heard.load(Ordering::SeqCst),
