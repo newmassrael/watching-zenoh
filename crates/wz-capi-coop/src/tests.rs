@@ -2161,6 +2161,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             &WireKey::literal(),
             ask,
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2601,6 +2602,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2660,6 +2662,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2749,6 +2752,7 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2816,6 +2820,7 @@ fn a_build_without_the_queryables_plane_refuses_their_listener_and_filter() {
                 aggregate: false,
             }),
             false,
+            None,
         ),
         Err(wz_capi_port::Refusal::NotBuilt)
     );
@@ -2873,7 +2878,14 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
         .declare_matching_listener(complete_plane, "demo/q", sink, false)
         .expect("a session with rows left declares");
     let complete_filter = engine
-        .declare_write_filter(complete_plane, "demo/q", &WireKey::literal(), ask(), false)
+        .declare_write_filter(
+            complete_plane,
+            "demo/q",
+            &WireKey::literal(),
+            ask(),
+            false,
+            None,
+        )
         .expect("a session with ids left declares")
         .id;
     let subscriber_filter = engine
@@ -2883,6 +2895,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             &WireKey::literal(),
             ask(),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -2963,6 +2976,7 @@ fn a_listener_declared_on_a_match_is_told_once() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;
@@ -3032,6 +3046,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id;

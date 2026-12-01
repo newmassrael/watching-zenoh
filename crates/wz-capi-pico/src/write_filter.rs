@@ -277,6 +277,7 @@ impl FilteredKey {
                 plane,
                 interest: interest_rule(session.mode),
                 count_local,
+                schema: None,
             })
             .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
         let filter = WriteFilter {

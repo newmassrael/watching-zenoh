@@ -159,6 +159,7 @@ fn filter(engine: &SimEngine, plane: FilterPlane, key: &str) -> Result<FilterId,
                 aggregate: false,
             }),
             false,
+            None,
         )
         .map(|declared| declared.id)
 }
@@ -528,6 +529,7 @@ fn a_filter_that_finds_no_id_left_gives_its_row_back() {
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .map(|declared| declared.id)
         }
@@ -1468,6 +1470,7 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a row is free")
             .id;
@@ -1561,6 +1564,72 @@ fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
             unsafe { EngineHold::hold_at(at) }.is_none(),
             "refused once the session closed"
         );
+    });
+}
+
+/// A publisher's or a querier's write filter keeps what its ABI keeps of the entity in the
+/// filter's row: the schema the entity was declared with, as given though it is not UTF-8, and
+/// the ABI's words, its key loan, which the engine reads back as the filter's key, and its facts,
+/// zero when declared; none of them is answered once the filter is undeclared. The CONTROL is a
+/// filter declared with no schema, which answers none. Turned red by a schema kept as other bytes
+/// or not kept (`schema`), a loan read back as no key or another row's (`loan`), or words
+/// answered past the filter (`gone`).
+#[test]
+fn a_filters_row_keeps_its_entitys_schema_and_words() {
+    use wz_session_core::session_tables::{FILTER_FACTS_WORDS, KEY_LOAN_WORDS};
+    let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let declare = |key: &str, schema: Option<&[u8]>| {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    false,
+                    schema,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let filter = declare("demo/schema", Some(&schema));
+        let plain = declare("demo/plain", None);
+        // SAFETY: the filter stands while its schema is read.
+        let kept = engine
+            .filter_schema(filter)
+            .map(|view| unsafe { view.bytes() }.to_vec());
+        assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
+        assert!(engine.filter_schema(plain).is_none(), "CONTROL");
+        let loan = engine.filter_key_loan(filter).expect("the filter's words");
+        let facts = engine.filter_facts(filter).expect("the filter's facts");
+        // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
+        unsafe {
+            assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+            assert_eq!(
+                *facts.as_ptr(),
+                [0; FILTER_FACTS_WORDS],
+                "zero when declared"
+            );
+        }
+        // SAFETY: the filter's own words, which stand while it does.
+        let key = unsafe { engine.key_of_loan(loan) };
+        // SAFETY: the view names the row's text, which stands while the row does.
+        let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+        assert_eq!(text, b"demo/schema", "loan");
+        let other = engine
+            .filter_key_loan(plain)
+            .expect("the other filter's words");
+        assert_ne!(other, loan, "loan");
+        engine.undeclare_write_filter(filter);
+        assert_eq!(engine.filter_key_loan(filter), None, "gone");
+        assert_eq!(engine.filter_facts(filter), None, "gone");
+        assert!(engine.filter_schema(filter).is_none(), "gone");
+        // SAFETY: the words' address is read against the session's table of filters, which
+        // stands with the session, so the words of a row that went name nothing.
+        assert!(unsafe { engine.key_of_loan(loan) }.is_absent(), "gone");
     });
 }
 

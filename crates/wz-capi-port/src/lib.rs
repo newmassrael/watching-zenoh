@@ -156,8 +156,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, IdentifiedLoan, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
-    Tickers,
+    EngineHolder, FilterWords, IdentifiedLoan, KeyHolds, LivelinessGetAsk, LoanOwner,
+    RedeclareRefusal, SessionEngine, Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -1530,6 +1530,44 @@ impl KeyView {
             len: key.len(),
             own,
         }
+    }
+}
+
+/// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
+/// length because they are lent past the engine's lock, the record keeping them at one address
+/// while the entity stands (a publisher's schema, [`SessionEngine::filter_schema`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BytesView {
+    /// The first byte.
+    pub start: *const u8,
+    /// How many bytes there are.
+    pub len: usize,
+}
+
+// SAFETY: as `KeyView`'s: the bytes are read only, through shared borrows, where the engine's
+// record of the entity keeps them while it stands.
+unsafe impl Send for BytesView {}
+// SAFETY: as `Send`.
+unsafe impl Sync for BytesView {}
+
+impl BytesView {
+    /// `bytes`, where they lie.
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            start: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// The bytes.
+    ///
+    /// # Safety
+    /// The record the view was read off still keeps them, as it does while its entity stands, for
+    /// as long as `'a`.
+    pub unsafe fn bytes<'a>(self) -> &'a [u8] {
+        // SAFETY: the caller's: `start` reads `len` bytes of a standing record, a slice's
+        // start, which is not null and is aligned for bytes.
+        unsafe { core::slice::from_raw_parts(self.start, self.len) }
     }
 }
 

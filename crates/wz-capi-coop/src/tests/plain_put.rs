@@ -30,6 +30,7 @@ fn filter_on(engine: &Engine, key: &str) -> FilterId {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id
@@ -49,6 +50,7 @@ fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares")
         .id

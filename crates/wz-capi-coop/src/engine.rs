@@ -3786,6 +3786,8 @@ enum RowOrder<'w> {
         plane: FilterPlane,
         ask: Option<InterestAsk<'w>>,
         count_local: bool,
+        /// The schema of the encoding its entity is declared with, which its row keeps.
+        schema: Option<&'w [u8]>,
     },
 }
 
@@ -13424,6 +13426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     plane,
                     ask,
                     count_local,
+                    schema,
                 } => {
                     #[cfg(feature = "group")]
                     {
@@ -13439,7 +13442,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             suffix: form.suffix,
                             aggregate: form.aggregate,
                         }),
-                        schema: None,
+                        schema,
                     }
                 }
             };
@@ -15611,10 +15614,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             return KeyView::ABSENT;
         };
         let tables = tables(&guard.0.session.app);
-        tables
-            .entity_of_key_loan(words)
-            .and_then(|row| tables.entity_key(row))
-            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+        // An entity's words lie in the table of entities, a publisher's or a querier's in its
+        // filter's row: each table answers only for words of a row of its own.
+        let key = match tables.entity_of_key_loan(words) {
+            Some(row) => tables.entity_key(row),
+            None => tables
+                .filter_of_key_loan(words)
+                .and_then(|handle| tables.write_filters().get(handle))
+                .map(|row| row.lent_key()),
+        };
+        key.map_or(KeyView::ABSENT, |key| lent_key(tables, key))
     }
 
     fn entity_key_loan(
@@ -15626,6 +15635,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
         tables(&guard.0.session.app).entity_key_loan(declared)
+    }
+
+    // The filter's row holds the words, standing where it was put until it is undeclared.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filters()
+            .get(handle)
+            .map(|row| row.key_loan())
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filters()
+            .get(handle)
+            .map(|row| row.facts())
+    }
+
+    // The schema lies where the session keeps its keys, held by the row until it is undeclared.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filters()
+            .get(handle)
+            .and_then(|row| row.schema())
+            .map(wz_capi_port::BytesView::of)
     }
 
     #[inline(never)]
@@ -15785,6 +15831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // See `declare_matching_listener`: the session's own subscribers count with
         // `local-subscriber`.
         count_local: bool,
+        schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Declined> {
         if !counts(plane) {
             return Err(Declined::NotBuilt);
@@ -15798,6 +15845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 plane,
                 ask,
                 count_local,
+                schema,
             }),
         )?;
         // The row is the filter's: its id is the handle's bits, as `row_id` makes it.

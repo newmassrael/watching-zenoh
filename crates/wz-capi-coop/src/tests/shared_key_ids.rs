@@ -245,6 +245,7 @@ fn counts_a_subscriber_declared_by_id(
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares")
             .id
@@ -542,6 +543,7 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a session with ids left declares")
             .id;
@@ -823,6 +825,7 @@ fn filter_by(engine: &IpEngine, declared: ExprId) {
                 aggregate: false,
             }),
             false,
+            None,
         )
         .expect("a session with ids left declares");
 }
@@ -956,6 +959,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
                     &WireKey::literal(),
                     None,
                     false,
+                    None,
                 )
                 .expect("a session with ids left declares")
                 .id;

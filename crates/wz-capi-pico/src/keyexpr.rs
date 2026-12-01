@@ -4383,6 +4383,7 @@ mod arena_key_tests {
             plane: wz_capi_port::FilterPlane::Subscribers,
             interest: wz_capi_port::InterestRule::WhileRouterPeer,
             count_local: false,
+            schema: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared

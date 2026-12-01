@@ -834,6 +834,61 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
     other.undeclare_entity(again);
 }
 
+/// A write filter's record keeps its entity's schema as given, a non-UTF-8 one included, and the
+/// ABI's words in a box of the record's: its key loan, read back as the filter's key, and its
+/// facts, zero when declared; none of them is answered once the filter is undeclared. The CONTROL
+/// is a filter declared with no schema. Turned red by a schema kept as other bytes or not kept
+/// (`schema`), a loan read back as no key (`loan`), or words answered past the filter (`gone`).
+#[test]
+fn a_write_filters_record_keeps_its_schema_and_words() {
+    use wz_session_core::session_tables::{FILTER_FACTS_WORDS, KEY_LOAN_WORDS};
+
+    let (router, _peer) = pair();
+    let engine = router.as_engine();
+    let schema = [0xff_u8, 0x00, 0xc3, 0x28];
+    let declare = |key: &str, schema: Option<&[u8]>| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                false,
+                schema,
+            )
+            .expect("a node keeps every filter")
+            .id
+    };
+    let filter = declare("wz/port/schema", Some(&schema));
+    let plain = declare("wz/port/plain", None);
+    // SAFETY: the filter stands while its schema is read.
+    let kept = engine
+        .filter_schema(filter)
+        .map(|view| unsafe { view.bytes() }.to_vec());
+    assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
+    assert!(engine.filter_schema(plain).is_none(), "CONTROL");
+    let loan = engine.filter_key_loan(filter).expect("the filter's words");
+    let facts = engine.filter_facts(filter).expect("the filter's facts");
+    // SAFETY: the words lie in the record's box, which stands, and nothing else reads them.
+    unsafe {
+        assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+        assert_eq!(
+            *facts.as_ptr(),
+            [0; FILTER_FACTS_WORDS],
+            "zero when declared"
+        );
+    }
+    // SAFETY: the filter's own words, which stand while it does.
+    let key = unsafe { engine.key_of_loan(loan) };
+    // SAFETY: the view names the record's text, which stands while the record does.
+    let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
+    assert_eq!(text, b"wz/port/schema", "loan");
+    engine.undeclare_write_filter(filter);
+    assert_eq!(engine.filter_key_loan(filter), None, "gone");
+    assert_eq!(engine.filter_facts(filter), None, "gone");
+    assert!(engine.filter_schema(filter).is_none(), "gone");
+}
+
 /// A write filter's undeclaration through the port retires the matching listeners declared on
 /// it, each handler let go of by the time it returns, as zenoh-pico's filter takes its callbacks
 /// with it, and a listener's own undeclaration returns with its handler let go of too. The
@@ -851,6 +906,7 @@ fn a_write_filters_undeclaration_through_the_port_retires_its_listeners() {
                 &WireKey::literal(),
                 None,
                 false,
+                None,
             )
             .expect("a node keeps every filter")
             .id
