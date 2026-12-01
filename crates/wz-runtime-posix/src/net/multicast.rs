@@ -460,7 +460,7 @@ unsafe fn destination_of(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
         let holds = |size: usize| {
             // SAFETY: `CMSG_LEN` only computes.
             let need = unsafe { libc::CMSG_LEN(size as c_uint) };
-            len as usize >= need as usize
+            wide(len) >= wide(need)
         };
         if level == libc::IPPROTO_IP
             && kind == libc::IP_PKTINFO
@@ -490,6 +490,16 @@ unsafe fn destination_of(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
         cmsg = unsafe { libc::CMSG_NXTHDR(msg, cmsg) };
     }
     (None, None)
+}
+
+/// A length as the kernel's field gives it, of whichever integer type the host's header declares
+/// (`cmsg_len` is a `size_t` on some, a `socklen_t` on others); one past `usize` reads as 0.
+#[cfg(all(
+    feature = "host-multicast",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+fn wide(length: impl TryInto<usize>) -> usize {
+    length.try_into().unwrap_or(0)
 }
 
 /// An interface index as the kernel's field gives it, of whichever integer type the host's header
