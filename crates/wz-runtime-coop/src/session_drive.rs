@@ -1186,13 +1186,26 @@ pub struct OpenedLink<
     P: SharedPump<N>,
     N: crate::link_cells::CountKind = crate::link_cells::OneTask,
 > {
-    /// What the drive loop services and takes datagrams from: a reference on the value `sink`
-    /// owns, so declared first, and dropped before it.
-    pump: P,
     /// What the session's actions send through: the one owner of the cell the link's driver lives
     /// in (`crate::link_cells`), which lets the link go, of the type the pump names for it
     /// ([`SharedPump::Sink`]).
-    sink: crate::link_cells::CellOwner<P::Sink, N>,
+    sink: core::mem::ManuallyDrop<crate::link_cells::CellOwner<P::Sink, N>>,
+    /// What the drive loop services and takes datagrams from: a reference on the value `sink`
+    /// owns, dropped before it (`Drop`). Declared after it: a pump first lays a stack's pump out
+    /// across words of its own, which every move of an opened link then reassembles.
+    pump: core::mem::ManuallyDrop<P>,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> Drop for OpenedLink<P, N> {
+    fn drop(&mut self) {
+        // SAFETY: each half is dropped once, here, and neither is read after: the pump first, as
+        // it reads what the sink owns.
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut self.pump);
+            core::mem::ManuallyDrop::drop(&mut self.sink);
+        }
+    }
 }
 
 /// The two halves are handed out apart only by an unsafe call: the pump reads the link the sink
@@ -1207,7 +1220,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedLink<P, N> {
     /// `pump` reads only what `sink` owns, and only while it lives: what a reference
     /// `sink.reference()` made answers, kept by the pump alone.
     pub unsafe fn new(sink: crate::link_cells::CellOwner<P::Sink, N>, pump: P) -> Self {
-        Self { pump, sink }
+        Self {
+            sink: core::mem::ManuallyDrop::new(sink),
+            pump: core::mem::ManuallyDrop::new(pump),
+        }
     }
 
     /// What the session's actions send through.
@@ -1223,9 +1239,12 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedLink<P, N> {
     /// The sink alone, the pump let go of first: what a holder that sends through the link and
     /// never pumps it keeps.
     pub fn into_sink(self) -> crate::link_cells::CellOwner<P::Sink, N> {
-        let Self { pump, sink } = self;
-        drop(pump);
-        sink
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so each half is taken or dropped once, the pump first.
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut this.pump);
+            core::mem::ManuallyDrop::take(&mut this.sink)
+        }
     }
 
     /// The two halves, apart: the sink and the pump.
@@ -1235,7 +1254,15 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedLink<P, N> {
     /// The pump is read only while the sink lives: its holder drops it, or never reads it again,
     /// before the sink is dropped.
     pub unsafe fn into_parts(self) -> (crate::link_cells::CellOwner<P::Sink, N>, P) {
-        (self.sink, self.pump)
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so each half is taken once; the caller's contract keeps
+        // the pump's reads within the sink's life.
+        unsafe {
+            (
+                core::mem::ManuallyDrop::take(&mut this.sink),
+                core::mem::ManuallyDrop::take(&mut this.pump),
+            )
+        }
     }
 }
 
