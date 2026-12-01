@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/current-status"]
+decision = '''
+Main's own reds after the structural landings are repaid at their causes: the pico client image (os-host,link-udp) and every single-feature pico form build again, each entity-place item gated by the kinds that read it once a publisher keeps no place (advanced among them); the shared-key-ids coop leg builds on the three-argument filtered put; a job's row check and the liveliness token door are built where they are read; and the Windows package selftest holds again, the two advanced behaviours and scouting-ext-read-past having their ceiling rows of each width. It rebases over 684f791a29, which gated part of the same items, keeping the narrower test gates.
+'''
+changes = '''
+- crates/wz-capi-pico: object_slot, door, write_filter, keyexpr, ffi, entity_handle items gated by their readers (take_entity and lend_into by advanced too; the filtered key's test by query); liveliness declare_token by advanced or its test.
+- crates/wz-capi-coop: Tickers::holds under threads or test; group and shared_key_ids tests on the three-argument publish_filtered / put_plain_filtered.
+- deploy/pico_host_ceiling.json, scripts/lib/pico_windows_package.py: scouting-ext-read-past joins RELEASE_BEHAVIOURS; six unfilled ratchet rows.
+- docs/api-size.md: the behaviour count the tables hold.
+'''
+verification = '''
+- Through bx on land-fixes2 (over 9dd2869cfb): pico clippy -D warnings in default, the tokio list, and the single-feature forms os-host,link-udp (+advanced / +query / +connectivity / +liveliness,queryable); pico lib 620; coop shared-key-ids leg 586 passed; coop clippy advanced,ticker; pico_windows_package selftest, census and feature_gate_diagnostic green; pico-client-coop-nostd built and read by the size ledger.
+'''
+carry = '''
+- The six new ceiling rows hold no reading; the Windows package job prints their ratchet rows to commit on its first reading.
+- pico-api-coop-nostd and pico-client-coop-nostd sessions areas are over their rows: the size debt of the 12-01 structural landing, being repaid lane by lane.
+'''

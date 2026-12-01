@@ -30,6 +30,7 @@ use crate::session::{z_loaned_session_t, EngineHold};
 /// and the key read and judged, the kind's place taken and filled, the entity declared. Answers
 /// the place, declared, or the code of the refusal, with nothing left held. Its last value says
 /// whether the door keeps no handle.
+#[cfg(any(feature = "query", feature = "connectivity", test))]
 pub(crate) type DeclareKind = unsafe fn(
     *const z_loaned_session_t,
     *const z_loaned_keyexpr_t,
@@ -98,6 +99,7 @@ pub(crate) struct EntityFacts {
 pub(crate) enum Declare {
     /// A place of the session's arena, written as the block's handle; for a background door let
     /// go of by the release the row names once declared.
+    #[cfg(any(feature = "query", feature = "connectivity", test))]
     Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
     /// A handle of the kind's own, which the kind writes whole into the owned block once declared
     /// (a publisher's: its session's engine and its write filter, [`DeclareInto`]). Not for a
@@ -175,6 +177,7 @@ pub(crate) unsafe fn declare(
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
     match row.declare {
+        #[cfg(any(feature = "query", feature = "connectivity", test))]
         Declare::Place(kind, let_go) => {
             // SAFETY: the caller's, which the row's kind relies on.
             let state = match unsafe { kind(zs, keyexpr, callback, options, row.background) } {
