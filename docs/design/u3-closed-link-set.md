@@ -563,6 +563,75 @@ the actions' table in the direct form (`TransportState::actions_cells`, the aren
 table, `ActionsCell`'s cell bytes in `engine.rs`); the round form keeps it, its links being
 tasks. The face's row grows by an `ActionsCell`, which the arena's tests read off `size_of`.
 
+**TL1d, as ruled (main session, 2026-12-01) and as landed.** The three forms above were ruled on
+the long-term basis; the step itself had landed on 2026-11-30:
+
+- *1, approved as proposed* (`a32d79d8a1`): the row's word `actions_placed` says whether the last
+  link's actions are present, set at the placement and cleared by the parts' drop of them; a dial
+  placed over present actions waits `Made` with its handshake owed (`handshake_owed`) and the look
+  after the pay begins it; `take_link` pays the place before the session's lock; `let_go` owes its
+  emptying. `link_life` is unchanged.
+- *2, the handle* (`72b2d36060`, `61edeaedc2`): a place the pump resolves per step is rejected,
+  as it moves the session core's seam for every runtime. `CoopActions` keeps its `Cell` arm only
+  while a real user holds it, and two do: the task form's links (`TransportState::make_wire`,
+  `wz_round`) and every session whose actions lie on the heap or in a cell of their own
+  (`owned_session::held_actions` for the drive loop's sessions, wz-session-lwip and a group's
+  driver; `SessionRuntime::wrap_actions`). Those two are the debt that retires `Cell`, paid in the
+  closed-set step (below); a direct face's actions are `Row` alone.
+- *3, approved*: `take_out` puts the record `Idle` before `slot.clear` (`61edeaedc2`), and in a
+  debug build `drop_link` asserts that the face's record holds no wire, written on lane U1's row
+  layout (`orw-s3-1130`: `DirectFace`, `LinkRx`, the pump's `PumpRows`) in the commit after this
+  note.
+
+**Retiring `CoopActions::Cell`, as ruled (main session, 2026-12-01).** Each holder that still makes
+`Cell` moves onto an owner's place, one commit for each, and the arm goes with the last:
+
+- *The task form's links* (`TransportState::make_wire`, `wz_round`, ruling b1): the link's end
+  (`RoundEnd`'s owners, which the face's `OwedSlot` keeps until the task's pass is over) owns the
+  actions' cell uncounted, and every handle on the actions is `Row`. The wire drops its session
+  before its end, and the task's handles go with the task before the owners. The snapshot's
+  `KernelCount`, which keeps a reading past the wire, holds a gate handle that resolves to nothing
+  once the owner retires the gate, as the direct form's does.
+- *The sessions the drive loop spawns* (`owned_session::held_actions`, wz-session-mcu's nodes,
+  wz-session-lwip, a group's driver, `SessionRuntime::wrap_actions`; ruling a2): the session's own
+  holders (its pump, its binding, its records) hold `Row` into the owner's cell, and the program is
+  handed a generational handle on the gate beside the actions, whose reads can fail. The open set's
+  promise that a send through a handle kept past the session finds no link and answers that its
+  writer went is then a type the program handles, not a count that keeps the actions alive. The
+  callers in wz-session-mcu and wz-session-lwip and the app layer's event sinks take the fallible
+  read. Keeping `Cell` for this profile, or a counted program handle (`SlotRef`'s form), were the
+  choices not taken.
+
+**Where the program's handle reads its gate (ruling g2, main session, 2026-12-01).** A gate beside
+the actions in the owner's cell is freed with them, so a handle kept past the session could not
+read it. The gates of the sessions a drive loop spawns lie in a table its runtime owns (lent cells,
+as the engine's session tables are), one slot for each session, each with a generation; the
+program's handle is the slot and the generation, counts nothing, and reads the actions only while
+the slot holds that generation. That the table outlives every handle is a rule of the types: the
+handle borrows the table's owner, or the table is `'static` where its runtime is (an MCU's
+executor, so a fixed table falls out of the same model). The number of slots is the runtime's
+configured bound on its sessions, and an open past it is refused naming that bound. A program
+closure that outlives a call (an event sink) takes its handle from the runtime it lives under.
+A gate in its own counted cell, and a process-wide table of its own bound, were the choices not
+taken.
+Each runtime form keeps its own sizing rule (ruling r1): a reserved runtime
+(`CoopRuntime::try_reserved`) lays out `rows.tasks` slots and refuses an open past them naming
+that bound; a growing one (`CoopRuntime::try_new`) grows its table in chunks that never move, as
+its task table grows with no bound; the slot profile's static runtime holds a fixed table.
+
+**The bundle a runtime wraps by value (ruling w1, main session, 2026-12-01).** `wrap_actions`, the
+seam `SessionLinkActions::new_generic` and `joined` make a session's handle through, has no runtime
+and no holder: a cooperative handle names a row somebody keeps and counts nothing, so there is no
+owner to make one of a bundle by value. It leaves `SessionRuntime` for a capability of its own,
+`WrapsActions` (wz-session-core `link`), which the tokio runtime and the core's test runtime
+implement and the cooperative runtime does not: the constructors that need it do not compile over
+a runtime that cannot answer them. Answering `HeapRefused` from the cooperative runtime, which
+names a refusal that is not one, was the choice not taken.
+
+With that the `Cell` arm had no maker left and went: `CoopActions` is one reference that counts
+nothing (`PlacedRef`), `Clone` and not `Copy` so that code written once for the slot profile's
+counted handle and for this one clones and lets go of a handle alike.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:

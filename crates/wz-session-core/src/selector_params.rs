@@ -138,10 +138,26 @@ pub fn param_value<'a>(params: &'a str, key: &str) -> Option<&'a str> {
 /// Every `(key, value)` of the list `params`, in order, each split as [`param_value`] splits it:
 /// the one walk a reader of several keys makes, as zenoh-pico's `_z_query_params_next` loop is.
 pub fn each_param(params: &str) -> impl Iterator<Item = (&str, &str)> {
-    trim_trailing(params)
-        .split(PARAM_LIST_SEPARATOR)
-        .filter(|p| !p.is_empty())
-        .map(split_kv)
+    let mut rest = trim_trailing(params);
+    core::iter::from_fn(move || next_param(&mut rest))
+}
+
+/// The next `(key, value)` of the list `rest` holds, `rest` moved past it and past the empty
+/// segments before it; `None` once the list is walked.
+// Out of line: every reader's loop calls this one body rather than holding a split of its own.
+#[inline(never)]
+fn next_param<'a>(rest: &mut &'a str) -> Option<(&'a str, &'a str)> {
+    loop {
+        let list: &'a str = rest;
+        if list.is_empty() {
+            return None;
+        }
+        let (segment, tail) = list.split_once(PARAM_LIST_SEPARATOR).unwrap_or((list, ""));
+        *rest = tail;
+        if !segment.is_empty() {
+            return Some(split_kv(segment));
+        }
+    }
 }
 
 /// zenoh's `split_once`: everything before the first `=` is the key, everything

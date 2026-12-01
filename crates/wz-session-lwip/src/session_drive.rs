@@ -22,7 +22,7 @@ pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 #[cfg(feature = "alloc")]
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey, HeldRefused};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::session_drive::OpenedLink;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
@@ -35,10 +35,10 @@ use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::BoxedLinkDriver;
 #[cfg(feature = "alloc")]
 use wz_session_core::link::RxFrame;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_session_core::link::{BoxedLinkDriver, HeapRefused};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::session_init_params::SessionInitParams;
 
@@ -182,17 +182,25 @@ where
     coop_drive::run_session(runtime, link, actions, entropy, clock, config, on_event)
 }
 
-/// The actions of a session over `opened`, a link of [`crate::LwipLinks`] its sink owns, opened
-/// with `params` on `clock`, and what the session's task keeps of the link ([`LwipLinkParts`]):
+/// A session over a link of [`crate::LwipLinks`] as [`session_actions`] makes it on the clock `C`:
+/// the key the program reads it through, and what the session's task keeps of the link and the
+/// actions.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type LwipSession<C> = (HeldKey<C, dyn BoxedLinkDriver, Shared>, LwipLinkParts<C>);
+
+/// A session over `opened`, a link of [`crate::LwipLinks`] its sink owns, opened with `params`
+/// on `clock`: the key the program reads the session through (`CoopRuntime::held`), and what the
+/// session's task keeps of the link and the actions ([`LwipLinkParts`]):
 /// `wz_runtime_coop::owned_session::owned_actions` over lwIP's open set. The actions send through
-/// a gate kept beside them, so a send made after the session's task let the link go finds no link.
-/// [`HeapRefused`] when the heap has no room for them, the link let go of.
+/// a gate kept beside them and go with the parts, so a key read after the session's task let them
+/// go reads nothing. [`HeldRefused`] when the heap has no room for them or the runtime holds as
+/// many sessions as it may, the link let go of.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub fn session_actions<C>(
     opened: OpenedLink<LwipPump>,
     params: SessionInitParams,
     clock: CoopTime<C>,
-) -> Result<(SessionHandle<C>, LwipLinkParts), HeapRefused>
+) -> Result<LwipSession<C>, HeldRefused>
 where
     C: ClockSource + 'static,
 {
@@ -200,15 +208,14 @@ where
 }
 
 /// Spawn one MCU session over lwIP onto `local` and return its join handle: the session over
-/// `link`, the parts [`session_actions`] made with `actions`, whose task lets the link go as it
-/// ends, after the session's pump (`wz_runtime_coop::owned_session::spawn_owned_session`).
+/// `link`, the parts [`session_actions`] made, whose task lets the link and the actions go as
+/// it ends, after the session's pump (`wz_runtime_coop::owned_session::spawn_owned_session`).
 /// Absent under `session-slot`, whose pump lives in a cell of a table and whose task is
 /// `wz_runtime_coop::session_drive::pump_task`.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub fn spawn_session<C, F>(
     local: &CoopLocalSet<C>,
-    link: LwipLinkParts,
-    actions: SessionHandle<C>,
+    link: LwipLinkParts<C>,
     entropy: SessionEntropy,
     clock: CoopTime<C>,
     config: SessionDriveConfig,
@@ -218,7 +225,7 @@ where
     C: ClockSource + 'static,
     F: FnMut(IterationEvent<'_, '_>) + 'static,
 {
-    spawn_owned_session(local, link, actions, entropy, clock, config, on_event)
+    spawn_owned_session(local, link, entropy, clock, config, on_event)
 }
 
 // The tests build sessions with `Rc` handles and sockets, the form every profile
@@ -298,7 +305,8 @@ mod tests {
     struct HeldDriver {
         driver: DriverHandle,
         actions: SessionHandle<FrozenClock>,
-        _hold: wz_runtime_coop::owned_session::OwnedLinkHold<
+        _hold: wz_runtime_coop::owned_session::SessionLinkHold<
+            FrozenClock,
             dyn BoxedLinkDriver,
             wz_runtime_coop::sync::Shared,
         >,
@@ -311,7 +319,7 @@ mod tests {
             panic!("a cell made just now has one handle");
         };
         let driver = owner.reference();
-        let (actions, hold) = wz_runtime_coop::owned_session::held_actions::<
+        let (actions, hold, _key) = wz_runtime_coop::owned_session::held_actions::<
             FrozenClock,
             dyn BoxedLinkDriver,
             wz_runtime_coop::sync::Shared,
@@ -550,7 +558,7 @@ mod tests {
         // The task's session runs over a link of the open set, which its sink owns.
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, parts) = session_actions(
+        let (_key, parts) = session_actions(
             crate::links::test_links(link.clone())
                 .open_acceptor(7453)
                 .expect("bind the session's port"),
@@ -577,7 +585,6 @@ mod tests {
         let handle = spawn_session(
             &local,
             parts,
-            actions,
             SessionEntropy::try_new(Dry).expect("the heap has room"),
             clock,
             SessionDriveConfig {
@@ -647,19 +654,19 @@ mod tests {
     fn established(
         sink: CellOwner<dyn BoxedLinkDriver>,
         clock: CoopTime<FrozenClock>,
-    ) -> wz_runtime_coop::owned_session::HeldSession<
+    ) -> wz_runtime_coop::owned_session::HeldParts<
         FrozenClock,
         dyn BoxedLinkDriver,
         wz_runtime_coop::sync::Shared,
     > {
-        let (actions, hold) = wz_runtime_coop::owned_session::held_actions::<
+        let (actions, hold, key) = wz_runtime_coop::owned_session::held_actions::<
             FrozenClock,
             dyn BoxedLinkDriver,
             wz_runtime_coop::sync::Shared,
         >(sink, test_params(), clock)
         .expect("the heap has room");
         actions.enter_established();
-        (actions, hold)
+        (actions, hold, key)
     }
 
     /// ARCHITECTURE section 9.1 on the MCU profile, the two ends joined: the real
@@ -688,7 +695,7 @@ mod tests {
         let push_through = |sink: CellOwner<dyn BoxedLinkDriver>| {
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let (actions, _hold) = established(sink, clock);
+            let (actions, _hold, _key) = established(sink, clock);
             actions.send_push_literal("home/lent", payload, true)
         };
         let delivered = |driver: &LwipUdpDriver| {
@@ -817,7 +824,7 @@ mod tests {
         let port = 7498;
         let peer = links.open_acceptor(port).expect("bind the peer");
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
-        let (actions, _owned) = session_actions(
+        let (_key, owned) = session_actions(
             links
                 .open_initiator(Locator::udp(core::net::SocketAddr::from((
                     [127, 0, 0, 1],
@@ -828,6 +835,8 @@ mod tests {
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
+        // The session's own handle on the actions, as its pump would hold it, the parts kept.
+        let actions = owned.actions().clone();
         actions.enter_established();
 
         // The peer's link is an acceptor's: an InitSyn header from the session's end binds it.
@@ -950,7 +959,7 @@ mod tests {
         let window = |sink: CellOwner<dyn BoxedLinkDriver>| {
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let (actions, _hold) = established(sink, clock);
+            let (actions, _hold, _key) = established(sink, clock);
             actions.batch_start().expect("batch_start");
             for payload in payloads {
                 actions

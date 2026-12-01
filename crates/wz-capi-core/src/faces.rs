@@ -7146,6 +7146,22 @@ impl SharedSession {
         self.clock.now_monotonic_ms()
     }
 
+    /// How this session walks a side subscription's deliveries through the column its route names.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn router(&self) -> crate::column::Router {
+        /// The session at `engine`'s clock.
+        ///
+        /// # Safety
+        /// `engine` is a session that stands.
+        unsafe fn now_of(engine: *const ()) -> u64 {
+            // SAFETY: the caller's.
+            unsafe { &*engine.cast::<SharedSession>() }.now_ms()
+        }
+        // SAFETY: the session's clock is read from any thread, and a row's callback is called only
+        // while the session that holds the row stands.
+        unsafe { crate::column::Router::new(core::ptr::from_ref(self).cast(), now_of) }
+    }
+
     /// Run `tick` every `period_ms` in a task of the `net` runtime, on the session's clock, until
     /// it answers `false` or [`Self::stop_ticker`] is called with the id returned.
     #[cfg(feature = "advanced")]

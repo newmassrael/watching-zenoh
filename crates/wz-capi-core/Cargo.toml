@@ -590,6 +590,7 @@ queryable = [
 # heap by nothing but what the program asks for.
 advanced = [
     "wz-capi-port/ext-listeners",
+    "wz-capi-port/column-sides",
     "timestamping",
     "wz-runtime-tokio/ext-pubsub-advanced-publisher",
     "wz-runtime-tokio/ext-pubsub-advanced-history",

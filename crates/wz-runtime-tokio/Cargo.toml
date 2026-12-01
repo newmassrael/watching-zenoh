@@ -406,6 +406,8 @@ ext-pubsub-advanced-subscriber = [
     "liveliness-token",
     "liveliness-subscriber",
     "wz-ext-pubsub/advanced-subscriber",
+    # The runtime walks the machine itself, which hands its samples and holes to its callbacks.
+    "wz-ext-pubsub/callback-outlet",
 ]
 # R311y82 — ext-pubsub-advanced-subscriber + the gap-recovery query plane:
 # turns the advanced subscriber's forward-gap handling from "miss + deliver"

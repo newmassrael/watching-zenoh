@@ -185,28 +185,6 @@ fn in_quiet_wait(session: &Engine) -> bool {
     begun > session.takes.quiet_waits_ended.load(Ordering::Acquire)
 }
 
-/// The least time a read task's quiet wait is to have before it a test's read is made behind it.
-const REST_LEFT_MS: usize = 1_000;
-
-/// Wait until the read task of `session` begins a quiet wait bounded at [`REST_LEFT_MS`] at least,
-/// after this call, and is in it: polled each millisecond, a read made at once then finds the task
-/// waiting with nearly all of that bound left. A wait already under way when the call is made may
-/// be about to end (its bound reached, a KeepAlive due), whose whole turn then holds the faces' read
-/// slots and hands the session's buffer back, so a read made then leads rather than waits behind;
-/// so may a short wait.
-fn until_fresh_rest_wait(session: &Engine) {
-    let before = begun(session);
-    until_reporting(
-        "a fresh rest wait of the read task",
-        &[("session", session)],
-        || {
-            begun(session) > before
-                && in_quiet_wait(session)
-                && session.takes.quiet_wait_bound_ms.load(Ordering::Acquire) >= REST_LEFT_MS
-        },
-    );
-}
-
 /// How many KeepAlives the faces of `session` sent.
 fn keep_alives(session: &Engine) -> usize {
     session.takes.keep_alives.load(Ordering::SeqCst)
@@ -240,7 +218,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
-/// does not rest (`CoopEngine::quiet_pass`), or a wait that leaves a face's link out
+/// does not rest (`CoopEngine::quiet_reading`), or a wait that leaves a face's link out
 /// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
@@ -349,7 +327,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// A listener's read task waits for its one quiet face's batches on the set it kept, gathering
 /// nothing under the session's lock for each: a run of puts, each its own batch, is waited for on
 /// the kept set at least once for every two puts. CONTROL: one take a put at least. Turned red by a
-/// read task that gathers its wait under the lock at every pass (`CoopEngine::pass_on_kept`
+/// read task that gathers its wait under the lock at every pass (`CoopEngine::kept_pass`
 /// answering `Gather`), or that ends its run on the kept set at its own face's input.
 #[test]
 fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
@@ -782,7 +760,7 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
-/// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
+/// costs (`CoopEngine::kept_pass` answering `Gather`), a lock take more or less on either side
 /// (a pass that takes the lock for the session's dues, `CoopEngine::quiet_dues`, as zenoh-pico's
 /// read task does not), a run's end that takes the lock after the callback
 /// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
@@ -960,119 +938,163 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
     );
 }
 
-/// A program's read made while the read task waits leading the session's reads, holding the
-/// session's buffer of waits, waits behind it and is served by the task's next pass: woken as that
-/// pass ends, not at its bound, it gathers no wait of its own and reads nothing itself, and the put
-/// the pass took is heard by then. CONTROL: the put is heard. Turned red by a pass that ends
-/// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `turn_rows`), which
-/// leaves the program's read asleep for its bound (`behind_woken` unmoved), or by a read that
-/// gathers a copy of the waits beside the task's (`behind_reads` unmoved).
+/// A program's read made while the read task sits in the reader's seat reads nothing and returns
+/// within its bound, the session's wait bound for a read of no bound of its own: it waits for the
+/// seat, not on the links, and is refused it. CONTROL: the read task waits in a quiet read, so it
+/// sits in the seat. Turned red by a read that waits on the links beside the task (`seat_refusals`
+/// unmoved, `readers_most` past one), or one that waits for the seat past its bound.
 #[test]
-fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
+fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
+    const BOUND_MS: u32 = 300;
     let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 60_000;
+        config.idle_wait_ms = BOUND_MS;
         config.lease_ms = 60_000;
     });
-    let heard = Arc::new(AtomicUsize::new(0));
-    let count = heard.clone();
+    let peer = client(&endpoint, 0xc3);
+    until("the client's face", || listener.faces_up() == 1);
+    until("CONTROL: the read task waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let refused = listener.takes.seat_refusals.load(Ordering::SeqCst);
+    let started = Instant::now();
+    let read = SessionDrive::read(&*listener, false);
+    let took = started.elapsed();
+    assert!(read.is_ok(), "the program's read answers the session open");
+    assert_eq!(
+        listener.takes.seat_refusals.load(Ordering::SeqCst) - refused,
+        1,
+        "the program's read found the seat taken and read nothing"
+    );
+    assert!(
+        took < Duration::from_millis(u64::from(BOUND_MS) * 10),
+        "the program's read returned within its bound of {BOUND_MS} ms ({took:?})"
+    );
+    assert_eq!(
+        listener.takes.readers_most.load(Ordering::SeqCst),
+        1,
+        "never two readers inside a pass"
+    );
+    drop(peer);
+}
+
+/// Sets `stop` as it drops, so the threads a test spawns end even where the test fails first.
+struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Two program threads read a listening session of two client links, each in a loop, with no read
+/// task: every put each client sends is handed out once, in the order it was sent, one reader
+/// at most is ever inside a pass, and every read returns within the session's wait bound, the
+/// one that found the seat taken as well. CONTROL: both threads read, and a read found the seat
+/// taken. Turned red by a read that reads beside another (a face handed between readers, or two
+/// readers' records counted twice), or one that waits for the seat past its bound.
+#[test]
+fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
+    const PUTS: u16 = 40;
+    const BOUND_MS: u32 = 200;
+    let listener = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa2),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        max_faces: 2,
+        idle_wait_ms: BOUND_MS,
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<(u8, u16)>::new()));
+    let into = heard.clone();
     listener
         .declare_entity_on_wire(
-            QUIET,
+            "demo/quiet/**",
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                        count.fetch_add(1, Ordering::SeqCst);
+                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        if let [from, high, low] = *sample.payload() {
+                            into.lock()
+                                .unwrap()
+                                .push((from, u16::from_be_bytes([high, low])));
+                        }
                     })
                 },
             },
         )
         .expect("the listener declares the subscriber");
-    let peer = client(&endpoint, 0xc3);
-    until_known(&peer);
-    until("the listener's face found quiet", || {
-        listener.quiet_faces() == 1
+    let count = || heard.lock().unwrap().len();
+    let refused = listener.takes.seat_refusals.load(Ordering::SeqCst);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let reads = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let (mut reads, mut longest) = (0usize, Duration::ZERO);
+                    while !stop.load(Ordering::SeqCst) {
+                        let started = Instant::now();
+                        SessionDrive::read(&*listener, false).expect("the session stays open");
+                        longest = longest.max(started.elapsed());
+                        reads += 1;
+                    }
+                    (reads, longest)
+                })
+            })
+            .collect();
+        let stopping = StopOnDrop(&stop);
+        let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+        for peer in &peers {
+            until_known(peer);
+        }
+        for n in 0..PUTS {
+            for (from, peer) in (0u8..).zip(&peers) {
+                let before = count();
+                let [high, low] = n.to_be_bytes();
+                peer.publish_on_wire_all(QUIET, &WireKey::literal(), &[from, high, low], &remote())
+                    .expect("a put the link carries");
+                until("the put heard", || count() > before);
+            }
+        }
+        drop(stopping);
+        let reads: Vec<_> = readers
+            .into_iter()
+            .map(|reader| reader.join().expect("a reading thread"))
+            .collect();
+        drop(peers);
+        reads
     });
-    until_fresh_rest_wait(&listener);
-    let behind = listener.takes.behind_reads.load(Ordering::SeqCst);
-    let woken = listener.takes.behind_woken.load(Ordering::SeqCst);
-    std::thread::scope(|scope| {
-        let read = scope.spawn(|| SessionDrive::read(&*listener, false));
-        until_reporting(
-            "the program's read behind the read task",
-            &[("listener", &*listener)],
-            || listener.reads_waiting_behind() == 1,
-        );
-        put(&peer);
-        until("the program's read served", || read.is_finished());
+    SessionDrive::close(&*listener);
+    for (reader, (made, longest)) in reads.iter().enumerate() {
+        assert!(*made > 0, "CONTROL: thread {reader} read");
         assert!(
-            read.join().expect("the program's read").is_ok(),
-            "the program's read answers the session open"
+            *longest < Duration::from_millis(u64::from(BOUND_MS) * 10),
+            "thread {reader}'s read outlived the bound of {BOUND_MS} ms ({longest:?})"
         );
-    });
-    assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: the put heard");
-    assert_eq!(
-        listener.takes.behind_reads.load(Ordering::SeqCst) - behind,
-        1,
-        "the program's read waited behind the read task"
-    );
-    assert_eq!(
-        listener.takes.behind_woken.load(Ordering::SeqCst) - woken,
-        1,
-        "woken by the read task's pass, not by its bound"
-    );
-    drop(peer);
-}
-
-/// When the read task stops while a program's read waits behind it, the task's last pass hands
-/// the session's buffer of waits back and wakes that read, and a read after it leads: it gathers
-/// its own wait on the links, behind no read. CONTROL: the program's read waits behind the task
-/// before the stop. Turned red by a run that ends holding the buffer (`turn_rows`'s hand-back
-/// once `again` is false), which leaves the read asleep for its bound (`behind_woken` unmoved)
-/// and the next read behind a reader that no longer runs.
-#[test]
-fn a_read_behind_the_read_task_leads_once_the_task_stops() {
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 60_000;
-        config.lease_ms = 60_000;
-    });
-    let peer = client(&endpoint, 0xc4);
-    until("the client's face", || listener.faces_up() == 1);
-    until("the listener's face found quiet", || {
-        listener.quiet_faces() == 1
-    });
-    until("the read task waiting", || in_quiet_wait(&listener));
-    let woken = listener.takes.behind_woken.load(Ordering::SeqCst);
-    std::thread::scope(|scope| {
-        let read = scope.spawn(|| SessionDrive::read(&*listener, false));
-        until("CONTROL: the program's read behind the read task", || {
-            listener.reads_waiting_behind() == 1
-        });
-        SessionDrive::stop_read_task(&*listener).expect("the read task stops");
-        until("the program's read woken", || read.is_finished());
-        assert!(
-            read.join().expect("the program's read").is_ok(),
-            "the program's read answers the session open"
-        );
-    });
-    assert_eq!(
-        listener.takes.behind_woken.load(Ordering::SeqCst) - woken,
-        1,
-        "woken by the task's hand-back, not by its bound"
-    );
-    let behind = listener.takes.behind_reads.load(Ordering::SeqCst);
-    let polls = listener.takes.polls.load(Ordering::SeqCst);
-    SessionDrive::step_once(&*listener, 10).expect("a step once the task stopped");
-    assert_eq!(
-        listener.takes.behind_reads.load(Ordering::SeqCst),
-        behind,
-        "the read leads: it waits behind no read"
-    );
+    }
     assert!(
-        listener.takes.polls.load(Ordering::SeqCst) > polls,
-        "it waits on the links itself"
+        listener.takes.seat_refusals.load(Ordering::SeqCst) > refused,
+        "CONTROL: a read found the seat taken"
     );
-    drop(peer);
+    assert_eq!(
+        listener.takes.readers_most.load(Ordering::SeqCst),
+        1,
+        "never two readers inside a pass"
+    );
+    let heard = heard.lock().unwrap();
+    for from in 0u8..2 {
+        let sent: Vec<u16> = heard
+            .iter()
+            .filter(|(by, _)| *by == from)
+            .map(|(_, n)| *n)
+            .collect();
+        assert_eq!(
+            sent,
+            (0..PUTS).collect::<Vec<_>>(),
+            "client {from}'s puts, each handed out once, in order"
+        );
+    }
 }
