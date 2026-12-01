@@ -1337,7 +1337,8 @@ mod asked {
 /// is told of as the member comes and as it goes.
 #[cfg(feature = "connectivity")]
 mod watched {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
 
     use wz_capi_port::{PeerLists, SessionDrive, SessionEngine};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
@@ -1400,30 +1401,72 @@ mod watched {
         SessionDrive::close(&*first);
     }
 
-    /// A watcher of `engine`'s faces, and what it was told, each change with the face it names.
-    fn watch(engine: &Engine) -> Told {
-        let told: Told = Arc::default();
+    /// What a watcher of a session's faces was told, each change with the face it names, and the
+    /// condition a test waits on for the next one: a wait ends at the change it waits for, however
+    /// long the session takes to make it.
+    #[derive(Default)]
+    struct Told {
+        changes: Mutex<Vec<(FaceEventKind, FaceSnapshot)>>,
+        came: Condvar,
+    }
+
+    impl Told {
+        /// How many times the watcher was told `kind` of the member whose zid is four bytes of
+        /// `member`.
+        fn times(&self, kind: FaceEventKind, member: u8) -> usize {
+            count(&self.changes.lock().unwrap(), kind, member)
+        }
+
+        /// Wait until the watcher was told `kind` of `member` `times` times. The bound is no
+        /// clock the session runs by: it only stops a run whose change never comes from hanging.
+        fn wait_for(&self, kind: FaceEventKind, member: u8, times: usize) {
+            let changes = self.changes.lock().unwrap();
+            let (changes, waited) = self
+                .came
+                .wait_timeout_while(changes, Duration::from_secs(120), |changes| {
+                    count(changes, kind, member) < times
+                })
+                .unwrap();
+            drop(changes);
+            assert!(
+                !waited.timed_out(),
+                "the watcher was never told {kind:?} of member {member} {times} time(s)"
+            );
+        }
+
+        /// The members the watcher was told came, in the order it was told.
+        fn arrivals(&self) -> Vec<u8> {
+            self.changes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(kind, _)| *kind == FaceEventKind::Up)
+                .map(|(_, face)| face.zid[0])
+                .collect()
+        }
+    }
+
+    /// How many of `changes` are `kind` of the member whose zid is four bytes of `member`.
+    fn count(changes: &[(FaceEventKind, FaceSnapshot)], kind: FaceEventKind, member: u8) -> usize {
+        changes
+            .iter()
+            .filter(|(told, face)| *told == kind && face.zid[..4] == [member; 4])
+            .count()
+    }
+
+    /// A watcher of `engine`'s faces, and what it is told.
+    fn watch(engine: &Engine) -> Arc<Told> {
+        let told = Arc::new(Told::default());
         let into = Arc::clone(&told);
         engine
             .watch_faces(FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, face: &FaceSnapshot| {
-                    into.lock().unwrap().push((kind, face.clone()));
+                    into.changes.lock().unwrap().push((kind, face.clone()));
+                    into.came.notify_all();
                 },
             )))
             .expect("an open session watches its faces");
         told
-    }
-
-    /// What a watcher was told of its session's faces.
-    type Told = Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>>;
-
-    /// How many times `told` holds `kind` of the member whose zid is four bytes of `member`.
-    fn times(told: &Told, kind: FaceEventKind, member: u8) -> usize {
-        told.lock()
-            .unwrap()
-            .iter()
-            .filter(|(told, face)| *told == kind && face.zid[..4] == [member; 4])
-            .count()
     }
 
     /// Every reader of the members reads them in the order they came, each a peer row of the
@@ -1440,26 +1483,17 @@ mod watched {
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
         SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        eventually("the first to list the third", || {
-            first.group_member_zids() == [vec![3u8; 4]]
-        });
+        told.wait_for(FaceEventKind::Up, 3, 1);
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        eventually("the first to list both, the third first", || {
-            first.group_member_zids() == [vec![3u8; 4], vec![2u8; 4]]
-        });
-        eventually("the watcher to be told both came", || {
-            times(&told, FaceEventKind::Up, 2) == 1
-        });
+        told.wait_for(FaceEventKind::Up, 2, 1);
 
-        let ups: Vec<u8> = told
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(kind, _)| *kind == FaceEventKind::Up)
-            .map(|(_, face)| face.zid[0])
-            .collect();
-        assert_eq!(ups, [3, 2], "told in the order they came");
+        assert_eq!(told.arrivals(), [3, 2], "told in the order they came");
+        assert_eq!(
+            first.group_member_zids(),
+            [vec![3u8; 4], vec![2u8; 4]],
+            "the walk of the members by key"
+        );
         let standing: Vec<u8> = (0..)
             .map_while(|at| SessionEngine::face_link_at(&*first, at))
             .map(|(row, _)| row.zid[0])
@@ -1502,34 +1536,23 @@ mod watched {
         let third = open_member(&network, 3, redialling(3)).expect("the third joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        eventually("the watcher to be told both came", || {
-            times(&told, FaceEventKind::Up, 2) == 1 && times(&told, FaceEventKind::Up, 3) == 1
-        });
+        told.wait_for(FaceEventKind::Up, 2, 1);
+        told.wait_for(FaceEventKind::Up, 3, 1);
 
         SessionDrive::close(&*second);
-        eventually("the watcher to be told the second went", || {
-            times(&told, FaceEventKind::Down, 2) == 1
-        });
+        told.wait_for(FaceEventKind::Down, 2, 1);
 
         network.cut(1);
-        eventually(
-            "the watcher to be told the third went with the group's session",
-            || times(&told, FaceEventKind::Down, 3) == 1,
-        );
-        eventually("the third to come back to the group joined anew", || {
-            times(&told, FaceEventKind::Up, 3) == 2
-        });
+        // The third goes with the group's session, and comes back to the group joined anew.
+        told.wait_for(FaceEventKind::Down, 3, 1);
+        told.wait_for(FaceEventKind::Up, 3, 2);
         assert_eq!(
             first.group_member_zids(),
             [vec![3u8; 4]],
             "the third, once, and not the second"
         );
-        assert_eq!(
-            times(&told, FaceEventKind::Down, 2),
-            1,
-            "the second's, once"
-        );
-        assert_eq!(times(&told, FaceEventKind::Down, 3), 1, "the third's, once");
+        assert_eq!(told.times(FaceEventKind::Down, 2), 1, "the second's, once");
+        assert_eq!(told.times(FaceEventKind::Down, 3), 1, "the third's, once");
         let snapshots: Vec<u8> = first
             .face_snapshots()
             .iter()
