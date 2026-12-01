@@ -1575,7 +1575,7 @@ struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
     placed: Option<RowPlace<SinkOf<L>, LinkWord>>,
     /// What a wait waits on for the link's input, read once as the pump is placed: how a pass that
     /// steps the face with no look tells whether the wait found the link ready
-    /// (`CoopEngine::row_step`). `None` while no pump is written.
+    /// (`CoopEngine::row_turn`). `None` while no pump is written.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     input_on: Option<wz_runtime_coop::session_drive::WaitOn>,
 }
@@ -2900,7 +2900,7 @@ impl wz_session_core::runtime_cell::WordCell for ReadAtomic {
 ///   publish's walk tries no leg on it (a row past the dial role's rests from its making, and is
 ///   woken where its slot is given a link and where it is given a face); and until when the face's
 ///   last look found it quiet (`CoopEngine::quiet_until`), so a read steps it with no look until
-///   then (`CoopEngine::row_step`). The kind and the rest are written under the session's lock,
+///   then (`CoopEngine::row_turn`). The kind and the rest are written under the session's lock,
 ///   outside the slot, as an attach holds that lock and not the face's slot; the quiet mark by
 ///   the look and cleared by a step that ended the link or staged a chain, each with the slot
 ///   held.
@@ -3575,11 +3575,11 @@ impl NotQuiet {
     ];
 }
 
-/// What a read's turn of a face came to (`CoopEngine::row_step`).
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+/// What a read's turn of a face came to (`CoopEngine::row_turn`).
 enum FaceStep {
     /// Stepped with no look, its look not due: the face's own entry of the wait, which a pass on
     /// the kept set waits on (`KeptWaits::own`).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     Quiet(Option<wz_runtime_coop::session_drive::WaitOn>),
     /// Looked at, as the look came to: what it came to is in the turn the step was handed.
     Looked,
@@ -3793,15 +3793,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.drive_link(face, core, slot, LinkInput::Open, now_us, &mut debt)?;
         }
         debt.pay(&face.site);
-        // The handshake's turns, each the turn a read makes of a face (`Self::face_turn`): its look
+        // The handshake's turns, each the turn a read makes of a face (`Self::row_turn`): its look
         // where due, the step of the pump, and the look the step owes where it moved the link; and
         // a wait for the link's next input or deadline after each that left the link down, handed
         // back by the next turn's look. The open returns at the turn that brought the link up.
         let mut wait = None;
         let mut turn = LinkTurn::UNSET;
         loop {
-            self.face_turn(face, slot, wait.take(), &mut turn)
-                .ok_or(OpenError::NoEndpoint)?;
+            self.row_turn(
+                face,
+                slot,
+                &mut wait,
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                None,
+                &mut turn,
+            )
+            .ok_or(OpenError::NoEndpoint)?;
             if let Some(why) = turn.end.take() {
                 return Err(why);
             }
@@ -4076,7 +4083,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// A read's turn of the rows after its wait (`Self::pump_wait`), `waited` what the wait left:
-    /// each face's row turned in the order of the face table (`Self::row_step`), a group's row
+    /// each face's row turned in the order of the face table (`Self::row_turn`), a group's row
     /// where it lies (`Self::group_turn`), the records handed out, the connections taken and the
     /// jobs run. The read as the turn left it, and whether the read task goes on to another pass
     /// on the kept set. `look_owed`: the first face is turned whole for the session's bookkeeping
@@ -4150,8 +4157,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 },
             };
             // A face found quiet is stepped with no look while its look owes it nothing.
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            match self.row_step(face, slot, &mut wait, pass.as_ref(), &mut turn) {
+            match self.row_turn(
+                face,
+                slot,
+                &mut wait,
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                pass.as_ref(),
+                &mut turn,
+            ) {
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 Some(FaceStep::Quiet(own)) => {
                     kept.own(own);
                     #[cfg(feature = "group")]
@@ -4165,11 +4179,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     read = Err(SessionClosed);
                     break;
                 }
-            }
-            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-            if self.face_turn(face, slot, wait.take(), &mut turn).is_none() {
-                read = Err(SessionClosed);
-                break;
             }
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             kept.whole();
@@ -4555,54 +4564,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Some((now_us, now_ms))
     }
 
-    /// A read's turn of `face`, its read slot held as `slot`, in a pass that found faces quiet at
-    /// `pass`'s reading: stepped with no look while its look is not due, read off its row and its
-    /// facts with nothing of the session held, else turned whole (`Self::face_turn`), the read's
-    /// buffer of waits `wait` handed back by the look. A face's look is not due while its last look
-    /// found it quiet and its quiet deadline is to come, its facts still say its link is
-    /// established and owes no write and waits for no buffer and is not over, no chain is staged
-    /// in its Router and neither its pump nor its due word came; a face the pass's wait did not
-    /// find ready and which holds no input is then served by nothing. A step that moved the link
-    /// (its pump ended, a chain staged) is looked at in the same turn, as a whole turn's step is,
-    /// and not left to the next read. `None` once the session closed.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn row_step(
-        &self,
-        face: &DirectFace<L, C>,
-        slot: &mut DirectSlot<L, C>,
-        wait: &mut Option<IdleWait>,
-        pass: Option<&QuietPass>,
-        turn: &mut LinkTurn,
-    ) -> Option<FaceStep> {
-        let Some(pass) = pass.filter(|pass| !self.look_due(face, slot, pass)) else {
-            return self
-                .face_turn(face, slot, wait.take(), turn)
-                .map(|()| FaceStep::Looked);
-        };
-        #[cfg(test)]
-        self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
-        let ready = pass.every
-            || face.site.facts().read().holds_input
-            || slot
-                .transport
-                .rx()
-                .input_on
-                .is_some_and(|on| pass.ready.contains(&on));
-        if ready {
-            self.pump_turn(face, slot, pass.now_us, pass.now_ms);
-        }
-        // A step that ended the pump made the life due at once (`Self::pump_turn`).
-        if pass.now_us < face.read.due.life_us() && slot.router().due_ms() == u64::MAX {
-            return Some(FaceStep::Quiet(slot.transport.rx().input_on));
-        }
-        #[cfg(test)]
-        self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
-        self.look(face, slot, wait.take(), turn)?;
-        Some(FaceStep::Looked)
-    }
-
     /// Whether `face`'s look is due at `pass`'s reading, read off its row and its facts with
-    /// nothing of the session held (`Self::row_step`): its quiet deadline came or no look found it
+    /// nothing of the session held (`Self::row_turn`): its quiet deadline came or no look found it
     /// quiet, its facts say its link owes a write, waits for a buffer, is over or not
     /// established, a chain is staged in its Router, or its pump's due or its due word came. A
     /// due word that came (re-armed from elsewhere, or a deadline to judge) is read by a whole
@@ -4630,7 +4593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The turn of a group's row `face`, `slot` the row's read slot, taken by a try before the
     /// session's lock as every read slot is: the row a walk of the rows reaches where it turns a
-    /// face's row through `Self::face_turn`. The holder first moves the group on under the
+    /// face's row through `Self::row_turn`. The holder first moves the group on under the
     /// session's lock (`Core::upkeep_group`: the end of its last session read, a join again whose
     /// time came made), then pays what the group's last join owed the row: the join's session
     /// built in the row (`DirectSlot::seat_group`). Each record a step reads is dispatched under the
@@ -5041,27 +5004,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Some(read.wait)
     }
 
-    /// A turn of `face`, its read slot held as `slot`, after the wait `wait` when this turn
-    /// hands it back: a look at the link's life where it is due (`Self::look`), a step of the
-    /// pump unless the look ended the session, then, where that step moved the link (its session
-    /// established, its pump ended) or the life's time came, the look the step owes, in this turn
-    /// and not left to the next read. What the turn came to is written in `turn`. `None` once
-    /// the session closed. The one turn of every face, out of line: each read turns a face
-    /// through this body, whether the table holds one face or many, having made the wait it
-    /// hands, and the open turns the dial role's face through it until the link is up.
+    /// A read's turn of `face`, its read slot held as `slot`, the read's buffer of waits `wait`
+    /// handed back by the turn's first look: the one turn of every face, out of line, whether the
+    /// table holds one face or many, and the open's turn of the dial role's face until its link
+    /// is up. Where a pass found faces quiet at `pass`'s reading (`threads`, with `listen` or
+    /// `group`) and the face's look is not due (`Self::look_due`), the face is stepped with no
+    /// look, read off its row and its facts with nothing of the session held: a face the pass's
+    /// wait did not find ready and which holds no input is served by nothing. Otherwise it is
+    /// turned whole: a look at the link's life where it is due (`Self::look`), then a step of the
+    /// pump unless the look ended the session. Either way a step that moved the link (its session
+    /// established, its pump ended, a chain staged) or the life's time coming is looked at in this
+    /// turn and not left to the next read. What the turn came to is written in `turn`. `None`
+    /// once the session closed.
     #[inline(never)]
-    fn face_turn(
+    fn row_turn(
         &self,
         face: &DirectFace<L, C>,
         slot: &mut DirectSlot<L, C>,
-        wait: Option<IdleWait>,
+        wait: &mut Option<IdleWait>,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
+            &QuietPass,
+        >,
         turn: &mut LinkTurn,
-    ) -> Option<()> {
+    ) -> Option<FaceStep> {
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if let Some(pass) = pass.filter(|pass| !self.look_due(face, slot, pass)) {
+            #[cfg(test)]
+            self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
+            let ready = pass.every
+                || face.site.facts().read().holds_input
+                || slot
+                    .transport
+                    .rx()
+                    .input_on
+                    .is_some_and(|on| pass.ready.contains(&on));
+            if ready {
+                self.pump_turn(face, slot, pass.now_us, pass.now_ms);
+            }
+            // A step that ended the pump made the life due at once (`Self::pump_turn`).
+            if pass.now_us < face.read.due.life_us() && slot.router().due_ms() == u64::MAX {
+                return Some(FaceStep::Quiet(slot.transport.rx().input_on));
+            }
+            #[cfg(test)]
+            self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
+            self.look(face, slot, wait.take(), turn)?;
+            return Some(FaceStep::Looked);
+        }
         #[cfg(test)]
         self.takes.face_turns.fetch_add(1, Ordering::Relaxed);
-        self.look(face, slot, wait, turn)?;
+        self.look(face, slot, wait.take(), turn)?;
         if turn.end.is_some() {
-            return Some(());
+            return Some(FaceStep::Looked);
         }
         let established = slot.established();
         self.pump_turn(face, slot, turn.now_us, turn.now_ms);
@@ -5069,7 +5062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // established the link's session is read by a look of the life.
         let moved = turn.now_us >= face.read.due.life_us() || (!established && slot.established());
         if !moved {
-            return Some(());
+            return Some(FaceStep::Looked);
         }
         #[cfg(test)]
         self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
@@ -5085,7 +5078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             turn.accepts |= accepts;
         }
         turn.brought_up |= brought_up;
-        Some(())
+        Some(FaceStep::Looked)
     }
 
     /// A look at `face`'s life where it is due (`Self::life_turn`), written in `turn`, and what
@@ -5497,13 +5490,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// owes or waits for now (`WireLook`) is not judged here: the step after this look changes
     /// it, and each quiet step and each pass on the kept set read it
     /// anew from the face's facts, stepping input the link holds and turning whole a face that
-    /// owes a write or waits for a buffer (`Self::row_step`, `Self::pass_on_kept`). Judged
+    /// owes a write or waits for a buffer (`Self::row_turn`, `Self::pass_on_kept`). Judged
     /// here, a look made before the step that read the link's last unit would leave the face
     /// unquiet with no look to come before the face's own due. Until then a read steps the
-    /// face with no look (`Self::row_step`), and the deadline is the earliest of the
+    /// face with no look (`Self::row_turn`), and the deadline is the earliest of the
     /// bookkeeping's due, the next job and the session's wait bound, which keeps every latency a
     /// look has. The face's own due is not read here: the step after this look moves the pump's,
-    /// and each quiet step reads it from the row (`Self::row_step`).
+    /// and each quiet step reads it from the row (`Self::row_turn`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_until(
         face: &DirectFace<L, C>,

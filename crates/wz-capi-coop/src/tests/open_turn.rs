@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The open's handshake in the simulated world (`tests::sim`), turned as a read turns a face
-//! (`CoopEngine::face_turn`): each turn looks at the link's life where it is due, steps the dial
+//! (`CoopEngine::row_turn`): each turn looks at the link's life where it is due, steps the dial
 //! role's pump, and looks again only where the step moved the link or the life's time came, and
 //! the open returns at the turn that brings the link up, waiting for nothing after the step that
 //! established it.

@@ -2165,7 +2165,7 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
-    /// The faces a read stepped with no look (`direct`, `CoopEngine::row_step`).
+    /// The faces a read stepped with no look (`direct`, `CoopEngine::row_turn`).
     #[cfg(all(
         not(wz_round),
         feature = "threads",

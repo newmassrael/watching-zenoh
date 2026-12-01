@@ -1261,7 +1261,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// or not the read waited. Each such read reads the clock once, for that look, and none for a
 /// wait. The CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held
 /// input that leaves the look at the life or the pump's due work to the next read that waits
-/// (`CoopEngine::face_turn`), or that still reads the clock for its wait (`link_wait`).
+/// (`CoopEngine::row_turn`), or that still reads the clock for its wait (`link_wait`).
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1969,7 +1969,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
 /// row that holds none; each turned whole, or stepped with no look where its last look found it
-/// quiet (`CoopEngine::row_step`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
+/// quiet (`CoopEngine::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
 /// would (`DirectFace::init_at`, `CoopEngine::read_faces` over `DirectFaces::turned`).
