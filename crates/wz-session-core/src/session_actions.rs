@@ -9360,8 +9360,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `handshake-stray-message = ignore` among them, overwrites nothing the step recorded; the
     /// Open's facts are taken the same way (`Self::admit_open_syn`, `Self::admit_open_ack`). A host
     /// or a test that stands a session at that step without its machine records an Init through
-    /// this as the admission would.
+    /// this as the admission would. Out of line: each read's admission is a body of its own, and
+    /// one record serves them all.
     #[cfg(feature = "codec-init-body")]
+    #[inline(never)]
     pub fn admit_init(&self, facts: &crate::inbound::ControlFacts<'_>) {
         match facts {
             #[cfg(feature = "codec-init-body")]
