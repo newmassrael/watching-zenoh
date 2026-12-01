@@ -1469,15 +1469,39 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
 
 /// Hand `messages`, the records of a reliable frame at SN 0 a test wrote owned, to `on_event` as
 /// the receive hands a frame (`deliver_frame_at_for_test`). Built where a test that hands
-/// frames is: one of a Push, or a reply over shared memory.
+/// frames is: the gate is the union of its callers' gates (a Push delivered, a subscriber's or a
+/// queryable's declaration or interest, a query answered, a liveliness token, a reconnect's
+/// interest), so that no feature set builds it without a caller, nor a caller without it.
 #[cfg(all(
     test,
     any(
-        feature = "codec-push",
+        all(feature = "codec-push", feature = "pubsub-put"),
+        feature = "declare-subscriber",
+        all(feature = "query-queryable", feature = "codec-response-final"),
+        all(feature = "liveliness-subscriber", feature = "liveliness-token"),
         all(
-            feature = "session-extshm",
-            feature = "query-get",
             feature = "query-queryable",
+            feature = "declare-queryable",
+            feature = "declare-final",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "session-matching",
+            feature = "query-queryable",
+            feature = "declare-queryable"
+        ),
+        all(feature = "session-reconnect", feature = "declare-interest"),
+        all(
+            feature = "transport-multicast",
+            feature = "codec-push",
+            feature = "declare-interest",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "transport-multicast",
+            feature = "transport-unicast",
+            feature = "codec-push",
+            feature = "query-get",
             feature = "codec-response-final"
         )
     )
@@ -1491,15 +1515,38 @@ pub(crate) fn deliver_frame_for_test(
 
 /// Hand `messages`, the records of a frame a test wrote owned, `reliable` and at `sn`, to
 /// `on_event` as the receive hands a frame: encoded, and each record lent where the frame lies
-/// (`driver_loop::lend_batch`).
+/// (`driver_loop::lend_batch`). Gated as `deliver_frame_for_test`, which calls it; every test
+/// that names a reliability or an SN is under that gate too.
 #[cfg(all(
     test,
     any(
-        feature = "codec-push",
+        all(feature = "codec-push", feature = "pubsub-put"),
+        feature = "declare-subscriber",
+        all(feature = "query-queryable", feature = "codec-response-final"),
+        all(feature = "liveliness-subscriber", feature = "liveliness-token"),
         all(
-            feature = "session-extshm",
-            feature = "query-get",
             feature = "query-queryable",
+            feature = "declare-queryable",
+            feature = "declare-final",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "session-matching",
+            feature = "query-queryable",
+            feature = "declare-queryable"
+        ),
+        all(feature = "session-reconnect", feature = "declare-interest"),
+        all(
+            feature = "transport-multicast",
+            feature = "codec-push",
+            feature = "declare-interest",
+            feature = "liveliness-token"
+        ),
+        all(
+            feature = "transport-multicast",
+            feature = "transport-unicast",
+            feature = "codec-push",
+            feature = "query-get",
             feature = "codec-response-final"
         )
     )
