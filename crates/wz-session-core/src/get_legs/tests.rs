@@ -415,3 +415,67 @@ fn a_legs_part_with_no_snapshots_and_no_own_queryables_holds_neither() {
     assert_eq!(ended, 1, "the face's loss ends its one leg");
     assert!(legs.queries.is_empty());
 }
+
+/// The legs part walks each kind of leg over its own relation: a get retired forgets its legs of
+/// both kinds, a leg that did not go out is let go of from the chain its kind and face name (none
+/// for a snapshot of the session's own queryables, or on a face the table does not hold), and a
+/// face lost or gone ends or lets go of its legs of both kinds. Turned red by a walk that reads one
+/// relation for both kinds (the snapshot left held, or a query let go of as a snapshot), or by a
+/// leg of the session's own queryables let go of from a face's chain.
+#[test]
+fn the_legs_part_walks_each_kind_over_its_own_relation() {
+    let mut legs =
+        Legs::<u8, u8, Profile, 8, GetLegs<u8, u8, Profile, 8>, OwnQueryables>::default();
+    let mut table = Table::default();
+    let id = request_id_at(1, 0);
+    assert!(legs.hold(GetKind::Query, &mut table, OWN, id, 7, 1));
+    assert_eq!(
+        legs.forget_on(GetKind::Snapshot, &mut table, OWN, 7),
+        0,
+        "no snapshot is held on the session's own queryables"
+    );
+    assert_eq!(
+        legs.forget_on(GetKind::Query, &mut table, 5, 7),
+        0,
+        "a face the table does not hold"
+    );
+    assert_eq!(legs.forget_on(GetKind::Query, &mut table, OWN, 7), 1);
+    assert_eq!(legs.own_get_of(id), None, "its own leg is let go of");
+    assert!(legs.queries.is_empty());
+
+    assert!(legs.hold(GetKind::Query, &mut table, 1, id, 7, 1));
+    assert!(legs.hold(GetKind::Query, &mut table, 2, id, 7, 1));
+    assert!(legs.hold(GetKind::Snapshot, &mut table, 1, id, 7, 1));
+    assert_eq!(
+        legs.forget_on(GetKind::Snapshot, &mut table, 2, 7),
+        0,
+        "face 2 holds the get's query leg, no snapshot leg"
+    );
+    legs.forget(7, &mut table);
+    assert!(legs.queries.is_empty() && legs.snapshots.is_empty());
+    assert!(table.0[1].queries.is_empty() && table.0[1].snapshots.is_empty());
+    assert!(table.0[2].queries.is_empty());
+
+    assert!(legs.hold(GetKind::Query, &mut table, 3, id, 4, 1));
+    assert!(legs.hold(GetKind::Snapshot, &mut table, 3, id, 5, 1));
+    let mut ended = std::vec::Vec::new();
+    legs.end_every_leg_of(&mut table.0[3], |get| ended.push(get));
+    ended.sort_unstable();
+    assert_eq!(ended, [4, 5], "one end for each kind's leg");
+    assert!(table.0[3].queries.is_empty() && table.0[3].snapshots.is_empty());
+    assert!(legs.queries.is_empty() && legs.snapshots.is_empty());
+
+    assert!(legs.hold(GetKind::Query, &mut table, 0, id, 4, 1));
+    assert!(legs.hold(GetKind::Snapshot, &mut table, 0, id, 5, 1));
+    assert!(legs.hold(GetKind::Query, &mut table, 1, id, 4, 1));
+    legs.let_go_of(|face| face == 0);
+    assert_eq!(
+        legs.queries.len(),
+        1,
+        "the query leg on the face that stays"
+    );
+    assert!(
+        legs.snapshots.is_empty(),
+        "the snapshot leg of the face that went"
+    );
+}
