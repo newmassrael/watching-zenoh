@@ -145,6 +145,33 @@ pub const fn interest_id_as_read(id: u64) -> InterestId {
     id as InterestId
 }
 
+/// The Interest ids a session asks its liveliness snapshots under: every id with this bit set,
+/// each the request id of its get under that bit ([`snapshot_interest_id`]). Every other Interest
+/// the session asks (a liveliness subscriber's, a matching listener's, a write filter's) takes an
+/// id below it ([`next_interest_id`]), so on one link a snapshot and any other Interest never
+/// share an id, and the answer to a snapshot is found by its get's row as a query's reply is, with
+/// no id registered per face.
+pub const SNAPSHOT_INTERESTS: InterestId = 1 << 31;
+
+/// The Interest id the liveliness snapshot of the get whose request id is `rid` is asked under:
+/// `rid` with [`SNAPSHOT_INTERESTS`] set, its row kept ([`request_row`]), so the answer names the
+/// get's row as a query's reply does.
+pub const fn snapshot_interest_id(rid: RequestId) -> InterestId {
+    SNAPSHOT_INTERESTS | rid
+}
+
+/// The value an Interest id counter moves to when the id it holds, `held`, is taken, or `None`
+/// once `held` reaches [`SNAPSHOT_INTERESTS`]: the space of a session's other Interests ends
+/// where its snapshots' begins, and stays spent there, as [`next_u32_id`] stays past `u32::MAX`.
+pub const fn next_interest_id(held: u64) -> Option<u64> {
+    if held < SNAPSHOT_INTERESTS as u64 {
+        // `held` is below the snapshots' first id here, so the next value fits.
+        Some(held.saturating_add(1))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +226,35 @@ mod tests {
             InterestId::MAX
         );
         assert_eq!(interest_id_as_read(u64::from(InterestId::MAX) + 3), 2);
+    }
+
+    /// An Interest counter hands out the id below the snapshots' first and then nothing, and stays
+    /// spent: a counter set past it (the whole `u32` space handed out) hands out nothing either.
+    /// Turned red by a `next_interest_id` bounded by `u32::MAX`, which hands a snapshot's id.
+    #[test]
+    fn an_interest_id_space_ends_below_the_snapshots_ids() {
+        let first = u64::from(SNAPSHOT_INTERESTS);
+        assert_eq!(next_interest_id(0), Some(1));
+        assert_eq!(next_interest_id(first - 1), Some(first));
+        assert_eq!(next_interest_id(first), None);
+        assert_eq!(next_interest_id(u64::from(u32::MAX) + 1), None);
+    }
+
+    /// A snapshot's Interest id is its get's request id with the top bit set, whatever that id's
+    /// serial: so it is never an id the Interest counter hands out, and two rows are two ids.
+    /// Turned red by a `snapshot_interest_id` that leaves the bit off, or masks the row.
+    #[test]
+    fn a_snapshots_interest_id_is_its_request_id_over_the_reserved_bit() {
+        for rid in [0, 1, request_id_at(5, 3), SNAPSHOT_INTERESTS - 1, u32::MAX] {
+            let id = snapshot_interest_id(rid);
+            assert_ne!(id & SNAPSHOT_INTERESTS, 0, "rid {rid:#x}");
+            assert_eq!(id & !SNAPSHOT_INTERESTS, rid & !SNAPSHOT_INTERESTS);
+            assert_eq!(request_row(id), request_row(rid), "the row is kept");
+        }
+        assert_ne!(
+            snapshot_interest_id(request_id_at(5, 3)),
+            snapshot_interest_id(request_id_at(5, 4))
+        );
     }
 
     /// A request id carries its row below its serial: the row read back is the row held, two
