@@ -952,37 +952,86 @@ IndRest ==
 IndInv == TypeOK /\ IndRest
 
 (***************************************************************************)
+(* What the refinement needs beyond IndInv: facts that hold in every       *)
+(* reachable state (AppTransportRefinement.tla proves RefInv inductive     *)
+(* given IndInv) and that the promise's guards read.                       *)
+(***************************************************************************)
+\* A drained the host took is not on a link whose close was called.
+\* @type: (Str) => Bool;
+R1(l) ==
+    (hostPh = "drained" /\ hostL = l) => closeCalls[l] = 0
+
+\* A send that ended the link is still out, or the machine left Open.
+\* @type: (Str) => Bool;
+R2(l) ==
+    fatal[l] /\ m[l] \in {"Open", "Blocked"} => SendHeld(l)
+
+\* The table's mark and the promise's ghost of a writable since the last send began agree.
+\* @type: (Str) => Bool;
+R3(l) ==
+    sinceBegin[l] = writableSince[l]
+
+\* A send out, or answered other than would-block, has seen no would-block since it began.
+\* @type: (Str) => Bool;
+R4(l) ==
+    \A w \in Writers : OnLink(w, l) /\ ~(tk[w].ph = "back" /\ tk[w].ans = "block") =>
+                          ~blockedAns[l]
+
+\* An open link with no send whose last send answered would-block saw a writable since.
+\* @type: (Str) => Bool;
+R5(l) ==
+    m[l] = "Open" /\ ~SendHeld(l) /\ blockedAns[l] => writableSince[l]
+
+\* While a send is out on a link that is still Open, the link is ended only by that send's answer.
+\* @type: (Str) => Bool;
+R6(l) ==
+    \A w \in Writers : OnLink(w, l) /\ fatal[l] /\ m[l] \in {"Open", "Blocked"} =>
+                          /\ tk[w].ph = "back"
+                          /\ \/ tk[w].ans \in {"closed", "failed"}
+                             \/ tk[w].ans = "took" /\ l \in Datagram /\ tk[w].k < tk[w].n
+
+RefInv == \A l \in Links : R1(l) /\ R2(l) /\ R3(l) /\ R4(l) /\ R5(l) /\ R6(l)
+
+(***************************************************************************)
 (* The promise                                                             *)
 (***************************************************************************)
+\* The call of the session's out on a link, and where the link stands, as the promise names them.
+\* Each is a chain of IF: the first condition that holds names the value.
 CallOf(l) ==
-    CASE closeOut[l] -> "close"
-      [] drainOut[l] -> "drained"
-      [] openOut[l] -> "open"
-      [] \E w \in Writers : tk[w].ph = "out" /\ tk[w].l = l -> "send"
-      [] OTHER -> "none"
+    IF closeOut[l] THEN "close"
+    ELSE IF drainOut[l] THEN "drained"
+    ELSE IF openOut[l] THEN "open"
+    ELSE IF \E w \in Writers : tk[w].ph = "out" /\ tk[w].l = l THEN "send"
+    ELSE "none"
 
 StOf(l) ==
-    CASE m[l] = "None" -> "none"
-      [] freed[l] -> "released"
-      [] m[l] = "Opening" -> "opening"
-      [] m[l] \in {"Open", "Blocked"} -> "up"
-      [] m[l] = "Closing" -> "closing"
-      [] closeDue[l] \/ closeOut[l] \/ (hostPh = "close" /\ hostL = l) -> "closing"
-      [] closeCalls[l] > 0 -> "released"
-      [] released[l] /\ (CallOf(l) # "none" \/ (hostPh # "idle" /\ hostL = l)) -> "leaving"
-      [] released[l] -> "released"
-      [] OTHER -> "gone"
+    IF m[l] = "None" THEN "none"
+    ELSE IF freed[l] THEN "released"
+    ELSE IF m[l] = "Opening" THEN "opening"
+    ELSE IF m[l] \in {"Open", "Blocked"} THEN "up"
+    ELSE IF m[l] = "Closing" THEN "closing"
+    ELSE IF closeDue[l] \/ closeOut[l] \/ (hostPh = "close" /\ hostL = l) THEN "closing"
+    ELSE IF closeCalls[l] > 0 THEN "released"
+    ELSE IF released[l] /\ (CallOf(l) # "none" \/ (hostPh # "idle" /\ hostL = l))
+         THEN "leaving"
+    ELSE IF released[l] THEN "released"
+    ELSE "gone"
+
+\* A drained the table owes, or one the host took and has not called.
+DrainOwedOf(l) == drainDue[l] \/ (hostPh = "drained" /\ hostL = l)
+
+AbsSt == [l \in Links |-> StOf(l)]
+AbsCall == [l \in Links |-> CallOf(l)]
+AbsCloseCalled == [l \in Links |-> closeCalls[l] > 0]
+AbsDrainOwed == [l \in Links |-> DrainOwedOf(l)]
 
 S == INSTANCE AppTransportService WITH
-        st <- [l \in Links |-> StOf(l)],
-        call <- [l \in Links |-> CallOf(l)],
-        openCalled <- openCalled,
-        closeCalled <- [l \in Links |-> closeCalls[l] > 0],
+        st <- AbsSt, call <- AbsCall,
+        openCalled <- openCalled, closeCalled <- AbsCloseCalled,
         wanted <- wanted, taken <- taken, offEnd <- offEnd,
         blockedAns <- blockedAns, writableSince <- writableSince, failedAns <- fatal,
         handed <- handed, read <- read, given <- given,
-        refusedFull <- refusedFull,
-        drainOwed <- [l \in Links |-> drainDue[l] \/ (hostPh = "drained" /\ hostL = l)]
+        refusedFull <- refusedFull, drainOwed <- AbsDrainOwed
 
 Refines == S!Spec
 ====
