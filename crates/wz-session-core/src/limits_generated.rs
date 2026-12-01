@@ -410,6 +410,28 @@ const _: LimitDomain = MaxDeclWatches::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxDeclWatchesHeld = Limited<MaxDeclWatches, { MaxDeclWatches::HELD }>;
 
+/// `PLAN_SLOTS`: The operations of a session of the C ABI's cooperative engine that write
+/// to its faces at once: each decides what it sends under the session's lock into one of
+/// these slots, reserved when the session opens, and writes it to each face after the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanSlots;
+
+impl LimitSpec for PlanSlots {
+    type Value = Quota;
+    const LIMIT: &'static str = "PLAN_SLOTS";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = lent_capacity(caps::PLAN_SLOTS);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = PlanSlots::DOMAIN;
+
+/// How `PLAN_SLOTS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type PlanSlotsHeld = Limited<PlanSlots, { PlanSlots::HELD }>;
+
 /// `MAX_TRANSPORT_EVENTS_LISTENERS`: The transport events listeners a session holds at
 /// once, each told when a transport to a peer opens or closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1834,6 +1856,7 @@ impl SessionLimits {
         limits.keep(&MaxQueriersHeld::build_default());
         limits.keep(&MaxMatchingListenersHeld::build_default());
         limits.keep(&MaxDeclWatchesHeld::build_default());
+        limits.keep(&PlanSlotsHeld::build_default());
         limits.keep(&MaxTransportEventsListenersHeld::build_default());
         limits.keep(&MaxLinkEventsListenersHeld::build_default());
         limits.keep(&MaxDeclaredKeyexprsHeld::build_default());
@@ -2436,6 +2459,23 @@ impl SessionLimits {
     /// Selects `MAX_DECL_WATCHES`, when the build's domain holds `value`.
     pub fn select_max_decl_watches(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxDeclWatchesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `PLAN_SLOTS` as this snapshot holds it.
+    pub const fn plan_slots(&self) -> Quota {
+        self.plan_slots_held().get()
+    }
+
+    /// `PLAN_SLOTS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn plan_slots_held(&self) -> PlanSlotsHeld {
+        self.limit()
+    }
+
+    /// Selects `PLAN_SLOTS`, when the build's domain holds `value`.
+    pub fn select_plan_slots(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&PlanSlotsHeld::select(value)?);
         Ok(())
     }
 
@@ -3555,8 +3595,14 @@ unsafe impl LimitField<SessionLimits> for MaxDeclWatches {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxTransportEventsListeners {
+unsafe impl LimitField<SessionLimits> for PlanSlots {
     const WORD: usize = word_after::<MaxDeclWatches, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxTransportEventsListeners {
+    const WORD: usize = word_after::<PlanSlots, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3872,7 +3918,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 70;
+pub const SESSION_LIMIT_COUNT: usize = 71;
 
 /// Every limit of [`SessionLimits`] as a reader that names it by its id sees it, in the order of
 /// its words.
@@ -3894,6 +3940,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxQueriers>(),
     LimitEntry::of::<MaxMatchingListeners>(),
     LimitEntry::of::<MaxDeclWatches>(),
+    LimitEntry::of::<PlanSlots>(),
     LimitEntry::of::<MaxTransportEventsListeners>(),
     LimitEntry::of::<MaxLinkEventsListeners>(),
     LimitEntry::of::<MaxDeclaredKeyexprs>(),
