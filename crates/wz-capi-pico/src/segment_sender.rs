@@ -125,11 +125,28 @@ unsafe fn result_out(
     Out::of(result).map(Some)
 }
 
-/// The options of [`zext_segment_sender_put`].
+/// The options of [`zext_segment_sender_put`], sized by the program (`crate::sized_options`).
 #[repr(C)]
 pub struct zext_segment_put_options_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
     /// The timestamp every piece carries, BORROWED for the call; null for none.
     pub timestamp: *const z_timestamp_t,
+}
+
+impl Default for zext_segment_put_options_t {
+    /// No timestamp, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            timestamp: core::ptr::null(),
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and a null timestamp is the absent one.
+unsafe impl crate::sized_in::SizedIn for zext_segment_put_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// What [`zext_segment_sender_split`] hands each piece to, with the caller's context. A return
@@ -275,17 +292,14 @@ pub unsafe extern "C" fn zext_segment_sender_new(
     })
 }
 
-/// Fill in the default put options: no timestamp.
+/// Fill in the default put options, no timestamp, no further than the program's `struct_size`
+/// (`crate::sized_options::write_default`).
 ///
 /// # Safety
-/// `this_` is null or writable.
+/// `this_` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_segment_put_options_default(this_: *mut zext_segment_put_options_t) {
-    if !this_.is_null() {
-        *this_ = zext_segment_put_options_t {
-            timestamp: core::ptr::null(),
-        };
-    }
+    crate::sized_options::write_default(this_, &zext_segment_put_options_t::default());
 }
 
 /// Split one message with the sender behind `this_`, handing each piece to `emit`, and report it
@@ -402,10 +416,20 @@ pub unsafe extern "C" fn zext_segment_sender_put(
             }
             return Z_ERR_NULL;
         }
-        let timestamp = if options.is_null() {
-            core::ptr::null()
+        let read = if options.is_null() {
+            Ok(Default::default())
         } else {
-            (*options).timestamp
+            crate::sized_in::read_in(options)
+        };
+        let timestamp = match read {
+            Ok(options) => options.timestamp,
+            Err(code) => {
+                clear_refusal(refusal);
+                if let Some(result) = &result {
+                    result.put(&zext_segment_result_t::default());
+                }
+                return code;
+            }
         };
         let put = |piece: &[u8]| -> Result<(), ZResult> {
             let mut payload = z_owned_bytes_t::null_value();
@@ -609,6 +633,24 @@ pub unsafe extern "C" fn zext_internal_segment_sender_check(
 
 #[cfg(test)]
 mod tests {
+
+    /// The options are sized by the program: the default door writes no further than the program's
+    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
+    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
+    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
+    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    #[test]
+    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_segment_put_options_t::default(),
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_segment_put_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(&zext_segment_put_options_t::default(), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+        });
+    }
     use super::*;
 
     /// Both doors refuse, untouched, a result a byte short of its struct, before the sender is

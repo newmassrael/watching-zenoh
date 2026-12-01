@@ -22,6 +22,14 @@
  * was when it took its size, or as its own text says) with Z_EINVAL, writing
  * nothing; and it refuses a struct read from the program that is longer than
  * the library's and sets a byte past it with ZEXT_ERR_UNSUPPORTED.
+ *
+ * An options struct's *_default writes the library's defaults no further than
+ * struct_size, leaving struct_size and the program's bytes past the library's
+ * struct as they were, and writes nothing for a struct_size short of the
+ * base: zero the struct and set struct_size before asking for the defaults,
+ * e.g. zext_e2e_sender_options_t o = {.struct_size = sizeof o}; so a field
+ * this library does not have reads as unset. A door that takes options reads
+ * them under the rule above.
  */
 
 #ifndef ZEXT_H
@@ -471,6 +479,7 @@ typedef struct zext_segment_result_t {
 /* The options of a put. timestamp is a const z_timestamp_t *, BORROWED for the
  * call, that every piece carries; NULL for none. */
 typedef struct zext_segment_put_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const void *timestamp;
 } zext_segment_put_options_t;
 
@@ -790,6 +799,7 @@ typedef struct zext_moved_e2e_sender_t {
 } zext_moved_e2e_sender_t;
 
 typedef struct zext_e2e_sender_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint64_t first_counter; /* the first frame of every stream carries it */
   size_t streams;         /* how many streams, at least 1 */
   zext_e2e_rollover_t rollover; /* ZEXT_E2E_ROLLOVER_* */
@@ -901,6 +911,7 @@ typedef struct zext_moved_e2e_receiver_t {
 } zext_moved_e2e_receiver_t;
 
 typedef struct zext_e2e_receiver_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
                              0 for the profile's own */
   const uint64_t *senders; /* the bound list, BORROWED for the call */
@@ -1040,6 +1051,7 @@ typedef struct zext_moved_instance_keyer_t {
 } zext_moved_instance_keyer_t;
 
 typedef struct zext_instance_keyer_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *storage;      /* the last values, value_capacity bytes per
                             instance; the program's, valid and untouched until
                             the keyer is dropped */
@@ -1443,6 +1455,7 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
 #define ZEXT_REPLAY_NO_SUBSCRIBER 255
 
 typedef struct zext_replay_shape_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   size_t frame_max;   /* the longest frame kept, at least 1 */
   uint32_t depth;     /* frames per instance, 1 to REPLAY_DEPTH_MAX */
   uint32_t instances; /* at least 1 */
@@ -1463,6 +1476,7 @@ typedef struct zext_replay_publisher_counts_t {
  * next number: answers are numbered on, back to first_transfer only past the
  * largest number the field holds. */
 typedef struct zext_replay_serve_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *segment_profile;
   const char *segment_values;
   uint64_t first_transfer;
@@ -1574,6 +1588,7 @@ typedef void zext_replay_deliver_fn(void *context,
 typedef void zext_replay_drop_fn(void *context);
 
 typedef struct zext_replay_subscriber_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   zext_replay_publisher_slot_t *slots; /* at least one row */
   size_t slot_count;
   uint8_t *held;    /* under hold-back: cells of 4 + held_cell bytes */
@@ -2696,6 +2711,7 @@ bool zext_internal_payload_schema_check(
  * 0), at least zext_message_payload_storage_size(fields, bytes), the
  * program's and untouched until the payload is dropped. */
 typedef struct zext_message_payload_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *storage;
   size_t storage_len;
   size_t fields; /* values held at once */

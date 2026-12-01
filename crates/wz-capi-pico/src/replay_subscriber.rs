@@ -169,6 +169,8 @@ pub type zext_replay_drop_fn = unsafe extern "C" fn(context: *mut c_void);
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_replay_subscriber_options_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_options`).
+    pub struct_size: usize,
     /// The program's table of publishers, `slot_count` rows, owned by the subscriber while it
     /// lives; at least one row.
     pub slots: *mut zext_replay_publisher_slot_t,
@@ -202,6 +204,7 @@ pub struct zext_replay_subscriber_options_t {
 impl Default for zext_replay_subscriber_options_t {
     fn default() -> Self {
         Self {
+            struct_size: core::mem::size_of::<Self>(),
             slots: core::ptr::null_mut(),
             slot_count: 0,
             held: core::ptr::null_mut(),
@@ -217,6 +220,12 @@ impl Default for zext_replay_subscriber_options_t {
             segment_profile: core::ptr::null(),
         }
     }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no table, no
+// clock), which the door refuses or reads as it reads a program's.
+unsafe impl crate::sized_in::SizedIn for zext_replay_subscriber_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// What a subscriber counted, written into a struct the program sized (`crate::sized`).
@@ -859,14 +868,13 @@ unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> Option<Rece
 /// 0, the library's clock, and no deadlines (the program states them).
 ///
 /// # Safety
-/// `this_` is null or writable.
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::sized_options::write_default`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     this_: *mut zext_replay_subscriber_options_t,
 ) {
-    if !this_.is_null() {
-        *this_ = zext_replay_subscriber_options_t::default();
-    }
+    crate::sized_options::write_default(this_, &zext_replay_subscriber_options_t::default());
 }
 
 /// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
@@ -945,7 +953,10 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         if wz_session_core::keyexpr_canon::outbound_key_gate(&replay_key).is_err() {
             return refuse(Z_ERR_INVALID);
         }
-        let options = *options;
+        let options = match crate::sized_in::read_in(options) {
+            Ok(options) => options,
+            Err(code) => return refuse(code),
+        };
         let joiner = match policy.reply_shape {
             ReplayReplyShape::FramePerSample => None,
             ReplayReplyShape::Segmented => {
@@ -1249,6 +1260,28 @@ pub unsafe extern "C" fn zext_internal_replay_subscriber_check(
 
 #[cfg(test)]
 mod tests {
+
+    /// The options are sized by the program: the default door writes no further than the program's
+    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
+    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
+    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
+    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    #[test]
+    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_replay_subscriber_options_t::default(),
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_replay_subscriber_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(
+            &zext_replay_subscriber_options_t::default(),
+            Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes.
+                unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+            },
+        );
+    }
     use super::*;
 
     #[cfg(target_pointer_width = "64")]

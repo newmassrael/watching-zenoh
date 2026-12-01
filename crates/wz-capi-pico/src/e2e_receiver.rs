@@ -90,6 +90,8 @@ pub struct zext_moved_e2e_receiver_t {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_e2e_receiver_options_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_options`).
+    pub struct_size: usize,
     /// The largest gap, in place of the profile's own and at most its ceiling; 0 for the
     /// profile's.
     pub max_gap: u64,
@@ -108,6 +110,7 @@ pub struct zext_e2e_receiver_options_t {
 impl Default for zext_e2e_receiver_options_t {
     fn default() -> Self {
         Self {
+            struct_size: core::mem::size_of::<Self>(),
             max_gap: 0,
             senders: core::ptr::null(),
             senders_len: 0,
@@ -115,6 +118,12 @@ impl Default for zext_e2e_receiver_options_t {
             keying: ZEXT_E2E_KEYING_INDEXED,
         }
     }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
+// refuses or reads as it reads a program's.
+unsafe impl crate::sized_in::SizedIn for zext_e2e_receiver_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// The verdict on one frame, as C reads it, written into a struct the program sized
@@ -234,14 +243,13 @@ unsafe fn sender_keying(_options: &zext_e2e_receiver_options_t) -> Result<Keying
 /// Fill in the default receiver options: one stream named by the caller, the profile's gap.
 ///
 /// # Safety
-/// `this_` is null or writable.
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::sized_options::write_default`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_receiver_options_default(
     this_: *mut zext_e2e_receiver_options_t,
 ) {
-    if !this_.is_null() {
-        *this_ = zext_e2e_receiver_options_t::default();
-    }
+    crate::sized_options::write_default(this_, &zext_e2e_receiver_options_t::default());
 }
 
 /// A receiver of the frames the profile `profile_json` describes, made as `options` says (null:
@@ -292,10 +300,14 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
             };
             Some(text)
         };
-        let options = if options.is_null() {
-            zext_e2e_receiver_options_t::default()
+        let read = if options.is_null() {
+            Ok(Default::default())
         } else {
-            *options
+            crate::sized_in::read_in(options)
+        };
+        let options = match read {
+            Ok(options) => options,
+            Err(code) => return code,
         };
         let keying = match options.keying {
             ZEXT_E2E_KEYING_INDEXED => Keying::Indexed {
@@ -540,6 +552,24 @@ pub unsafe extern "C" fn zext_internal_e2e_receiver_check(
 
 #[cfg(test)]
 mod tests {
+
+    /// The options are sized by the program: the default door writes no further than the program's
+    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
+    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
+    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
+    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    #[test]
+    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_e2e_receiver_options_t::default(),
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_e2e_receiver_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(&zext_e2e_receiver_options_t::default(), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+        });
+    }
     use super::*;
 
     /// A verdict is refused, untouched, to a struct a byte short of its own, before the receiver

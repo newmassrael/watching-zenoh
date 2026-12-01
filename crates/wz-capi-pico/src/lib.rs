@@ -664,8 +664,37 @@ mod sim_world;
 ))]
 mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
-#[cfg(any(feature = "app-transport", feature = "time-base"))]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "segment-sender",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "instance-key",
+            feature = "message-payload",
+            feature = "replay-cache"
+        )
+    )
+))]
 mod sized_in;
+// The options structs of the doors: the defaults written into one the program sized.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "instance-key",
+            feature = "message-payload",
+            feature = "replay-cache"
+        )
+    )
+))]
+mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 // Reception supervision per stream: wz doors (`zext.h`) of the unstable surface, over the

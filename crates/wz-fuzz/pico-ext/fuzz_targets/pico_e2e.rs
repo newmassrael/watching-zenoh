@@ -66,6 +66,7 @@ fuzz_target!(|data: &[u8]| {
     let expected = (choices & 4 != 0).then_some(&values);
 
     let mut sender_options: zext_e2e_sender_options_t = unsafe { core::mem::zeroed() };
+    sender_options.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
     // SAFETY: `sender_options` is writable.
     unsafe { zext_e2e_sender_options_default(&mut sender_options) };
     sender_options.first_counter = first_counter;
@@ -115,6 +116,7 @@ fuzz_target!(|data: &[u8]| {
 
 fn receiver_options(streams: usize, max_gap: u64, keying: u8) -> zext_e2e_receiver_options_t {
     let mut options: zext_e2e_receiver_options_t = unsafe { core::mem::zeroed() };
+    options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
     // SAFETY: `options` is writable.
     unsafe { zext_e2e_receiver_options_default(&mut options) };
     options.streams = streams;

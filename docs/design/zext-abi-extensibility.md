@@ -34,10 +34,13 @@ was wrong, read from the struct names and not from their members, and is correct
   struct's base is refused with `Z_EINVAL`; a larger one is taken only when every byte past the
   library's struct is zero, else refused with `ZEXT_ERR_UNSUPPORTED` (-3), since a program that sets a
   member expects it to act.
-- **An options struct's `*_default`** writes the library's defaults up to `min(struct_size, sizeof)`
-  and zeroes the program's bytes past them up to `struct_size`, which it leaves as the program set it;
-  so a door then refuses a member the program set that this library does not have. A `struct_size`
-  under the base is written nothing (the door the options go to refuses them).
+- **An options struct's `*_default`** writes the library's defaults up to `min(struct_size, sizeof)`,
+  leaving `struct_size` and the program's bytes past the library's struct as they were: the program
+  zeroes its struct and sets `struct_size` before it asks (`{.struct_size = sizeof o}`), so a door then
+  reads a member this library does not have as unset, and refuses one the program set. Writing
+  nothing past the library's own struct keeps a `struct_size` the program never set from becoming a
+  write over the program's memory. A `struct_size` under the base is written nothing (the door the
+  options go to refuses them).
 - **A struct the library hands the program's callback** (library-allocated, valid during the call):
   the library sets `struct_size` to the bytes it filled, and a program built against a later header
   reads a member only when its `offsetof` lies under `struct_size`.

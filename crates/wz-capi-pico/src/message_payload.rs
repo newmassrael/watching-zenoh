@@ -115,6 +115,8 @@ pub struct zext_moved_message_payload_t {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_message_payload_options_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_options`).
+    pub struct_size: usize,
     /// `storage_len` bytes the payload keeps its values in, at least
     /// `zext_message_payload_storage_size(fields, bytes)`. The PROGRAM's, and it must stay valid
     /// and untouched until the payload is dropped. May be null when that size is 0.
@@ -132,12 +134,18 @@ pub struct zext_message_payload_options_t {
 impl Default for zext_message_payload_options_t {
     fn default() -> Self {
         Self {
+            struct_size: core::mem::size_of::<Self>(),
             storage: core::ptr::null_mut(),
             storage_len: 0,
             fields: 0,
             bytes: 0,
         }
     }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
+unsafe impl crate::sized_in::SizedIn for zext_message_payload_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// The storage a payload of `fields` values and `bytes` bytes takes wherever the program's
@@ -546,14 +554,13 @@ pub unsafe extern "C" fn zext_internal_payload_schema_check(
 /// Fill in the default payload options: a storage of no value and no byte.
 ///
 /// # Safety
-/// `this_` is null or writable.
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
+/// (`crate::sized_options::write_default`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_options_default(
     this_: *mut zext_message_payload_options_t,
 ) {
-    if !this_.is_null() {
-        *this_ = zext_message_payload_options_t::default();
-    }
+    crate::sized_options::write_default(this_, &zext_message_payload_options_t::default());
 }
 
 /// How many bytes of storage a payload of `fields` values and `bytes` bytes takes, wherever the
@@ -620,10 +627,10 @@ pub unsafe extern "C" fn zext_message_payload_new(
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
-        if options.is_null() {
-            return Z_ERR_NULL;
-        }
-        let options = *options;
+        let options = match crate::sized_in::read_in(options) {
+            Ok(options) => options,
+            Err(code) => return code,
+        };
         let store = match ProgramStore::lay(
             options.storage,
             options.storage_len,
@@ -1206,4 +1213,32 @@ pub unsafe extern "C" fn zext_internal_message_payload_check(
     this_: *const zext_owned_message_payload_t,
 ) -> bool {
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
+}
+
+#[cfg(test)]
+mod sized_tests {
+    use super::*;
+    use crate::result::Z_OK;
+
+    /// The options are sized by the program: the default door writes no further than the program's
+    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
+    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
+    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
+    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    #[test]
+    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_message_payload_options_t::default(),
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_message_payload_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(
+            &zext_message_payload_options_t::default(),
+            Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes.
+                unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+            },
+        );
+    }
 }
