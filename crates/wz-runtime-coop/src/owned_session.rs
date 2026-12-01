@@ -31,13 +31,16 @@ use crate::session_runtime::{CoopActions, EntropyOf, GatedHold, RowCell, Session
 use crate::sync::LockKind;
 use crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 
-/// A session's actions and the gate every send of them resolves the session's link through, in
-/// one cell ([`owned_actions`]): the gate lies as long as the last handle on the actions, so a
-/// send made after the link's owner let it go finds the gate retired. Dropped in the order
-/// declared, the actions first, then the gate, which nothing reads after.
+/// A session's actions and the handle on the gate every send of them resolves the session's link
+/// through ([`owned_actions`]): the gate lies as long as the last handle on the actions, so a send
+/// made after the link's owner let it go finds the gate retired. The gate lies in a cell of its
+/// own and not in this value: the actions' link holds a place on it, which its drop still reads
+/// (`LinkTx`'s), and the drop of this value takes the value by a unique borrow, under which no
+/// place into it may be read. Dropped in the order declared, the actions first, then the handle on
+/// the gate, which the hold keeps another of.
 pub struct GatedActions<C: ClockSource + 'static, D: ?Sized + DynSink, K: LockKind> {
     actions: SessionLinkActions<CoopRuntime<C, D, K>, CoopTime<C>>,
-    gate: RowGate<K::Word>,
+    gate: CellRc<RowGate<K::Word>, K::LinkCount>,
 }
 
 /// The hold of a session's link its owner keeps (`spawn_owned_session`): the link's one owner,
@@ -221,18 +224,19 @@ where
     // The bound of the runtime's `ShareValues` impl, as [`owned_actions`] states it.
     K::Halves: HeapHalves,
 {
+    let gate = CellRc::<RowGate<K::Word>, K::LinkCount>::try_on_heap(RowGate::empty())
+        .ok_or(HeapRefused)?;
     let claim =
         CellRc::<GatedActions<C, D, K>, K::LinkCount>::claim_of(&HeapCells).ok_or(HeapRefused)?;
-    // SAFETY: on `Ok` both fields are written whole: the gate first, where it stays, then the
-    // actions over a place on it. On `Err` only the gate was written, a word with no drop owed.
+    // SAFETY: on `Ok` both fields are written whole: the actions over a place on the gate, then a
+    // handle on the gate's cell. On `Err` nothing was written.
     let (whole, row) = unsafe {
         claim.try_made(|place: &mut MaybeUninit<GatedActions<C, D, K>>| {
             let at = place.as_mut_ptr();
-            let gate = addr_of_mut!((*at).gate);
-            gate.write(RowGate::empty());
-            // SAFETY: the gate lies in the cell, which stays where it lies longer than the link
-            // it gates: the link's hold retires the gate before the owner lets the link go.
-            let row = (*gate).place(NonNull::from(&*sink));
+            // SAFETY: the gate lies in its own cell, which the value and the hold each keep a
+            // handle on, so it lies as long as any place on it; the link's hold retires it before
+            // the owner lets the link go.
+            let row = gate.place(NonNull::from(&*sink));
             let actions = SessionLinkActions::build_placed(row, params, clock, |halves| {
                 let (link, kernel) = halves.into_values();
                 Ok::<_, HeapRefused>((
@@ -241,18 +245,13 @@ where
                 ))
             })?;
             addr_of_mut!((*at).actions).write(actions);
+            addr_of_mut!((*at).gate).write(gate.clone());
             Ok::<_, HeapRefused>(row)
         })?
     };
-    // SAFETY: the gate and the actions are fields of the cell's value, which live as long as the
-    // value does.
-    let (gate, actions) = unsafe {
-        (
-            whole
-                .clone()
-                .part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).gate))),
-            whole.part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).actions))),
-        )
+    // SAFETY: the actions are a field of the cell's value, which lives as long as the value does.
+    let actions = unsafe {
+        whole.part(|value| NonNull::new_unchecked(addr_of_mut!((*value.as_ptr()).actions)))
     };
     // SAFETY: `gate` is a handle on the gate `row` was placed on.
     let held = unsafe { GatedHold::new(RowCell::new(row, sink), Some(gate)) };
