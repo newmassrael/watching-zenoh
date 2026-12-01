@@ -3961,6 +3961,9 @@ def cmd_selftest() -> int:
     expect("the C library's profile is its configuration's and inherits what every workspace has",
            "capi-nostd" not in manifest_profiles and nostd_profile.get("inherits") == '"release"'
            and nostd_profile.get("panic") == '"abort"')
+    expect("the C library's profile leaves its debug information to the build, whose variable a key of "
+           "a configuration named with --config would outrank (the line tables the size ledger reads)",
+           "debug" not in nostd_profile and "strip" not in nostd_profile)
     chain = cargo_profiles('[profile.a]\nlto = "fat"\n[profile.b]\ninherits = "c"\n[profile.c]\n'
                            'inherits = "a"\n[profile.c.package.x]\nopt-level = "s"\n'
                            '[profile.d]\ninherits = "e"\n[profile.e]\ninherits = "d"\n')

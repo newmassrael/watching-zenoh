@@ -62,13 +62,16 @@ rustflags = ["-C", "linker-flavor=lld-link"]
 # exports reaches is not carried, and no landing pad of the prebuilt `core` is kept to name the
 # personality routine `std` would define. It inherits `release`, which every workspace has, and
 # states each key the library depends on, so the inheriting workspace's `release` reaches none of
-# them. `strip` and `split-debuginfo` are left to cargo's defaults: a package build asks for debug
-# information (`CARGO_PROFILE_CAPI_NOSTD_DEBUG`) and takes it off itself, and stating `strip`
-# would change what a build that asks for none receives.
+# them. `debug` is not stated: every build that measures or ships the library asks for its debug
+# information in `CARGO_PROFILE_CAPI_NOSTD_DEBUG` (the size gate and the size ledger for line
+# tables, the packages for the symbols they keep apart), and a key of a file named with `--config`
+# outranks that variable, so a `debug` here would take the line tables the size ledger reads.
+# `strip` and `split-debuginfo` are left to cargo's defaults for the same kind of reason: a
+# package takes debug information off itself, and stating `strip` would change what a build that
+# asks for none receives.
 [profile.capi-nostd]
 inherits = "release"
 opt-level = 3
-debug = false
 debug-assertions = false
 overflow-checks = false
 lto = "fat"
