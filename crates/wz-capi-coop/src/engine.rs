@@ -1360,7 +1360,7 @@ fn lend_session<Rec: 'static>(
     // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
     // session's tables are the region's fields, placed over their rows by one walk.
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    let (mut arena, state) = SessionArena::reserve_after::<StateRegion<Rec>>(plan, memory)?;
+    let (mut arena, state) = SessionArena::reserve_after::<StateRegion<Rec>, _>(plan, memory)?;
     // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
     // block back only after its last holder, and the region's block is dropped before the arena
     // wherever both are held (here, being made after it, then `SessionLent` and `Core`, whose

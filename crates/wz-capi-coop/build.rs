@@ -65,18 +65,15 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     let policy = table_policy();
-    match policy {
-        TablePolicy::Region => {}
-        TablePolicy::Lent => println!("cargo:rustc-cfg=wz_lent"),
-        TablePolicy::OnUse => println!("cargo:rustc-cfg=wz_on_use"),
+    if matches!(policy, TablePolicy::OnUse) {
+        println!("cargo:rustc-cfg=wz_on_use");
     }
     // Where the faces' sets lie: lent their rows from spans of the session's arena, and what each
-    // peer writes from the session's pools, wherever the faces come and go (a region's head holds
-    // their places and their sets' headers, the arena their rows), or where the open lends every
-    // table; a region of the dial role's face alone keeps its one set's rows in the region.
+    // peer writes from the session's pools, wherever the faces come and go (the region's head holds
+    // their sets' headers, the arena their rows); a region of the dial role's face alone keeps its
+    // one set's rows in the region.
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
-    if matches!(policy, TablePolicy::Lent) || (matches!(policy, TablePolicy::Region) && takes_faces)
-    {
+    if matches!(policy, TablePolicy::Region) && takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
     }
     println!("cargo:rerun-if-env-changed={VALUE_LOCKS}");
@@ -116,20 +113,16 @@ fn main() {
     }
 }
 
-/// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by two
-/// facts the features state apart: where the tables lie, fields of the region the build lays out
-/// or tables lent from the session's arena, which a plan laid out at the open needs
-/// (`runtime-plan`); and when the tables take their
-/// memory, at the open or at each table's first row (`tables-on-use`). `src/lib.rs` names the
-/// policy's type by the cfg of its name, and every item that differs by where the tables lie
-/// reads that cfg (`wz_lent`, `wz_on_use`) and not a feature: a plan the build lays out when it
-/// is compiled may be lent from the arena as well as one laid out at the open.
+/// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by when
+/// the tables take their memory: at the open, as fields of the region the build lays out, whether
+/// the arena after it is laid out when the build is compiled or from the config at the open
+/// (`runtime-plan`); or at each table's first row (`tables-on-use`). `src/lib.rs` names the
+/// policy's type by the cfg of its name, and every item that differs by it reads that cfg
+/// (`wz_on_use`) and not a feature.
 enum TablePolicy {
-    /// Placed in the region the build lays out, at the open (`Region`): neither feature.
+    /// Placed in the region the build lays out, at the open (`Region`), whether the arena after it
+    /// is laid out when the build is compiled or from the config at the open (`runtime-plan`).
     Region,
-    /// Lent from the session's arena at the open, its plan the build's region's or the config's
-    /// (`Lent`, `wz_lent`).
-    Lent,
     /// Taken from the allocator at each table's first row (`OnUse`, `wz_on_use`).
     OnUse,
 }
@@ -139,12 +132,10 @@ enum TablePolicy {
 /// sets of the faces beside its dial role's (`listen`, `group`) are counted with the dial face's
 /// and built as each face first comes. A build that names none of the four is the region's.
 fn table_policy() -> TablePolicy {
-    let lent = set("CARGO_FEATURE_RUNTIME_PLAN");
-    let on_use = set("CARGO_FEATURE_TABLES_ON_USE");
-    match (lent, on_use) {
-        (_, true) => TablePolicy::OnUse,
-        (true, false) => TablePolicy::Lent,
-        (false, false) => TablePolicy::Region,
+    if set("CARGO_FEATURE_TABLES_ON_USE") {
+        TablePolicy::OnUse
+    } else {
+        TablePolicy::Region
     }
 }
 
