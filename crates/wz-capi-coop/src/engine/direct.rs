@@ -767,6 +767,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         RecordHanded::Done
     }
 
+    /// A group's Push under `held`, the hold its step is made under (`Self::record`), as
+    /// [`Self::hand_push`] hands one under a take of its own; counted as `Self::hand_record`
+    /// counts each record, with no take of its own. A closed session hands nothing, as
+    /// `CoopEngine::live` refuses it.
+    #[cfg(all(feature = "group", feature = "threads"))]
+    fn hand_push_held(&mut self, held: super::CoreGuard<'a, L, C>, record: &InPlaceRecord<'_, '_>) {
+        #[cfg(test)]
+        self.engine.takes.record_hands[RecordKind::Push as usize].fetch_add(1, Ordering::Relaxed);
+        if self.engine.closed.load(Ordering::Acquire) {
+            return;
+        }
+        self.engine
+            .hand_lent_push_held(super::LiveCore::of(held), self.records.face, record);
+        *self.records.after_pushes = true;
+    }
+
     /// A Request: its query read under the session's lock and handed to each queryable it reaches
     /// with the lock let go of, its Final owed after (`queries`), none of it into the round. A
     /// Request no queryable is handed sends what its dispatch owes; one the lent form does not
@@ -976,6 +992,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&IterationEvent::InPlace(record));
+        }
+        // A member's Push is handed under the hold the step is made under, which its hand lets go
+        // of before the first callback: the session is taken once for it, not let go of and taken
+        // again around it.
+        #[cfg(all(feature = "group", feature = "threads"))]
+        if record.kind() == RecordKind::Push {
+            if let Some(held) = self.group.as_mut().and_then(|group| group.held.take()) {
+                self.hand_push_held(held, &record);
+                self.hold_again(true);
+                return;
+            }
+        }
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.held.is_some())
+        {
+            self.engine
+                .takes
+                .group_records_let_go
+                .fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(all(feature = "group", feature = "threads"))]
         let held = self.let_go();

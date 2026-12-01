@@ -3058,16 +3058,11 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// The member a group's walk names ahead of each datagram's records is handed with the lock the
-    /// group's step is made under held across it: a stream of samples from one member lets that
-    /// lock go for no event, only around each sample's hand. CONTROL: every frame's sample is
-    /// delivered. Turned red by a step that lets its lock go and takes it again around an event no
-    /// plane reads (`DirectSink::event` without its `passed_over` branch), one release and one
-    /// take of the session's lock a datagram.
+    /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
+    /// the program's reads: the change `count` reads off the session's counts across them. CONTROL:
+    /// every frame's sample is delivered.
     #[cfg(not(wz_round))]
-    #[test]
-    fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
-        use std::sync::atomic::Ordering::SeqCst;
+    fn over_member_samples(count: fn(&crate::engine::Takes) -> usize) -> usize {
         const FRAMES: u64 = 4;
         let network = Arc::new(Network::default());
         let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
@@ -3086,7 +3081,7 @@ mod in_place {
             1,
             "CONTROL: the member's first put"
         );
-        let let_go = session.takes.group_events_let_go.load(SeqCst);
+        let before = count(&session.takes);
         for sn in 1..=FRAMES {
             hand_in(
                 &network,
@@ -3101,12 +3096,42 @@ mod in_place {
             1 + FRAMES as usize,
             "CONTROL: every frame's sample"
         );
+        let moved = count(&session.takes) - before;
+        SessionDrive::close(&*session);
+        moved
+    }
+
+    /// The member a group's walk names ahead of each datagram's records is handed with the lock the
+    /// group's step is made under held across it: a stream of samples from one member lets that
+    /// lock go for no event. Turned red by a step that lets its lock go and takes it again around
+    /// an event no plane reads (`DirectSink::event` without its `passed_over` branch), one release
+    /// and one take of the session's lock a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
         assert_eq!(
-            session.takes.group_events_let_go.load(SeqCst) - let_go,
+            over_member_samples(|takes| takes
+                .group_events_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
             0,
             "no event of a sample's datagram let the step's lock go"
         );
-        SessionDrive::close(&*session);
+    }
+
+    /// A member's Push is handed under the hold the group's step is made under, which its hand
+    /// lets go of before the subscriber's callback: no sample lets the step's lock go and takes
+    /// the session again for its own hand. Turned red by a Push handed as every other record is
+    /// (`DirectSink::record` without its Push arm), one release and one take a sample.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_push_is_handed_under_the_steps_hold() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_records_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no sample let the step's lock go for its hand"
+        );
     }
 
     /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
