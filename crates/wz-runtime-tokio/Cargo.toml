@@ -1972,7 +1972,11 @@ wz-plugin-abi = { path = "../wz-plugin-abi", optional = true }
 # purpose: see that crate's manifest header for why one merged ABI would tie two
 # unrelated version numbers together.
 wz-volume-abi = { path = "../wz-volume-abi", optional = true }
-tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
+# The floor is the first release this tree builds with: `link_pipeline.rs` registers a duplicated
+# socket through `AsyncFd::register_with_interest`, which tokio added in 1.54.0 (backported to
+# 1.53.3 and 1.51.6). With "1" a graph that starts from an older lock, as Layer Z8 starts from
+# upstream's, kept a tokio without it and the crate did not compile there.
+tokio = { version = "1.54", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
 # The session's own lock (`sync::PlainMutex`, `TokioRuntime::Mutex`): a mutex that a panicking
 # holder does not poison. Tokio already links it, so the lock file gains an edge and no package.
 parking_lot = { version = "0.12", default-features = false }

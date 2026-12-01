@@ -91,7 +91,9 @@ use wz_mcu_clock::SystickClock;
 // keeps `cargo clippy -D warnings` clean on the M0 lane (unused-import
 // would otherwise fire).
 #[cfg(target_has_atomic = "32")]
-use wz::runtime_coop::{ClockSource, CoopRuntime, CoopTime};
+use wz::runtime_coop::executor::cell_bytes_of;
+#[cfg(target_has_atomic = "32")]
+use wz::runtime_coop::{ClockSource, CoopRuntime, CoopTime, RuntimeRows};
 #[cfg(target_has_atomic = "32")]
 use wz::runtime_core::Runtime;
 #[cfg(target_has_atomic = "32")]
@@ -140,7 +142,7 @@ fn SysTick() {
 }
 
 /// Single global SysTick instance — both the `ClockSource` handle
-/// passed to `CoopRuntime::try_new` and the lwIP-side `sys_now()` extern
+/// passed to `CoopRuntime::try_reserved_for_one` and the lwIP-side `sys_now()` extern
 /// share this so reload accounting stays consistent across both call
 /// surfaces. The wrap-tear-safe read, the R311y15 monotonic floor, and
 /// the R311y21 u64 reload counter live once in `wz_mcu_clock::SystickClock`
@@ -152,7 +154,7 @@ static GLOBAL_CLOCK: SystickClock<{ CYCLES_PER_US }> = SystickClock::new();
 /// the shared [`GLOBAL_CLOCK`]. Cheap to clone (unit struct).
 ///
 /// R311bq — only used by the async main path (which constructs
-/// `CoopRuntime::try_new(SystickClockRef)` + `CoopTime::new(&runtime)`).
+/// `CoopRuntime::try_reserved_for_one(SystickClockRef, ..)` + `CoopTime::new(&runtime)`).
 /// The sync-only thumbv6m path reads `GLOBAL_CLOCK.now_us()` directly
 /// for any timing it needs (currently none — `wfi()` + the SysTick
 /// interrupt drive cadence), so the impl is gated on native-atomic
@@ -200,6 +202,17 @@ const PAYLOAD: &[u8] = b"R311be lwIP UDP loopback echo";
 /// beyond what a working loopback path needs.
 const POLL_BUDGET: u32 = 100;
 
+/// What the runtime holds, stated when it is made and never grown, as an MCU image ships it: the
+/// echo task alone, in a cell of exactly the bytes a spawn checks it against, and the one sleep it
+/// waits on at a time. A table that grew on demand would link its growth for a task whose size is
+/// known here.
+#[cfg(target_has_atomic = "32")]
+const RUNTIME_ROWS: RuntimeRows = RuntimeRows {
+    tasks: 1,
+    task_bytes: cell_bytes_of(echo_task),
+    timers: 1,
+};
+
 #[entry]
 fn main() -> ! {
     // R2776 — paint the stack region FIRST, so the verdict at PASS measures
@@ -237,18 +250,16 @@ fn check_stack(tag: &str) {
 /// `CoopRuntime` + `CoopTime`, spawns an async echo task, drives the
 /// cooperative loop with `wfi()` between SysTick ticks.
 ///
-/// R311bq made this branch native-atomic-only because spawn-mode pulls
-/// the full executor (Pin<Box<dyn Future + Send>> task slot + JoinState
-/// Arc + wrapper future state machine) which lives in the heap. With
-/// the default `LwipUdpSocket` (1500-byte payload × 8 queue slots ≈
-/// 12 KB Inner allocation) the spawn-mode path comfortably fits the
-/// 256 KB heap on mps2 SRAM. The microbit `<128, 2>` slim socket +
-/// sync path is the spawn-less twin in the branch below.
+/// The runtime's task table and timer table are reserved when it is made, for the
+/// echo task and its sleep (`RUNTIME_ROWS`), and no spawn or sleep allocates after;
+/// the default `LwipUdpSocket` (1500-byte payload × 8 queue slots ≈ 12 KB) is
+/// taken of the 256 KB heap at its bind. The branch needs native 32-bit atomics; the
+/// microbit `<128, 2>` slim socket + sync path is its twin with no runtime, below.
 #[cfg(target_has_atomic = "32")]
 fn run(link: LwipLink) -> ! {
     hprintln!("R311bi: lwIP UDP loopback e2e demo starting");
 
-    let Some(runtime) = CoopRuntime::try_new(SystickClockRef) else {
+    let Some(runtime) = CoopRuntime::try_reserved_for_one(SystickClockRef, RUNTIME_ROWS) else {
         hprintln!("R311bi FAIL: no heap for the runtime");
         debug::exit(debug::EXIT_FAILURE);
         // Off QEMU the exit returns; the demo stops here.

@@ -197,6 +197,14 @@ jobs:
       # still takes a runner for the seconds it needs to skip its steps.
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
@@ -408,6 +416,14 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
@@ -637,6 +653,14 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
@@ -974,6 +998,14 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
@@ -1163,6 +1195,14 @@ jobs:
       WZ_PICO_ENGINE: coop
       WZ_PICO_FORM: nostd
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
@@ -1396,6 +1436,14 @@ jobs:
         arch: [x64, x86]
         form: [single, split]
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1500,6 +1548,14 @@ jobs:
     timeout-minutes: 120
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1532,6 +1588,14 @@ jobs:
     timeout-minutes: 120
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1584,6 +1648,14 @@ jobs:
       matrix:
         arch: [x64, x86]
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:

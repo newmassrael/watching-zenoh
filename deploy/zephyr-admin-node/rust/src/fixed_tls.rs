@@ -102,6 +102,8 @@ pub fn accepting_stack(
     accept: AcceptBudget,
 ) -> Stack {
     IpStack::new(address, rx, tx, ZephyrTcpDial).with_tls(
-        TlsDial::new(ZephyrTcpDial, identity).with_accept(accept).with_rings(rings),
+        TlsDial::new(ZephyrTcpDial, identity)
+            .with_accept(accept)
+            .with_rings(rings),
     )
 }

@@ -932,6 +932,11 @@ files::decl_watch_doors::"
     # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
     # get are held to the link's key-wire form too (one test each, compiled only with them).
     "wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::shared_key_ids::"
+    # An entity's set of links (`link-sets`, policy `entity-link-restriction`): the faces numbered
+    # by how they came to be, the dial role's and each port's, and every put, declaration, replay,
+    # retraction and get held to the set (`engine::link_sets::`, `tests::link_sets::`), compiled with
+    # `listen`, `query` and `queryable`, which number a port's faces and walk a get's legs.
+    "wz-capi-coop|hook|link-sets,listen,query,queryable|link_sets::"
     # The multicast groups a session joins (`tests::group::`), compiled with `group` beside
     # `app-transport`, whose links over a transport the program supplies are what the module's
     # members join their group over: two members learn each other by their JOINs, a put crosses
