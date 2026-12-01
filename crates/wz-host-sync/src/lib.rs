@@ -1691,102 +1691,108 @@ mod tests {
         assert!(!Mutex::new(0_u32).is_poisoned());
     }
 
-    /// In a build of one thread a lock is a flag: a take holds it, a try while it is held is
-    /// refused, a release lets it go, and the word reads as the multi-threaded form's does. Turned
-    /// red by a one-thread take that does not set the word or a release that does not clear it.
+    /// The tests only the build of one thread compiles, in one module: the leg of
+    /// `scripts/lib/nondefault-tests-gate.sh` that runs them names the module, which holds the
+    /// next such test by construction where a name prefix would not.
     #[cfg(feature = "one-thread")]
-    #[test]
-    fn a_one_thread_lock_is_a_flag_taken_and_let_go() {
-        let lock = RawLock::new();
-        lock.lock();
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            LOCKED,
-            "a take sets the word"
-        );
-        assert!(!lock.try_lock(), "a held lock refuses a try");
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        assert_eq!(
-            lock.state.load(Ordering::SeqCst),
-            UNLOCKED,
-            "a release clears it"
-        );
-        assert!(lock.try_lock(), "a free lock is taken by a try");
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock_called() };
-        lock.lock_called();
-        assert!(
-            !lock.try_lock(),
-            "a called take holds it as an inline one does"
-        );
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-    }
+    mod one_thread {
+        use super::*;
 
-    /// In a build of one thread a second take on the thread that holds the lock goes to the
-    /// contended path, which a debug build fails at once. Turned red by a contended path that
-    /// does not look at the word first.
-    #[cfg(all(feature = "one-thread", debug_assertions))]
-    #[test]
-    #[should_panic(expected = "taken while it is held")]
-    fn a_one_thread_lock_taken_again_by_its_holder_fails_a_debug_build() {
-        let lock = RawLock::new();
-        lock.lock();
-        lock.lock();
-    }
+        /// In a build of one thread a lock is a flag: a take holds it, a try while it is held is
+        /// refused, a release lets it go, and the word reads as the multi-threaded form's does.
+        /// Turned red by a one-thread take that does not set the word or a release that does not
+        /// clear it.
+        #[test]
+        fn a_one_thread_lock_is_a_flag_taken_and_let_go() {
+            let lock = RawLock::new();
+            lock.lock();
+            assert_eq!(
+                lock.state.load(Ordering::SeqCst),
+                LOCKED,
+                "a take sets the word"
+            );
+            assert!(!lock.try_lock(), "a held lock refuses a try");
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+            assert_eq!(
+                lock.state.load(Ordering::SeqCst),
+                UNLOCKED,
+                "a release clears it"
+            );
+            assert!(lock.try_lock(), "a free lock is taken by a try");
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock_called() };
+            lock.lock_called();
+            assert!(
+                !lock.try_lock(),
+                "a called take holds it as an inline one does"
+            );
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+        }
 
-    /// In a build of one thread no notification can reach a waiter: a notification leaves the
-    /// word as it was, and a timed wait lets the lock go, sleeps out its deadline, answers that no
-    /// notification came and holds the lock again. Turned red by a timed wait that returns before
-    /// its deadline, answers notified, or returns with the lock let go.
-    #[cfg(feature = "one-thread")]
-    #[test]
-    fn a_one_thread_condvar_wait_sleeps_out_its_deadline_unnotified() {
-        let lock = RawLock::new();
-        let condvar = RawCondvar::new();
-        condvar.notify_all();
-        condvar.notify_one();
-        assert_eq!(
-            condvar.epoch.load(Ordering::SeqCst),
-            0,
-            "a notification moves nothing"
-        );
-        lock.lock();
-        let started = Instant::now();
-        let deadline = monotonic_ns().saturating_add(20_000_000);
-        // SAFETY: this thread holds the lock.
-        let notified = unsafe { condvar.wait_until(&lock, deadline) };
-        assert!(!notified, "no notification comes in a build of one thread");
-        assert!(monotonic_ns() >= deadline, "the wait ran to its deadline");
-        assert!(started.elapsed() >= Duration::from_millis(20));
-        assert!(!lock.try_lock(), "the wait holds the lock again");
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-        // A deadline already past answers at once, with the lock held again.
-        lock.lock();
-        // SAFETY: this thread holds the lock.
-        assert!(!unsafe { condvar.wait_until(&lock, 0) });
-        assert!(!lock.try_lock(), "held again after a past deadline");
-        // SAFETY: this thread holds it.
-        unsafe { lock.unlock() };
-    }
+        /// In a build of one thread a second take on the thread that holds the lock goes to the
+        /// contended path, which a debug build fails at once. Turned red by a contended path that
+        /// does not look at the word first.
+        #[cfg(debug_assertions)]
+        #[test]
+        #[should_panic(expected = "taken while it is held")]
+        fn a_one_thread_lock_taken_again_by_its_holder_fails_a_debug_build() {
+            let lock = RawLock::new();
+            lock.lock();
+            lock.lock();
+        }
 
-    /// In a build of one thread no thread is started: a spawn is refused and its body dropped
-    /// unrun. Turned red by a spawn that starts the thread its locks cannot keep out.
-    #[cfg(feature = "one-thread")]
-    #[test]
-    fn a_one_thread_build_refuses_a_thread_and_drops_its_body() {
-        let witness = std::sync::Arc::new(());
-        let held = witness.clone();
-        assert!(
-            spawn_fn(move || drop(held)).is_none(),
-            "a build of one thread starts no thread"
-        );
-        assert_eq!(
-            std::sync::Arc::strong_count(&witness),
-            1,
-            "the refused body was dropped here"
-        );
+        /// In a build of one thread no notification can reach a waiter: a notification leaves the
+        /// word as it was, and a timed wait lets the lock go, sleeps out its deadline, answers that
+        /// no notification came and holds the lock again. Turned red by a timed wait that returns
+        /// before its deadline, answers notified, or returns with the lock let go.
+        #[test]
+        fn a_one_thread_condvar_wait_sleeps_out_its_deadline_unnotified() {
+            let lock = RawLock::new();
+            let condvar = RawCondvar::new();
+            condvar.notify_all();
+            condvar.notify_one();
+            assert_eq!(
+                condvar.epoch.load(Ordering::SeqCst),
+                0,
+                "a notification moves nothing"
+            );
+            lock.lock();
+            let started = Instant::now();
+            let deadline = monotonic_ns().saturating_add(20_000_000);
+            // SAFETY: this thread holds the lock.
+            let notified = unsafe { condvar.wait_until(&lock, deadline) };
+            assert!(!notified, "no notification comes in a build of one thread");
+            assert!(monotonic_ns() >= deadline, "the wait ran to its deadline");
+            assert!(started.elapsed() >= Duration::from_millis(20));
+            assert!(!lock.try_lock(), "the wait holds the lock again");
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+            // A deadline already past answers at once, with the lock held again.
+            lock.lock();
+            // SAFETY: this thread holds the lock.
+            assert!(!unsafe { condvar.wait_until(&lock, 0) });
+            assert!(!lock.try_lock(), "held again after a past deadline");
+            // SAFETY: this thread holds it.
+            unsafe { lock.unlock() };
+        }
+
+        /// In a build of one thread no thread is started: a spawn is refused and its body dropped
+        /// unrun. Turned red by a spawn that starts the thread its locks cannot keep out.
+        #[test]
+        fn a_one_thread_build_refuses_a_thread_and_drops_its_body() {
+            let witness = std::sync::Arc::new(());
+            let held = witness.clone();
+            assert!(
+                spawn_fn(move || drop(held)).is_none(),
+                "a build of one thread starts no thread"
+            );
+            assert_eq!(
+                std::sync::Arc::strong_count(&witness),
+                1,
+                "the refused body was dropped here"
+            );
+        }
     }
 }
