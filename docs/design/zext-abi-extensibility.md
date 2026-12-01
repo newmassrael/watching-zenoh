@@ -4,80 +4,94 @@ Three changes to `zext.h` (`crates/wz-capi-core/include/zext.h`) before the head
 is what makes the other two, and every later addition, possible without breaking a program built
 against an earlier header. This note fixes the rule, the doors and the tests before the code.
 
-## 1. A struct the program allocates carries its size
+## 1. Every zext struct carries its size
 
 **The hazard.** `zext_transport_new` and `zext_time_base_new` copy a table of the program's calls
 (`zext_transport_t`, `zext_time_base_t`). The table has no size, so a member added later is read
 past the end of a table a program built against the earlier header allocated: the library reads
-memory the program never wrote and calls whatever it finds there.
+memory the program never wrote and calls whatever it finds there. The options structs the doors read,
+and the structs the library hands the program's callbacks, have the same hazard in one direction or
+the other.
 
-**The rule** (the extensible-struct rule of the Linux kernel's `copy_struct_from_user`, used by
-`openat2` and `clone3`):
+**What `zext.h` already has.** The header's SIZED STRUCTS rule (top of `zext.h`, `crates/wz-capi-pico/src/sized.rs`)
+covers the structs a door writes into the program's memory: `size_t struct_size` first, set by the
+program; a door writes no byte past it, sets it to the bytes written, and refuses one short of the
+struct's base with `Z_EINVAL`, writing nothing; the object pool's counts are read up to it, a count
+past it read as 0. Every result struct of `zext.h` is under it already: `zext_event_t`,
+`zext_resource_reading_t`, `zext_segment_result_t`, `zext_e2e_verdict_t`, `zext_instance_key_t`,
+the replay publisher's and subscriber's counts, the object pool's counts and classes,
+`zext_message_entry_t`, `zext_session_memory_t` and its rows, and the three interface structs
+(`uint32_t struct_size`). This note's first version counted 22 result structs without a size: that
+was wrong, read from the struct names and not from their members, and is corrected here.
 
-- The first member is `size_t size`; the program sets it to `sizeof` of the struct as its header
-  declares it. The header gives an initialiser per struct (`ZEXT_TRANSPORT_INIT`,
-  `ZEXT_TIME_BASE_INIT`: `{ .size = sizeof(...) }`, every other member zero), computed in the
-  program, never in the library.
-- The library reads `min(size, its own sizeof)` bytes into a zeroed struct of its own layout, so a
-  member past the program's size reads as zero: a call absent from an older table is NULL.
-- `size` larger than the library's: the bytes past what it knows must all be zero (the program
-  set none of the members this library does not have), else the call is refused with
-  `ZEXT_ERR_UNSUPPORTED` (-3), since a program that sets a call expects it to be called.
-- `size` smaller than the end of the last required member is refused with `Z_EINVAL` (-75), and
-  so is `size` 0. The required members are fixed now and never grow: a member added later is
-  optional, and its absence means what the struct meant before it existed.
+**This item extends the same rule** to the structs it does not reach yet, under the same member name,
+`struct_size`, and a reading side in `sized.rs` beside the writing one:
 
-**Which structs.** The callback tables of `zext.h`, which item 1 covers: exactly two.
+- **A struct the library reads** (`In`, the extensible-struct reading of the Linux kernel's
+  `copy_struct_from_user`): `min(struct_size, its own sizeof)` bytes are read into a zeroed struct
+  of the library's layout, so a member past the program's size reads as zero (a call as NULL, an
+  option as its default where zero is the default, as each struct states); a `struct_size` under the
+  struct's base is refused with `Z_EINVAL`; a larger one is taken only when every byte past the
+  library's struct is zero, else refused with `ZEXT_ERR_UNSUPPORTED` (-3), since a program that sets a
+  member expects it to act.
+- **An options struct's `*_default`** writes the library's defaults up to `min(struct_size, sizeof)`
+  and zeroes the program's bytes past them up to `struct_size`, which it leaves as the program set it;
+  so a door then refuses a member the program set that this library does not have. A `struct_size`
+  under the base is written nothing (the door the options go to refuses them).
+- **A struct the library hands the program's callback** (library-allocated, valid during the call):
+  the library sets `struct_size` to the bytes it filled, and a program built against a later header
+  reads a member only when its `offsetof` lies under `struct_size`.
 
-| Struct | Required members (minimum size ends after) | Optional |
+**The base** of each struct is the struct as it is when it takes its size, as the header's rule says,
+except the two callback tables, whose base ends after their last required call, so a table without
+the optional calls is a whole table.
+
+| Struct | Side | Base ends after |
 |---|---|---|
-| `zext_transport_t` | `size`, `context`, `open`, `send`, `close` | `drained`, `drop` |
-| `zext_time_base_t` | `size`, `context`, `now_ns` | `drop` |
+| `zext_transport_t` | read | `close` (`drained`, `drop` optional) |
+| `zext_time_base_t` | read | `now_ns` (`drop` optional) |
+| `zext_segment_put_options_t` | read, `*_default` | the whole struct |
+| `zext_e2e_sender_options_t` | read, `*_default` | the whole struct |
+| `zext_e2e_receiver_options_t` | read, `*_default` | the whole struct |
+| `zext_instance_keyer_options_t` | read, `*_default` | the whole struct |
+| `zext_replay_serve_options_t` | read, `*_default` | the whole struct |
+| `zext_replay_subscriber_options_t` | read, `*_default` | the whole struct |
+| `zext_message_payload_options_t` | read, `*_default` | the whole struct |
+| `zext_replay_shape_t` | read | the whole struct |
+| `zext_stream_loss_t` | handed to a callback | the whole struct |
+| `zext_decl_event_t` | handed to a callback (and its mirror in `wz-capi-pico-ext`) | the whole struct |
+| `zext_replay_sample_t` | handed to a callback | the whole struct |
+| `zext_object_pool_counts_t` | read (sized already) | unchanged; its reading moves onto `In`, which adds the refusal of a non-zero tail |
 
-Item 3 adds a third table (`zext_log_sink_t`), born with the rule.
+**Fixed, not sized**, because the program allocates arrays of them and a per-element size would make
+the stride the library's guess: `zext_stream_slot_t` and `zext_replay_publisher_slot_t` (opaque storage
+rows, whose size is frozen with the header as the size of a `pthread_mutex_t` is: a library that needs
+more per row takes a new type and door) and `zext_proto_file_t` (a pair of strings; an extension is a
+new type). A layout pin holds each size.
 
-**The same hazard elsewhere, for d9 to scope.** Every other struct a program allocates and passes by
-pointer has it too, in two shapes:
+**Not touched:** the zenoh-pico-compatible `z_*`/`zp_*` structs, whose layout is upstream's.
+`zext_session_step_report_t` is on the application-driven lane (app-step-1130), not on main: it takes
+`struct_size` under the result rule, by that lane before it lands or by this one after.
 
-- Options the program fills and the library reads, each with a `*_default` the library exports:
-  `zext_segment_put_options_t`, `zext_e2e_sender_options_t`, `zext_e2e_receiver_options_t`,
-  `zext_instance_keyer_options_t`, `zext_replay_serve_options_t`,
-  `zext_replay_subscriber_options_t`, `zext_message_payload_options_t`, and one on a lane in flight
-  (`zext_group_options_t`). Here the `*_default`
-  the library exports is the worse half: it writes the library's layout into a struct the program
-  sized by its own header.
-- Results the library writes into the program's struct: 22 today (`zext_event_t`,
-  `zext_resource_reading_t`, `zext_segment_result_t`, `zext_stream_slot_t`, `zext_stream_loss_t`,
-  `zext_e2e_verdict_t`, `zext_instance_key_t`, `zext_decl_event_t`, the replay counts, slots and
-  samples, the object pool's counts and classes, `zext_message_entry_t`, the session memory rows,
-  `zext_interface_version_t`, `zext_session_facts_t`, `zext_runtime_facts_t`, ...), and
-  `zext_session_step_report_t` on the application-driven lane.
+**The doors' answers.** `Z_ERR_NULL` for a NULL struct or a NULL required call, as today; `Z_EINVAL` for
+a `struct_size` under the base; `ZEXT_ERR_UNSUPPORTED` for a larger one with a member set this library
+does not have. A door that makes a handle leaves it in its null state on each.
 
-Recommendation: the same first member and the same reading for both shapes, decided before the
-freeze, landed after item 1 as its own steps: an options struct's `*_default` and every reader
-honour the program's `size`; a result struct is written up to `min(size, sizeof)` and its `size`
-left as the program set it, so a newer program reads which members an older library filled by its own
-`offsetof` against what the library wrote (returned through a `size_t *written` where a door needs
-to say it). Until d9 decides, item 1 changes the two callback tables only.
+**Tests**, per struct and in `sized.rs` for the reading: the current size (taken whole); a struct of the
+base in a buffer exactly that long, so a read past it is a fault the sanitizer and Miri lanes see (for
+the callback tables, the optional calls then absent and `drop` not called); one byte under the base
+and 0 (`Z_EINVAL`); larger with a zero tail (taken) and with a non-zero tail (`ZEXT_ERR_UNSUPPORTED`);
+a `*_default` that writes no byte past `struct_size`, zeroes the program's tail and keeps the size;
+each struct handed to a callback carrying its size. Every C program and Rust test that builds one of
+these structs moves to setting `struct_size` in the same commit.
 
-**The doors' answers** (`zext_transport_new`, `zext_time_base_new`, and item 3's door): `Z_ERR_NULL` for
-a NULL struct or a NULL required call, as today; `Z_EINVAL` for a size below the minimum;
-`ZEXT_ERR_UNSUPPORTED` for a larger size with a member set this library does not know. The handle
-stays in its null state on each.
+**Order of the commits:** the callback tables, then the options structs and `zext_replay_shape_t`,
+then the structs handed to callbacks with the fixed ones pinned. Each commit names the debt it repays
+(`debt-zext-callback-tables-not-extensible`).
 
-**Tests.** Each door is called with: the current size (taken whole); the size an older header would
-give, the struct ending after its last required member (taken, the optional calls absent, and
-`drop` not called); the struct in a buffer exactly that long, so a read past it is a fault the
-sanitizer and Miri lanes see; a size one byte short of the minimum and size 0 (`Z_EINVAL`); a larger
-size with a zero tail (taken) and with a non-zero tail (`ZEXT_ERR_UNSUPPORTED`). Every C program and
-Rust test that builds a table today (`examples/c/periodic_step.c`, `own_transport.c`,
-`tests/c/pico_app_transport*.c`, `sim_world.rs`, `tests/support/pipe_pair.rs`,
-`tests/it/files/app_transport_doors.rs`, `tests/stability.rs`, the fuzz target `pico_transport`)
-moves to the initialiser in the same commit.
-
-A program built against the header before this change passes a struct whose first member is
-`context`, which no rule can tell from a size; the change is made before the freeze for that
-reason, and the release notes say a program rebuilds.
+A program built against the header before this change passes a struct without `struct_size`, which no
+rule can tell from a size; the change is made before the freeze for that reason, and the release notes
+say a program rebuilds.
 
 ## 2. Why a link went
 
@@ -98,7 +112,7 @@ typedef uint8_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_OTHER 255
 
 typedef struct zext_link_cause_t {
-  size_t size;                 /* the rule of section 1 */
+  size_t struct_size;          /* section 1 */
   zext_link_cause_kind_t kind;
   int32_t native_code;         /* the stack's own number (errno, a WSA code, ...); 0 if none */
 } zext_link_cause_t;
@@ -144,7 +158,7 @@ its log level when it is built and prints to stdout. A program has no way to rec
 typedef uint8_t zext_log_level_t;   /* 0 OFF, 1 ERROR, 2 WARN, 3 INFO, 4 DEBUG, 5 TRACE */
 
 typedef struct zext_log_record_t {
-  size_t size;            /* written by the library: the members it filled */
+  size_t struct_size;     /* written by the library: the members it filled */
   zext_log_level_t level;
   const char *module;     /* the module that wrote it, NUL-terminated, static */
   const char *message;    /* NUL-terminated, valid during the call only */
@@ -153,7 +167,7 @@ typedef struct zext_log_record_t {
 } zext_log_record_t;
 
 typedef struct zext_log_sink_t {
-  size_t size;            /* section 1 */
+  size_t struct_size;     /* section 1 */
   void *context;
   void (*write)(void *context, const zext_log_record_t *record);   /* required */
   void (*drop)(void *context);                                      /* optional */
@@ -194,11 +208,12 @@ thread); a build without the capability exports neither door.
   this kind; it lands first, this lane rebases over it.
 - **app-step-1130** (the application-driven session) adds the drive section, `ZEXT_DRIVE_*` and
   `zext_session_step_report_t`. Item 3's thread rule names its drive thread, so item 3 lands after
-  it. Its report struct is a result struct of section 1: if d9 extends the rule, the report gains
-  `size` before the freeze, by that lane or by this one once it has landed.
+  it. Its report struct is a result struct of section 1: the report gains
+  `struct_size` before the freeze, by that lane or by this one once it has landed.
 - **mgroup-1201** (several groups a session) adds `zext_group_options_t` and text in the transport
   section about `ZEXT_LINK_GROUP`. Item 1 changes `zext_transport_t` in the same section: item 1
-  lands first (it is the one the freeze needs), and mgroup's options struct is born with `size`
-  if d9 extends the rule.
-- Within this lane: item 1 (the two tables, their initialisers, every program that builds one),
-  then item 2, then item 3, each in its own commits.
+  lands first (it is the one the freeze needs), and mgroup's options struct is born with `struct_size`.
+- Within this lane: item 1 (section 1's order), then item 2, then item 3 once app-step-1130 has
+  landed, each in its own commits, each naming the debt it repays: item 1
+  `debt-zext-callback-tables-not-extensible`, item 2 `debt-app-transport-error-cause-not-carried`,
+  item 3 `debt-zext-no-log-delivery`.
