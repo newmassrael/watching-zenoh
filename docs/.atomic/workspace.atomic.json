@@ -11208,6 +11208,25 @@
         "declare_subscriber_state's row rose 19 to 30 B; hand_peer_token (6 B) and hand_lent_push_held (6 and 22 B, uncarried on main already) are carried: each is such a frame.",
         "Rows main's C1cs already fails moved a little: inline copies of PlacedRows::as_slice 640 to 826 B (the face table's kinds now lie after its peers); size ledger links 17,981 to 18,010 B. One table of face places holding each place's kind and peer chain takes both back."
       ]
+    },
+    "Round 4825": {
+      "decision_summary": "Owner ruling 2026-12-01 (prove the program transport for every combination with TLA+): the program transport's protocol is checked with TLC on a stream link and a datagram link at once, so the host's order across links is covered; listeners and accepted links, groups, the writer remainder and the drive thread remain in the debt.",
+      "changes_bullets": [
+        "docs/formal/app-transport/AppTransport_two_links.cfg and AppTransport_two_links_live.cfg: a stream and a datagram link at once, one byte each way, one writer; every invariant and Refines, and under LiveSpec Unblocks, DrainedTold and Forgotten for each link.",
+        "docs/formal/app-transport/models.json and README.md: the two runs; the host's order across links leaves the list of parts not modelled.",
+        "docs/.atomic/workspace.atomic.json: debt-app-transport-formal-proof-incomplete without the host's order across links."
+      ],
+      "verification_bullets": [
+        "TLC 1.7.4: AppTransport_two_links.cfg holds, 667097 distinct states; AppTransport_two_links_live.cfg holds, 667097 distinct states, temporal properties checked.",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link"
+      ],
+      "carry_forward_bullets": [
+        "Listeners and accepted links, groups and their sources, the writer remainder and the drive thread of the application-driven mode are the next items of the transport debt."
+      ]
     }
   },
   "inventory_entries": {
