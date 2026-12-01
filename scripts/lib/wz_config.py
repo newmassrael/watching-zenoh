@@ -2928,7 +2928,7 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str) -> str:
     if last is None:
         raise ValueError("the pico config template has no #endif to state wz's capabilities before")
     block = ["/* The capabilities of wz's own that no Z_FEATURE_* switch states, each 1 when this\n",
-             " * build has it (scripts/lib/wz_config.py, from deploy/wz-config.toml). */\n"]
+             " * build has it, as the build's conformance statement states them). */\n"]
     block += [f"#define {wz_feature_macro(cid)} {int(cid in enabled)}\n"
               for cid in wz_own_header_features(decl)]
     return "".join(lines[:last] + block + ["\n"] + lines[last:])
