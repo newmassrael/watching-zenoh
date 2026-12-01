@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! The resident pages of a listening session's reservation on a host, read as faces come and go:
+//! the measurement a change of the open's layout (the region form against the lent one) is kept
+//! by. A peer listens on a port of this host, and clients dial it, each a face of the peer's and
+//! each a process of its own (this test run again as a client), so the peer's reservation is the
+//! one the process holds and no limit of the sessions a process opens bounds the faces. The
+//! peer's reservation (its head and arena, one mapping of the system's fresh pages, `HostPages`)
+//! is found as the largest range the peer's `z_open` mapped, before its read task's stack, and
+//! its pages are read at five points:
+//!
+//! ```text
+//! region-pages: range start=<hex> bytes=<b>          (each range the peer's open mapped)
+//! region-pages: <point> faces=<n> reserved=<b> resident=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
+//! ```
+//!
+//! The points are `open` (the peer open, its read task running, no face), `one-face`,
+//! `max-faces` (clients dialled until the peer refuses one, at most `caps::MAX_FACES`), `all-left`
+//! (every client closed) and `closed`.
+//! `resident` is the reservation's pages the system holds, read from `/proc/self/pagemap` page by
+//! page over the reservation's own range, so a mapping the kernel joined to it beside adds
+//! nothing; `vma_rss_kib` is the `Rss` of the `/proc/self/smaps` mapping that holds the
+//! reservation's first byte, which is that mapping whole. `vm_hwm_kib` is the peer's process's
+//! peak.
+//!
+//! The form of the open is the build's: the same features measured at two commits compare the two
+//! forms. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
+//! and that the peer's open mapped a range. Linux only: the pages are read from `/proc`.
+
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
+#[cfg(target_os = "linux")]
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "linux")]
+use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+
+#[cfg(target_os = "linux")]
+use wz_capi_pico::{
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
+    zp_start_read_task, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+};
+#[cfg(target_os = "linux")]
+use wz_runtime_tokio_test_support::free_port;
+
+/// The bytes of a page, as `/proc/self/pagemap` counts them.
+#[cfg(target_os = "linux")]
+const PAGE: usize = 4096;
+
+/// How long a step is given to settle: a link made or ended reaches the peer's read task.
+#[cfg(target_os = "linux")]
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// The variable that runs the test as a client of the endpoint it names.
+#[cfg(target_os = "linux")]
+const CLIENT_OF: &str = "WZ_REGION_PAGES_CLIENT_OF";
+
+/// The line a client prints once its session is open.
+#[cfg(target_os = "linux")]
+const CLIENT_OPEN: &str = "region-pages-client: open";
+
+/// The test's own name, which a client is run as.
+#[cfg(target_os = "linux")]
+const MEASURED: &str = "a_listening_sessions_resident_pages_measured";
+
+/// The ranges `maps` names, one `start-end` each, from the lines of `/proc/self/maps`.
+fn ranges(maps: &str) -> Vec<(usize, usize)> {
+    maps.lines()
+        .filter_map(|line| {
+            let (start, end) = line.split_whitespace().next()?.split_once('-')?;
+            Some((
+                usize::from_str_radix(start, 16).ok()?,
+                usize::from_str_radix(end, 16).ok()?,
+            ))
+        })
+        .collect()
+}
+
+/// Whether a mapping of `maps` that grants no access ends at `start`: the guard page a thread's
+/// stack is mapped behind, so a range behind one is a stack and not a reservation.
+fn behind_a_guard(maps: &str, start: usize) -> bool {
+    maps.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let end = fields
+            .next()
+            .and_then(|range| range.split_once('-'))
+            .and_then(|(_, end)| usize::from_str_radix(end, 16).ok());
+        let perms = fields.next().unwrap_or("");
+        end == Some(start) && perms.starts_with("---")
+    })
+}
+
+/// The parts of the ranges of `after` that no range of `before` covers: what was mapped between
+/// the two reads, each part a range of its own, in address order.
+fn added(before: &[(usize, usize)], after: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut parts = Vec::new();
+    for &(start, end) in after {
+        let mut at = start;
+        let mut covering: Vec<(usize, usize)> = before
+            .iter()
+            .copied()
+            .filter(|&(s, e)| s < end && e > start)
+            .collect();
+        covering.sort_unstable();
+        for (s, e) in covering {
+            if s > at {
+                parts.push((at, s.min(end)));
+            }
+            at = at.max(e);
+        }
+        if at < end {
+            parts.push((at, end));
+        }
+    }
+    parts
+}
+
+/// The pages of `[start, end)` the system holds for this process: the present bit (63) of each
+/// page's entry of `/proc/self/pagemap`, which an unprivileged reader is given.
+#[cfg(target_os = "linux")]
+fn resident_pages(start: usize, end: usize) -> usize {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut map = std::fs::File::open("/proc/self/pagemap").expect("the process's page map");
+    let first = start / PAGE;
+    let pages = end.div_ceil(PAGE).saturating_sub(first);
+    map.seek(SeekFrom::Start((first * 8) as u64))
+        .expect("the page map seeks to the range");
+    let mut entries = vec![0u8; pages * 8];
+    map.read_exact(&mut entries).expect("the page map reads");
+    entries
+        .chunks_exact(8)
+        .filter(|entry| {
+            let word = u64::from_le_bytes((*entry).try_into().expect("eight bytes"));
+            word >> 63 == 1
+        })
+        .count()
+}
+
+/// The `Rss` of the mapping of `smaps` that holds `at`, in KiB.
+fn vma_rss_kib(smaps: &str, at: usize) -> Option<u64> {
+    let mut inside = false;
+    for line in smaps.lines() {
+        if let Some((start, end)) = line
+            .split_whitespace()
+            .next()
+            .and_then(|range| range.split_once('-'))
+            .and_then(|(s, e)| {
+                Some((
+                    usize::from_str_radix(s, 16).ok()?,
+                    usize::from_str_radix(e, 16).ok()?,
+                ))
+            })
+        {
+            inside = start <= at && at < end;
+            continue;
+        }
+        if inside {
+            if let Some(kib) = line.strip_prefix("Rss:") {
+                return kib.trim().trim_end_matches("kB").trim().parse().ok();
+            }
+        }
+    }
+    None
+}
+
+/// The process's `VmHWM` of `status`, in KiB.
+fn vm_hwm_kib(status: &str) -> Option<u64> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|kib| kib.trim().trim_end_matches("kB").trim().parse().ok())
+}
+
+/// Print the reading of the reservation `range` at `point`, `faces` clients dialled in.
+#[cfg(target_os = "linux")]
+fn report(point: &str, faces: usize, (start, end): (usize, usize)) {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the process's mappings");
+    let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
+    println!(
+        "region-pages: {point} faces={faces} reserved={} resident={} vma_rss_kib={} vm_hwm_kib={}",
+        end - start,
+        resident_pages(start, end) * PAGE,
+        vma_rss_kib(&smaps, start).map_or(-1, |kib| kib as i64),
+        vm_hwm_kib(&status).map_or(-1, |kib| kib as i64),
+    );
+}
+
+/// A config of `mode` with `endpoint` under `key`.
+#[cfg(target_os = "linux")]
+unsafe fn config(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
+    assert_eq!(
+        unsafe {
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_MODE_KEY,
+                mode.as_ptr(),
+            )
+        },
+        Z_OK
+    );
+    let endpoint = CString::new(endpoint).expect("an endpoint has no NUL");
+    assert_eq!(
+        unsafe { zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()) },
+        Z_OK
+    );
+    cfg
+}
+
+/// Open a session of `cfg`.
+#[cfg(target_os = "linux")]
+unsafe fn open(mut cfg: z_owned_config_t) -> z_owned_session_t {
+    let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) },
+        Z_OK
+    );
+    session
+}
+
+/// Start the read task of `session`.
+#[cfg(target_os = "linux")]
+unsafe fn read_task(session: &mut z_owned_session_t) {
+    assert_eq!(
+        unsafe { zp_start_read_task(z_session_loan_mut(session), std::ptr::null()) },
+        Z_OK
+    );
+}
+
+/// The client's part, in a process of its own: open a client session of `endpoint`, say so, and
+/// hold it until the peer's process closes this one's input.
+#[cfg(target_os = "linux")]
+fn be_a_client(endpoint: &str) {
+    // SAFETY: the handles are this process's, made and used on this thread.
+    let mut session = unsafe { open(config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    unsafe { read_task(&mut session) };
+    println!("{CLIENT_OPEN}");
+    let _ = std::io::stdout().flush();
+    let mut rest = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut rest);
+    unsafe { close(session) };
+}
+
+/// Run this test again as a client of `endpoint`, and give it back once its session is open;
+/// none when its open was refused (the peer holds every face it admits).
+#[cfg(target_os = "linux")]
+fn dial(endpoint: &str) -> Option<Child> {
+    let mut child = Command::new(std::env::current_exe().expect("the test's executable"))
+        .args([
+            "--ignored",
+            "--exact",
+            MEASURED,
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CLIENT_OF, endpoint)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a client process");
+    let out = child.stdout.take().expect("the client's output");
+    let opened = BufReader::new(out)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains(CLIENT_OPEN));
+    if opened {
+        Some(child)
+    } else {
+        let _ = child.wait();
+        None
+    }
+}
+
+/// Close `session` and let its handle go.
+#[cfg(target_os = "linux")]
+unsafe fn close(mut session: z_owned_session_t) {
+    unsafe {
+        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        z_session_drop(z_session_move(&mut session));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement of a listening session's resident pages; run with --ignored --nocapture"]
+fn a_listening_sessions_resident_pages_measured() {
+    if let Ok(endpoint) = std::env::var(CLIENT_OF) {
+        be_a_client(&endpoint);
+        return;
+    }
+    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
+    let peer_cfg = unsafe { config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    let before = ranges(&std::fs::read_to_string("/proc/self/maps").expect("the mappings"));
+    let mut peer = unsafe { open(peer_cfg) };
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("the mappings");
+    unsafe { read_task(&mut peer) };
+    let mapped = added(&before, &ranges(&maps));
+    for &(start, end) in &mapped {
+        let stack = behind_a_guard(&maps, start);
+        println!(
+            "region-pages: range start={start:#x} bytes={} stack={stack}",
+            end - start
+        );
+    }
+    let reservation = mapped
+        .iter()
+        .copied()
+        .filter(|&(start, _)| !behind_a_guard(&maps, start))
+        .max_by_key(|&(start, end)| end - start)
+        .expect("the peer's open maps its reservation");
+    std::thread::sleep(SETTLE);
+    report("open", 0, reservation);
+    let mut clients = Vec::new();
+    while clients.len() < wz_session_core::caps::MAX_FACES {
+        let Some(client) = dial(&endpoint) else {
+            break;
+        };
+        clients.push(client);
+        std::thread::sleep(SETTLE);
+        if clients.len() == 1 {
+            report("one-face", 1, reservation);
+        }
+    }
+    assert!(!clients.is_empty(), "the peer admits a face");
+    report("max-faces", clients.len(), reservation);
+    for mut client in clients {
+        drop(client.stdin.take());
+        let _ = client.wait();
+    }
+    std::thread::sleep(SETTLE * 2);
+    report("all-left", 0, reservation);
+    unsafe {
+        z_close(z_session_loan_mut(&mut peer), std::ptr::null());
+    }
+    report("closed", 0, reservation);
+    unsafe { z_session_drop(z_session_move(&mut peer)) };
+}
+
+/// A range mapped between two reads is found whole, a range that grew is found by its new part
+/// alone, and a range that was there already is not found. Turned red by a range read again as
+/// mapped, or a grown range found from its old start.
+#[test]
+fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
+    let before = [(0x1000, 0x3000), (0x8000, 0x9000)];
+    let after = [(0x1000, 0x3000), (0x5000, 0x7000), (0x8000, 0xb000)];
+    assert_eq!(added(&before, &after), [(0x5000, 0x7000), (0x9000, 0xb000)]);
+    assert!(added(&after, &after).is_empty(), "nothing new");
+}
+
+/// A range behind a mapping that grants no access is a stack, and one behind any other mapping or
+/// none is not. Turned red by a guard read off another mapping's start, or off its permissions.
+#[test]
+fn a_range_behind_a_guard_is_a_stack() {
+    let maps = "1000-2000 ---p 0 0:0 0\n2000-4000 rw-p 0 0:0 0\n4000-5000 rw-p 0 0:0 0\n";
+    assert!(behind_a_guard(maps, 0x2000));
+    assert!(
+        !behind_a_guard(maps, 0x4000),
+        "behind a mapping that grants access"
+    );
+    assert!(!behind_a_guard(maps, 0x1000), "behind nothing");
+}
+
+/// The lines of `/proc/self/maps` are read as ranges, and a line that is no range is passed over.
+/// Turned red by a range read in decimal or with its ends swapped.
+#[test]
+fn the_maps_lines_are_read_as_ranges() {
+    let maps = "7f00a000-7f00c000 rw-p 00000000 00:00 0\nnot a mapping\n10-20 r--p 0 0:0 0 [x]\n";
+    assert_eq!(ranges(maps), [(0x7f00_a000, 0x7f00_c000), (0x10, 0x20)]);
+}
+
+/// The `Rss` read is the one of the mapping that holds the address, not of the one before it.
+/// Turned red by a read of the first `Rss` line.
+#[test]
+fn the_rss_read_is_the_mappings_that_holds_the_address() {
+    let smaps = "1000-2000 rw-p 0 0:0 0\nSize: 4 kB\nRss: 4 kB\n\
+                 5000-9000 rw-p 0 0:0 0\nSize: 16 kB\nRss: 8 kB\n";
+    assert_eq!(vma_rss_kib(smaps, 0x6000), Some(8));
+    assert_eq!(vma_rss_kib(smaps, 0x1000), Some(4));
+    assert_eq!(vma_rss_kib(smaps, 0x3000), None, "no mapping holds it");
+    assert_eq!(
+        vm_hwm_kib("Name: x\nVmHWM:\t  1234 kB\nVmRSS: 1 kB\n"),
+        Some(1234)
+    );
+}
+
+/// The present bit is read off the page map: a block whose pages this test wrote has each of
+/// them present. Turned red by a read of another bit, or of entries off the block's pages.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pages_a_block_wrote_are_read_present() {
+    let mut block = vec![0u8; 16 * PAGE];
+    for page in [0, 5, 15] {
+        block[page * PAGE] = 1;
+    }
+    let start = block.as_ptr() as usize;
+    let first = start.div_ceil(PAGE) * PAGE;
+    let present = resident_pages(first, first + 8 * PAGE);
+    assert!(present >= 1, "a page written within the range is present");
+    assert!(present <= 8, "no page outside the range is read");
+    assert_eq!(block[5 * PAGE], 1);
+}
