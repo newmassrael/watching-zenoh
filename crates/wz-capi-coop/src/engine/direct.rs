@@ -3364,6 +3364,44 @@ pub(super) type FaceSlots<L, C> = OnceRows<DirectFace<L, C>, { crate::arena::MAX
 /// its place by a handle.
 pub(super) type DirectRows<L, C> = PumpRows<FaceSlots<L, C>>;
 
+/// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
+/// is largest: every place of the face table holds one, laid out at the open. Read with
+/// `--ignored --nocapture`.
+#[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+#[test]
+#[ignore = "a measurement: prints the fields of a face's row"]
+fn print_the_fields_of_a_face_row() {
+    use core::mem::{offset_of, size_of};
+    type Row = DirectFace<crate::tests::PosixLinks, wz_runtime_posix::PosixClock>;
+    let mut fields = std::vec![
+        ("row", offset_of!(Row, row)),
+        ("slot (read half)", offset_of!(Row, slot)),
+        ("site (send part)", offset_of!(Row, site)),
+        ("end", offset_of!(Row, end)),
+        ("actions", offset_of!(Row, actions)),
+        ("read", offset_of!(Row, read)),
+        ("gate", offset_of!(Row, gate)),
+    ];
+    #[cfg(feature = "threads")]
+    fields.push(("actions_placed", offset_of!(Row, actions_placed)));
+    #[cfg(wz_face_places)]
+    fields.extend([
+        ("kept", offset_of!(Row, kept)),
+        ("up_at_take", offset_of!(Row, up_at_take)),
+    ]);
+    #[cfg(wz_plans)]
+    fields.push(("legs (plans)", offset_of!(Row, legs)));
+    fields.push(("due_word", offset_of!(Row, due_word)));
+    fields.sort_by_key(|(_, at)| *at);
+    let total = size_of::<Row>();
+    std::println!("face row: {total} B");
+    for (index, (name, at)) in fields.iter().enumerate() {
+        let end = fields.get(index + 1).map_or(total, |(_, next)| *next);
+        std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
+    }
+    assert!(fields.iter().all(|(_, at)| *at < total));
+}
+
 /// A walk of the rows reads a face's marks off its read half.
 #[cfg(any(feature = "listen", feature = "group"))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowMarks for DirectFace<L, C> {
