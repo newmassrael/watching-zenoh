@@ -560,8 +560,9 @@ enum ListenerPlane {
 enum ConnEvent {
     /// A transport came (`PUT`) or left.
     Transport(z_loaned_transport_event_t),
-    /// A link came (`PUT`) or left.
-    Link(z_loaned_link_event_t),
+    /// A link came (`PUT`) or left, and why it left (`zext_link_event_cause`), unstated for one
+    /// that came.
+    Link(z_loaned_link_event_t, wz_session_core::link::LinkCause),
 }
 
 impl ConnEvent {
@@ -569,7 +570,7 @@ impl ConnEvent {
     fn plane(&self) -> ListenerPlane {
         match self {
             Self::Transport(_) => ListenerPlane::Transports,
-            Self::Link(_) => ListenerPlane::Links,
+            Self::Link(..) => ListenerPlane::Links,
         }
     }
 
@@ -577,7 +578,15 @@ impl ConnEvent {
     fn as_loaned(&mut self) -> *mut c_void {
         match self {
             Self::Transport(event) => core::ptr::from_mut(event).cast(),
-            Self::Link(event) => core::ptr::from_mut(event).cast(),
+            Self::Link(event, _) => core::ptr::from_mut(event).cast(),
+        }
+    }
+
+    /// Why a link that left went, kept for the event at `loaned` while its callback runs.
+    fn keep_cause(&self, loaned: *const c_void) -> Option<crate::link_cause::InFlight> {
+        match self {
+            Self::Transport(_) => None,
+            Self::Link(_, cause) => Some(crate::link_cause::InFlight::keep(loaned, *cause)),
         }
     }
 
@@ -590,7 +599,7 @@ impl ConnEvent {
         unsafe {
             match self {
                 Self::Transport(event) => event.clear(),
-                Self::Link(event) => event.clear(),
+                Self::Link(event, _) => event.clear(),
             }
         }
     }
@@ -686,6 +695,7 @@ impl Delivery {
                 if let Some(call) = closure.call.filter(|_| event.plane() == self.plane) {
                     let context = closure.context.0;
                     let loaned = event.as_loaned();
+                    let cause = event.keep_cause(loaned);
                     self.calling
                         .store(wz_capi_port::os::current_word(), Ordering::Relaxed);
                     // A panic unwinding out of the C callback across this
@@ -694,6 +704,7 @@ impl Delivery {
                     // SAFETY: the function reads this delivery's plane's events (`write_in`),
                     // and `loaned` is one of them, standing for the call.
                     let _ = catch(|| unsafe { call(loaned, context) });
+                    drop(cause);
                     self.calling.store(0, Ordering::Relaxed);
                 }
             }
@@ -1005,10 +1016,17 @@ fn event_of_row(
             kind,
             transport: transport_of_row(row),
         }),
-        ListenerPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
-            kind,
-            link: link_of_row(row, texts),
-        }),
+        ListenerPlane::Links => ConnEvent::Link(
+            z_loaned_link_event_t {
+                kind,
+                link: link_of_row(row, texts),
+            },
+            if kind == Z_SAMPLE_KIND_DELETE {
+                row.cause
+            } else {
+                wz_session_core::link::LinkCause::UNSTATED
+            },
+        ),
     }
 }
 
@@ -3006,10 +3024,13 @@ pub(crate) mod tests {
         let log = log();
         let delivery = delivery_in_heap(log);
         let peer = face(7, false, "tcp/127.0.0.1:7447");
-        delivery.call(ConnEvent::Link(z_loaned_link_event_t {
-            kind: Z_SAMPLE_KIND_PUT,
-            link: link_of(peer.zid, &peer.links[0]),
-        }));
+        delivery.call(ConnEvent::Link(
+            z_loaned_link_event_t {
+                kind: Z_SAMPLE_KIND_PUT,
+                link: link_of(peer.zid, &peer.links[0]),
+            },
+            wz_session_core::link::LinkCause::UNSTATED,
+        ));
         assert!(
             seen(log).is_empty(),
             "a link event reaches no transport callback"

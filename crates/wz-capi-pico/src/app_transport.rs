@@ -440,6 +440,46 @@ pub unsafe extern "C" fn zext_transport_event(
     })
 }
 
+/// The program says `link` failed, and why: `cause` (no further than its `struct_size`), which
+/// the session tells of the link's end (a link events listener reads it with
+/// `zext_link_event_cause`). The link is closed, as `zext_transport_event` with
+/// `ZEXT_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
+///
+/// Z_OK; Z_ERR_NULL for a NULL transport or cause; Z_EINVAL for a `struct_size` short of the
+/// struct or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a longer struct with
+/// a byte set past this build's; ZEXT_ERR_LINK_UNKNOWN for a link the transport does not hold;
+/// ZEXT_ERR_LINK_CLOSED for a link already closed and still held, whose cause is not taken.
+///
+/// # Safety
+/// `transport` is null or a loan of a live transport; `cause` is null or holds `struct_size`
+/// readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transport_failed(
+    transport: *const zext_loaned_transport_t,
+    link: zext_link_t,
+    cause: *const crate::link_cause::zext_link_cause_t,
+) -> ZResult {
+    guarded(|| {
+        let Some(transport) = transport_of(transport) else {
+            return Z_ERR_NULL;
+        };
+        let cause = match crate::sized_in::read_in(cause) {
+            Ok(cause) => cause,
+            Err(code) => return code,
+        };
+        let Some(cause) = cause.cause() else {
+            return Z_EINVAL;
+        };
+        if let Err(refusal) = transport.with(|table| table.state_cause(link, cause)) {
+            return refusal_code(refusal);
+        }
+        match transport.event(link, ProgramEvent::Closed) {
+            Ok(()) => Z_OK,
+            Err(refusal) => refusal_code(refusal),
+        }
+    })
+}
+
 /// The program accepted a stream on `listener`, whose remote end it names `remote` (a locator,
 /// NUL-terminated); `out_link` receives the handle of the new link, which the program uses for the
 /// stream from here on.
@@ -664,6 +704,105 @@ mod tests {
             2,
             "a table of the base has no drop to run"
         );
+    }
+
+    unsafe extern "C" fn accept_open(
+        _context: *mut c_void,
+        _link: zext_link_t,
+        _kind: zext_link_kind_t,
+        _locator: *const c_char,
+    ) -> zext_link_result_t {
+        ZEXT_LINK_OK
+    }
+
+    /// A link the program says failed is closed with the cause it said; a cause of no kind, a null
+    /// cause or transport, a link the transport does not hold and one already closed are refused,
+    /// each leaving the link as it was; the struct is read no further than its size. Turned red by
+    /// a door that drops the cause, or closes a link before the cause is read.
+    #[test]
+    fn a_failed_link_is_closed_with_the_cause_the_program_said() {
+        use crate::link_cause::{zext_link_cause_t, ZEXT_LINK_CAUSE_REFUSED};
+        use crate::result::{ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_UNKNOWN};
+        use wz_session_core::app_link::AppLinkState;
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
+            context: core::ptr::null_mut(),
+            open: Some(accept_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: None,
+        };
+        let mut this = zext_owned_transport_t::null_value();
+        // SAFETY: `this` is writable and `calls` a whole table.
+        assert_eq!(unsafe { zext_transport_new(&mut this, &calls) }, Z_OK);
+        // SAFETY: `this` is a live transport for the test.
+        let loan = unsafe { zext_transport_loan(&this) };
+        // SAFETY: as above.
+        let transport = unsafe { transport_of(loan) }.expect("a live transport");
+        let open = || {
+            transport.begin_open(
+                AppLinkKind::StreamDial,
+                "tcp/192.0.2.8:7447",
+                Quota::at_most(1 << 12),
+            )
+        };
+        let cause = zext_link_cause_t {
+            struct_size: core::mem::size_of::<zext_link_cause_t>(),
+            kind: ZEXT_LINK_CAUSE_REFUSED,
+            reserved: [0; 3],
+            native: 111,
+        };
+        let link = open();
+        assert_eq!(
+            transport.with(|table| table.state(link)),
+            Some(AppLinkState::Open)
+        );
+        let no_kind = zext_link_cause_t { kind: 9, ..cause };
+        // SAFETY: a live transport; each cause is a whole struct or null.
+        unsafe {
+            assert_eq!(zext_transport_failed(loan, link, &no_kind), Z_EINVAL);
+            assert_eq!(
+                zext_transport_failed(loan, link, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_transport_failed(core::ptr::null(), link, &cause),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_transport_failed(loan, link.wrapping_add(1000), &cause),
+                ZEXT_ERR_LINK_UNKNOWN
+            );
+        }
+        assert_eq!(
+            transport.with(|table| (table.state(link), table.stated_cause(link))),
+            (Some(AppLinkState::Open), None),
+            "a refused call leaves the link as it was"
+        );
+        // SAFETY: as above.
+        assert_eq!(unsafe { zext_transport_failed(loan, link, &cause) }, Z_OK);
+        assert_eq!(
+            transport.with(|table| (table.state(link), table.stated_cause(link))),
+            (
+                Some(AppLinkState::Closed),
+                Some(LinkCause::new(LinkCauseKind::Refused, 111))
+            )
+        );
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { zext_transport_failed(loan, link, &cause) },
+            ZEXT_ERR_LINK_CLOSED
+        );
+        crate::sized_in::the_size_rule_holds(&cause, Z_OK, |at| {
+            let link = open();
+            // SAFETY: a live transport; `at` holds its `struct_size` bytes.
+            unsafe { zext_transport_failed(loan, link, at) }
+        });
+        // SAFETY: the test's transport, dropped once.
+        unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
 
     /// The table's base ends after its last required call.

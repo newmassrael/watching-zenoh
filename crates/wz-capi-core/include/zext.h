@@ -2172,6 +2172,38 @@ z_result_t zext_transport_event(const zext_loaned_transport_t *transport,
                                   zext_link_t link,
                                   zext_link_event_t event);
 
+/* Why a link went: a kind, and the stack's own number for it (errno, a
+ * Winsock code, the program's own), 0 for none. Both engines read a socket's
+ * failure into a kind through one table; the number is kept as the stack gave
+ * it. Sized by the program as every zext struct is: struct_size first,
+ * sizeof(zext_link_cause_t) when written. */
+typedef struct zext_link_cause_t {
+  size_t struct_size;
+  uint8_t kind;        /* a ZEXT_LINK_CAUSE_* */
+  uint8_t reserved[3]; /* zero */
+  int32_t native;
+} zext_link_cause_t;
+#define ZEXT_LINK_CAUSE_UNSTATED 0       /* no cause told */
+#define ZEXT_LINK_CAUSE_REFUSED 1        /* the far end refused it */
+#define ZEXT_LINK_CAUSE_RESET 2          /* reset or aborted */
+#define ZEXT_LINK_CAUSE_TIMEOUT 3        /* timed out */
+#define ZEXT_LINK_CAUSE_UNREACHABLE 4    /* no route to the network or host */
+#define ZEXT_LINK_CAUSE_CLOSED_BY_PEER 5 /* the peer ended it in order */
+#define ZEXT_LINK_CAUSE_OTHER 255        /* another failure: see native */
+
+/* link failed, for cause (read no further than its struct_size): the link is
+ * closed as zext_transport_event(.., ZEXT_LINK_EVENT_CLOSED) closes it, the
+ * bytes the session has not read still read first, and the session tells
+ * cause of the link's end (zext_link_event_cause). A link closed with
+ * ZEXT_LINK_EVENT_CLOSED alone ends as closed by its peer. Z_OK; Z_ERR_NULL
+ * for a NULL transport or cause; Z_EINVAL for a struct_size short of the
+ * struct or a kind no ZEXT_LINK_CAUSE_* names; ZEXT_ERR_UNSUPPORTED for a
+ * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
+ * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
+z_result_t zext_transport_failed(const zext_loaned_transport_t *transport,
+                                   zext_link_t link,
+                                   const zext_link_cause_t *cause);
+
 /* A stream the program accepted on listener, whose remote end it names remote
  * (a locator such as "tcp/<address>:<port>"); out_link receives the new
  * link's handle, and 0 on every error. Z_OK; Z_ERR_NULL for a NULL transport,
@@ -2189,6 +2221,26 @@ zext_moved_transport_t *zext_transport_move(
 void zext_transport_drop(zext_moved_transport_t *this_);
 void zext_internal_transport_null(zext_owned_transport_t *this_);
 bool zext_internal_transport_check(const zext_owned_transport_t *this_);
+
+/* ================================================ why a link went
+ *
+ * A link events listener's callback of a DELETE event asks why the link
+ * left: the cause the session was told (zext_link_cause_t), as the program's
+ * transport stated it (zext_transport_failed) or as the engine read it from
+ * its socket's failure. The cause is kept beside the event the callback is
+ * handed, for the length of the call: a copy of the event, a PUT, or a call
+ * past the callback reads ZEXT_LINK_CAUSE_UNSTATED, as does a link whose
+ * session was told no cause. At most ZEXT_LINK_CAUSES_IN_FLIGHT callbacks
+ * across the process read a cause at once; one past them reads none. */
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
+#define ZEXT_LINK_CAUSES_IN_FLIGHT 8
+
+/* Why the link of event left, written to out no further than its
+ * struct_size. Z_OK; Z_ERR_NULL for a NULL event or out; Z_EINVAL for a
+ * struct_size short of the struct, nothing written. */
+z_result_t zext_link_event_cause(const z_loaned_link_event_t *event,
+                                   zext_link_cause_t *out);
+#endif
 
 /* ================================================ a time base the program supplies
  *

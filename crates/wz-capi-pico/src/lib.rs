@@ -547,6 +547,8 @@ pub mod instance_key;
 pub mod key_ids;
 pub mod keyexpr;
 mod last_timestamp;
+#[cfg(any(feature = "app-transport", feature = "connectivity"))]
+pub mod link_cause;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
@@ -648,6 +650,7 @@ pub mod session_step;
 mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
+    feature = "connectivity",
     feature = "object-pool",
     feature = "session-memory",
     feature = "event-ring",
