@@ -233,25 +233,17 @@ pub(super) fn counted_legs(rows: wz_session_core::slot_observer::RequesterRows) 
 /// What builds each face's set where its record lies as the face is made, and how many places the
 /// session's faces take: from the span the open reserved for the face's place, its peer's rows in
 /// the session's pools, where the open lends the tables, or counted where they take their memory on
-/// use; a build whose region lays its one face's set out builds none. The session's table of faces
+/// use, or over the rows a region keeps for the place. The session's table of faces
 /// holds it as its maker ([`FaceTable`]'s `maker`), which each taker of a place is handed to make
 /// the face's row there.
 pub(super) struct Sets {
-    #[cfg(any(wz_lent, wz_on_use))]
     source: sets::SetSource,
 }
 
 impl Sets {
     /// The sets' part that builds each face's set from `source`.
-    #[cfg(any(wz_lent, wz_on_use))]
     pub(super) fn of(source: sets::SetSource) -> Self {
         Self { source }
-    }
-
-    /// The sets' part of a session of the build's shape: its one face's set lies in its region.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
-    pub(super) const fn none() -> Self {
-        Self {}
     }
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
@@ -260,7 +252,6 @@ impl Sets {
     /// counted, a set of no rows for the dial role's face of a session that dials nothing
     /// (`sets::SetSource::build`). The face's record holds the row where it lies from then on, and
     /// writes the face's number and life into it ([`FaceRow::write_face`]).
-    #[cfg(any(wz_lent, wz_on_use))]
     pub(super) fn make_set(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
         self.source.build(at, place);
     }
@@ -579,8 +570,7 @@ pub(super) struct FaceLegs {
 pub(super) type FaceLegs = ();
 
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
-/// columns written where the place lies as the face is made ([`Sets::make_set`], or the region's
-/// at the open), its number and life after ([`FaceRow::write_face`]), and released where it lies as
+/// columns written where the place lies as the face is made ([`Sets::make_set`]), its number and life after ([`FaceRow::write_face`]), and released where it lies as
 /// the face goes ([`let_go_set`]).
 #[repr(transparent)]
 pub(super) struct RowHold(ManuallyDrop<FaceRow>);
@@ -979,9 +969,7 @@ fn others_of(_others: &dyn OtherSets) -> OtherFaces<'_> {
     NoOtherPeers
 }
 
-// What builds each face's set where its record lies, in the forms whose tables the session makes
-// at run time.
-#[cfg(any(wz_lent, wz_on_use))]
+// What builds each face's set where its record lies, in each form of the session's tables.
 mod sets;
 // The registry's and each set's descriptions, read by the forms that lay their tables out at the
 // open: the region's and the plan's.

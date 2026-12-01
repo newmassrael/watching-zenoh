@@ -53,6 +53,21 @@ stay unwritten on a zeroed memory. `runtime-plan` stays lent until the open's pl
   role's face is built through the source (red: a record whose set is not `placed` at row 0); the
   state region's lines name no set (red: the old description).
 
+**Part 1 as built.** The region's source is `registry/sets.rs`' third form
+(`SetSource::region`, over the region's `set_rows`, its key arena and the limits): `build(at, ..)`
+zeroes the row's peer, writes the set over zero and places that row's description alone
+(`row_places(0, rows - row)`) by `place_region`. `Sets` is one form (`of`), `make_set` has no
+`cfg`, and the open makes the dial role's set by `make_set(0, ..)` in every form.
+`RegistryRegion::faces` takes the key arena and the limits (`RegistryRegion::sets`).
+`write_parts` writes the legs alone (a build without `query` has none), and
+`REGISTRY_REGION_LINES` is the application's and the legs' lines.
+- Removed: `Sets::none`, the sets' loop of `RegistryRegion::places` and of `write_parts`, and the
+  `limits` of `write_parts`.
+- Tests (`registry/placed.rs`): `the_regions_description_names_no_set`,
+  `a_set_made_at_its_place_keeps_its_peers_declarations_in_the_regions_rows`,
+  `the_next_face_at_a_place_finds_its_set_empty`. The region's open tests (`tests/region.rs`) cover
+  the dial role's set made through the source.
+
 ### Part 2: the owed tokens' rows
 - **Change.** `Owed::place(at, rows)` takes the offset of its rows, `0` for a plan (lent) as now;
   the region's `RegistryRows` gains the rows of `SESSION_MAX_REMOTE_DECLS` tokens under

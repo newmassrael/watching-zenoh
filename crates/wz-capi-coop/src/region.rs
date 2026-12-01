@@ -154,7 +154,10 @@ impl<Rec: 'static> StateRegion<Rec> {
     pub(crate) unsafe fn place(region: NonNull<Self>, limits: &SessionLimits) -> KeySpace {
         // SAFETY: the caller's contract; the registry's field of it is zeroed and reached by this
         // call alone.
-        unsafe { RegistryRegion::write_parts(Self::registry_at(region), limits) };
+        #[cfg(feature = "query")]
+        unsafe {
+            RegistryRegion::write_parts(Self::registry_at(region))
+        };
         let at = region.as_ptr();
         // SAFETY: the key arena field alone, reached by this one reference before any key exists
         // and not after `space`; it stays in the region for as long as the tables do.

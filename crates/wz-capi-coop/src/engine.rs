@@ -1604,11 +1604,17 @@ fn lend_session<Rec: 'static>(
         })?,
         registry::Sets::counted(keys, &plan.peers(), resolve_limits(config)),
     );
-    // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
-    // reached by the table alone, and the block is held after the table (`SessionLent`, then
-    // `Core`).
+    // SAFETY: the region was written and placed by `StateRegion::place` above, its places and
+    // their sets' rows are reached by the table alone, and the block is held after the table
+    // (`SessionLent`, then `Core`); `keys` is the region's key arena's.
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    let faces = unsafe { RegistryRegion::faces(StateRegion::registry_at(state.as_ptr())) };
+    let faces = unsafe {
+        RegistryRegion::faces(
+            StateRegion::registry_at(state.as_ptr()),
+            keys,
+            *resolve_limits(config),
+        )
+    };
     let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
     // one table set among them, which holds its subscribers and its queryables. The application's
@@ -10276,18 +10282,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "listen")]
             addr_of_mut!((*transport).tx_pool_short).write(lent.tx_pool_short);
             // The dial role's row at the first place of the session's table of faces, its set made
-            // where it lies: lent its rows from the first place's span, counted, or, in a region,
-            // the region's one row, whose set columns the region wrote at the open.
-            let made = lent.faces.take(0, FaceKind::Dial, |place, _sets| {
+            // where it lies: lent its rows from the first place's span, counted, or placed over the
+            // rows the region keeps for the place.
+            let made = lent.faces.take(0, FaceKind::Dial, |place, sets| {
                 registry::make_place(
                     place,
                     DIAL_FACE,
                     dial_life,
                     link_sets::dialled(),
-                    |_row| {
-                        #[cfg(any(wz_lent, wz_on_use))]
-                        _sets.make_set(0, _row);
-                    },
+                    |row| sets.make_set(0, row),
                     // The dial role's record, built where its place lies: no link yet.
                     |record| {
                         wz_runtime_coop::faces::TablePlace::write_holding(
