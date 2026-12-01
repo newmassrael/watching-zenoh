@@ -721,13 +721,21 @@ type PlacedGroup<K, C, G> = (
 /// `held`, a group's driver the session's links hold, placed in a row of its own: the place the
 /// group's walk sends through and the typed hold on the driver. `None` when the heap has no room
 /// for the row's gate.
-fn place_group<K, C, G>(held: HeldGroup<K, G>) -> Option<PlacedGroup<K, C, G>>
+///
+/// # Safety
+///
+/// As for `place_held`: every copy of the place is let go of, or never read again, before the
+/// typed hold is dropped, as the group's transmit state does with the pair (`GroupTxCore::placed`).
+unsafe fn place_group<K, C, G>(held: HeldGroup<K, G>) -> Option<PlacedGroup<K, C, G>>
 where
     K: ?Sized + wz_runtime_coop::session_drive::DynSink,
     C: ClockSource + 'static,
     G: GroupTransport + 'static,
 {
-    wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(held)
+    // SAFETY: this function's contract is `place_held`'s.
+    unsafe {
+        wz_runtime_coop::owned_session::place_held::<FaceDriver<G>, K, super::SessionLock>(held)
+    }
 }
 
 /// What a join holds its group's driver with: the session's links' own (`CoopLinks::hold_group`).
@@ -1551,7 +1559,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // SAFETY: the row lies in the session's table of groups, where the open made it, until the
         // session's state goes, after every holder of a handle of the join (the read slot, the
         // task); a group is joined under the session's lock with no step of it under way, so no
-        // reference made through a handle of the join before is live.
+        // reference made through a handle of the join before is live. The transmit state is
+        // joined over `place_group`'s pair, whose typed hold keeps the place's gate, and it lets
+        // the place go before the hold (`GroupTxCore::placed`).
         let (link, tx, shared) = unsafe {
             slot.row().place(transport, cells, |link| {
                 GroupCore::<K, C, G>::joined(
@@ -5077,21 +5087,28 @@ mod place_tests {
                     FaceDriver<Noted>,
                     super::super::LinkCount,
                 >>::hold;
-            RowCore::joined(
-                link,
-                &params(),
-                &SessionLimits::BUILD,
-                move |sender| DriverPace {
-                    pace: Rc::new(pace),
-                    room: None,
-                    link: sender,
-                },
-                move |driver| {
-                    super::place_group::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>(
-                        hold(driver)?,
-                    )
-                },
-            )
+            // SAFETY: `place_group`'s pair goes whole to the transmit state, whose typed hold
+            // keeps the place's gate and which lets the place go before the hold
+            // (`GroupTxCore::placed`).
+            unsafe {
+                RowCore::joined(
+                    link,
+                    &params(),
+                    &SessionLimits::BUILD,
+                    move |sender| DriverPace {
+                        pace: Rc::new(pace),
+                        room: None,
+                        link: sender,
+                    },
+                    move |driver| {
+                        super::place_group::<
+                            dyn wz_session_core::link::BoxedLinkDriver,
+                            Frozen,
+                            Noted,
+                        >(hold(driver)?)
+                    },
+                )
+            }
         }
     }
 

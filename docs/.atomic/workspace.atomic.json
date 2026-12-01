@@ -11220,9 +11220,9 @@
       "reason": "OPEN, CONDITIONAL: publisher timestamp defaults OFF, so the one-way case is conditional; the round-trip half is closed."
     },
     "debt-rowplace-outlives-gate-use-after-free": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): Layer Vtsan FAIL on hosted run 46476344114 (head 59ffdd1271): heap-use-after-free in wz_runtime_coop owned_session test a_held_link_placed_in_a_row_reads_as_its_own_type_until_its_hold_goes (and a_row_placed_link_resolves_until_its_hold_lets_it_go): row_placed and place_held are safe fns that hand out a Copy RowPlace while the RowGate cell is freed when the hold goes, so RowPlace::resolve reads freed memory. The tests pass in a plain build by reading freed memory. Paid when a stale place cannot reach freed memory by construction (or the contract is unsafe and confined to one owning type), and the tests count the gate cell handles in a plain build, red on the old code first."
+      "reason": "CLOSED in the round that lands 'fix(runtime-coop): Make a place apart from its hold an unsafe contract': row_placed and place_held are unsafe fns whose contract is that no copy of the place is read after the hold; GroupTxCore holds its transmit half in ManuallyDrop and drops it before the driver hold in its own Drop, so its safety no longer rests on field order, and its constructors (placed, joined) carry the pairing contract. Tests count the gate cell's handles (2 while the hold stands, 1 after) and resolve the retired place through a handle the test keeps, in a plain build; Layer Vtsan pass. Differs from the prescription: the counting tests use row_placed_on, which the old code lacks, so their red-first control is the old tests' TSan red on hosted run 46476344114; a pooled gate cell was not taken, as a place outliving the pool repeats the defect."
     },
     "debt-rp-5": {
       "status": "active",
