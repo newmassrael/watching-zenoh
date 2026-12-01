@@ -445,14 +445,43 @@ pub struct SensorMonitorPolicy {
 }
 
 impl SensorMonitorPolicy {
-    fn build(session_id: String) -> Self {
-        Self {
-            session_id: Some(session_id),
-            parent_external_queue: None,
-            invoke_id: String::new(),
-            child_session_id: String::new(),
-            parent_session_id: String::new(),
+
+    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String) -> &'s mut Self {
+        let sce_policy = sce_slot.as_mut_ptr();
+        // SAFETY: `sce_policy` is the slot's address, which is valid for writes of the
+        // policy and aligned for it; each field is written exactly once, through
+        // its own address, so no reference to memory not yet written is formed.
+        unsafe {
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).session_id), || Some(session_id));
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).parent_external_queue), || None);
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).invoke_id), || String::new());
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).child_session_id), || String::new());
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).parent_session_id), || String::new());
+
+
         }
+        let _every_field_is_listed = |sce_policy: &Self| {
+            let Self {
+                session_id: _,
+
+                parent_external_queue: _,
+
+                invoke_id: _,
+
+                child_session_id: _,
+
+                parent_session_id: _,
+
+
+            } = sce_policy;
+        };
+        // SAFETY: every field was written above, and the check beside the writes
+        // makes that a property of the source.
+        unsafe { sce_slot.assume_init_mut() }
     }
 
     /// Build the machine under a session id drawn from the operating system's
@@ -463,7 +492,15 @@ impl SensorMonitorPolicy {
     /// [`new_with_session_id`](Self::new_with_session_id).
     #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new() -> Self {
-        Self::build(::sce_rust_runtime::helpers::session_id::drawn())
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_in_place(slot))
+    }
+
+    /// [`new`](Self::new), built in `slot` with no copy of it on any stack
+    /// (docs/adr/0175): the policy an engine is built around in its own slot
+    /// (`Engine::new_in_place_with`, `Engine::new_boxed_with`).
+    #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
+    pub fn new_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>) -> &'s mut Self {
+        Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::drawn())
     }
 
     /// Build the machine under the session id its host gives: the host's own
@@ -481,7 +518,20 @@ impl SensorMonitorPolicy {
     /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
     /// refused with the reason, and no machine is built.
     pub fn new_with_session_id(session_id: &str) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
-        Ok(Self::build(::sce_rust_runtime::helpers::session_id::given(session_id)?))
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_session_id_in_place(slot, session_id))
+    }
+
+    /// [`new_with_session_id`](Self::new_with_session_id), built in `slot` with
+    /// no copy of it on any stack (docs/adr/0175): the policy an engine is built
+    /// around in its own slot (`Engine::new_in_place_with`,
+    /// `Engine::new_boxed_with`).
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_session_id`](Self::new_with_session_id): the id is judged
+    /// before anything is written, and a refused one leaves the slot as it was.
+    pub fn new_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &str) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::given(session_id)?))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) under an id already
@@ -489,7 +539,13 @@ impl SensorMonitorPolicy {
     /// the id written as `sce_rust_runtime::session_id!("...")`, a bad one is a
     /// compile error and the program carries no run-time check of it.
     pub fn new_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId) -> Self {
-        Self::build(session_id.as_str().to_string())
+        ::sce_rust_runtime::place::by_value(|slot| Self::new_with_checked_session_id_in_place(slot, session_id))
+    }
+
+    /// [`new_with_checked_session_id`](Self::new_with_checked_session_id), built
+    /// in `slot` with no copy of it on any stack (docs/adr/0175).
+    pub fn new_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId) -> &'s mut Self {
+        Self::build_in_place(slot, session_id.as_str().to_string())
     }
 
     /// The policy of a child its parent invokes, under the id the tree gives it,
@@ -497,7 +553,13 @@ impl SensorMonitorPolicy {
     /// id and the invoke id, both held to the rule already, so it is not
     /// judged again.
     pub(crate) fn for_child(session_id: String) -> Self {
-        Self::build(session_id)
+        ::sce_rust_runtime::place::by_value(|slot| Self::for_child_in_place(slot, session_id))
+    }
+
+    /// [`for_child`](Self::for_child), built in `slot`: the policy of a child
+    /// its parent builds in the child's own box (docs/adr/0175, D5).
+    pub(crate) fn for_child_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String) -> &'s mut Self {
+        Self::build_in_place(slot, session_id)
     }
 
 
@@ -883,6 +945,7 @@ impl StatePolicy for SensorMonitorPolicy {
     }
 
 
+
     // W3C SCXML 6.2 + 6.4: a delayed `<send target="#_parent">` whose wait is
     // over, with the payload an immediate one carries. It waited in this
     // machine's own queue, so `<cancel>` reached it and a child that ended
@@ -921,6 +984,17 @@ impl StatePolicy for SensorMonitorPolicy {
     fn bind_session_id(&mut self, session_id: &str) {
         self.session_id = Some(session_id.to_string());
     }
+}
+
+// docs/adr/0175, D8: what entering and exiting each state runs and each
+// transition's content, a function each, which the hooks above call by the
+// state's or the transition's number. A hook holds no content of its own, so
+// the stack a step needs is the content it runs.
+impl SensorMonitorPolicy {
+
+
+
+
 }
 
 
