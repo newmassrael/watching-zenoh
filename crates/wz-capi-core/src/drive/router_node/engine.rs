@@ -647,6 +647,10 @@ impl SessionEngine for RouterState {
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        self.session_limits().max_keyexpr_bytes()
+    }
+
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         // A node names every key whole: there is no alias to hold.
         Err(Refusal::NotBuilt)

@@ -1995,6 +1995,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     ))]
     decl_watches: DeclWatches,
     zid: SessionZid,
+    /// The longest key a row of the session holds, its `MAX_KEYEXPR_BYTES` as the open resolved
+    /// it, kept apart from the state so a declaration refuses a longer key without the lock.
+    longest_key: wz_session_core::limit_binding::Quota,
     closed: AtomicBool,
     /// The ids of what the session holds for the program and never names to a peer: its periodic
     /// jobs. A space of their own, so they are not refused when the entity ids are spent.
@@ -10662,6 +10665,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe { core.rooms.share() };
         let wait_before_drop_us = core.config.tx_queue.wait_before_drop_us;
         let held_drop = core.config.tx_queue.held_drop;
+        let longest_key = resolve_limits(&core.config).max_keyexpr_bytes();
         #[cfg(all(not(wz_round), feature = "group"))]
         let joins_groups = !core.config.groups.is_empty();
         #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -10753,6 +10757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ))]
             addr_of_mut!((*at).decl_watches).write(decl_watches);
             addr_of_mut!((*at).zid).write(wire);
+            addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
@@ -10841,6 +10846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 ))]
                     decl_watches: _,
                 zid: _,
+                longest_key: _,
                 closed: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
@@ -16713,6 +16719,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .get(handle)
             .and_then(|row| row.schema())
             .map(wz_capi_port::BytesView::of)
+    }
+
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        self.longest_key
     }
 
     #[inline(never)]

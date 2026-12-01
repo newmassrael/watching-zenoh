@@ -597,6 +597,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// ([`Refusal::NoEntityId`]), no row or key room left, or is closed; and with
     /// [`Refusal::NotBuilt`] by an engine that names every key whole and holds no declaration.
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Refusal>;
+    /// The longest key, in bytes, a row of the session holds: the session's `MAX_KEYEXPR_BYTES`,
+    /// as its open resolved it. A declaration refuses a longer key with [`Refusal::KeyTooLong`]
+    /// before anything is declared.
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota;
     /// Where the C ABI's objects keep their keys when the session keeps a key arena: each text
     /// once, in a block every holder counts, shared with any key of the same text the arena keeps.
     /// `None`, the provided answer, from an engine that keeps none, whose callers keep a copy of

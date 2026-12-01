@@ -502,6 +502,9 @@ impl SessionEngine for Script {
                 .map(|s| s.4.words())
         })
     }
+    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
+        wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
+    }
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
     }
