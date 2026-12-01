@@ -16,8 +16,9 @@ configuration that takes the fix out is the record of each (below). The inductiv
 and implies at two sizes ("Apalache without the judge" below), and `AppTransportProof.tla` proves
 with TLAPS, for every set of links and writers and every bound, that it holds initially, that
 every step keeps it, that it implies the six safety invariants, and so `Spec => []IndInv`
-(5,928 obligations, all proved, 2026-12-01). That the protocol refines the promise is checked by
-TLC at the holding sizes; its TLAPS proof for every size is still to come.
+(5,928 obligations, all proved, 2026-12-01). `AppTransportRefinement.tla` proves with TLAPS, for
+every size as well, that the protocol refines the promise: `Spec => Refines` (2,556 obligations,
+all proved, 2026-12-02). TLC checks the same refinement at the holding sizes.
 
 ## Files
 
@@ -29,6 +30,7 @@ TLC at the holding sizes; its TLAPS proof for every size is still to come.
 | `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
 | `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
 | `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
+| `AppTransportRefinement.tla` | The TLAPS proof of the refinement: `InitRefInv` and `StepRefInv` (`RefInv` is inductive given `IndInv`), `InitRef`, `StepRef` (one case per action: the mapped value of the action's link before and after, every other link's unchanged, lifted to the four mapped functions), `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
 | `AppTransportProof.tla` | The TLAPS proof: `InitIndInv`, `StepIndInv` (one case per action, each split into the 35 typing conjuncts, the 8 global and the 36 per-link conjuncts), `IndInvSafe` and `SpecIndInv`. The three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. |
 | `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of two sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link), `TypeOK` with every count bounded (`IndInvA`), and `Safety`, the six invariants `IndInv` implies. |
 | `models.json` | The manifest (`"v": 1`). |
@@ -97,12 +99,49 @@ tlapm --method smt --stretch 5 --threads 24 AppTransportProof.tla
 ```
 
 It must end `[INFO]: All 5928 obligations proved.`; a first run without the `.tlacache` of an
-earlier one takes about an hour on 24 threads. The proof assumes the constants' types and that
+earlier one takes about an hour on 24 threads. The refinement:
+
+```sh
+tlapm --method smt --stretch 5 --threads 24 AppTransportRefinement.tla
+```
+
+It must end `[INFO]: All 2556 obligations proved.` (about half an hour on 16 threads without a
+cache). It extends `AppTransportProof.tla` and uses its theorems without checking them again. The proof assumes the constants' types and that
 every part is in (`Assumptions`), as the holding configurations do; a configuration that takes a
 part out is not covered by it, and is what the TLC runs above show failing.
 
 The tlapm used is built from source (tlapm 1.6.0-pre at 8759f9cb): its release binary needs a
 newer glibc than this machine's.
+
+## The refinement
+
+`Refines` is `S!Spec`, the promise under a mapping of the protocol's state: `AbsSt` (where
+each link stands, `StOf`), `AbsCall` (the call of the session's out on it, `CallOf`),
+`AbsCloseCalled` (its close was called) and `AbsDrainOwed` (a drained the table owes or the host
+took and has not called); the other variables of the promise are the protocol's own. `StOf` and
+`CallOf` are chains of IF: the first condition that holds names the value, as TLC evaluated the
+CASE they were before, and a prover can read it.
+
+The proof that each step of the protocol is a step of the promise needs, beyond `IndInv`, six
+facts the promise's guards read (`RefInv`, `R1` to `R6` in `AppTransport.tla`): a drained the
+host took is not on a link whose close was called; a send that ended a link is still out, or the
+link left Open; the table's mark of a writable since the last send began and the promise's ghost
+agree; a send out, or answered other than would-block, has seen no would-block; an open link whose
+last send answered would-block with no send out saw a writable since; and while a send is out on a
+link still Open, only that send's answer can have ended it. `StepRefInv` proves them inductive
+given `IndInv`. Each action of the protocol is then one action of the promise on the same link,
+or leaves the mapped state as it was:
+
+| Protocol | Promise |
+|---|---|
+| `Reserve`, `Write`, `OpenCall`, `Connected`, `Writable`, `SessionRead`, `Hand` | `Reserve`, `Write`, `OpenBegin`, `Up`, `Writable`, `Read`, `Hand` (a `Hand` on a link not Open leaves it as it was) |
+| `OpenHeard` | `Up` (answered up), `Gone` (refused), else unchanged |
+| `BeginSend`, `ProgramSendReturns`, `SendAnswered` | `SendBegin`, `SendEnd`, `Gone` (an answer that ended an Open link) or unchanged |
+| `ProgramOpenReturns`, `ProgramDrainedReturns`, `ProgramCloseReturns` | `OpenEnd`, `DrainedEnd`, `CloseEnd` |
+| `ProgramClosed` | `Gone` (a link not let go), else unchanged |
+| `Release` | `Release` (to closing, leaving or released) |
+| `HostTakeClose`, `HostTakeDrained` | unchanged |
+| `HostCall` | `CloseBegin` or `DrainedBegin` |
 
 ## Not modelled yet
 
