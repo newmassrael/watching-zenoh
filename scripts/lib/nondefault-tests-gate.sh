@@ -99,6 +99,8 @@
 # Usage:
 #   bash scripts/lib/nondefault-tests-gate.sh            # every leg
 #   bash scripts/lib/nondefault-tests-gate.sh --list     # name them, run nothing
+#   bash scripts/lib/nondefault-tests-gate.sh --plan     # the build keys and the legs,
+#                                                        # run nothing
 #   bash scripts/lib/nondefault-tests-gate.sh --census   # what is claimed by
 #                                                        # nothing (a LANE, not
 #                                                        # the hook: it builds
@@ -3423,6 +3425,140 @@ leg_filter_args() {
     fi
 }
 
+# The row checks every leg passes before any leg runs, one spelling for the run and `--plan`.
+# Each refusal ends the gate: a row that fails one is a table to fix, not a leg to report.
+leg_filter_check() {
+    local pkg="$1" filter="$2" leg_target
+    # R2714b — A FILTER'S COVERAGE MUST BE STRUCTURAL, NOT A HABIT.
+    #
+    # A leg's filter decides which tests the leg runs, so a filter whose
+    # coverage rests on how someone NAMES the next test silently drops that
+    # test: the leg still passes and still prints a count, and only comparing
+    # the count against the file says so. MEASURED: the
+    # `session-close-ingress` row filtered on the bare name
+    # `session_close_ingress`, R2714 added a test to that file whose name did
+    # not carry it, and the leg reported `-> 8 test(s)` over a file of 9. The
+    # test was executed by nothing.
+    #
+    # Four spellings carry their coverage by construction and are the only
+    # ones admitted:
+    #   * `--test=<target>`  -- the whole integration-test binary;
+    #   * `--test-target=<target>` -- a whole test target by its Cargo name,
+    #     every file of a merged one; admitted only when the package declares
+    #     that target (a `[[test]]` of that name, or `tests/<target>.rs`), so a
+    #     misspelled target is refused here rather than run as nothing;
+    #   * a path containing `::` -- a module path, and every test under a
+    #     module has it as a prefix by construction;
+    #   * a bare name that IS a module of the package, for the same reason
+    #     (`multicast_glue` is `src/multicast_glue.rs`, so every test inside
+    #     it has `multicast_glue::` in its path).
+    # A bare name that is NOT a module is a name prefix, and that is the one
+    # this refuses -- by shape, so the next row cannot reintroduce it.
+    if [[ "$filter" == --test-target=* ]]; then
+        leg_target="${filter#--test-target=}"
+        if [[ ! -f "$repo/crates/$pkg/tests/$leg_target.rs" ]] \
+            && ! grep -A4 -F '[[test]]' "$repo/crates/$pkg/Cargo.toml" \
+                | grep -qE "^name *= *\"$leg_target\""; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', but" >&2
+            echo "  '$pkg' declares no test target '$leg_target' (no [[test]] of that" >&2
+            echo "  name and no tests/$leg_target.rs): the leg would run nothing." >&2
+            exit 1
+        fi
+    elif [[ -n "$filter" && "$filter" != --test=* && "$filter" != *"::"* ]]; then
+        if [[ ! -f "$repo/crates/$pkg/src/$filter.rs" \
+              && ! -f "$repo/crates/$pkg/src/$filter/mod.rs" ]]; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', which is" >&2
+            echo "  a NAME PREFIX: it covers whatever the next test happens to be" >&2
+            echo "  called, and a test named otherwise is run by nothing while this" >&2
+            echo "  leg still reports a count and still passes." >&2
+            echo "  Use \`--test=$filter\` for an integration-test file, or a module" >&2
+            echo "  path -- both cover their tests by construction." >&2
+            exit 1
+        fi
+    fi
+}
+
+leg_all_features_check() {
+    local pkg="$1" feats="$2"
+    # Refused BY NAME, not merely absent. `--all-features` in a leg would make
+    # `--census` vacuous -- the population is DEFINED as what all-features lists,
+    # so such a leg covers it by construction and the check could never fire
+    # again. The header carries the argument; this is the guard that enforces it.
+    if [[ "$feats" == *"all-features"* ]]; then
+        echo "nondefault-tests: FAIL -- leg '$pkg' asks for all-features." >&2
+        echo "  Name the features instead. A leg built with every feature on" >&2
+        echo "  covers the census population BY CONSTRUCTION, which turns the" >&2
+        echo "  census into a check that can never fail again." >&2
+        exit 1
+    fi
+}
+
+# The `--skip` arguments of a leg, in the array `LEG_SKIP_ARGS`.
+leg_skip_args() {
+    local pkg="$1" handoff="$2" row sp spath h
+    LEG_SKIP_ARGS=()
+    # What this leg must not run: the package's SKIPS (nothing runs these) plus
+    # this leg's own handoffs (another leg runs these).
+    for row in "${SKIPS[@]}"; do
+        IFS='|' read -r sp spath _ <<<"$row"
+        [[ "$sp" == "$pkg" ]] || continue
+        LEG_SKIP_ARGS+=(--skip "$spath")
+    done
+    if [[ -n "$handoff" ]]; then
+        while IFS= read -r h; do
+            [[ -n "$h" ]] && LEG_SKIP_ARGS+=(--skip "$h")
+        done < <(tr ',' '\n' <<<"$handoff")
+    fi
+}
+
+# The line a leg is named by in the gate's output; `LEG_ENV` as `leg_feature_args` left it.
+leg_label() {
+    local pkg="$1" feats="$2" filter="$3"
+    echo "${LEG_ENV[*]+${LEG_ENV[*]} }$pkg --features <$(awk -F, '{print NF}' <<<"$feats")> ${filter:-<whole crate>}"
+}
+
+# Each leg this invocation runs, as one line of tab-separated fields for `nondefault_legs.py`: its
+# index in LEGS, its key (`leg_keys`), its scope and its package, then its `@env` words, its feature
+# arguments, its filter arguments and its `--skip` arguments, each list joined by the unit separator
+# (0x1f, which no argument of a row holds), and its label. A leg out of scope is named in
+# `deferred` instead. A row check that refuses ends the gate; a leg whose arguments cannot be
+# spelled is left out and the function returns 1, as the leg failed in the run loop.
+legs_us_join() {
+    local IFS=$'\x1f'
+    printf '%s' "$*"
+}
+emit_leg_records() {
+    local out="$1" all="$2" leg pkg scope feats filter handoff idx=-1 failed=0
+    : >"$out" || return 1
+    leg_keys
+    for leg in "${LEGS[@]}"; do
+        idx=$((idx + 1))
+        IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
+        feats="$(leg_feats "$feats")"
+        handoff="${handoff//[[:space:]]/}"
+        if [[ -z "$pkg" || -z "$feats" ]]; then
+            echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
+            exit 1
+        fi
+        leg_filter_check "$pkg" "$filter"
+        if [[ $all -eq 0 && "$scope" != "hook" ]]; then
+            deferred+=("$pkg ${filter:-<whole crate>}")
+            continue
+        fi
+        leg_all_features_check "$pkg" "$feats"
+        leg_skip_args "$pkg" "$handoff"
+        leg_feature_args "$feats" || { failed=1; continue; }
+        leg_filter_args "$pkg" "$filter" || { failed=1; continue; }
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "${LEG_KEYS[$idx]}" "$scope" "$pkg" \
+            "$(legs_us_join ${LEG_ENV[@]+"${LEG_ENV[@]}"})" \
+            "$(legs_us_join ${LEG_FEATURE_ARGS[@]+"${LEG_FEATURE_ARGS[@]}"})" \
+            "$(legs_us_join ${LEG_FILTER_ARGS[@]+"${LEG_FILTER_ARGS[@]}"})" \
+            "$(legs_us_join ${LEG_SKIP_ARGS[@]+"${LEG_SKIP_ARGS[@]}"})" \
+            "$(leg_label "$pkg" "$feats" "$filter")" >>"$out" || return 1
+    done
+    return "$failed"
+}
+
 # Give back the test units the legs built, once no leg of this run needs them.
 #
 # Every `tests/*.rs` file of a crate is its own executable that links the whole dependency tree,
@@ -3538,6 +3674,23 @@ if [[ "${1:-}" == "--list" ]]; then
         echo "  $pkg SKIPS $spath"
     done
     exit 0
+fi
+
+# ─── --plan: the build keys and their legs, running nothing ───
+#
+# `nondefault_legs.py` groups the legs by what cargo builds for them
+# (docs/design/nondefault-build-once.md). This prints that plan for the whole table, as `--all-legs`
+# reads it, with the shard each key falls to under `WZ_LEGS_SHARDS`. Its `leg` lines hold the legs'
+# keys in table order, the lines `--list-legs` prints, and the `cargo test` each leg runs, so an old
+# and a new table diff line by line.
+if [[ "${1:-}" == "--plan" ]]; then
+    deferred=()
+    plan_records="$(mktemp)" || exit 1
+    trap 'rm -f -- "$plan_records"' EXIT
+    emit_leg_records "$plan_records" 1 || exit 1
+    python3 "$here/nondefault_legs.py" plan --records "$plan_records" \
+        --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv"
+    exit $?
 fi
 
 # ─── --census (R2156, open-debt item 543) ───────────────────────────
@@ -3985,84 +4138,16 @@ for leg in "${LEGS[@]}"; do
         echo "nondefault-tests: FAIL -- malformed leg row: '$leg'" >&2
         exit 1
     fi
-    # R2714b — A FILTER'S COVERAGE MUST BE STRUCTURAL, NOT A HABIT.
-    #
-    # A leg's filter decides which tests the leg runs, so a filter whose
-    # coverage rests on how someone NAMES the next test silently drops that
-    # test: the leg still passes and still prints a count, and only comparing
-    # the count against the file says so. MEASURED: the
-    # `session-close-ingress` row filtered on the bare name
-    # `session_close_ingress`, R2714 added a test to that file whose name did
-    # not carry it, and the leg reported `-> 8 test(s)` over a file of 9. The
-    # test was executed by nothing.
-    #
-    # Four spellings carry their coverage by construction and are the only
-    # ones admitted:
-    #   * `--test=<target>`  -- the whole integration-test binary;
-    #   * `--test-target=<target>` -- a whole test target by its Cargo name,
-    #     every file of a merged one; admitted only when the package declares
-    #     that target (a `[[test]]` of that name, or `tests/<target>.rs`), so a
-    #     misspelled target is refused here rather than run as nothing;
-    #   * a path containing `::` -- a module path, and every test under a
-    #     module has it as a prefix by construction;
-    #   * a bare name that IS a module of the package, for the same reason
-    #     (`multicast_glue` is `src/multicast_glue.rs`, so every test inside
-    #     it has `multicast_glue::` in its path).
-    # A bare name that is NOT a module is a name prefix, and that is the one
-    # this refuses -- by shape, so the next row cannot reintroduce it.
-    if [[ "$filter" == --test-target=* ]]; then
-        leg_target="${filter#--test-target=}"
-        if [[ ! -f "$repo/crates/$pkg/tests/$leg_target.rs" ]] \
-            && ! grep -A4 -F '[[test]]' "$repo/crates/$pkg/Cargo.toml" \
-                | grep -qE "^name *= *\"$leg_target\""; then
-            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', but" >&2
-            echo "  '$pkg' declares no test target '$leg_target' (no [[test]] of that" >&2
-            echo "  name and no tests/$leg_target.rs): the leg would run nothing." >&2
-            exit 1
-        fi
-    elif [[ -n "$filter" && "$filter" != --test=* && "$filter" != *"::"* ]]; then
-        if [[ ! -f "$repo/crates/$pkg/src/$filter.rs" \
-              && ! -f "$repo/crates/$pkg/src/$filter/mod.rs" ]]; then
-            echo "nondefault-tests: FAIL -- leg '$pkg' filters on '$filter', which is" >&2
-            echo "  a NAME PREFIX: it covers whatever the next test happens to be" >&2
-            echo "  called, and a test named otherwise is run by nothing while this" >&2
-            echo "  leg still reports a count and still passes." >&2
-            echo "  Use \`--test=$filter\` for an integration-test file, or a module" >&2
-            echo "  path -- both cover their tests by construction." >&2
-            exit 1
-        fi
-    fi
+    leg_filter_check "$pkg" "$filter"
     if [[ $want_all -eq 0 && "$scope" != "hook" ]]; then
         deferred+=("$pkg ${filter:-<whole crate>}")
         continue
     fi
     # Another shard's leg: it runs there, and the row checks above have already held it.
     in_shard "$leg_idx" || continue
-    # Refused BY NAME, not merely absent. `--all-features` in a leg would make
-    # `--census` vacuous -- the population is DEFINED as what all-features lists,
-    # so such a leg covers it by construction and the check could never fire
-    # again. The header carries the argument; this is the guard that enforces it.
-    if [[ "$feats" == *"all-features"* ]]; then
-        echo "nondefault-tests: FAIL -- leg '$pkg' asks for all-features." >&2
-        echo "  Name the features instead. A leg built with every feature on" >&2
-        echo "  covers the census population BY CONSTRUCTION, which turns the" >&2
-        echo "  census into a check that can never fail again." >&2
-        exit 1
-    fi
-
-    # What this leg must not run: the package's SKIPS (nothing runs these) plus
-    # this leg's own handoffs (another leg runs these).
-    skip_args=()
-    for row in "${SKIPS[@]}"; do
-        IFS='|' read -r sp spath _ <<<"$row"
-        [[ "$sp" == "$pkg" ]] || continue
-        skip_args+=(--skip "$spath")
-    done
-    if [[ -n "$handoff" ]]; then
-        while IFS= read -r h; do
-            [[ -n "$h" ]] && skip_args+=(--skip "$h")
-        done < <(tr ',' '\n' <<<"$handoff")
-    fi
+    leg_all_features_check "$pkg" "$feats"
+    leg_skip_args "$pkg" "$handoff"
+    skip_args=(${LEG_SKIP_ARGS[@]+"${LEG_SKIP_ARGS[@]}"})
 
     leg_feature_args "$feats" || { rc=1; continue; }
     cargo_args=(test -p "$pkg" ${LEG_FEATURE_ARGS[@]+"${LEG_FEATURE_ARGS[@]}"})
@@ -4079,7 +4164,7 @@ for leg in "${LEGS[@]}"; do
         -- "${cargo_args[@]}" 2>&1)"
     status=$?
     reap_ready "$leg_idx" || rc=1
-    label="${LEG_ENV[*]+${LEG_ENV[*]} }$pkg --features <$(awk -F, '{print NF}' <<<"$feats")> ${filter:-<whole crate>}"
+    label="$(leg_label "$pkg" "$feats" "$filter")"
     if [[ $status -ne 0 ]]; then
         echo "nondefault-tests: FAIL -- $label (exit $status)" >&2
         echo "$out" >&2
