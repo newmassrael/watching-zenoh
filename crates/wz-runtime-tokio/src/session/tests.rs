@@ -15966,7 +15966,7 @@ fn group_membership(
     let list: Vec<MulticastMember> = (1..=members)
         .map(|i| MulticastMember {
             peer: MulticastPeerId::from_wire(&[i]),
-            whatami: Some(wz_session_core::WhatAmI::Peer),
+            whatami: wz_session_core::WhatAmI::Peer,
             locator: std::net::SocketAddr::from(([10, 0, 0, i], 7447)),
         })
         .collect();

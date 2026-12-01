@@ -449,6 +449,8 @@ struct FilterPut {
     mapping_id: ExprId,
     /// The plain form the row keeps, with the declaration it names the key by.
     plain: Option<(wz_runtime_tokio::session::PlainPutParams, ExprId)>,
+    /// The links the entity is limited to, which a write that states none of its own is sent on.
+    links: LinkRestriction,
 }
 
 /// A C-declared write filter — the SSOT replayed onto every face that comes up,
@@ -493,6 +495,10 @@ struct FilterEntry {
     /// The schema the filter's entity was declared with, as given
     /// ([`SharedSession::keep_write_filter_schema`]).
     schema: Option<Box<[u8]>>,
+    /// The links a write of the filter's entity that states no set of its own is sent on (a
+    /// publisher's set, policy `entity-link-restriction`), stated once as the entity is declared
+    /// ([`SharedSession::limit_write_filter_links`]): every link until then.
+    links: LinkRestriction,
 }
 
 /// A write filter's answer ([`SharedSession::write_filter_active`]) with the state of the
@@ -6720,6 +6726,7 @@ impl SharedSession {
             plane: entry.plane,
             mapping_id: entry.mapping_id,
             plain: entry.plain,
+            links: entry.links,
         })
     }
 
@@ -6741,6 +6748,7 @@ impl SharedSession {
             keyexpr,
             plane,
             mapping_id,
+            links,
             ..
         }) = self.filter_put(filter)
         else {
@@ -6750,6 +6758,14 @@ impl SharedSession {
             WireKey::literal()
         } else {
             WireKey::aliased_tail(mapping_id, 0)
+        };
+        // A write that states no set of its own goes by the set its entity is limited to.
+        let limited;
+        let opts = if !opts.links.is_restricted() && links.is_restricted() {
+            limited = opts.clone().with_links(links);
+            &limited
+        } else {
+            opts
         };
         FilteredPut::Sent(self.publish_on_wire_to(
             self.filter_match(plane, &keyexpr),
@@ -6813,8 +6829,9 @@ impl SharedSession {
                         .iter()
                         .find(|e| e.id == filter)
                         // A filter that counts the session's own entities has no kept answer
-                        // for them; it is asked the long way, which reads them.
-                        .filter(|entry| !entry.count_local)
+                        // for them; it is asked the long way, which reads them. One whose entity
+                        // is limited to a set is not plain, as the long way answers.
+                        .filter(|entry| !entry.count_local && !entry.links.is_restricted())
                         .and_then(|entry| {
                             let plain = given
                                 .map(|params| (params, entry.mapping_id))
@@ -6847,10 +6864,16 @@ impl SharedSession {
             plane,
             mapping_id: declared,
             plain: kept,
+            links,
         }) = self.filter_put(filter)
         else {
             return FilteredPut::Suppressed;
         };
+        // The plain lane writes every face, so a write of an entity limited to a set is not plain:
+        // the general publish that follows sends it on the set alone (`publish_through_filter`).
+        if links.is_restricted() {
+            return FilteredPut::NotPlain;
+        }
         // Under `link` the faces and groups the write does not go to are left out first; a group
         // whose members declare nothing stays, and takes the write to the general publish.
         let targets = match self.filter_match(plane, &keyexpr) {
@@ -7672,8 +7695,22 @@ impl SharedSession {
             held,
             words: Box::new(wz_capi_port::FilterWords::new(id)),
             schema: None,
+            links: LinkRestriction::Any,
         });
         Ok(wz_capi_port::Declared { id, key })
+    }
+
+    /// Limit every write of the entity holding write filter `id` that states no set of its own to
+    /// `links` (a publisher's set): stated once, as the entity is declared. Whether the registry
+    /// holds the filter; one it does not keeps nothing.
+    pub fn limit_write_filter_links(&self, id: FilterId, links: LinkRestriction) -> bool {
+        match self.lock().filters.iter_mut().find(|e| e.id == id) {
+            Some(entry) => {
+                entry.links = links;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Keep `schema`, the schema of the encoding the entity holding write filter `id` was
@@ -9881,6 +9918,68 @@ mod matching_aggregate_tests {
         assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
         shared.undeclare_write_filter(filter);
         assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
+    }
+
+    /// Through the engine port a write filter's entry keeps the set its entity is limited to (a
+    /// publisher's, `zext_declare_publisher_on_links` of the pico ABI), and a bare write of that
+    /// entity is not plain, as the plain lane writes every face: the general publish that follows
+    /// sends it on the set (`publish_through_filter`). No set is never refused and limits nothing;
+    /// a filter gone keeps nothing and is refused. The CONTROL is the filter limited to no set,
+    /// whose bare write is held back as before, nothing matching it. Turned red by an entry that
+    /// keeps no set (`limit_write_filter_links`) or a plain lane that writes a limited entity
+    /// (`put_filtered_plain`).
+    #[test]
+    fn the_port_keeps_a_publishers_set_in_its_filters_entry() {
+        use wz_capi_port::SessionEngine;
+
+        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
+            .expect("test host entropy");
+        let declare = |key: &str| {
+            SessionEngine::declare_write_filter(
+                &shared,
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                false,
+                None,
+            )
+            .expect("an open session with ids left declares")
+            .id
+        };
+        let limited = declare("wz/wf/limited");
+        let every = declare("wz/wf/every");
+        let one = LinkRestriction::only([0]).expect("one slot");
+        assert_eq!(
+            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            Ok(())
+        );
+        assert_eq!(
+            SessionEngine::limit_write_filter_links(&shared, every, LinkRestriction::Any),
+            Ok(()),
+            "no set is never refused"
+        );
+        assert_eq!(shared.filter_put(limited).map(|put| put.links), Some(one));
+        assert_eq!(
+            shared.filter_put(every).map(|put| put.links),
+            Some(LinkRestriction::Any)
+        );
+        assert_eq!(
+            shared.put_kept_plain(limited, b"x"),
+            FilteredPut::NotPlain,
+            "a limited entity's write takes the general publish"
+        );
+        assert_eq!(
+            shared.put_kept_plain(every, b"x"),
+            FilteredPut::Suppressed,
+            "CONTROL"
+        );
+        SessionEngine::undeclare_write_filter(&shared, limited);
+        assert_eq!(
+            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            Err(wz_capi_port::Refusal::Closed),
+            "a filter gone keeps nothing"
+        );
     }
 
     /// The plain lane behind a write filter answers as the filter and the lane answer one

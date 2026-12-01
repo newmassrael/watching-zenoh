@@ -62,6 +62,8 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::link_restriction::{FaceLink, RowLinks};
+#[cfg(feature = "group")]
+use wz_session_core::locality::Locality;
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 use wz_session_core::row_callback::ListenerKind;
@@ -582,12 +584,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             tx,
         );
         // A group's row is told it once the faces took it, from the same row, as the group's
-        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row.
-        // No group is of a set's slots yet.
+        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row,
+        // to the groups whose slots the entity's links name.
         #[cfg(feature = "group")]
-        if taken && link_sets::reaches_groups(links) {
+        if taken {
             let tables = super::tables(app);
-            for group in self.engine.transport.groups() {
+            let groups = self.engine.groups.joins();
+            for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| {
                     tell_group(tables, group, push, declared);
                 });
@@ -649,10 +652,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         links: RowLinks,
         tx: super::LinkTxOf<'_, C, L>,
     ) {
-        // A group's row is told it as the group was told what went (`Retract::tell_group`).
+        // A group's row is told it as the group was told what went (`Retract::tell_group`), if
+        // the declaration's links reach the group.
         #[cfg(feature = "group")]
-        if let Some(retract) = retract.filter(|_| link_sets::reaches_groups(links)) {
-            for group in self.engine.transport.groups() {
+        if let Some(retract) = retract {
+            let groups = self.engine.groups.joins();
+            for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                 super::through_group::<L, C>(group, tx, |push| retract.tell_group(group, push));
             }
         }
@@ -715,45 +720,95 @@ fn held_before(tables: &super::CoopTables, end: Option<DeclaredTable>) -> usize 
         .fold(0, usize::saturating_add)
 }
 
-/// Tell the peer over `actions` of the declaration `declared` names, read from its row in
-/// `tables`: whether the link took it. One body for every kind, which reads the kind, so a turn of
-/// the replay and a declaration announced to the faces build each kind's message here alone. A row
+/// Tell `face` of the declaration `declared` names, read from its row in `tables`: whether the
+/// face took it. One body for every kind, which reads the kind, so a turn of the replay and a
+/// declaration announced to the faces and the groups build each kind's message here alone. A row
 /// that names none has nothing to send, which counts as taken.
-fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    tables: &super::CoopTables,
-    actions: &LinkActions<C, D>,
-    declared: DeclaredRow,
-) -> bool {
-    told(tables, actions, declared).unwrap_or(true)
+fn tell<T: Tell + ?Sized>(tables: &super::CoopTables, face: &T, declared: DeclaredRow) -> bool {
+    told(tables, face, declared).unwrap_or(true)
 }
 
 /// [`tell`], `None` when `declared` names no row. A key the tables name no more is refused.
-/// The row is read by one body for every link ([`declared_value`]); only the send is the link's.
-fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
+/// The row is read by one body for every face ([`declared_value`]); only the send is the face's.
+fn told<T: Tell + ?Sized>(
     tables: &super::CoopTables,
-    actions: &LinkActions<C, D>,
+    face: &T,
     declared: DeclaredRow,
 ) -> Option<bool> {
     Some(match declared_value(tables, declared)? {
-        Declared::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
-        Declared::Interest(interest) => super::send_interest(interest, actions),
-        Declared::Entity {
-            kind,
-            id,
-            key,
-            complete,
-        } => actions
-            .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
-            .is_ok(),
+        Declared::Keyexpr(id, key) => face.keyexpr(id, key),
+        Declared::Interest(interest) => face.interest(interest),
+        Declared::Entity(entity) => face.entity(entity),
         #[cfg(feature = "liveliness")]
         Declared::Ask {
             id,
             key,
             form,
             history,
-        } => super::liveliness::ask(actions, id, key, form, history),
+        } => face.ask(id, key, form, history),
         Declared::Unnamed => false,
     })
+}
+
+/// Where a declaration read off its row is told ([`told`]): a link's actions, which send it to
+/// the link's peer, or a group's push, which tells the group as the group's declarations say. The
+/// value each is handed is the one [`declared_value`] reads, so what a link is told and what a
+/// group is told of one row cannot differ but by what the face makes of it. Each answers whether
+/// it took what it was handed.
+pub(super) trait Tell {
+    /// The key expression `key` declared as `id`.
+    fn keyexpr(&self, id: ExprId, key: &str) -> bool;
+
+    /// A write filter's Interest.
+    fn interest(&self, interest: FilterInterest<'_>) -> bool;
+
+    /// A subscriber, a queryable or a token.
+    fn entity(&self, entity: ToldEntity<'_>) -> bool;
+
+    /// A liveliness subscriber's Interest, with the tokens alive now when `history`.
+    #[cfg(feature = "liveliness")]
+    fn ask(&self, id: EntityId, key: &str, form: WireForm<'_>, history: bool) -> bool;
+}
+
+/// A link is told each kind by the send of its kind, naming a key as its key-wire form does
+/// ([`super::key_on_link`]).
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> Tell for LinkActions<C, D> {
+    fn keyexpr(&self, id: ExprId, key: &str) -> bool {
+        self.send_declare_keyexpr(id, key).is_ok()
+    }
+
+    fn interest(&self, interest: FilterInterest<'_>) -> bool {
+        super::send_interest(interest, self)
+    }
+
+    fn entity(&self, entity: ToldEntity<'_>) -> bool {
+        self.send_declare_entity(
+            entity.kind,
+            entity.id,
+            super::key_on_link(self, entity.key),
+            entity.complete,
+        )
+        .is_ok()
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn ask(&self, id: EntityId, key: &str, form: WireForm<'_>, history: bool) -> bool {
+        super::liveliness::ask(self, id, key, form, history)
+    }
+}
+
+/// An entity of the session's as a face is told it, read off its row: its kind, its id, its key as
+/// the session names it, whether a queryable answers for the whole of its key, and, for a group,
+/// the origin of the traffic it takes, as no group is told an entity of the session alone (a link
+/// is told it whatever its origin).
+#[derive(Clone, Copy)]
+pub(super) struct ToldEntity<'t> {
+    pub(super) kind: DeclaredKind,
+    pub(super) id: EntityId,
+    pub(super) key: NamedKey<'t>,
+    pub(super) complete: bool,
+    #[cfg(feature = "group")]
+    pub(super) origin: Locality,
 }
 
 /// A declaration of the session as a link is told it, read off its row: what the send of its kind
@@ -763,14 +818,8 @@ enum Declared<'t> {
     Keyexpr(ExprId, &'t str),
     /// A write filter's Interest.
     Interest(FilterInterest<'t>),
-    /// A subscriber, a queryable or a token, its kind as data; a queryable answers for the whole
-    /// of its key when `complete`.
-    Entity {
-        kind: DeclaredKind,
-        id: EntityId,
-        key: NamedKey<'t>,
-        complete: bool,
-    },
+    /// A subscriber, a queryable or a token, its kind as data.
+    Entity(ToldEntity<'t>),
     /// A liveliness subscriber's Interest, with the tokens alive now when `history`.
     #[cfg(feature = "liveliness")]
     Ask {
@@ -790,10 +839,10 @@ enum Declared<'t> {
 /// more and no copy fewer.
 fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Declared<'_>> {
     let bits = declared.row;
-    let (kind, id, key, complete) = match declared.table {
+    match declared.table {
         DeclaredTable::Keyexprs => {
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
-            return Some(Declared::Keyexpr(row.id(), row.key()));
+            Some(Declared::Keyexpr(row.id(), row.key()))
         }
         // One table holds every kind of entity, whichever of their names the word gives: the row's
         // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
@@ -825,23 +874,24 @@ fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<D
                 #[cfg(not(feature = "queryable"))]
                 ListenerKind::Queries => return None,
             };
-            (kind, row.id(), row.key(), row.complete())
+            Some(match tables.named(row.key()) {
+                Some(key) => Declared::Entity(ToldEntity {
+                    kind,
+                    id: row.id(),
+                    key,
+                    complete: row.complete(),
+                    #[cfg(feature = "group")]
+                    origin: row.origin(),
+                }),
+                None => Declared::Unnamed,
+            })
         }
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
         DeclaredTable::Interests => {
             let row = tables.write_filters().get(Handle::from_bits(bits)?)?;
-            return Some(Declared::Interest(row.interest()?));
+            Some(Declared::Interest(row.interest()?))
         }
-    };
-    Some(match tables.named(key) {
-        Some(key) => Declared::Entity {
-            kind,
-            id,
-            key,
-            complete,
-        },
-        None => Declared::Unnamed,
-    })
+    }
 }
 
 /// The kind of entity the rows of `table` hold, as the session's one send of an entity's
@@ -909,10 +959,52 @@ impl Retract<'_> {
     }
 }
 
-/// Tell `group` of the declaration `declared` names, read off its row in `tables`, as the group's
-/// declarations tell it: a key expression's declaration, or an entity's (a subscriber's, a
-/// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
-/// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
+/// A group a declaration is told to, through `push`, as the group's declarations tell it
+/// ([`Tell`]): a key expression's declaration and an entity's announcement. An Interest is told no
+/// group (a write filter asks the groups apart, `GroupFace::ask_filter`), nor is a liveliness
+/// subscriber's (it asks them apart, `GroupFace::ask_liveliness`): each counts as taken.
+#[cfg(feature = "group")]
+struct GroupTell<'g, K, C, G, P>
+where
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+    P: ?Sized,
+{
+    group: &'g super::group::GroupFace<K, C, G>,
+    push: &'g P,
+}
+
+#[cfg(feature = "group")]
+impl<K, C, G, P> Tell for GroupTell<'_, K, C, G, P>
+where
+    P: super::group::GroupPush + ?Sized,
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+{
+    fn keyexpr(&self, id: ExprId, key: &str) -> bool {
+        self.group.announce_keyexpr(self.push, id, key);
+        true
+    }
+
+    fn interest(&self, _interest: FilterInterest<'_>) -> bool {
+        true
+    }
+
+    fn entity(&self, entity: ToldEntity<'_>) -> bool {
+        self.group.announce(self.push, entity);
+        true
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn ask(&self, _id: EntityId, _key: &str, _form: WireForm<'_>, _history: bool) -> bool {
+        true
+    }
+}
+
+/// Tell `group` of the declaration `declared` names, read off its row in `tables` by the body
+/// that reads it for a link ([`told`]).
 #[cfg(feature = "group")]
 fn tell_group<K, C, G, P>(
     tables: &super::CoopTables,
@@ -925,20 +1017,14 @@ fn tell_group<K, C, G, P>(
     C: ClockSource + 'static,
     G: wz_runtime_coop::group_transport::SplitGroup + 'static,
 {
-    if declared.table == DeclaredTable::Keyexprs {
-        if let Some(row) =
-            Handle::from_bits(declared.row).and_then(|handle| tables.keyexprs().get(handle))
-        {
-            group.announce_keyexpr(push, row.id(), row.key());
-        }
-        return;
-    }
-    with_group_entity(tables, declared, |entity| group.announce(push, entity));
+    let _ = told(tables, &GroupTell { group, push }, declared);
 }
 
 /// Tell `group` the retraction of the entity `declared` names, read off its row in `tables`
-/// before the row goes, as the group's declarations tell it (`GroupFace::retract`). A row of no
-/// entity a group is told of tells it nothing.
+/// before the row goes, as a link is told it: the entity as it was announced ([`declared_value`])
+/// and the key a link's retraction names, read off the row as the undeclaration reads it
+/// (`Retracting::names`). The group keeps no list of what it was told, so it is read here. A row
+/// of no entity (a key expression's, a liveliness subscriber's) tells it nothing.
 #[cfg(feature = "group")]
 pub(super) fn retract_from_group<K, C, G, P>(
     tables: &super::CoopTables,
@@ -951,37 +1037,14 @@ pub(super) fn retract_from_group<K, C, G, P>(
     C: ClockSource + 'static,
     G: wz_runtime_coop::group_transport::SplitGroup + 'static,
 {
-    if matches!(
-        declared.table,
-        DeclaredTable::Keyexprs | DeclaredTable::LivelinessSubscribers
-    ) {
-        return;
-    }
-    with_group_entity(tables, declared, |entity| group.retract(push, entity));
-}
-
-/// Hand `tell` the entity `declared` names as a group is told of it, read off its row in
-/// `tables`: its kind, its id, its key and how the peers were told it, the key its retraction
-/// names and the traffic it takes. A row that names no entity hands nothing.
-#[cfg(feature = "group")]
-fn with_group_entity(
-    tables: &super::CoopTables,
-    declared: DeclaredRow,
-    tell: impl FnOnce(super::group::GroupEntity<'_>),
-) {
-    let Some(declaration) = tables.declaration_of(declared) else {
+    let Some(Declared::Entity(entity)) = declared_value(tables, declared) else {
         return;
     };
-    let wire = super::group::wire_key_of(tables.wire_of(declaration.key));
-    let retraction = tables.retraction_of(declaration.key);
-    tell(super::group::GroupEntity {
-        what: declaration.what,
-        entity: declaration.id,
-        keyexpr: declaration.key.as_str(),
-        wire: &wire,
-        retraction: retraction.as_ref(),
-        allowed_origin: declaration.origin,
-    });
+    let retraction = tables
+        .declaration_of(declared)
+        .and_then(|declaration| tables.retraction_of(declaration.key));
+    let names = retraction.map(|retraction| retraction.names(entity.key.text()));
+    group.retract(push, entity, names);
 }
 
 /// Tell `retract` to the peer of the face whose record holds `wire`: through the held face's
@@ -1231,12 +1294,12 @@ mod tests {
                 .expect("the subscriber is declared");
             let row = DeclaredRow::of(declared.handle);
             match declared_value(tables, row) {
-                Some(Declared::Entity {
+                Some(Declared::Entity(ToldEntity {
                     kind: DeclaredKind::Subscriber,
                     id,
                     complete: false,
                     ..
-                }) => assert_eq!(id, declared.id, "the row's own id is told"),
+                })) => assert_eq!(id, declared.id, "the row's own id is told"),
                 _ => panic!("CONTROL: a subscriber's row is read as a subscriber's declaration"),
             }
             let elsewhere = DeclaredRow {

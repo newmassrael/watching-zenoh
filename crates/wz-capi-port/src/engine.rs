@@ -993,6 +993,22 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
     }
+    /// Limit every write of the entity holding write filter `filter` (a publisher) to the links of
+    /// `links`: the filter's record keeps the set, and each write of the entity that states no set
+    /// of its own is sent on those links only, as an entity declared on a set is declared to them
+    /// ([`Self::declare_entity_on_link_set`]). A set the engine cannot honour is refused as that
+    /// statement ([`Refusal::NotHonoured`]) and the record is left as it was; no set is never
+    /// refused.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Refusal> {
+        let _ = filter;
+        LinksNotHonoured::unless_unrestricted(links)?;
+        Ok(())
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.

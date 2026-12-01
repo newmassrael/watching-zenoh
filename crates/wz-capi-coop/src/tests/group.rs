@@ -88,6 +88,39 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// it: a member whose beacon is due every minute sends its first at the open, none more while
 /// nothing asks, and a second when the session is asked for one. A session that closed asks no
 /// group.
+/// A group whose session ended is joined again at its row's due: once the turn of the group's row
+/// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
+/// every face's (`CoopEngine::faces_due_us`). CONTROL: the end was read, and the group waits to be
+/// joined again. Turned red by a join again whose time lies in the group's join alone
+/// (`GroupFace::rejoin_at_us`, read only by `Core::dues`), the row due at no time
+/// (`CoopEngine::group_turn` leaving the row's due unwritten).
+#[test]
+fn a_lost_group_is_joined_again_at_its_rows_due() {
+    let network = Arc::new(Network::default());
+    let config = CoopConfig {
+        redial_ms: Some(60_000),
+        ..member_config(1, GROUP)
+    };
+    let member = open_member(&network, 1, config).expect("the member joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
+    network.cut(1);
+    eventually("the lost group's end to be read", || {
+        member
+            .group_row_and_rejoin_due_us()
+            .is_some_and(|(_, rejoin)| rejoin.is_some())
+    });
+    let (row, rejoin) = member
+        .group_row_and_rejoin_due_us()
+        .expect("the group's row");
+    let rejoin = rejoin.expect("CONTROL: the group waits to be joined again");
+    assert!(
+        row.abs_diff(rejoin) <= 1_000,
+        "the row's due is the join again: the row's {row} us, the join again's {rejoin} us"
+    );
+    SessionDrive::close(&*member);
+}
+
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
     let network = Arc::new(Network::default());
@@ -817,11 +850,13 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
 }
 
 /// A group joined at the open is the row of the face table at the place its tables name, holding
-/// no link of the faces' with its life `Idle`, and a put on the group moves no row: the group is a
-/// face row whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by
-/// a join that holds the group apart from the face table (`Core::join_groups` without its
-/// row built in the face table's free place by `Face::group_in`), a row placed elsewhere than its
-/// tables' place, or a row built with a link or a life past `Idle` (`Face::group_in`).
+/// no link of the faces' with its life `Idle`, found by the key of its row of the table of groups
+/// its face record holds, and a put on the group moves no row: the group is a face row whose kind
+/// is its column. CONTROL: the dial role's place holds no group. Turned red by a join that holds
+/// the group apart from the face table (`Core::join_groups` without its row built in the face
+/// table's free place by `Face::group_in`), a record that holds no key of the group's row
+/// (`Face::group`), a row placed elsewhere than its tables' place, or a row built with a link or
+/// a life past `Idle` (`Face::group_in`).
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
@@ -1338,7 +1373,8 @@ mod asked {
 /// is told of as the member comes and as it goes.
 #[cfg(feature = "connectivity")]
 mod watched {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
 
     use wz_capi_port::{PeerLists, SessionDrive, SessionEngine};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
@@ -1401,30 +1437,72 @@ mod watched {
         SessionDrive::close(&*first);
     }
 
-    /// A watcher of `engine`'s faces, and what it was told, each change with the face it names.
-    fn watch(engine: &Engine) -> Told {
-        let told: Told = Arc::default();
+    /// What a watcher of a session's faces was told, each change with the face it names, and the
+    /// condition a test waits on for the next one: a wait ends at the change it waits for, however
+    /// long the session takes to make it.
+    #[derive(Default)]
+    struct Told {
+        changes: Mutex<Vec<(FaceEventKind, FaceSnapshot)>>,
+        came: Condvar,
+    }
+
+    impl Told {
+        /// How many times the watcher was told `kind` of the member whose zid is four bytes of
+        /// `member`.
+        fn times(&self, kind: FaceEventKind, member: u8) -> usize {
+            count(&self.changes.lock().unwrap(), kind, member)
+        }
+
+        /// Wait until the watcher was told `kind` of `member` `times` times. The bound is no
+        /// clock the session runs by: it only stops a run whose change never comes from hanging.
+        fn wait_for(&self, kind: FaceEventKind, member: u8, times: usize) {
+            let changes = self.changes.lock().unwrap();
+            let (changes, waited) = self
+                .came
+                .wait_timeout_while(changes, Duration::from_secs(120), |changes| {
+                    count(changes, kind, member) < times
+                })
+                .unwrap();
+            drop(changes);
+            assert!(
+                !waited.timed_out(),
+                "the watcher was never told {kind:?} of member {member} {times} time(s)"
+            );
+        }
+
+        /// The members the watcher was told came, in the order it was told.
+        fn arrivals(&self) -> Vec<u8> {
+            self.changes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(kind, _)| *kind == FaceEventKind::Up)
+                .map(|(_, face)| face.zid[0])
+                .collect()
+        }
+    }
+
+    /// How many of `changes` are `kind` of the member whose zid is four bytes of `member`.
+    fn count(changes: &[(FaceEventKind, FaceSnapshot)], kind: FaceEventKind, member: u8) -> usize {
+        changes
+            .iter()
+            .filter(|(told, face)| *told == kind && face.zid[..4] == [member; 4])
+            .count()
+    }
+
+    /// A watcher of `engine`'s faces, and what it is told.
+    fn watch(engine: &Engine) -> Arc<Told> {
+        let told = Arc::new(Told::default());
         let into = Arc::clone(&told);
         engine
             .watch_faces(FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, face: &FaceSnapshot| {
-                    into.lock().unwrap().push((kind, face.clone()));
+                    into.changes.lock().unwrap().push((kind, face.clone()));
+                    into.came.notify_all();
                 },
             )))
             .expect("an open session watches its faces");
         told
-    }
-
-    /// What a watcher was told of its session's faces.
-    type Told = Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>>;
-
-    /// How many times `told` holds `kind` of the member whose zid is four bytes of `member`.
-    fn times(told: &Told, kind: FaceEventKind, member: u8) -> usize {
-        told.lock()
-            .unwrap()
-            .iter()
-            .filter(|(told, face)| *told == kind && face.zid[..4] == [member; 4])
-            .count()
     }
 
     /// Every reader of the members reads them in the order they came, each a peer row of the
@@ -1441,26 +1519,17 @@ mod watched {
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
         SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        eventually("the first to list the third", || {
-            first.group_member_zids() == [vec![3u8; 4]]
-        });
+        told.wait_for(FaceEventKind::Up, 3, 1);
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        eventually("the first to list both, the third first", || {
-            first.group_member_zids() == [vec![3u8; 4], vec![2u8; 4]]
-        });
-        eventually("the watcher to be told both came", || {
-            times(&told, FaceEventKind::Up, 2) == 1
-        });
+        told.wait_for(FaceEventKind::Up, 2, 1);
 
-        let ups: Vec<u8> = told
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(kind, _)| *kind == FaceEventKind::Up)
-            .map(|(_, face)| face.zid[0])
-            .collect();
-        assert_eq!(ups, [3, 2], "told in the order they came");
+        assert_eq!(told.arrivals(), [3, 2], "told in the order they came");
+        assert_eq!(
+            first.group_member_zids(),
+            [vec![3u8; 4], vec![2u8; 4]],
+            "the walk of the members by key"
+        );
         let standing: Vec<u8> = (0..)
             .map_while(|at| SessionEngine::face_link_at(&*first, at))
             .map(|(row, _)| row.zid[0])
@@ -1503,34 +1572,23 @@ mod watched {
         let third = open_member(&network, 3, redialling(3)).expect("the third joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        eventually("the watcher to be told both came", || {
-            times(&told, FaceEventKind::Up, 2) == 1 && times(&told, FaceEventKind::Up, 3) == 1
-        });
+        told.wait_for(FaceEventKind::Up, 2, 1);
+        told.wait_for(FaceEventKind::Up, 3, 1);
 
         SessionDrive::close(&*second);
-        eventually("the watcher to be told the second went", || {
-            times(&told, FaceEventKind::Down, 2) == 1
-        });
+        told.wait_for(FaceEventKind::Down, 2, 1);
 
         network.cut(1);
-        eventually(
-            "the watcher to be told the third went with the group's session",
-            || times(&told, FaceEventKind::Down, 3) == 1,
-        );
-        eventually("the third to come back to the group joined anew", || {
-            times(&told, FaceEventKind::Up, 3) == 2
-        });
+        // The third goes with the group's session, and comes back to the group joined anew.
+        told.wait_for(FaceEventKind::Down, 3, 1);
+        told.wait_for(FaceEventKind::Up, 3, 2);
         assert_eq!(
             first.group_member_zids(),
             [vec![3u8; 4]],
             "the third, once, and not the second"
         );
-        assert_eq!(
-            times(&told, FaceEventKind::Down, 2),
-            1,
-            "the second's, once"
-        );
-        assert_eq!(times(&told, FaceEventKind::Down, 3), 1, "the third's, once");
+        assert_eq!(told.times(FaceEventKind::Down, 2), 1, "the second's, once");
+        assert_eq!(told.times(FaceEventKind::Down, 3), 1, "the third's, once");
         let snapshots: Vec<u8> = first
             .face_snapshots()
             .iter()
@@ -1678,6 +1736,76 @@ mod mapped {
             2,
             "and the retraction left once the last hold went"
         );
+        SessionDrive::close(&*member);
+    }
+
+    /// A retraction reaches the group under the key a link's retraction names, the one the
+    /// declaring ABI retracts by, made literal as the group names it: a subscriber announced by the
+    /// session's declaration of its prefix and retracted by its whole key leaves one datagram at
+    /// its undeclaration, naming the whole key. CONTROL: the announcement names the key by the
+    /// declaration, so the whole key is not in it. Turned red by a group that keeps a key of its
+    /// own for a retraction (the key it was announced on).
+    #[test]
+    fn a_retraction_reaches_the_group_under_the_key_a_links_retraction_names() {
+        use wz_session_core::declare_form::RetractionKey;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::sink::SampleView;
+
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || -> Vec<Vec<u8>> {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .map(|(_, datagram)| datagram.clone())
+                .collect()
+        };
+        let whole = |datagram: &Vec<u8>| {
+            datagram
+                .windows(b"demo/mapped/told".len())
+                .any(|at| at == b"demo/mapped/told")
+        };
+        let prefix = member
+            .acquire_keyexpr("demo/mapped")
+            .expect("a row is free");
+        let before = sent().len();
+        let subscriber = member
+            .declare_entity_on_wire(
+                "demo/mapped/told",
+                WireKey::aliased_tail(prefix.mapping_id(), "/told".len()),
+                Some(RetractionKey::literal()),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_: &dyn SampleView| {}),
+                },
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let announced = sent();
+        assert_eq!(
+            announced.len() - before,
+            1,
+            "CONTROL: the announcement left"
+        );
+        assert!(
+            announced.last().is_some_and(|datagram| !whole(datagram)),
+            "CONTROL: the announcement names the key by its prefix's declaration"
+        );
+        member.undeclare_entity(subscriber);
+        let retracted = sent();
+        assert_eq!(
+            retracted.len() - before,
+            2,
+            "the retraction left at the undeclaration"
+        );
+        assert!(
+            retracted.last().is_some_and(whole),
+            "the retraction names the whole key, as a link's does"
+        );
+        prefix.release(&*member);
         SessionDrive::close(&*member);
     }
 
@@ -2060,6 +2188,15 @@ mod cut {
 
     impl GatedMember {
         fn open(network: &Arc<Network>, member: u8) -> Self {
+            Self::open_with(network, member, |_| {})
+        }
+
+        /// [`Self::open`], its config changed by `change` before the open.
+        fn open_with(
+            network: &Arc<Network>,
+            member: u8,
+            change: impl FnOnce(&mut CoopConfig),
+        ) -> Self {
             let own = Arc::new(Mutex::new(Weak::new()));
             let full = Arc::new(AtomicBool::new(false));
             let wire = Arc::new(Mutex::new(Vec::new()));
@@ -2078,7 +2215,7 @@ mod cut {
                 }),
             ));
             *own.lock().unwrap() = Arc::downgrade(&transport);
-            let config = CoopConfig {
+            let mut config = CoopConfig {
                 tx_queue: TxQueueConf {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
@@ -2087,6 +2224,7 @@ mod cut {
                 },
                 ..member_config(member, GROUP)
             };
+            change(&mut config);
             let engine = Engine::open(
                 app_links(SessionTransport::new(
                     Arc::clone(&transport),
@@ -2112,6 +2250,98 @@ mod cut {
             let link = self.link.lock().unwrap().expect("the group was joined");
             let _ = self.transport.event(link, ProgramEvent::Writable);
         }
+    }
+
+    /// A put whose frame the group's socket refused, made by a thread that is not the reader, marks
+    /// the group's row due at once, so the reader, whose wait reads the row's due, offers the
+    /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: before
+    /// the put the row is due at that beacon, and the put's frame is held, not sent nor dropped.
+    /// Turned red by a put that leaves its group's row due as it was (`CoopEngine::group_sent`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open_with(&network, 1, |config| {
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+        });
+        let row_due = || {
+            first
+                .engine
+                .group_row_and_rejoin_due_us()
+                .expect("the group's row")
+                .0
+        };
+        let at_the_beacon = row_due();
+        first.full.store(true, Ordering::SeqCst);
+        let sent = first.engine.publish_on_wire_all(
+            "demo/group/held",
+            &WireKey::literal(),
+            b"held-by-the-driver",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        assert!(sent.is_ok(), "the put is taken: {sent:?}");
+        assert!(
+            !first
+                .wire
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|datagram| datagram.windows(18).any(|at| at == b"held-by-the-driver")),
+            "CONTROL: the put's frame is not sent while the socket is full"
+        );
+        assert_eq!(
+            first.engine.group_congestion_drops(Priority::DEFAULT),
+            0,
+            "CONTROL: the put's frame is held, not dropped"
+        );
+        let marked = row_due();
+        assert!(
+            marked.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*first.engine);
+    }
+
+    /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
+    /// seat, so the call's own read reads nothing, leaves at once: the call marks the group's row
+    /// due and wakes the reader, which turns the row and sends it, and not at the next beacon a
+    /// minute away. CONTROL: the open's JOIN alone has left once the reader waits. Turned red by a
+    /// call that marks no row due (`CoopEngine::send_join_on_groups` without
+    /// `CoopEngine::mark_group_due`), the reader then asleep until the beacon.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        // The reader's wait is bounded by what is due alone.
+        config.idle_wait_ms = u32::MAX;
+        let member = open_member(&network, 1, config).expect("the member joins");
+        SessionDrive::start_read_task(&*member).expect("the member's read task starts");
+        // The reader settles into its wait: nothing is due before the beacon a minute away.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "CONTROL: the open's JOIN alone has left"
+        );
+        let asked = Instant::now();
+        assert_eq!(
+            member.send_join_on_groups(),
+            Ok(1),
+            "the one group is asked"
+        );
+        eventually("the JOIN asked to leave", || network.beacons_of(1) >= 2);
+        assert!(
+            asked.elapsed() < Duration::from_millis(1_000),
+            "the JOIN left at once, not at the next beacon: {:?}",
+            asked.elapsed()
+        );
+        SessionDrive::close(&*member);
     }
 
     /// How many JOINs the socket took.
@@ -3577,5 +3807,188 @@ mod member_keyexprs {
             "nothing reaches the key of the member that left"
         );
         SessionDrive::close(&*session);
+    }
+}
+
+/// A session that joins two groups, each entity limited to a set of slots: the group in row `k`
+/// of the session's list of groups is slot `32 + k`, so a set that names slot 32 reaches the first
+/// group and not the second. The program's stack keeps what the session sends on each group, by the
+/// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
+/// subject of `tests::link_sets`.
+#[cfg(feature = "link-sets")]
+mod link_slots {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_session_core::app_link_table::{
+        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    };
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleView;
+
+    use super::super::link_sets::{sets_policy, slots};
+    use super::{eventually, member_config, Engine, Table, GROUP};
+    use crate::tests::app_links;
+    use crate::EngineHold;
+
+    /// The second group the session joins, row 1 of its list: slot 33.
+    const SECOND: &str = "udp/239.7.7.8:7447#iface=lan7";
+
+    /// What the session sent on its groups.
+    #[derive(Default)]
+    struct Sent {
+        /// Each group link the session opened, with its locator.
+        groups: Mutex<Vec<(LinkHandle, String)>>,
+        /// Each datagram sent on a group, with the group's locator, in the order sent.
+        on_groups: Mutex<Vec<(String, Vec<u8>)>>,
+    }
+
+    impl Sent {
+        /// Whether a datagram sent on the group `locator` holds `bytes`.
+        fn on(&self, locator: &str, bytes: &[u8]) -> bool {
+            self.on_groups
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(on, _)| on == locator)
+                .any(|(_, datagram)| datagram.windows(bytes.len()).any(|at| at == bytes))
+        }
+    }
+
+    /// The program's stack: it joins every group it is asked to and keeps what is sent on each,
+    /// and opens nothing else.
+    struct GroupsPort(Arc<Sent>);
+
+    impl AppPort for GroupsPort {
+        fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+            if kind != AppLinkKind::Group {
+                return ProgramOpen::Refused;
+            }
+            let joined = (link, locator.to_owned());
+            self.0.groups.lock().unwrap().push(joined);
+            ProgramOpen::Up
+        }
+
+        fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            let group = self
+                .0
+                .groups
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(held, _)| *held == link)
+                .map(|(_, locator)| locator.clone());
+            match group {
+                Some(locator) => {
+                    let sent = (locator, bytes.to_vec());
+                    self.0.on_groups.lock().unwrap().push(sent);
+                    ProgramSend::Wrote(bytes.len())
+                }
+                None => ProgramSend::Failed,
+            }
+        }
+
+        fn close(&self, _link: LinkHandle) {}
+    }
+
+    /// A member that joins [`GROUP`] (row 0, slot 32) and [`SECOND`] (row 1, slot 33) and dials
+    /// nothing, under a policy that admits a set, its read task started, and what it sends on each
+    /// group.
+    fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
+        let mut config = member_config(1, GROUP);
+        let mut second = config.groups[0].clone();
+        second.endpoint = SECOND.to_owned();
+        config.groups.push(second);
+        let sent = Arc::new(Sent::default());
+        let transport = Arc::new(AppTransport::new(
+            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            Box::new(GroupsPort(Arc::clone(&sent))),
+        ));
+        let links = app_links(SessionTransport::new(transport, &config.limits));
+        let engine =
+            Engine::open_with_policy(links, PosixClock, PosixEntropy, config, sets_policy())
+                .expect("the session joins both groups");
+        assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        (engine, sent)
+    }
+
+    /// A publish limited to slot 32 is sent on the first group alone, not on the second, slot 33.
+    /// The CONTROL is the publish on every link, sent after it, which both groups are sent: the
+    /// limited one would have been sent on each before it. Turned red by a fan-out that tests a
+    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than 32
+    /// and its row (`link_sets::group`).
+    #[test]
+    fn a_publish_on_slot_32_is_sent_on_the_first_group_alone() {
+        let (engine, sent) = open_on_two_groups();
+        let remote = || PublishOptions::put().with_locality(Locality::Remote);
+        for (links, payload) in [
+            (slots([32]), &b"first-group-only"[..]),
+            (LinkRestriction::Any, &b"every-link"[..]),
+        ] {
+            engine
+                .publish_on_wire_all(
+                    "demo/slots/p",
+                    &WireKey::literal(),
+                    payload,
+                    &remote().with_links(links),
+                )
+                .expect("a session whose policy admits a set publishes on it");
+        }
+        eventually(
+            "the publish on every link to be sent on both groups",
+            || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
+        );
+        assert!(
+            sent.on(GROUP, b"first-group-only"),
+            "slot 32 is the first group"
+        );
+        assert!(
+            !sent.on(SECOND, b"first-group-only"),
+            "the second group is slot 33"
+        );
+        SessionDrive::close(&*engine);
+    }
+
+    /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
+    /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
+    /// Turned red by a declaration told to every group whatever its set (`Core::announce_row`), or
+    /// to none of them.
+    #[test]
+    fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {
+        let (engine, sent) = open_on_two_groups();
+        let subscriber_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                    },
+                )
+                .expect("the session declares the subscriber on its set");
+        };
+        subscriber_on("demo/slots/limited", slots([32]));
+        subscriber_on("demo/slots/every", LinkRestriction::Any);
+        eventually(
+            "the subscriber on every link to be announced on both groups",
+            || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
+        );
+        assert!(
+            sent.on(GROUP, b"demo/slots/limited"),
+            "slot 32 is the first group"
+        );
+        assert!(
+            !sent.on(SECOND, b"demo/slots/limited"),
+            "the second group is slot 33"
+        );
+        SessionDrive::close(&*engine);
     }
 }
