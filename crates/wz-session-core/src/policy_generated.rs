@@ -1054,6 +1054,58 @@ impl Default for HeldPublishDrop {
     }
 }
 
+/// `write-filter-scope`: Where a publisher's or a querier's write filter sends a put, a
+/// delete or a get. `session` is zenoh-pico's: one answer for the whole session, so once a
+/// peer of any link or group declared a match the write goes to every link and every group,
+/// and a multicast group whose members declare nothing to the session sends every write to
+/// every link. `link` adds an answer per link: a unicast link is sent the write only when
+/// its peer declared a matching subscriber (for a querier, a matching queryable), and a
+/// group whose members are told the session's declarations only when a member of that group
+/// did; a group whose members declare nothing is always sent the write, and it alone. The
+/// filter's answer for the whole session, which a matching status reports, is the same
+/// under every value. `off` asks no peer what it declared and holds no write back: every
+/// write goes to every link its entity may use, for a deployment whose peers declare
+/// nothing. Only the tokio engine reads this policy.
+/// Upstream: Decides a publisher's or a querier's write filter once for the whole session,
+/// open when a peer behind any of its transports declared a match, and then sends the put
+/// or the query to every peer the session holds (`vendor/zenoh-pico/src/api/api.c` @
+/// `!_z_write_filter_active(&pub->_filter)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteFilterScope {
+    /// `session`.
+    Session,
+    /// `link`.
+    Link,
+    /// `off`.
+    Off,
+}
+
+impl WriteFilterScope {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Link => "link",
+            Self::Off => "off",
+        }
+    }
+
+    const CHOICES: [&str; 3] = ["session", "link", "off"];
+    const ALL: [Self; 3] = [Self::Session, Self::Link, Self::Off];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_WRITE_FILTER_SCOPE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Session)
+    }
+}
+
+impl Default for WriteFilterScope {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The value of every policy, as one snapshot: what a creator resolved and handed the machines of
 /// its scope. A machine reads a policy only through the accessor of its field, never from the
 /// build. Each value lies inside the build's domain of its policy ([`PolicyValue::DOMAIN`]), and a
@@ -1197,6 +1249,11 @@ pub struct SessionPolicy {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):
     /// `every-face`.
     held_publish_drop: HeldPublishDropBound,
+    /// `write-filter-scope`. Upstream: Decides a publisher's or a querier's write filter
+    /// once for the whole session, open when a peer behind any of its transports declared a
+    /// match, and then sends the put or the query to every peer the session holds
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`).
+    write_filter_scope: WriteFilterScopeBound,
 }
 
 impl SessionPolicy {
@@ -1237,6 +1294,7 @@ impl SessionPolicy {
             handshake_cookie: Bound::build_default(),
             key_wire_form: Bound::build_default(),
             held_publish_drop: Bound::build_default(),
+            write_filter_scope: Bound::build_default(),
         }
     }
 
@@ -1702,6 +1760,20 @@ impl SessionPolicy {
         value: HeldPublishDrop,
     ) -> Result<(), OutsideDomain<HeldPublishDrop>> {
         self.held_publish_drop = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `write-filter-scope` as this snapshot holds it.
+    pub const fn write_filter_scope(&self) -> WriteFilterScope {
+        self.write_filter_scope.get()
+    }
+
+    /// Selects `write-filter-scope`, when the build's domain holds `value`.
+    pub fn select_write_filter_scope(
+        &mut self,
+        value: WriteFilterScope,
+    ) -> Result<(), OutsideDomain<WriteFilterScope>> {
+        self.write_filter_scope = Bound::select(value)?;
         Ok(())
     }
 }
@@ -4057,9 +4129,60 @@ impl PolicyField for HeldPublishDrop {
     }
 }
 
+/// How `write-filter-scope` is held: in no byte when its domain is one value.
+type WriteFilterScopeBound = Bound<WriteFilterScope, { WriteFilterScope::HELD }>;
+
+impl PolicyValue for WriteFilterScope {
+    const POLICY: &'static str = "write-filter-scope";
+    const ALL: &'static [Self] = &[Self::Session, Self::Link, Self::Off];
+    const IDS: &'static [&'static str] = &["session", "link", "off"];
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_SESSION"),
+            option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_LINK"),
+            option_env!("WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_OFF"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Session,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    WriteFilterScope::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<WriteFilterScope>(WriteFilterScope::DEFAULT as usize),
+    "the default of write-filter-scope is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for WriteFilterScope {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_write_filter_scope(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.write_filter_scope.get()
+    }
+}
+
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 33;
+pub const POLICY_COUNT: usize = 34;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -4097,6 +4220,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HandshakeCookie>(),
     PolicyEntry::of::<KeyWireForm>(),
     PolicyEntry::of::<HeldPublishDrop>(),
+    PolicyEntry::of::<WriteFilterScope>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -4139,6 +4263,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "session"),
     ],
 };
 

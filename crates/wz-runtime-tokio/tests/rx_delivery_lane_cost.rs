@@ -54,7 +54,6 @@ use wz_runtime_tokio::session_glue::{
 };
 use wz_runtime_tokio::Reliability;
 use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::SubscriberOverload;
 use wz_session_core::push_build::build_push_literal;
@@ -129,20 +128,15 @@ fn session() -> TokioSession {
     TokioSession::new(actions, observer, Arc::new(TokioTime::new()))
 }
 
-/// The inbound frame of one Put on `demo/data` whose payload is `len` bytes, the first four of which
-/// say which sample it is (`len` is at least four).
-fn inbound(i: u32, len: usize) -> DriverLoopOutcome {
+/// The bytes of the inbound frame of one Put on `demo/data` whose payload is `len` bytes, the first
+/// four of which say which sample it is (`len` is at least four).
+fn inbound(i: u32, len: usize) -> Vec<u8> {
     let mut payload = vec![0xa5u8; len.max(4)];
     payload[..4].copy_from_slice(&i.to_le_bytes());
     let push = build_push_literal("demo/data", &payload).expect("a Put is representable");
-    DriverLoopOutcome::FramePayload {
-        priority: Priority::DEFAULT,
-        reliable: true,
-        sn: u64::from(i),
-        messages: vec![NetworkMessage::Push(Box::new(push))],
-        has_ext: false,
-        extensions: Vec::new(),
-    }
+    NetworkMessage::Push(Box::new(push))
+        .encode_to_vec()
+        .expect("a Put encodes")
 }
 
 /// A callback's work: a busy wait, because a sleep would hand the thread back and measure the
@@ -249,15 +243,23 @@ async fn measure(delivery: Delivery, n: u32, us: u64, payload: usize) -> Measure
         }
     }
 
-    let frames: Vec<DriverLoopOutcome> = (0..n).map(|i| inbound(i, payload)).collect();
+    let frames: Vec<Vec<u8>> = (0..n).map(|i| inbound(i, payload)).collect();
     // What the dispatching call itself allocates, summed over the calls: counted on this thread
     // around the synchronous call alone, which cannot move to another thread in the middle, so the
     // consumer's allocations and the drain's are not in it.
     let mut allocations = 0usize;
     let start = Instant::now();
-    for frame in &frames {
+    for (sn, frame) in (0u64..).zip(&frames) {
         let before = allocations_here();
-        session.dispatch_iteration_event(IterationEvent::Poll(frame));
+        // The Put lent where its frame lies, as the receive hands it.
+        wz_session_core::driver_loop::lend_batch(
+            frame,
+            true,
+            sn,
+            Priority::DEFAULT,
+            &mut |event: IterationEvent<'_, '_>| session.dispatch_iteration_event(event),
+        )
+        .expect("the frame walks");
         allocations += allocations_here() - before;
         // The drive loop awaits this drain after every dispatch; it is where `block` waits.
         session.drain_buffered().await;

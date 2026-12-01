@@ -621,7 +621,10 @@ pub(crate) unsafe fn source_of<'a>(
         // querier was declared with.
         fallback: state.encoding.as_ref(),
         token: Some(token),
-        target_peer: None,
+        asked_for: crate::get::GetFor {
+            target_peer: None,
+            filter: Some(state.entity.filter.id()),
+        },
     })
 }
 

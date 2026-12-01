@@ -6838,8 +6838,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         words
     }
 
-    /// How many records the face table holds, and whether each lies in its face's row of the
-    /// read's table (`DirectFace::record`).
+    /// How many records the face table holds, and whether each lies in its own place of the
+    /// session's face table (`FacePlace::record`), the one home of a face's record.
     #[cfg(all(
         test,
         feature = "std",
@@ -6851,12 +6851,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn records_in_rows(&self) -> (usize, bool) {
         let core = self.core.lock();
         let mut records = 0;
-        let all = core.0.transport.links.placed().all(|(at, record)| {
+        let faces = &core.0.session.faces;
+        let all = faces.placed_faces().all(|(at, record)| {
             records += 1;
-            self.direct.face_at(at).is_some_and(|row| {
-                let start = core::ptr::from_ref(row) as usize;
+            faces.get(at).is_some_and(|place| {
+                let start = core::ptr::from_ref(place) as usize;
                 let addr = core::ptr::from_ref(record) as usize;
-                addr >= start && addr < start + core::mem::size_of::<DirectFace<L, C>>()
+                addr >= start && addr < start + core::mem::size_of_val(place)
             })
         });
         (records, all)

@@ -50,8 +50,7 @@ use wz_runtime_tokio::session_open::{
     TransportMode, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
-use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::qos::Priority;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -70,24 +69,13 @@ type RxLog = Arc<StdMutex<Vec<RxDelivery>>>;
 
 /// Build the per-link drive observer: record `(link_id, reliable, sn)` once for every
 /// inbound frame that carries at least one Push (a real data delivery on THIS physical link),
-/// whether its Push is lent where the frame lies or handed owned, so the test can assert which
+/// its Push lent where the frame lies, so the test can assert which
 /// link carried each Put and that the reliable SN sequence is continuous across a link switch.
 fn push_recorder(link_id: usize, log: RxLog) -> impl FnMut(IterationEvent<'_, '_>) {
     move |event| {
         let delivered = match event {
             IterationEvent::InPlace(record) if record.push().is_some() => {
                 Some((record.reliable(), record.sn()))
-            }
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload {
-                reliable,
-                sn,
-                messages,
-                ..
-            }) if messages
-                .iter()
-                .any(|m| matches!(m, NetworkMessage::Push(_))) =>
-            {
-                Some((*reliable, *sn))
             }
             _ => None,
         };
