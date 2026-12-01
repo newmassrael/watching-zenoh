@@ -5551,11 +5551,11 @@ mod udp_multicast_config_tests {
         // membership from a stored string: send to the EXTRA group and read it
         // off the socket bound for the locator's own.
         const EXTRA: std::net::Ipv4Addr = std::net::Ipv4Addr::new(239, 255, 91, 33);
-        let port = 47_446u16;
         let joins = [std::net::IpAddr::V4(EXTRA)];
+        // A port the system gives, so no other socket on the host reads the group on it.
         let rx = UdpDriver::bind_multicast(
             GROUP,
-            port,
+            0,
             McastSocketConfig {
                 extra_joins: &joins,
                 ..defaults()
@@ -5563,6 +5563,13 @@ mod udp_multicast_config_tests {
         )
         .await
         .expect("bind with an extra join");
+        let port = rx
+            .socket
+            .as_ref()
+            .expect("bound")
+            .local_addr()
+            .expect("a bound socket has an address")
+            .port();
 
         let tx = UdpDriver::bind_multicast_tx(EXTRA, port, defaults())
             .await
