@@ -227,11 +227,14 @@ faces it is owed by, written by the get rows' lane): the K2 relation chained by 
   taken under the seat and is never found held by another reader: a debug assertion, not a try with a
   fallback. Goes: the `None` arm of `try_read_slot`, `held_elsewhere`, `IdleWait::Behind`, `HandBack`,
   `ReadWait::behind`, `wait_on_faces`, `hand_back_held`.
-- The buffer of waits moves out of the link half (`LinkSupervisor`) into the seat. The reader waits on
-  it with nothing held and tells what it found under the session's lock in its turn. Goes: `KeptWaits`,
-  `pass_on_kept`, `hand_back_wait`. The steady pass is the reader's ordinary wait, so it needs no
-  mechanism of its own. What remains of `quiet_pass` (the clock and the session's own dues, read once)
-  folds into the turn.
+- The buffer of waits moves out of the link half (`LinkSupervisor`) into the seat (`WaitRoom`, held
+  by `ReaderOwn`). The reader waits on it with nothing held and tells what it found under the
+  session's lock in its turn (`tell_found`), then puts it back with no lock. Goes: `KeptWaits`,
+  `pass_on_kept`, `hand_back_wait`. As built, the read task's steady pass keeps its wait in the seat
+  (`KeptWait`) and makes it again with nothing of the session held (`wait_on_kept`): without it each
+  pass takes the session's lock once more for its wait, against the round trip's two takes a message.
+  What remains of `quiet_pass` (the clock and the session's own dues, read once) is one take after
+  the wait (`quiet_reading`).
 - A read that finds the seat held reads nothing:
   - a program's read beside the read task;
   - a second program thread;
@@ -271,6 +274,27 @@ faces it is owed by, written by the get rows' lane): the K2 relation chained by 
 - The operations that move are each `live_on_link` caller, about fifteen bodies in engine.rs:
   declarations, interests, get asks, replies, redeclare, key declarations, the replay's turn. Each
   splits into a decision under the session's lock, which returns its plan, and a leg written per face.
+- The plan owns its data: no borrow of state the session's lock guards crosses the unlock. An
+  operation's plan is one owned, bounded message, the part that does not depend on the link (its kind,
+  its ids, the key's bytes copied once into a buffer bounded by the session's key limit, a payload by
+  its handle), in a plan region of the session reserved at the open, on neither the stack nor the
+  heap. A leg is only the id of the face it goes to.
+- Refusals are split by when they are known. Whatever the session's state decides (a limit, a
+  validation, a policy) is decided under the lock at the decision, before any leg is written, so a
+  declaration that is not made (`OnRefusal::Undo`) leaves every replay and every face exactly as it
+  was. A refusal only the write can know (no room on that face) loses nothing: the face's replay
+  cursor goes back to that declaration's place, and the reader's replay turn tells it, and what
+  follows it in the replay's order, once the face has room. Each face is its own failure domain:
+  there is no send that reaches several peers at once, so nothing is undone on one face for another
+  face's refusal and no compensating retraction is sent. A later leg of that face whose place lies at
+  or past the refused place is left to the replay with it, so the face is told in one order.
+- Each face orders its writers. At the decision the operation takes a write ticket of each face its
+  legs go to (a column of the face's row), under the session's lock, and moves that face's replay
+  cursor past the declaration, so the replay never tells a planned leg again. A writer writes a face's
+  leg only at its ticket's turn, under that face's send lock: writers of one face write in the order
+  of their decisions. A writer with several faces writes whichever of its faces is at its turn and
+  comes back to the others, so no face of one operation waits on another face's earlier writer. This
+  is an order among writers of one face, not a send owed for another holder to make.
 
 Tests:
 - (a) Two program threads reading a session of two links: each record is handed out once, in its
@@ -281,6 +305,8 @@ Tests:
 - (b) A face's link is replaced between the decision and the write: the leg arrives on the new link,
   with the key in the form that link declared. A face that departed in that window answers
   `WriterGone` and is counted as not reached.
+- (b) Two operations decided A then B to one face, B's writer arriving first: the face receives A then
+  B. A leg the face refuses at the write is told by the face's next replay turn, in the replay's order.
 
 The get legs are not built here. A get's legs are the get row's column (the bitset of the faces it
 is owed by), and that column, with the deletion of `get_legs::Legs`, belongs to the get rows' lane

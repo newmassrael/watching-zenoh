@@ -104,7 +104,11 @@ fn lap_of(table: DeclaredTable) -> DeclaredTable {
     }
 }
 
-/// What a live declaration the link refused leaves of the replay.
+/// What a live declaration the link refused leaves of the replay. What the session's state decides
+/// (a limit, a validation, a policy) is decided before any face is told, so [`Self::Undo`] leaves
+/// every face as it was. Each face is its own failure domain: a refusal only a face's own write can
+/// know (no room on it) is that face's, which its replay tells again, and is not undone on another
+/// face (`docs/design/u1-one-session-core.md`, 3.8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OnRefusal {
     /// The declaration is stored all the same and counts as told, as a refused live send always
