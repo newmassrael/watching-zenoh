@@ -209,6 +209,19 @@ transport that reports the destination would need a receive door that names it, 
 engine's host sockets nor the program's transport has today; it can lift this rule later without
 changing what a refused config means.
 
+Both engines refuse it too, before any group is joined, by one rule in the port
+(`wz_capi_port::group::first_shared_port`): the cooperative engine with
+`Refusal::GroupPortShared` on the later group's row, the tokio engine with
+`OpenError::GroupPortShared`, so a session the zenoh-c ABI opens from a listen list with two groups
+on one port is refused as well (`Z_EINVAL` there).
+
+Measured (test 8, `two_group_links_on_one_port_report_whether_they_read_each_others_datagrams`):
+
+| host | interface | first link read the second group's datagram | second read the first's |
+|---|---|---|---|
+| Linux (2026-12-01) | `127.0.0.1` | yes | yes |
+| Windows | | to be measured | |
+
 ## 5. The header (`zext.h`)
 
 - A section "several groups" beside the config doors: section 1 and the rules of 1.3, 2, 3 and 4.
