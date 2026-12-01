@@ -4487,7 +4487,8 @@ mod tests {
         fn a_droppable_message_on_a_full_stream_is_dropped_within_its_own_wait() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
-            let link = held.pump().reference();
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
             link.socket.full.set(true);
             actions
                 .send_push_literal_qos("home/drop", b"D", true, Priority::DEFAULT)
@@ -4526,7 +4527,8 @@ mod tests {
         fn a_blocking_message_on_a_full_stream_closes_the_session_after_its_wait() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
-            let link = held.pump().reference();
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
             link.socket.full.set(true);
             let mut push = wz_session_core::push_build::build_push_literal("home/block", b"B")
                 .expect("a literal Put encodes");
@@ -4568,7 +4570,8 @@ mod tests {
         fn a_droppable_message_on_a_full_stream_is_written_by_a_send_that_waits() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
-            let link = held.pump().reference();
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
             link.socket.full.set(true);
             actions
                 .send_push_literal_qos("home/drop", b"D", true, Priority::DEFAULT)
@@ -4594,7 +4597,8 @@ mod tests {
         fn a_blocking_message_on_a_full_stream_is_written_and_closes_nothing() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
-            let link = held.pump().reference();
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
             link.socket.full.set(true);
             let mut push = wz_session_core::push_build::build_push_literal("home/block", b"B")
                 .expect("a literal Put encodes");
@@ -4644,7 +4648,8 @@ mod tests {
                 .expect("the heap has room"),
                 &runtime,
             );
-            let link = held.pump().reference();
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
             assert!(
                 actions.set_qos_offer(true),
                 "the session carries a conduit for each priority"

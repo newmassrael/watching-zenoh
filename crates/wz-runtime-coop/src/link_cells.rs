@@ -1270,7 +1270,31 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
     }
 
     /// A reference on the value that counts nothing, read only while this owner lives.
-    pub fn reference(&self) -> CellRef<T, N> {
+    ///
+    /// Unsafe, and the one place [`CellRef`]'s soundness is stated: a reference is `Copy` and is
+    /// kept by holders the type system does not relate to the owner (a face's pump, a group's
+    /// typed hold), so no lifetime can say it goes first, and the debug build's check of the
+    /// owner's generation is no proof (a release build reads on). The maker of the reference names
+    /// where it and its copies go and that each goes, or stops being read, before this owner does.
+    /// A value whose pump and sink are made by one maker keeps the two in a type that hands neither
+    /// out alone (`crate::session_drive::OpenedLink`).
+    ///
+    /// A reference cannot be made without it:
+    ///
+    /// ```compile_fail,E0133
+    /// use wz_runtime_coop::link_cells::{CellOwner, CellRc};
+    /// let owner = CellOwner::of_only(CellRc::try_on_heap(7u32).unwrap()).ok().unwrap();
+    // SAFETY: the reference is read while its owner lives, and past it only by `try_get`, which reads the table's head alone.
+    /// let reference = unsafe { owner.reference() };
+    /// drop(owner);
+    /// let _ = *reference;
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// The answer, and every copy of it or reference made of it, is read only while this owner
+    /// lives: its holders let it go, or never read it again, before the owner is dropped.
+    pub unsafe fn reference(&self) -> CellRef<T, N> {
         CellRef {
             #[cfg(debug_assertions)]
             head: self.head,
@@ -1576,7 +1600,8 @@ mod tests {
         };
         drop(second);
         let owner = CellOwner::of_only(only).ok().expect("the one handle owns");
-        let first = owner.reference();
+        // SAFETY: the reference is read while its owner lives, and past it only by `try_get`, which reads the table's head alone.
+        let first = unsafe { owner.reference() };
         let copy = first;
         assert_eq!(
             (first.name(), copy.name()),
@@ -1611,7 +1636,8 @@ mod tests {
         )
         .ok()
         .expect("the one handle owns");
-        let stale = owner.reference();
+        // SAFETY: the reference is read while its owner lives, and past it only by `try_get`, which reads the table's head alone.
+        let stale = unsafe { owner.reference() };
         assert_eq!(
             CellRef::try_get(&stale).map(Named::name),
             Some(7),
@@ -1630,8 +1656,9 @@ mod tests {
             CellRef::try_get(&stale).is_none(),
             "the cell's next owner is not the stale reference's"
         );
+        // SAFETY: the reference is read while its owner lives, and past it only by `try_get`, which reads the table's head alone.
         assert_eq!(
-            next.reference().name(),
+            unsafe { next.reference() }.name(),
             7,
             "CONTROL: the next owner's own reference reads it"
         );

@@ -2070,7 +2070,8 @@ impl Sim {
             .bind_open::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
         // Read by the stand-in's record while the session, which owns the link, runs.
-        let link = opened.pump.reference();
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
         let session = StandInSession::start(
             opened,
             stand_in_node(zid, whatami, catch_all),
@@ -2569,7 +2570,8 @@ impl StandInListening {
         seen: Arc<Mutex<Seen>>,
     ) -> RunningStandIn {
         // Read by the stand-in's record while the session, which owns the link, runs.
-        let link = opened.pump.reference();
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
         RunningStandIn::over(
             StandInSession::start(opened, self.node, seen, self.entropy, self.clock),
             link,
@@ -2709,10 +2711,14 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     let net = Net::default();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
     let stranger = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump, sink: _owner } = net
+    let opened = net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
-    let reference = pump.reference();
+    // SAFETY: the pump, and its reference's copy, are read while `_owner`, kept to the test's
+    // end, lives.
+    let (_owner, pump) = unsafe { opened.into_parts() };
+    // SAFETY: as above.
+    let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
     assert!(
         end.lends_until_next_receive(),
@@ -2829,11 +2835,15 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 #[test]
 fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
     let sim = Sim::new(0x5eed_4004);
-    let OpenedLink { pump, sink: _owner } = sim
+    let opened = sim
         .net
         .bind::<OneTask>(Claim::Ephemeral(SESSION_HOST), Some(STAND_IN_AT), true)
         .expect("the dynamic range is free");
-    let reference = pump.reference();
+    // SAFETY: the pump, and its reference's copy, are read while `_owner`, kept to the test's
+    // end, lives.
+    let (_owner, pump) = unsafe { opened.into_parts() };
+    // SAFETY: as above.
+    let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
     let tcp = SimTcpDial::on(SESSION_HOST);
     let _listener = tcp.listen(STAND_IN_AT).expect("the port is free");
@@ -3857,11 +3867,15 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     let turns = (0..32).map(|_| WORLD.with(World::turns_now)).collect();
     sim.disorder();
     let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
-    let OpenedLink { pump, sink: _owner } = sim
+    let opened = sim
         .net
         .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
         .expect("the address is free");
-    let reference = pump.reference();
+    // SAFETY: the pump, and its reference's copy, are read while `_owner`, kept to the test's
+    // end, lives.
+    let (_owner, pump) = unsafe { opened.into_parts() };
+    // SAFETY: as above.
+    let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
     for index in 0..32u8 {
         sim.net.deliver(peer, STAND_IN_AT, &[index]);

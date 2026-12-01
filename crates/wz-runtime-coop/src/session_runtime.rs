@@ -1125,7 +1125,8 @@ mod link_place_tests {
         let Ok(owner) = CellOwner::of_only(only) else {
             panic!("the one handle owns");
         };
-        let pump: CellRef<Dropping, OneTask> = owner.reference();
+        // SAFETY: the reference is read while the owner lives, the row's cell holding it below.
+        let pump: CellRef<Dropping, OneTask> = unsafe { owner.reference() };
         // SAFETY: the gate lies here for the whole test; the link is let go of by its owner, which
         // the row's cell holds and whose drop retires the gate first.
         let row = unsafe { gate.place(NonNull::from(&*owner)) };

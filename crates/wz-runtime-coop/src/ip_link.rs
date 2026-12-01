@@ -519,7 +519,7 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
-    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
+    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
         let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
             // SAFETY: `ADDED` is the discriminant of the variant whose field is an `AddedLink`,
             // `HELD` that of its variant whose field is an `X`, and the maker leaves a whole `X`
@@ -532,7 +532,8 @@ where
         // SAFETY: the cell was made just now, and `whole` is its one handle.
         let owner = unsafe { CellOwner::of_only_unchecked(whole) };
         // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding the
-        // variant `HELD`, whose field is an `X`.
+        // variant `HELD`, whose field is an `X`; the caller reads the reference only while the
+        // owner lives (this function's contract).
         let held = unsafe {
             Self::variant_ref::<AddedLink<X, K>>(owner.reference())
                 .part(|added| field_of::<AddedLink<X, K>, X>(added))
@@ -555,7 +556,7 @@ where
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
-    fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
+    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
         let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
             // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and the
             // maker leaves a whole `X` at the place it is handed.
@@ -564,7 +565,8 @@ where
             })?;
         // SAFETY: the cell was made just now, and `whole` is its one handle.
         let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`.
+        // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`; the caller reads the
+        // reference only while the owner lives (this function's contract).
         let added = unsafe { Self::variant_ref::<X>(owner.reference()) };
         Some((owner, added))
     }
@@ -1094,11 +1096,13 @@ impl<N: CountKind> LinkSet<N> for OwnedOpenSet {
     ) -> OpenedLink<Self::Pump<E>, N> {
         // SAFETY: `whole` is the one handle on the link the stack made just now (the caller's).
         let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        let pump = OwnedLink(variant(owner.reference()));
+        // SAFETY: the reference goes to the pump alone, kept beside its sink in one `OpenedLink`.
+        let pump = OwnedLink(variant(unsafe { owner.reference() }));
         // SAFETY: the closure is the unsizing coercion of the pointer it is handed; the owner of
         // the trait object drops the value that was placed.
         let sink = unsafe { owner.unsize(|value| -> NonNull<dyn BoxedLinkDriver> { value }) };
-        OpenedLink { pump, sink }
+        // SAFETY: the pump reads only what `sink` owns.
+        unsafe { OpenedLink::new(sink, pump) }
     }
 }
 
@@ -1169,10 +1173,11 @@ where
     N: CountKind,
 {
     let owner = CellOwner::of_only(whole)?;
-    Ok(OpenedLink {
-        pump: OwnedLink(owner.reference()),
-        sink: owner,
-    })
+    // SAFETY: the reference goes to the pump alone, kept beside its sink in one `OpenedLink`,
+    // which reads only what `owner` owns.
+    let pump = OwnedLink(unsafe { owner.reference() });
+    // SAFETY: as above.
+    Ok(unsafe { OpenedLink::new(owner, pump) })
 }
 
 /// A link of an open set one owner holds, as it is opened ([`owned_behind_tables`]): the owner
@@ -1209,7 +1214,8 @@ where
     E: SessionDatagramLink + BoxedLinkDriver + 'static,
     N: CountKind,
 {
-    // SAFETY: each closure is the unsizing coercion of the pointer it is handed.
+    // SAFETY: each closure is the unsizing coercion of the pointer it is handed, and the reference
+    // goes to the pump alone, kept beside its sink in one `OpenedLink`.
     let pump = unsafe {
         owner
             .reference()
@@ -1217,10 +1223,8 @@ where
     };
     // SAFETY: as above; the owner of the trait object drops the value that was placed.
     let sink = unsafe { owner.unsize(|value| -> NonNull<dyn BoxedLinkDriver> { value }) };
-    OpenedLink {
-        pump: OwnedLink(pump),
-        sink,
-    }
+    // SAFETY: the pump reads only what `sink` owns, the reference above its one copy.
+    unsafe { OpenedLink::new(sink, OwnedLink(pump)) }
 }
 
 /// The two handles a session holds a link of a closed set by whose links are owned, `whole` the one
@@ -1233,10 +1237,10 @@ where
 {
     // SAFETY: `whole` is the one handle on the link the stack made just now (`LinkSet::opened`).
     let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-    OpenedLink {
-        pump: OwnedLink(owner.reference()),
-        sink: owner,
-    }
+    // SAFETY: the reference goes to the pump alone, kept beside its sink in one `OpenedLink`.
+    let pump = OwnedLink(unsafe { owner.reference() });
+    // SAFETY: the pump reads only what `owner` owns.
+    unsafe { OpenedLink::new(owner, pump) }
 }
 
 /// A link of a closed set whose links are owned, as the stack hands it to the session's pump
@@ -1245,9 +1249,24 @@ where
 pub struct OwnedLink<E: ?Sized + 'static, N: CountKind>(CellRef<E, N>);
 
 impl<E: ?Sized + 'static, N: CountKind> OwnedLink<E, N> {
-    /// The reference on the link the sink owns.
-    pub fn reference(&self) -> CellRef<E, N> {
+    /// A copy of the reference on the link the sink owns.
+    ///
+    /// # Safety
+    ///
+    /// The copy is read only while the sink lives (`CellOwner::reference`'s contract): a borrow of
+    /// the link through this pump ([`core::ops::Deref`]) needs none.
+    pub unsafe fn reference(&self) -> CellRef<E, N> {
         self.0
+    }
+}
+
+/// The link, borrowed through the pump: read for no longer than the pump is held, which the
+/// holder of the pump keeps beside its sink (`OpenedLink`).
+impl<E: ?Sized + 'static, N: CountKind> core::ops::Deref for OwnedLink<E, N> {
+    type Target = E;
+
+    fn deref(&self) -> &E {
+        &self.0
     }
 }
 

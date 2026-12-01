@@ -4542,7 +4542,9 @@ mod tests {
         let Ok(owner) = CellOwner::of_only(whole) else {
             panic!("a cell made just now has one handle");
         };
-        let read = owner.reference();
+        // SAFETY: the reference is read while the owner lives: the test's wire reads it only while
+        // the end that keeps the owner stands.
+        let read = unsafe { owner.reference() };
         // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
         let owner = unsafe {
             owner.unsize(|value| -> core::ptr::NonNull<dyn SessionDatagramLink> { value })

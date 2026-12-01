@@ -1393,9 +1393,10 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
 fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     use wz_session_core::qos::Priority;
     let batch = params(WhatAmI::Router, ROUTER_ZID).batch_size;
-    let OpenedLink { sink, .. } = router_links(batch)
+    let sink = router_links(batch)
         .open_acceptor(0)
-        .expect("bind the router's end");
+        .expect("bind the router's end")
+        .into_sink();
     let grant = sink
         .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
         .expect("the stand-in's link lends its session a slot");
@@ -1419,9 +1420,10 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
-    let OpenedLink { sink: plain, .. } = RouterLinks::new(LOOPBACK, PosixTcpDial)
+    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial)
         .open_acceptor(0)
-        .expect("bind a plain end");
+        .expect("bind a plain end")
+        .into_sink();
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
         plain
             .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)

@@ -265,7 +265,8 @@ where
     // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
     K::Halves: HeapHalves,
 {
-    let OpenedLink { sink, pump } = opened;
+    // SAFETY: the pump and the sink's hold go together into the parts, which drop the pump first.
+    let (sink, pump) = unsafe { opened.into_parts() };
     let (actions, held) = held_actions::<C, D, K>(sink, params, clock)?;
     Ok((actions, OwnedLinkParts { pump, held }))
 }
@@ -502,8 +503,10 @@ mod tests {
         // The pump's reference goes with the rest of the parts at the block's end, the hold kept.
         let held = {
             let OwnedLinkParts { pump, held } = link;
+            // SAFETY: the copy is read while the hold, which owns the link, lives.
+            let read = unsafe { pump.reference() };
             assert!(
-                core::ptr::eq(CellRef::as_ptr(&pump.reference()), held.link()),
+                core::ptr::eq(CellRef::as_ptr(&read), held.link()),
                 "the pump reads the link the hold owns"
             );
             held
@@ -539,9 +542,10 @@ mod tests {
             "the handle handed back still holds the link"
         );
         // The pump, a reference, goes with the rest of the opened link here.
-        let Ok(OpenedLink { sink, .. }) = crate::ip_link::owned_link(whole) else {
+        let Ok(opened) = crate::ip_link::owned_link(whole) else {
             panic!("the one handle on its cell is its owner's");
         };
+        let sink = opened.into_sink();
         assert_eq!(drops.get(), 0, "the pump's reference lets nothing go");
         drop(sink);
         assert_eq!(drops.get(), 1, "the sink lets the link go, once");
@@ -650,9 +654,11 @@ mod tests {
             panic!("a cell two handles share is no one's to own");
         };
         drop(second);
-        let Ok(OpenedLink { sink, pump }) = crate::ip_link::owned_behind_tables(whole) else {
+        let Ok(opened) = crate::ip_link::owned_behind_tables(whole) else {
             panic!("the one handle on its cell is its owner's");
         };
+        // SAFETY: the pump is read while the sink, kept to the test's end, lives.
+        let (sink, pump) = unsafe { opened.into_parts() };
         assert!(
             pump.try_recv().is_none(),
             "the pump reads the link behind its table"
@@ -776,9 +782,11 @@ mod tests {
         use crate::session_drive::HoldsLink;
 
         let drops = Rc::new(Cell::new(0));
-        let (owner, typed) =
+        // SAFETY: the held link's reference is read while its owner, held beside it here, lives.
+        let (owner, typed) = unsafe {
             <dyn BoxedLinkDriver as HoldsLink<Dropping, OneTask>>::hold(Dropping(drops.clone()))
-                .expect("the heap has room");
+        }
+        .expect("the heap has room");
         let gates = test_gates();
         // SAFETY: the test keeps `gates`, a count on the table, past its every read of the place.
         let (place, hold) =
@@ -818,9 +826,11 @@ mod tests {
         use crate::session_drive::HoldsLink;
 
         let drops = Rc::new(Cell::new(0));
-        let held =
+        // SAFETY: the held link's reference is read while its owner, held beside it here, lives.
+        let held = unsafe {
             <dyn BoxedLinkDriver as HoldsLink<Dropping, OneTask>>::hold(Dropping(drops.clone()))
-                .expect("the heap has room");
+        }
+        .expect("the heap has room");
         let gates = test_gates();
         // SAFETY: the place is read only before the typed hold is dropped.
         let (place, typed) = unsafe {

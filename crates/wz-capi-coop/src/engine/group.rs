@@ -745,7 +745,9 @@ where
 }
 
 /// What a join holds its group's driver with: the session's links' own (`CoopLinks::hold_group`).
-pub(super) type HoldGroup<K, G> = fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
+///
+/// Unsafe to call: the driver's reference is read only while its owner lives (`HoldsLink::hold`).
+pub(super) type HoldGroup<K, G> = unsafe fn(FaceDriver<G>) -> Option<HeldGroup<K, G>>;
 
 /// A group's transmit state, in the runtime the engine's links run on, over its typed driver, its
 /// sink the type the links' sessions send through (`K`, `SinkOf`): the driver is held as a link of

@@ -2659,29 +2659,29 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
         assert_eq!(
-            udp.sink.link_subject().and_then(|subject| subject.kind),
+            udp.sink().link_subject().and_then(|subject| subject.kind),
             Some(wz_session_core::link::LinkKind::Udp)
         );
         assert_eq!(
-            udp.sink
+            udp.sink()
                 .link_endpoints()
                 .as_ref()
                 .map(|ends| ends.dst.as_str()),
             Some("udp/10.0.0.1:7447")
         );
         assert!(
-            udp.pump.try_recv().is_none(),
+            udp.pump().try_recv().is_none(),
             "the pump reads the link its sink owns"
         );
         let tcp = links
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link");
         assert_eq!(
-            tcp.sink.link_subject().and_then(|subject| subject.kind),
+            tcp.sink().link_subject().and_then(|subject| subject.kind),
             Some(wz_session_core::link::LinkKind::Tcp)
         );
         assert!(
-            tcp.sink.batch_length_prefixed(),
+            tcp.sink().batch_length_prefixed(),
             "a stream frames its batches"
         );
     }
@@ -2693,7 +2693,7 @@ mod tests {
         let udp = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link")
-            .sink;
+            .into_sink();
         assert_eq!(kind(&*udp), Some(wz_session_core::link::LinkKind::Udp));
         assert!(!udp.batch_length_prefixed());
         assert_eq!(
@@ -2703,7 +2703,7 @@ mod tests {
         let tcp = links
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link")
-            .sink;
+            .into_sink();
         assert_eq!(kind(&*tcp), Some(wz_session_core::link::LinkKind::Tcp));
         assert!(tcp.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(
@@ -3036,7 +3036,7 @@ mod tests {
         let udp = links
             .open_initiator(Locator::udp(ROUTER_V6))
             .expect("a datagram link")
-            .sink;
+            .into_sink();
         let ends = udp
             .link_endpoints()
             .expect("a dialled link knows both ends");
@@ -3045,7 +3045,7 @@ mod tests {
         let tcp = links
             .open_initiator(Locator::tcp(ROUTER_V6))
             .expect("a stream link")
-            .sink;
+            .into_sink();
         assert_eq!(
             tcp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
             Some("tcp/[fd00::1]:7447")
@@ -3074,7 +3074,7 @@ mod tests {
         let tls = secure
             .open_initiator(Locator::tls(ROUTER))
             .expect("a secure stream link")
-            .sink;
+            .into_sink();
         assert_eq!(kind(&*tls), Some(wz_session_core::link::LinkKind::Tls));
         assert_eq!(
             tls.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -3208,7 +3208,7 @@ mod tests {
             .poll()
             .expect("the dial answered")
             .expect("the channel is made")
-            .sink;
+            .into_sink();
         assert_eq!(kind(&*tls), Some(wz_session_core::link::LinkKind::Tls));
         assert_eq!(
             tls.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -3237,21 +3237,24 @@ mod tests {
         let dialled = whole
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link")
-            .sink;
+            .into_sink();
         assert_eq!(dialled.link_rx_capacity(), UDP_RX_CAPACITY);
 
         let sized = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_rx_capacity(2048);
         let dialled = sized
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link")
-            .sink;
+            .into_sink();
         assert_eq!(dialled.link_rx_capacity(), 2048);
-        let accepting = sized.open_acceptor(7447).expect("an accepting link").sink;
+        let accepting = sized
+            .open_acceptor(7447)
+            .expect("an accepting link")
+            .into_sink();
         assert_eq!(accepting.link_rx_capacity(), 2048);
         let stream = sized
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link")
-            .sink;
+            .into_sink();
         assert_ne!(
             stream.link_rx_capacity(),
             2048,
@@ -3337,7 +3340,7 @@ mod tests {
         let stream = links
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link over the tables' buffers")
-            .sink;
+            .into_sink();
         assert_eq!(stream.link_rx_capacity(), rx_len);
         assert_eq!(
             stream.link_mtu(),
@@ -3365,7 +3368,7 @@ mod tests {
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link once the buffers are back")
-            .sink;
+            .into_sink();
         assert_eq!(datagram.link_rx_capacity(), rx_len);
     }
 
@@ -3411,7 +3414,7 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
         assert!(
-            matches!(link.pump.input_wait(), Some(WaitOn::Socket(3))),
+            matches!(link.pump().input_wait(), Some(WaitOn::Socket(3))),
             "the owner waits on the link's socket"
         );
         let unwaited = IpLinks::<Waitable, Dial>::new(NODE, Dial);
@@ -3419,7 +3422,7 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
         assert!(
-            link.pump.input_wait().is_none(),
+            link.pump().input_wait().is_none(),
             "CONTROL: a link its owner does not wait on names no wait"
         );
     }
@@ -3497,7 +3500,8 @@ mod tests {
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
-        let whole = datagram.pump.reference();
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+        let whole = unsafe { datagram.pump().reference() };
         let IpLink::Udp(driver) = &*whole else {
             panic!("a udp/ dial is the stack's Udp link");
         };
@@ -3508,16 +3512,17 @@ mod tests {
         );
         assert!(
             core::ptr::eq(
-                core::ptr::from_ref(&*datagram.sink),
+                core::ptr::from_ref(&**datagram.sink()),
                 CellRef::as_ptr(&whole)
             ),
             "the sink owns the whole link the pump reads"
         );
-        assert!(!BoxedLinkDriver::batch_length_prefixed(&*datagram.sink));
+        assert!(!BoxedLinkDriver::batch_length_prefixed(&**datagram.sink()));
         let stream = links
             .open_initiator(Locator::tcp(ROUTER))
             .expect("a stream link");
-        let whole = stream.pump.reference();
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+        let whole = unsafe { stream.pump().reference() };
         let IpLink::Tcp(driver) = &*whole else {
             panic!("a tcp/ dial is the stack's Tcp link");
         };
@@ -3526,19 +3531,20 @@ mod tests {
             core::mem::align_of_val(driver)
         );
         assert!(core::ptr::eq(
-            core::ptr::from_ref(&*stream.sink),
+            core::ptr::from_ref(&**stream.sink()),
             CellRef::as_ptr(&whole)
         ));
         assert!(
-            BoxedLinkDriver::batch_length_prefixed(&*stream.sink),
+            BoxedLinkDriver::batch_length_prefixed(&**stream.sink()),
             "a send through the whole link answers as its stream variant"
         );
 
         let open = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
-        let pumped = CellRef::as_ptr(&open.pump.reference()).cast::<u8>() as usize;
-        let owned = core::ptr::from_ref(&*open.sink).cast::<u8>() as usize;
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+        let pumped = CellRef::as_ptr(&unsafe { open.pump().reference() }).cast::<u8>() as usize;
+        let owned = core::ptr::from_ref(&**open.sink()).cast::<u8>() as usize;
         assert!(
             pumped > owned,
             "CONTROL: links left open pump the variant inside the link the sink owns"
@@ -3575,9 +3581,13 @@ mod tests {
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link in the cell");
-        let pump = datagram.pump.reference();
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+        let pump = unsafe { datagram.pump().reference() };
         assert!(
-            core::ptr::eq(CellRef::as_ptr(&pump), core::ptr::from_ref(&*datagram.sink)),
+            core::ptr::eq(
+                CellRef::as_ptr(&pump),
+                core::ptr::from_ref(&**datagram.sink())
+            ),
             "the pump reads the link the sink owns"
         );
         assert!(
@@ -3585,10 +3595,7 @@ mod tests {
             "CONTROL: the sink owns the link"
         );
         // The pump goes with the rest of the opened link at the block's end, the sink kept.
-        let sink = {
-            let opened = datagram;
-            opened.sink
-        };
+        let sink = datagram.into_sink();
         assert_eq!(cells.in_use(), 1, "the pump let nothing go");
         drop(sink);
         assert_eq!(cells.in_use(), 0, "the sink gave the cell back");
@@ -3608,7 +3615,8 @@ mod tests {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink, NoKinds>();
         for at in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
             let opened = links.open_initiator(at).expect("a link");
-            let whole = opened.pump.reference();
+            // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+            let whole = unsafe { opened.pump().reference() };
             let grant = whole
                 .tx_slot_acquire(0, Priority::DEFAULT)
                 .expect("a slot the link lends");
@@ -3749,9 +3757,11 @@ mod tests {
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link of the stack");
+        // SAFETY: the held link's reference is read while its owner, held beside it here, lives.
         let (whole, link) =
-            <Whole as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops)).expect("a heap cell");
-        one_type(&datagram.sink, &whole);
+            unsafe { <Whole as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops)) }
+                .expect("a heap cell");
+        one_type(&datagram.sink(), &whole);
         // Where a wrapping stack's kind is built the held link is a variant of the added link,
         // which carries a tag of its own; elsewhere it is the added variant's field itself.
         #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
@@ -3797,9 +3807,11 @@ mod tests {
             "the owner lets the link go once, the reference keeping nothing"
         );
 
-        let (sink, link) =
+        // SAFETY: the held link's reference is read while its owner, held beside it here, lives.
+        let (sink, link) = unsafe {
             <dyn BoxedLinkDriver as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops))
-                .expect("a heap cell");
+        }
+        .expect("a heap cell");
         assert!(
             core::ptr::addr_eq(
                 core::ptr::from_ref::<dyn BoxedLinkDriver>(&*sink),
@@ -3922,12 +3934,13 @@ mod tests {
         let at = CellRc::as_ptr(&placed);
         let opened = <Closed as PlacesLink<Ws, OneTask>>::opened(placed);
         assert!(
-            core::ptr::eq(core::ptr::from_ref(&*opened.sink), at),
+            core::ptr::eq(core::ptr::from_ref(&**opened.sink()), at),
             "the sink owns the placed cell"
         );
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         assert!(
             core::ptr::eq(
-                crate::link_cells::CellRef::as_ptr(&opened.pump.reference()),
+                crate::link_cells::CellRef::as_ptr(&unsafe { opened.pump().reference() }),
                 at
             ),
             "the pump reads the same cell"
@@ -3991,12 +4004,13 @@ mod tests {
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link on the heap beside it");
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         assert!(
-            crate::link_cells::CellRef::owner_lives(&datagram.pump.reference()),
+            crate::link_cells::CellRef::owner_lives(&unsafe { datagram.pump().reference() }),
             "a link's pump reads the one cell its sink owns"
         );
         assert_eq!(
-            datagram.sink.link_rx_capacity(),
+            datagram.sink().link_rx_capacity(),
             UDP_RX_CAPACITY,
             "a datagram link receives into a buffer of its own of the largest datagram"
         );
@@ -4007,7 +4021,7 @@ mod tests {
         let sized = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link of the session's batch");
-        assert_eq!(sized.sink.link_rx_capacity(), 512);
+        assert_eq!(sized.sink().link_rx_capacity(), 512);
     }
 
     /// Links counted as several threads count a link's handles place each link in a cell of a
@@ -4047,8 +4061,9 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link in the cell");
         assert_eq!(cells.in_use(), 1, "the link took the cell");
+        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         assert!(
-            crate::link_cells::CellRef::owner_lives(&link.pump.reference()),
+            crate::link_cells::CellRef::owner_lives(&unsafe { link.pump().reference() }),
             "the sink owns the link the pump reads"
         );
         assert!(
@@ -4228,7 +4243,10 @@ mod tests {
     #[test]
     fn a_heap_acceptor_is_a_datagram_link_with_no_peer_yet() {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial);
-        let accepting = links.open_acceptor(7447).expect("an accepting link").sink;
+        let accepting = links
+            .open_acceptor(7447)
+            .expect("an accepting link")
+            .into_sink();
         assert_eq!(
             kind(&*accepting),
             Some(wz_session_core::link::LinkKind::Udp)
@@ -4267,7 +4285,7 @@ mod tests {
             .expect("an accepting link in the cell");
         assert_eq!(cells.in_use(), 1, "the acceptor took the cell");
         assert!(
-            accepting.sink.link_endpoints().is_none(),
+            accepting.sink().link_endpoints().is_none(),
             "no peer until an InitSyn names one"
         );
         assert!(
@@ -4364,7 +4382,7 @@ mod tests {
         /// Everything `link` reads now, a datagram at a time.
         fn read_all(link: &OpenedLink<OwnedHeapLink>) -> Vec<Vec<u8>> {
             let mut got = Vec::new();
-            while link.pump.recv_with(&mut |bytes| got.push(bytes.to_vec())) {}
+            while link.pump().recv_with(&mut |bytes| got.push(bytes.to_vec())) {}
             got
         }
 
@@ -4397,15 +4415,18 @@ mod tests {
                 listener.accept().expect("a readable port").is_none(),
                 "two sources, two links"
             );
-            assert_eq!(kind(&*a.sink), Some(wz_session_core::link::LinkKind::Udp));
+            assert_eq!(
+                kind(&**a.sink()),
+                Some(wz_session_core::link::LinkKind::Udp)
+            );
             assert!(
-                b.pump.holds_input(),
+                b.pump().holds_input(),
                 "what the listener took for B waits as B's input"
             );
 
             assert_eq!(read_all(&a), [SYN.to_vec(), vec![0x05, 0xa1]]);
             assert_eq!(read_all(&b), [SYN.to_vec(), vec![0x05, 0xb1]]);
-            assert!(!b.pump.holds_input());
+            assert!(!b.pump().holds_input());
 
             queued.borrow_mut().push_back((vec![0x05, 0xb2], PEER_B));
             assert!(
@@ -4415,7 +4436,7 @@ mod tests {
             assert_eq!(read_all(&b), [vec![0x05, 0xb2]]);
 
             assert!(matches!(
-                b.sink.send_blocking(b"to-b", Reliability::BestEffort),
+                b.sink().send_blocking(b"to-b", Reliability::BestEffort),
                 LinkSendOutcome::Sent
             ));
             assert_eq!(*sent.borrow(), [(PEER_B, b"to-b".to_vec())]);
@@ -4515,7 +4536,7 @@ mod tests {
                 .accept()
                 .expect("a readable port")
                 .expect("A's link");
-            assert_eq!(a.sink.link_rx_capacity(), rx_len, "the tables' buffer");
+            assert_eq!(a.sink().link_rx_capacity(), rx_len, "the tables' buffer");
             assert_eq!(tables.in_use(), 1);
             assert!(matches!(listener.accept(), Err(LinkOpenError::Exhausted)));
             drop(a);
@@ -4525,7 +4546,7 @@ mod tests {
                 .accept()
                 .expect("a readable port")
                 .expect("B's link once the buffers are back");
-            assert_eq!(b.sink.link_rx_capacity(), rx_len);
+            assert_eq!(b.sink().link_rx_capacity(), rx_len);
             assert_eq!(tables.in_use(), 1);
         }
 

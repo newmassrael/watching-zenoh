@@ -1119,7 +1119,9 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
         } = opened_as;
-        let OpenedLink { sink, pump } = opened;
+        // SAFETY: the pump goes to the link's task or its owner's row, and the sink to the hold
+        // beside it, which outlives every read of the pump (`PlacedWire::held`, `HeldTaskEnd`).
+        let (sink, pump) = unsafe { opened.into_parts() };
         let WireMaking {
             params,
             local: _,

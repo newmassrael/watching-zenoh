@@ -3676,8 +3676,13 @@ pub trait CoopLinks: FormLinks {
     /// `driver`, a group's, held as a link of these links in a cell of the heap: the sink of the
     /// type the links' sessions send through, which the group's stage sends through, and the driver
     /// as the stage reads it, on the one cell. `None` when the heap refuses the cell.
+    ///
+    /// # Safety
+    ///
+    /// The driver's reference, and every copy of it, is read only while the owner lives
+    /// (`HoldsLink::hold`'s contract).
     #[cfg(feature = "group")]
-    fn hold_group(
+    unsafe fn hold_group(
         driver: group::FaceDriver<GroupOf<Self>>,
     ) -> Option<group::HeldGroup<SinkOf<Self>, GroupOf<Self>>>;
 }
@@ -3700,10 +3705,11 @@ impl<L: FormLinks + ?Sized> CoopLinks for L
 where
     SinkOf<L>: HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>,
 {
-    fn hold_group(
+    unsafe fn hold_group(
         driver: group::FaceDriver<GroupOf<L>>,
     ) -> Option<group::HeldGroup<SinkOf<L>, GroupOf<L>>> {
-        <SinkOf<L> as HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>>::hold(driver)
+        // SAFETY: this function's contract is `hold`'s.
+        unsafe { <SinkOf<L> as HoldsLink<group::FaceDriver<GroupOf<L>>, LinkCount>>::hold(driver) }
     }
 }
 

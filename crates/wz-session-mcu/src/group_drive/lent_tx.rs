@@ -152,7 +152,9 @@ impl<C: ClockSource> GroupTransmit<C> {
         // Made just now, the cell has the one handle: the state's typed hold owns it, and its walk
         // sends through the row the hold keeps the driver in.
         let owner = CellOwner::of_only(whole).ok()?;
-        let typed = owner.reference();
+        // SAFETY: the reference goes to the typed hold beside its owner, which reads it while the
+        // owner lives (`TypedHold`).
+        let typed = unsafe { owner.reference() };
         // SAFETY: the place goes whole to the transmit state beside its typed hold, and the state
         // lets its transmit half, the place's one reader, go before the hold
         // (`GroupTxCore::placed`).
