@@ -3737,7 +3737,7 @@ mod tests {
         any(unix, windows)
     ))]
     impl Config {
-        fn from_file(&mut self, path: &[u8]) -> ZResult {
+        fn hand_file(&mut self, path: &[u8]) -> ZResult {
             let path = CString::new(path).unwrap();
             // SAFETY: a live config and a live string.
             unsafe { zext_config_from_file(self.loaned(), path.as_ptr()) }
@@ -3755,7 +3755,7 @@ mod tests {
     fn a_file_is_read_as_its_text_is() {
         let file = TestFile::new("every.json5", EVERY_MEMBER.as_bytes());
         let mut config = Config::new();
-        assert_eq!(config.from_file(file.path().as_bytes()), Z_OK);
+        assert_eq!(config.hand_file(file.path().as_bytes()), Z_OK);
         assert_eq!(config.keys(), every_member_written());
 
         let marked = TestFile::new(
@@ -3763,7 +3763,7 @@ mod tests {
             "\u{feff}{ mode: \"peer\" }".as_bytes(),
         );
         let mut config = Config::new();
-        assert_eq!(config.from_file(marked.path().as_bytes()), Z_OK);
+        assert_eq!(config.hand_file(marked.path().as_bytes()), Z_OK);
         assert_eq!(config.key(0x40).as_deref(), Some("peer"));
     }
 
@@ -3812,7 +3812,7 @@ mod tests {
         ];
         for (file, code) in &files {
             assert_eq!(
-                config.from_file(file.path().as_bytes()),
+                config.hand_file(file.path().as_bytes()),
                 *code,
                 "{}",
                 file.path()
@@ -3820,8 +3820,8 @@ mod tests {
             assert_eq!(config.keys(), keys, "{}", file.path());
         }
         let missing = missing.to_str().expect("a UTF-8 path").as_bytes();
-        assert_eq!(config.from_file(missing), Z_ERR_SYSTEM_GENERIC);
-        assert_eq!(config.from_file(b"\xff.json5"), Z_EINVAL);
+        assert_eq!(config.hand_file(missing), Z_ERR_SYSTEM_GENERIC);
+        assert_eq!(config.hand_file(b"\xff.json5"), Z_EINVAL);
         assert_eq!(config.keys(), keys);
         // SAFETY: null arguments are refused before they are read.
         unsafe {
@@ -3838,7 +3838,7 @@ mod tests {
         whole.extend_from_slice(b"{ mode: \"client\" }");
         let whole = TestFile::new("whole.json5", &whole);
         assert_eq!(
-            config.from_file(whole.path().as_bytes()),
+            config.hand_file(whole.path().as_bytes()),
             Z_OK,
             "a file of the bound"
         );
