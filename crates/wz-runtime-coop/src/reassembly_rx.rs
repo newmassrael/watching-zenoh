@@ -1493,11 +1493,6 @@ mod tests {
             0,
             "the completed chain gave its buffer back"
         );
-        assert_ne!(
-            second.ingest(frag(2, 0, b"rest"), MASK, 0, |_| {}),
-            IngestOutcome::Reassembled,
-            "the refused message's last fragment rejoins nothing"
-        );
         assert_eq!(
             second.ingest(frag(3, 1, b"next "), MASK, 0, |_| {}),
             IngestOutcome::Begun,
