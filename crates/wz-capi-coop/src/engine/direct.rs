@@ -1717,7 +1717,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         let pump = unsafe { pump.assume_init_mut() };
         // SAFETY: a written pump was placed through `Self::placing`, which wrote the place first.
         let place = unsafe { place.unwrap_unchecked() };
-        RouterLend::over(place).lend_for(router, || step(pump))
+        // The row's read lends its own Router to its own pump, one step at a time: nothing else is
+        // lent in the cell, so the step keeps nothing of it to put back.
+        RouterLend::over(place).lend_alone_for(router, || step(pump))
     }
 
     /// The place a link's pump is written in, and the handle on the cell its receive looks for
