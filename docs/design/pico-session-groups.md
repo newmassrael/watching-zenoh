@@ -230,7 +230,11 @@ link whose joined socket also holds the other group's membership, which every ho
 host hands it the other group's datagram. Its CONTROL reads both groups; judged, the link reads its
 own alone and counts the other as dropped. Measured on Linux (2026-12-01, `127.0.0.1`) and Windows 11
 (2026-12-01, `192.168.130.43`) alike: CONTROL heard both groups, dropped 0; judged heard its own
-alone, dropped 1. Beside them, with no multicast route,
+alone, dropped 1. The tokio engine's group driver holds the same pair under the same names
+(`crates/wz-runtime-tokio/src/lib.rs`, `--features transport-multicast,transport-link-udp`, run with
+`--ignored`), and its open joins two groups on one port over the host's sockets where the host
+tells destinations, refusing them over a program's transport (`crates/wz-capi-core/src/drive.rs`).
+Beside them, with no multicast route,
 `a_link_keeps_its_own_destination_and_counts_what_it_drops` (unicast on the loopback address, judged
 as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none`.
 
@@ -357,7 +361,9 @@ session another group's datagrams, the preset does not.
   (`wz_session_core::group_locator::UdpGroup`: its group, its `#join=` groups, its interface), and
   the routing of a program's datagram by destination is the transport's table
   (`wz_session_core::app_link_table`), so both engines judge a datagram alike. The read of the
-  control message is written once per OS and called by both engines' sockets.
+  control message is written once per OS (`crates/wz-dgram-dest`) and called by both engines'
+  sockets; the rule it reads by (`Destinations`) only says keep or drop, and each link counts what
+  it dropped beside its other counters.
 - **Cooperative engine** (`crates/wz-capi-coop`, the release DLL's): `CoopConfig::groups` holds the
   rows; the arena is laid out for their count, as it is for one; `HostGroups::join` takes the row's
   loopback over the session's; over a program's transport each row is a `ZEXT_LINK_GROUP` link.
