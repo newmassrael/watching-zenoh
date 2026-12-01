@@ -131,7 +131,13 @@ pub fn has_param(params: &str, key: &str) -> bool {
 /// their parses exactly as a missing key does) but it is the semantic every
 /// future reader inherits, and it is what makes [`has_param`] expressible.
 /// First occurrence wins, as upstream's `find` does.
+///
+/// An empty list, a get's with no parameters, holds no key and is answered with no walk: the
+/// split and the trim of the separators cost a get about a hundred instructions for nothing.
 pub fn param_value<'a>(params: &'a str, key: &str) -> Option<&'a str> {
+    if params.is_empty() {
+        return None;
+    }
     each_param(params).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
