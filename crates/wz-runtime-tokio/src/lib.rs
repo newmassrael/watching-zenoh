@@ -1717,6 +1717,53 @@ pub use wz_session_core::link::{
     LinkEvent, LostCause, RxBytes, RxFrame, RxStorage, ShmChunkView, TxFrame,
 };
 
+/// What a link ended by `error` lost its link for: the host's number the error carries, read by
+/// the one table both engines read a socket's failure through (`wz_link_cause`); for an error that
+/// carries none, the kind `std` names it by where that kind is one of the table's, and otherwise a
+/// failure with no number.
+pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {
+    if let Some(code) = error.raw_os_error() {
+        return LostCause::OsError(code);
+    }
+    let cause = wz_link_cause::LinkCause::of_io_error(error);
+    match cause.kind {
+        wz_link_cause::LinkCauseKind::Other | wz_link_cause::LinkCauseKind::Unstated => {
+            LostCause::OsError(0)
+        }
+        _ => LostCause::Stated(cause),
+    }
+}
+
+#[cfg(test)]
+mod lost_of_io_tests {
+    use super::{lost_of_io, LostCause};
+    use std::io::{Error, ErrorKind};
+    use wz_link_cause::{LinkCause, LinkCauseKind};
+
+    /// A socket's failure keeps the host's number it carries; one with none keeps the kind `std`
+    /// names, when the table has that kind, and is a failure with no number otherwise. Turned red by
+    /// a number dropped, or a kind read as another.
+    #[test]
+    fn an_io_error_is_kept_by_its_number_or_its_kind() {
+        assert_eq!(
+            lost_of_io(&Error::from_raw_os_error(104)),
+            LostCause::OsError(104)
+        );
+        assert_eq!(
+            lost_of_io(&Error::from(ErrorKind::ConnectionReset)),
+            LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0))
+        );
+        assert_eq!(
+            lost_of_io(&Error::from(ErrorKind::UnexpectedEof)),
+            LostCause::Stated(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+        );
+        assert_eq!(
+            lost_of_io(&Error::other("no number")),
+            LostCause::OsError(0)
+        );
+    }
+}
+
 // R311et — canonical split-link session-open transport pipeline. Lifts the
 // read/write-split + writer-task idiom (originally `wz-ap-demo`'s
 // `link_driver.rs`) into the library so the production session-open path
@@ -3066,10 +3113,10 @@ where
                                 };
                             }
                             Ok(n) => lead.end = n,
-                            Err(_) => {
+                            Err(error) => {
                                 // REACHED-BY: an_io_error_reading_the_prefix_loses_the_link (OsError)
                                 return LinkEvent::Lost {
-                                    cause: LostCause::OsError(0),
+                                    cause: crate::lost_of_io(&error),
                                 };
                             }
                         }
@@ -3173,11 +3220,11 @@ where
                         };
                     }
                 }
-                Err(_) => {
+                Err(error) => {
                     *read_state = ReadState::Idle;
                     // REACHED-BY: an_io_error_inside_the_prefix_loses_the_link (OsError)
                     return LinkEvent::Lost {
-                        cause: LostCause::OsError(0),
+                        cause: crate::lost_of_io(&error),
                     };
                 }
             },
@@ -3318,11 +3365,11 @@ where
                     Ok(n) => {
                         *offset += n;
                     }
-                    Err(_) => {
+                    Err(error) => {
                         *read_state = ReadState::Idle;
                         // REACHED-BY: an_io_error_reading_the_payload_loses_the_link (OsError)
                         return LinkEvent::Lost {
-                            cause: LostCause::OsError(0),
+                            cause: crate::lost_of_io(&error),
                         };
                     }
                 }
@@ -4123,8 +4170,8 @@ impl LinkDriver for UdpDriver {
             // attribute Frame / KeepAlive / Close to a peer by address
             // (harmless for unicast, which ignores it).
             Ok(frame) => LinkEvent::Rx(frame),
-            Err(_) => LinkEvent::Lost {
-                cause: LostCause::OsError(0),
+            Err(error) => LinkEvent::Lost {
+                cause: crate::lost_of_io(&error),
             },
         }
     }
@@ -4406,7 +4453,7 @@ mod poll_framed_lowlatency_tests {
             matches!(
                 ev,
                 LinkEvent::Lost {
-                    cause: LostCause::OsError(0)
+                    cause: LostCause::OsError(_)
                 }
             ),
             "a failed prefix read is OsError, not PeerClosed, got {ev:?}"
@@ -4454,7 +4501,7 @@ mod poll_framed_lowlatency_tests {
             matches!(
                 ev,
                 LinkEvent::Lost {
-                    cause: LostCause::OsError(0)
+                    cause: LostCause::OsError(_)
                 }
             ),
             "a failed payload read is OsError, got {ev:?}"
@@ -4522,7 +4569,7 @@ mod poll_framed_lowlatency_tests {
             matches!(
                 ev,
                 LinkEvent::Lost {
-                    cause: LostCause::OsError(0)
+                    cause: LostCause::OsError(_)
                 }
             ),
             "a failed read inside the prefix is OsError, got {ev:?}"

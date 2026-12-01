@@ -313,6 +313,9 @@ impl FaceSnapshot {
                     LinkSnapshot::unicast(e.src.as_str(), e.dst.as_str(), subject.as_ref(), mtu);
                 link.priorities = priorities;
                 link.reliable = reliable;
+                // Why the link went, in the snapshot of a face's departure: what the session was
+                // told its link ended for; unstated while it stands.
+                link.cause = actions.end_cause();
                 link
             })
             .collect();

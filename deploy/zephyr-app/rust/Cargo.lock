@@ -910,6 +910,7 @@ dependencies = [
  "tokio",
  "wz-codecs",
  "wz-ext-pubsub",
+ "wz-link-cause",
  "wz-node-time",
  "wz-runtime-core",
  "wz-session-core",

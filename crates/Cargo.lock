@@ -4546,6 +4546,7 @@ dependencies = [
  "wz-command-seal",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-packet-socket",
  "wz-plugin-abi",

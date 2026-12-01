@@ -301,7 +301,7 @@ impl StreamLink {
             {
                 Ok(())
             }
-            Err(_) => Err(LostCause::OsError(0)),
+            Err(error) => Err(crate::lost_of_io(&error)),
         }
     }
 }
@@ -411,7 +411,7 @@ impl BlockingLink for DatagramLink {
                     {
                         return Waited::Lost(LostCause::PeerClosed);
                     }
-                    Err(_) => return Waited::Lost(LostCause::OsError(0)),
+                    Err(error) => return Waited::Lost(crate::lost_of_io(&error)),
                 },
                 Polled::Again => {}
                 Polled::Woken => return Waited::Woken,
@@ -592,7 +592,7 @@ mod tests {
             .watching(|| true);
         assert!(matches!(
             failed.wait_unit(None),
-            Waited::Lost(LostCause::OsError(0))
+            Waited::Lost(LostCause::OsError(_))
         ));
         let (socket, _peer) = pair();
         let mut sound = DatagramLink::new(socket)

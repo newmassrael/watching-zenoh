@@ -1182,7 +1182,8 @@ fn deliver_completion(
 /// link or a refused datagram, whose slot is home on return).
 fn completion_delivery(dest: Dest, result: i32) -> Delivery {
     if result < 0 {
-        return Delivery::Lost(LostCause::OsError(0));
+        // A completion's failure is the negated `errno`.
+        return Delivery::Lost(LostCause::OsError(result.saturating_neg()));
     }
     let n = result as usize;
     match dest {
@@ -1604,7 +1605,7 @@ mod tests {
 
         assert!(matches!(
             completion_delivery(Dest::Datagram(filled(&[])), -111),
-            Delivery::Lost(LostCause::OsError(0))
+            Delivery::Lost(LostCause::OsError(111))
         ));
         assert_eq!(arena.free_slots(), SLOT_COUNT);
         assert_eq!(
