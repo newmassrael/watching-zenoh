@@ -139,23 +139,11 @@ BACKENDS=("rust" "cpp" "kotlin" "go" "c11" "python")
 #             lowers a map in an algorithm on Rust and C11 only (`ALGORITHM_MAP_BACKENDS` in
 #             vendor/sce/sce-build/src/forge/codegen_matrix.rs; docs/adr/0108, D10). wz builds
 #             it for Rust; C11 emits too.
-#   query_ext_entry -- its `<sce:variant tag-except>` is identity dispatch (docs/adr/0100 §1.1),
-#             which Go prints only from a codec's plan, and that plan holds an arm whose codec
-#             Go does not print. query imports it and request imports query, so SCE refuses
-#             each of them on Go for the import, its sentence wrapping the inner one.
 declare -A UNLOWERED_ON=(
     [take_generation]="cpp kotlin go python"
-    [query_ext_entry]="go"
-    [query]="go"
-    [request]="go"
 )
-_vc_query_ext_entry_go="codec 'query_ext_entry': a <sce:variant tag=\"header\" tag-except=\"header.Z\"> has no Go lowering yet: the Go printer prints it only from the codec's plan, which uses a variant: the arm \`codec_zenoh_query_value_zbuf\` is a codec the Go backend does not print"
-_vc_query_go="codec 'query': the codec \`codec_zenoh_query_ext_entry\` it imports is one the Go backend refuses ($_vc_query_ext_entry_go)"
 declare -A UNLOWERED_BECAUSE=(
     [take_generation]="does not lower a map or a set in an algorithm yet (docs/adr/0108, D10)"
-    [query_ext_entry]="$_vc_query_ext_entry_go"
-    [query]="$_vc_query_go"
-    [request]="codec 'request': the codec \`codec_zenoh_query\` it imports is one the Go backend refuses ($_vc_query_go)"
 )
 
 # sce-codegen Go backend wants an import-path prefix; supply a stable
