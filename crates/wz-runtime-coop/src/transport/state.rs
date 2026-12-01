@@ -130,6 +130,10 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
     core: SessionCore<R, T>,
+    /// The actions reach `link` and `core`, fields of this same value, by references that count
+    /// nothing: the value is written in its place and never moved, and a borrow of it as a whole,
+    /// its drop's, must not take those fields from the references.
+    _pinned: core::marker::PhantomPinned,
 }
 
 /// What the cell of the actions of a link that runs as a task holds
@@ -141,6 +145,11 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
 pub struct TaskActionsCell<R: SessionRuntime, T: TimeSource, W: WordCell> {
     cell: ActionsCell<R, T>,
     gate: RowGate<W>,
+    /// The actions hold a place on `gate`, a field of this same value, and resolve it while they
+    /// drop (`LinkTx`'s drop gives back the slots it lent): the value is written in its cell and
+    /// never moved, and a borrow of it as a whole, its drop's, must not take the gate's word from
+    /// that place.
+    _pinned: core::marker::PhantomPinned,
 }
 
 /// What the cell of the actions of a link over the transport of `T` that runs as a task holds.
@@ -462,8 +471,9 @@ unsafe fn write_actions<T: TransportFaces>(
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
     // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing (the
-    // caller's), so its three fields are places of their types, apart and holding nothing.
+    // caller's), so its fields are places of their types, apart and holding nothing.
     unsafe {
+        core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
         let link = core::ptr::addr_of_mut!((*at).link);
         let kernel = core::ptr::addr_of_mut!((*at).core);
         let Ok(actions) = SessionLinkActions::<LinkRuntime<T>, LinkTime<T>>::build_placed(
@@ -717,6 +727,7 @@ impl<T: TransportFaces> TransportState<T> {
                 let made = unsafe {
                     claim.try_made(|cell: &mut MaybeUninit<TaskActionsCellOf<T>>| {
                         let at = cell.as_mut_ptr();
+                        core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
                         let gate = core::ptr::addr_of_mut!((*at).gate);
                         gate.write(RowGate::empty());
                         let place = (*gate).place(NonNull::from(&*sink));
