@@ -121,7 +121,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-session-mcu/src/connect_manager.rs", "PEERS", "a constant that sizes the fixed connect manager's peer and dial tables from the endpoint rows the build sizes"),
     ("crates/wz-admin/src/admin_connect.rs", "push_entry", "the admin write fills a heapless list of the build's endpoint rows on every backing, and refuses the entry that list has no row for"),
     ("crates/wz-capi-coop/src/arena.rs", "MAX_FACE_SETS", "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of"),
-    ("crates/wz-runtime-coop/src/transport.rs", "new", "an endpoint's refusal keeps its text in a LocatorText row, whose length is the build's MAX_LOCATOR_LEN, and cuts the text to that row"),
+    ("crates/wz-runtime-coop/src/transport.rs", "fmt", "a refusal read with its endpoint's text prints the text cut to a LocatorText row of the session's endpoints, whose length is the build's MAX_LOCATOR_LEN, so one refused for its length reads as the part of it a row holds"),
     ("crates/wz-session-core/src/round.rs", "_", "a build-time assertion on the storage the constant sizes: a record names its callbacks by a u32"),
     ("crates/wz-runtime-coop/src/faces.rs", "ENDPOINT_TEXT_ROWS", "a constant that sizes the rows of either role's endpoint texts, the larger of the build's two bounds; a session's config holds each role to its own count"),
     ("crates/wz-session-core/src/reply_hold.rs", "HOLD_ROW_BYTES", "a constant that sizes a held reply's row, its key and its payload at the build's lengths; a session's reply quota holds the replies to fewer"),
