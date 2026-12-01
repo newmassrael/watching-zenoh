@@ -146,7 +146,18 @@ IMAGES = (
         # branch and the held answer of that day's commits (`2c1b3d71e`, `bb3967754`,
         # `19e545cd3`), the only ones to touch it since the last reading, and it is no longer
         # inlined into `decide_unit_in`. `wz_task` is 5,376 (+8).
-        peak=7652,
+        #
+        # 2026-12-01 -- 6,956 bytes over 10 frames (-696), read by Layer Q on a build host at the
+        # integration tree int-1201c (main's e359527c85 with the batch of that day), 2 calls
+        # through a register on the path not followed (5 before). The same handshake chain under a
+        # changed receive: `wz_task` 4,488 (-888), then `UnicastRx::dispatch_datagram` 184,
+        # `drive::dispatch_copied` 128, `dispatch_control_in_place` 104 and
+        # `read_control_in_place` 392 in place of `dispatch_unit`, `read_unit_in` and
+        # `decide_unit_in`, then `admit_open_syn` 320, `decode_accept_cookie` 624,
+        # `hmac_key_block` 352 and SHA-256's two frames. The task's frame fell with the receive
+        # that lends each record where its datagram lies; the commits that moved it were not
+        # separated.
+        peak=6956,
     ),
     Image(
         key="frt2",
@@ -182,7 +193,20 @@ IMAGES = (
         # again until it named them (`681bf449a1`): at `4ef678910d` it stops at `MulticastParams`,
         # so the window has no reading of its own between the two figures, and the 152 bytes are
         # those three frames, which build and spawn the group session and send on it.
-        peak=2512,
+        #
+        # 2026-12-01 -- 6,860 bytes over 12 frames (+4,348), read by Layer Q on a build host at the
+        # integration tree int-1201c (main's e359527c85 with the batch of that day), 10 calls
+        # through a register on the path not followed. A new worst chain, not a grown one: the
+        # group session's receive under the executor's poll of its task, which the chain of direct
+        # calls now reaches from the entry: `wz_task` 1,856, the poll of
+        # `multicast_session_task_seeded` 3,504 (the image's largest frame), the group's record
+        # walk, `network_message::walk_records` 64, `lend_body::<PushBody>` 224, `read_push`
+        # 456, `MsgPutView::read_with` 232 and the walk of the Put's extension chain down to
+        # `read_vle_inner`. The image is the same code whatever its run reaches: this figure is
+        # the static chain, which the test's lent records (`29b0b0c5ad`) do not move. The commits
+        # that put the group task's poll on a path of direct calls (the group's driver held by one
+        # owner in its own row, the lent group records) were not separated.
+        peak=6860,
     ),
     # The Zephyr node on the fixed-memory profile: its main thread's stack is the overlay's
     # `CONFIG_MAIN_STACK_SIZE`, and the image is built by west into a directory Layer Qzb
