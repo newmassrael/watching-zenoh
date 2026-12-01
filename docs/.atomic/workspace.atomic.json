@@ -11397,6 +11397,11 @@
       "status": "active",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one; reliable-gap-reconnect ends the link at a gap in the shared drive (wz-session-core/src/drive.rs refuse_by_sn), and its help says only the tokio engine reconnects after it. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md."
     },
+    "debt-coop-reliable-puts-lost-on-a-busy-host": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses puts it answered as sent on a reliable stream under congestion control block when the host is busy. Linux matrix 2026-12-01, tcp batching on thr 64 B, arm W (pico preset, cooperative engine): on a host whose pinned CPUs other work used 10 to 50 percent, 35,073 and 18,512 puts were never delivered while the publisher still matched its subscriber; with four CPU hogs on the pinned CPUs (nice 5), 481, 629 and 1,615 lost the same way, and in two repetitions the publisher's session lost its subscriber 9.1 s into an 11 s loop and 20 to 27 million puts went nowhere. zenoh-pico 1.10.2 lost none in the same cells. A publisher in a tight loop takes the session lock about 2.4 million times a second while the face's reading thread waits for it (crates/wz-capi-coop/src/engine/direct.rs quiet_pass takes self.live()), so the peer's keep-alives sit unread; reordering the due walk to read the first held unit before judging the lease did not stop the loss. Paid when the loss is traced to its cause and fixed, held by a test that saturates a publisher on a busy host and counts every put answered as sent at the subscriber, and the matrix cell reads no lost repetition under the same load."
+    },
     "debt-coop-serial-sample-not-handed": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -11539,6 +11544,16 @@
       "source": "open-debt register",
       "reason": "OPEN 2026-11-21 (owner: wz smaller than zenoh-pico, ratchet + debt loop, docs/upstream-parity.md D9). The pico C ABI host libraries read 2.49 (cooperative client) to 7.7 (peer, default) times the text of zenoh-pico built as the same build in the same run (Layer C1cs, deploy/pico_host_ceiling.json). Each case is a ratchet row that may only move toward pico; paid largest ratio first, one case or one cause per round, the row tightened by the round's reading. Closed when every row of deploy/pico_host_ceiling.json is locked at WIN."
     },
+    "debt-pico-multicast-round-trip-and-receive-cost": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): wz loses the multicast round trip to zenoh-pico 1.10.2 (same switches, peer mode on the group udp/224.0.0.224#iface=lo). Linux matrix at e359527c85, host held alone: multicast batching off rtt 8 B rtt_p50 14.37 us against 11.23 us, cost ratio 1.279 [1.069, 1.728], rtt_p99 20.54 against 15.09, 1.361 [1.121, 1.944]; every other multicast rtt row reads 1.10 to 1.44 by its point. Windows x64 release DLL: multicast off rtt 8 B rtt_p99 1.002 [1.001, 1.013] and multicast on rtt 1024 B pong_cpu_ns_per_rtt 1.036 [1.005, 1.046]. Instruction counts (callgrind, scripts/pico-compare.sh with PICO_CMP_TRANSPORT=multicast): one received message costs 7,248 Ir against 3,527 (2.06; left_due_ms, face_table next_held, the direct pump and look, a memset per message), one put 2,506 against 2,389 (1.05; put_on_faces walks the unicast faces). Paid when the multicast rtt rows read no LOSS on Linux and Windows and a received message costs no more instructions than zenoh-pico's."
+    },
+    "debt-pico-rss-above-zenoh-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release-shaped pico ABI library (zenoh-pico preset, cooperative engine, no_std) holds more resident memory than zenoh-pico 1.10.2 built with the same switches. Linux host performance matrix at e359527c85, host held alone, 3 repetitions: every rss_kib row LOSES, 21 of 21, cost ratio 1.068 to 1.093 (W about 5,230-5,290 KiB, P about 4,836-4,856 KiB, two processes summed). Per process, from /proc/self/smaps (PERF_SMAPS=1): the main thread stack is 140 KiB resident against 24 KiB, the library text 480 KiB against 272 KiB (read-only data 44 against 132), and a wz-only anonymous mapping of 156 KiB has 92 KiB resident. Paid when the matrix (scripts/pico-compare.sh perf, docs/pico-perf-matrix.md) reads no rss_kib row as LOSS on Linux and Windows, with the smaps parts that moved named in the round that pays it."
+    },
     "debt-pico-session-groups-unexposed": {
       "status": "active",
       "source": "open-debt register",
@@ -11647,6 +11662,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: the Platform workflow job C ABI (windows-latest) fails the same test at f1dc5fa4f, 1eb3817e7 and dc898a1e1 (runs 45184042866, 45312531140, 45329750154): files::fragmentation_roundtrip::a_chain_up_to_the_largest_message_sent_arrives_whole panics at crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs:345 with 4000000 bytes never arrived whole at the subscriber; 126 other tests pass. The four pico library package jobs of the same workflow are red on the same heads and were not read. Nothing registers either, and the Platform runs are not part of the land queue's verdict. Closes when the 4 MB chain arrives whole on Windows (read on pc3-win, the Windows verification host) and the package jobs are read and attributed."
+    },
+    "debt-windows-perf-unicast-throughput-unmeasured": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on a Windows x64 host the performance matrix cannot measure most unicast throughput cells: their pinned CPUs read 0.2 to 6 percent foreign use (the plan's limit is 0.2), while every rtt cell and every multicast cell of the same run reads at most 0.14. Run of 2026-12-01: tcp batching off thr 13 of 18 cells disturbed, tcp on 6 of 18, udp off 6 of 9, udp on 3 of 9, and a second pass over tcp thr lost 20 of 36. Pinning the runner itself off the measured CPUs left the share unchanged, so it is not the runner. Until it is attributed the Windows table has no verdict for those rows. Paid when the foreign time of a unicast throughput cell is attributed (an ETW CPU-sampling trace of one cell), the matrix either excludes work the cell itself causes or the host stops it, and the cells measure."
     },
     "debt-windows-s3-stop-unverified": {
       "status": "active",
