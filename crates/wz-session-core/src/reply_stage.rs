@@ -355,10 +355,11 @@ impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {
         self.finals.forget(self.rid);
         // A drop while a panic unwinds is not the dispatch's defect, and a second panic would
         // abort the unwinding. Only `std` unwinds a panic, so where one can unwind `std` is there
-        // to say whether one is; where a panic aborts, none ever unwinds.
-        #[cfg(panic = "unwind")]
+        // to say whether one is; where a panic aborts none ever unwinds, and a release build
+        // asserts nothing.
+        #[cfg(all(debug_assertions, panic = "unwind"))]
         let unwinding = std::thread::panicking();
-        #[cfg(not(panic = "unwind"))]
+        #[cfg(not(all(debug_assertions, panic = "unwind")))]
         let unwinding = false;
         debug_assert!(
             unwinding,

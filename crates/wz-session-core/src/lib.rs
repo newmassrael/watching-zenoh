@@ -93,14 +93,14 @@ extern crate alloc;
 // several slices that stay apart (`link.rs` @ `struct SlicedStorage {`) joins them once, the
 // first time a reader asks for one run, behind a `std::sync::OnceLock`.
 //
-// And wherever a panic unwinds (`panic = "unwind"`), which only `std`'s unwinder does: an arrival
-// dropped as a panic unwinds asks `std` whether one is, so as not to panic a second time
-// (`reply_stage.rs` @ `impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {`). An image
-// that aborts on panic, every bare-metal one and the C ABI's library without `std` among them,
-// unwinds nothing and links no `std` for it.
+// And in a debug build wherever a panic unwinds (`panic = "unwind"`), which only `std`'s unwinder
+// does: an arrival dropped as a panic unwinds asks `std` whether one is before its debug assertion,
+// so as not to panic a second time (`reply_stage.rs` @
+// `impl<F: RequestFinals + ?Sized> Drop for Arrival<'_, F> {`). A release build asserts nothing,
+// and an image that aborts on panic unwinds nothing: neither links `std` for it.
 #[cfg(any(
     test,
-    panic = "unwind",
+    all(debug_assertions, panic = "unwind"),
     feature = "transport-multilink",
     feature = "rx-shared-bytes"
 ))]
