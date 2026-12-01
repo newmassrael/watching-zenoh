@@ -109,6 +109,9 @@ mod peers;
 mod query;
 mod refusal;
 pub mod scout_ask;
+// An in-memory network of groups over the program's transport, for the tests of both engines.
+#[cfg(feature = "test-groups")]
+pub mod test_groups;
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,

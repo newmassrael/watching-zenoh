@@ -929,6 +929,9 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `node_auth`'s tests write the dictionary files a config names. Already in `crates/Cargo.lock`
 # through the C ABI crate's tests.
 tempfile = "3"
+# The in-memory groups the tests of a session in several groups run over (`test-groups`), the
+# same network the cooperative engine's tests take.
+wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "test-groups"] }
 # Paused time (`test-util`) for the multicast face's tests, whose beacons and lease then run
 # on their own schedule at no cost; the demo's group tests take it the same way.
 tokio = { version = "1", features = ["test-util"] }

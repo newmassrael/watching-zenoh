@@ -6997,114 +6997,6 @@ mod tests {
         );
     }
 
-    /// The in-memory groups the program's stacks of [`two_groups_over_the_programs_stack`] share:
-    /// a datagram sent on a member's group link is handed to every other member joined to the same
-    /// group, and to no member of another, as a host that reports where a datagram was sent hands
-    /// it in.
-    #[cfg(all(
-        feature = "peer",
-        feature = "multicast-transport",
-        feature = "app-transport"
-    ))]
-    mod program_groups {
-        use std::sync::{Arc, Mutex, Weak};
-
-        use wz_runtime_tokio::app_link::{AppPort, AppTransport, LockedCall, TableLock};
-        use wz_session_core::app_link_table::{
-            AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
-        };
-
-        /// One group link a member's stack opened: the member, its group, the locator it was
-        /// opened with, the link and the member's transport.
-        type Joined = (u8, String, String, LinkHandle, Weak<AppTransport>);
-
-        #[derive(Default)]
-        pub(super) struct Groups(Mutex<Vec<Joined>>);
-
-        impl Groups {
-            /// The locators `member`'s stack was asked to join, in order.
-            pub(super) fn opened_by(&self, member: u8) -> Vec<String> {
-                let joined = self.0.lock().unwrap();
-                joined
-                    .iter()
-                    .filter(|j| j.0 == member)
-                    .map(|j| j.2.clone())
-                    .collect()
-            }
-        }
-
-        struct Stack {
-            groups: Arc<Groups>,
-            member: u8,
-            own: Arc<Mutex<Weak<AppTransport>>>,
-        }
-
-        impl AppPort for Stack {
-            fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-                if kind != AppLinkKind::Group {
-                    return ProgramOpen::Refused;
-                }
-                let group = locator.split('#').next().unwrap_or(locator).to_owned();
-                let own = self.own.lock().unwrap().clone();
-                let mut joined = self.groups.0.lock().unwrap();
-                joined.push((self.member, group, locator.to_owned(), link, own));
-                ProgramOpen::Up
-            }
-
-            fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-                let others: Vec<(LinkHandle, Arc<AppTransport>)> = {
-                    let joined = self.groups.0.lock().unwrap();
-                    let Some(group) = joined
-                        .iter()
-                        .find(|j| j.0 == self.member && j.3 == link)
-                        .map(|j| j.1.clone())
-                    else {
-                        return ProgramSend::Closed;
-                    };
-                    joined
-                        .iter()
-                        .filter(|j| j.0 != self.member && j.1 == group)
-                        .filter_map(|j| Some((j.3, j.4.upgrade()?)))
-                        .collect()
-                };
-                let from = format!("udp/192.0.2.{}:7447", self.member);
-                for (link, transport) in others {
-                    // A member that cannot take it now drops it, as a group socket does.
-                    let _ = transport.received(link, bytes, Some(from.as_str()));
-                }
-                ProgramSend::Wrote(bytes.len())
-            }
-
-            fn close(&self, link: LinkHandle) {
-                let mut joined = self.groups.0.lock().unwrap();
-                joined.retain(|j| !(j.0 == self.member && j.3 == link));
-            }
-        }
-
-        struct Table(Mutex<AppLinkTable>);
-
-        impl TableLock for Table {
-            fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-                f(&mut self.0.lock().unwrap())
-            }
-        }
-
-        /// `member`'s transport over a stack of `groups`.
-        pub(super) fn transport(groups: &Arc<Groups>, member: u8) -> Arc<AppTransport> {
-            let own = Arc::new(Mutex::new(Weak::new()));
-            let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
-                Box::new(Stack {
-                    groups: Arc::clone(groups),
-                    member,
-                    own: Arc::clone(&own),
-                }),
-            ));
-            *own.lock().unwrap() = Arc::downgrade(&transport);
-            transport
-        }
-    }
-
     /// The tokio engine's form of one session in two groups, over the program's transport: each
     /// group is a link of its own opened with its own locator; the session lists the member of
     /// each, its put reaches both and each member's put reaches it; the members of one group never
@@ -7146,7 +7038,7 @@ mod tests {
             slot: wz_session_core::link_restriction::LinkSlot::group(index),
             loopback: None,
         };
-        let groups = Arc::new(program_groups::Groups::default());
+        let groups = Arc::new(wz_capi_port::test_groups::Groups::default());
         let open = |member: u8, joins: Vec<GroupJoin>| {
             open_blocking(
                 Vec::new(),
@@ -7157,7 +7049,7 @@ mod tests {
                 OpenStance {
                     zid: ConfiguredZid::from_wire(&[member; 4]),
                     groups: joins,
-                    app_transport: Some(program_groups::transport(&groups, member)),
+                    app_transport: Some(groups.transport(member)),
                     ..peer_stance()
                 },
             )

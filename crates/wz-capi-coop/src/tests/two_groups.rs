@@ -3,28 +3,24 @@
 
 //! One session in two multicast groups, over a transport the program supplies: each group is a
 //! link of its own, opened with its own locator, and what one group's members send reaches the
-//! session through that group's link alone. The program's stack here is an in-memory network of
-//! groups: a datagram sent on a member's group link is handed to every other member joined to the
-//! same group, and to no member of another, as a host that reports where a datagram was sent
-//! hands it in. Every session is stepped by its read task.
+//! session through that group's link alone. The program's stacks are the port's in-memory groups
+//! (`wz_capi_port::test_groups`). Every session is stepped by its read task.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
+use wz_capi_port::test_groups::Groups;
 use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_posix::{PosixClock, PosixEntropy};
-use wz_session_core::app_link_table::{
-    AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
-};
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::SessionTransport;
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
-use super::group_stack::{profile, source, Engine, Table};
+use super::group_stack::{profile, Engine};
 use super::{client_config, config_zid};
 use crate::tests::app_links;
 use crate::EngineHold;
@@ -34,96 +30,6 @@ use crate::{CoopConfig, EndpointAt, OpenError, Refusal};
 const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
 /// The second group, on a port of its own.
 const SECOND: &str = "udp/239.7.7.2:7452#iface=lan7";
-
-/// The group a locator names: its text before the config span.
-fn group_of(locator: &str) -> String {
-    locator.split('#').next().unwrap_or(locator).to_owned()
-}
-
-/// One group link a member's stack opened.
-struct Joined {
-    member: u8,
-    group: String,
-    locator: String,
-    link: LinkHandle,
-    transport: Weak<AppTransport>,
-}
-
-/// The groups as the members' stacks share them.
-#[derive(Default)]
-struct Groups {
-    joined: Mutex<Vec<Joined>>,
-}
-
-impl Groups {
-    /// The locators `member`'s stack was asked to join, in the order it was asked.
-    fn opened_by(&self, member: u8) -> Vec<String> {
-        self.joined
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|joined| joined.member == member)
-            .map(|joined| joined.locator.clone())
-            .collect()
-    }
-}
-
-/// One member's stack: it joins any group it is asked to, and hands what its session sends on a
-/// group link to every other member of that group, from [`source`].
-struct Stack {
-    groups: Arc<Groups>,
-    member: u8,
-    transport: Arc<Mutex<Weak<AppTransport>>>,
-}
-
-impl AppPort for Stack {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        if kind != AppLinkKind::Group {
-            return ProgramOpen::Refused;
-        }
-        let transport = self.transport.lock().unwrap().clone();
-        self.groups.joined.lock().unwrap().push(Joined {
-            member: self.member,
-            group: group_of(locator),
-            locator: locator.to_owned(),
-            link,
-            transport,
-        });
-        ProgramOpen::Up
-    }
-
-    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        let others: Vec<(LinkHandle, Arc<AppTransport>)> = {
-            let joined = self.groups.joined.lock().unwrap();
-            let Some(group) = joined
-                .iter()
-                .find(|j| j.member == self.member && j.link == link)
-                .map(|j| j.group.clone())
-            else {
-                return ProgramSend::Closed;
-            };
-            joined
-                .iter()
-                .filter(|j| j.member != self.member && j.group == group)
-                .filter_map(|j| Some((j.link, j.transport.upgrade()?)))
-                .collect()
-        };
-        let from = source(self.member);
-        for (link, transport) in others {
-            // A member that cannot take it now drops it, as a group socket does.
-            let _ = transport.received(link, bytes, Some(from.as_str()));
-        }
-        ProgramSend::Wrote(bytes.len())
-    }
-
-    fn close(&self, link: LinkHandle) {
-        self.groups
-            .joined
-            .lock()
-            .unwrap()
-            .retain(|j| !(j.member == self.member && j.link == link));
-    }
-}
 
 /// The join of `endpoint` as the session's group of place `index`.
 fn join(endpoint: &str, index: usize) -> GroupJoin {
@@ -157,17 +63,10 @@ fn open_member(
     member: u8,
     config: CoopConfig,
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
-        Box::new(Stack {
-            groups: Arc::clone(groups),
-            member,
-            transport: Arc::clone(&own),
-        }),
+    let links = app_links(SessionTransport::new(
+        groups.transport(member),
+        &config.limits,
     ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
-    let links = app_links(SessionTransport::new(transport, &config.limits));
     Engine::open(links, PosixClock, PosixEntropy, config)
 }
 
