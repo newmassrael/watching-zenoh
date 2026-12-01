@@ -2622,6 +2622,21 @@ def run_held(cmd: list[str], env: Mapping[str, str], held: list[tuple[str, str]]
     held.append((proc.stdout, proc.stderr))
 
 
+# The ship rule's argument file of each C library, made once a run (`ship_args`).
+_SHIP_ARGS: dict[str, pathlib.Path] = {}
+
+
+def ship_args(package: str) -> pathlib.Path:
+    """The argument file of the ship rule (`build_normalization.ship_remap`) for the C library
+    built by `package`, made once a run: a case of a C library is the file a deployer receives,
+    which is built by that rule."""
+    if package not in _SHIP_ARGS:
+        _, maps, metadata = build_normalization.ship_remap(CRATES / "Cargo.toml", package, host_triple())
+        _SHIP_ARGS[package] = build_normalization.write_ship_args(
+            maps, pathlib.Path(metadata["target_directory"]) / "wz-ship")
+    return _SHIP_ARGS[package]
+
+
 def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes,
           limits: Mapping[str, str] | None = None,
           held: list[tuple[str, str]] | None = None,
@@ -2631,7 +2646,11 @@ def build(case: Case, env: Mapping[str, str], prefixes: build_normalization.Pref
     `SHIPPED_TARGET`/<case>/; cargo's own file keeps its line tables. What cargo prints is kept in
     `held` when one is given (`run_held`)."""
     plan = case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target_dir)
-    run_held(list(plan.cmd), plan.env, held)
+    run_env = dict(plan.env)
+    if case.package in ARTIFACT_OF_PACKAGE:
+        # After the gate's own maps, so each source file's entry is the one that applies.
+        run_env = with_rustflags(run_env, [f"@{ship_args(artifact_package(case.package))}"])
+    run_held(list(plan.cmd), run_env, held)
     lib = SHIPPED_TARGET / case.id / plan.lib.name
     lib.parent.mkdir(parents=True, exist_ok=True)
     moved = wz_package.strip_debug(plan.lib, lib, None, strip_tool())
