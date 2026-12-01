@@ -1209,6 +1209,29 @@ pub struct RecoveryRequest {
     pub to_sn: Option<u32>,
 }
 
+/// Each source of `sources` with no get in flight marked as asked, and the get that asks it for
+/// what followed its last delivered sample handed to `each` ([`State::periodic_requests`]).
+#[cfg(feature = "advanced-recovery")]
+fn each_periodic(
+    sources: &mut Sources<SourceKey, SourceRow>,
+    mut each: impl FnMut(RecoveryRequest),
+) {
+    for (tag, key, row) in sources.iter_mut() {
+        let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) else {
+            continue;
+        };
+        if state.pending_queries == 0 {
+            state.pending_queries += 1;
+            each(RecoveryRequest {
+                source: *source,
+                tag,
+                from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
+                to_sn: None,
+            });
+        }
+    }
+}
+
 /// A sample the machine is handed or hands on: a live one read where the session lent it, or
 /// one the machine owns, because it held it in a reorder buffer or recovered it from a reply. A
 /// sample is copied out of the session's memory only when the machine must keep it past the call
@@ -2283,25 +2306,29 @@ impl State {
     /// more conservative of the two and no leg in the cross-impl corpus witnesses
     /// the difference; removing this gate reds nothing today.
     pub fn periodic_requests(&mut self) -> Vec<RecoveryRequest> {
-        if !self.retransmission {
-            return Vec::new();
-        }
         let mut requests = Vec::new();
-        for (tag, key, row) in self.sources.iter_mut() {
-            let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) else {
-                continue;
-            };
-            if state.pending_queries == 0 {
-                state.pending_queries += 1;
-                requests.push(RecoveryRequest {
-                    source: *source,
-                    tag,
-                    from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
-                    to_sn: None,
-                });
-            }
+        if self.retransmission {
+            each_periodic(&mut self.sources, |request| requests.push(request));
         }
         requests
+    }
+
+    /// Stage, as [`Self::periodic_requests`] asks them, each source's periodic get, made into the
+    /// engine's ask by `ask_of`: a walk's, which holds no list of its own.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn stage_periodic(
+        &mut self,
+        ask_of: impl Fn(RecoveryRequest) -> wz_capi_port::column::Ask,
+    ) {
+        if !self.retransmission {
+            return;
+        }
+        let (sources, mut out) = self.parts();
+        each_periodic(sources, |request| {
+            if let Some(stage) = out.stage.as_mut() {
+                stage.out(ColumnOut::Ask(ask_of(request)));
+            }
+        });
     }
 
     /// R311y84 — the heartbeat trigger: a beacon reporting the publisher's last

@@ -1447,11 +1447,16 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 
 /// Stage the recovery get `request` asks for.
 fn stage_recovery(state: &mut State, request: RecoveryRequest) {
-    state.stage_ask(Ask {
+    state.stage_ask(ask_of_recovery(request));
+}
+
+/// The engine's ask of the recovery get `request` names.
+fn ask_of_recovery(request: RecoveryRequest) -> Ask {
+    Ask {
         tag: Finish::Sequenced(request.tag).tag(),
         on: AskOn::Source(request.source),
         range: Some((request.from_sn, request.to_sn)),
-    });
+    }
 }
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
@@ -1521,11 +1526,7 @@ unsafe fn walk_machine<E: EngineHolder>(
             }
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
-        Entry::Tick(Job::Periodic) => {
-            for request in state.periodic_requests() {
-                stage_recovery(state, request);
-            }
-        }
+        Entry::Tick(Job::Periodic) => state.stage_periodic(ask_of_recovery),
         #[cfg(feature = "advanced-retention")]
         Entry::Tick(Job::Retention) => {
             state.reclaim_expired_sources(now, shared.retention);
